@@ -4,7 +4,7 @@ import { resolveCli, spawnCli } from '../assistant/cli-process'
 import { MCP_SERVER_NAME, MCP_TOKEN_ENV } from '../assistant/providers'
 import { describeCliFailure } from '../assistant/stream-parsers'
 import { checkAgy, lastAgyStatus } from './agy'
-import { openTaskTools } from './mcp-tools'
+import { IMAGE_TASKS, openTaskTools } from './mcp-tools'
 import { accountLabel } from './settings'
 import { NO_LOG, clip, interruptedOutcome, outcome, readTaskLog, taskEnvironment, taskPrompt, type TaskContext, type TaskOutcome } from './task-common'
 import type { SkillTask } from '../../shared/longform-videos'
@@ -15,8 +15,6 @@ import type { SkillTask } from '../../shared/longform-videos'
  * and sounds through BridgeClip's own MCP tools. Bash itself can't be fenced to a folder.
  */
 
-/** Tools an `agy` image run may be asked for, so the prompt names the Google account. */
-const IMAGE_TASKS: readonly SkillTask[] = ['images', 'style', 'youtube']
 /** A tool call (an image run waiting on the agy gate) may take this long. */
 const MCP_TOOL_TIMEOUT_MS = 3 * 60 * 60 * 1000
 const STDERR_LIMIT = 16 * 1024

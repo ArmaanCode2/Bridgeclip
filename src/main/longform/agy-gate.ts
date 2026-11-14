@@ -173,11 +173,14 @@ export function agyPacingState(now = Date.now()): AgyPacingState {
 export interface AgyTicket {
   /** Record how the run ended. A limit with a reset time blocks every agy run until then. */
   finish: (outcome: { result: AgyRunResult; conversationId?: string | null; images?: number; blockedUntil?: string | null }) => void
+  /** The run never started (its caller stopped first): forget it and free the gate. */
+  cancel: () => void
 }
 
 export type AgyGateAnswer = { ok: true; ticket: AgyTicket } | { ok: false; reason: string; resumeAfter: string | null }
 
-function sleep(ms: number, signal?: AbortSignal): Promise<boolean> {
+/** Waits `ms`; resolves false at once when the signal aborts. Shared with the agy task launcher. */
+export function sleep(ms: number, signal?: AbortSignal): Promise<boolean> {
   return new Promise((resolve) => {
     if (signal?.aborted) return resolve(false)
     const timer = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve(true) }, ms)
@@ -192,6 +195,11 @@ function sleep(ms: number, signal?: AbortSignal): Promise<boolean> {
  * caller pauses instead of holding a slot. Only one ticket is out at a time.
  */
 export function acquireAgyRun(request: { videoId: string | null; images: number; maxWaitMs: number; signal?: AbortSignal }): Promise<AgyGateAnswer> {
+  // More images than a whole day allows would wait for "tomorrow" every day: say so instead.
+  const imageCap = limits().imagesPerDay
+  if (request.images > imageCap) {
+    return Promise.resolve({ ok: false, reason: `This run asks for ${request.images} images, more than the daily cap of ${imageCap}. Ask for ${imageCap} or fewer at a time.`, resumeAfter: null })
+  }
   const turn = queue.then(async (): Promise<AgyGateAnswer> => {
     for (;;) {
       if (request.signal?.aborted) return { ok: false, reason: 'Stopped before the agy run started.', resumeAfter: null }
@@ -234,6 +242,21 @@ export function acquireAgyRun(request: { videoId: string | null; images: number;
                 changed()
                 release()
               }
+            },
+            cancel: () => {
+              if (finished) return
+              finished = true
+              try {
+                const saved = readGate()
+                saved.runs = saved.runs.filter((entry) => entry.id !== id)
+                writeGate(saved)
+              } catch (error) {
+                logger.warn('longform.agy_gate.save_failed', { message: error instanceof Error ? error.message : 'unknown' })
+              } finally {
+                active = null
+                changed()
+                release()
+              }
             }
           }
           grant({ ok: true, ticket })
@@ -248,6 +271,28 @@ export function acquireAgyRun(request: { videoId: string | null; images: number;
   })
   // The next caller waits until this run's ticket is finished (or it was refused).
   queue = turn.then((answer) => (answer.ok ? new Promise<void>((resolve) => { release = resolve }) : undefined)).catch(() => undefined)
-  return turn
+  const signal = request.signal
+  if (!signal) return turn
+  // Stop answers at once, even while this run waits behind another one in the queue.
+  return new Promise<AgyGateAnswer>((resolve) => {
+    let settled = false
+    const stopped = (): void => {
+      if (settled) return
+      settled = true
+      resolve({ ok: false, reason: 'Stopped before the agy run started.', resumeAfter: null })
+    }
+    if (signal.aborted) stopped()
+    else signal.addEventListener('abort', stopped, { once: true })
+    void turn.then((answer) => {
+      signal.removeEventListener('abort', stopped)
+      if (!settled) {
+        settled = true
+        resolve(answer)
+        return
+      }
+      // The caller stopped while waiting: a ticket granted now would hold the gate for nobody.
+      if (answer.ok) answer.ticket.cancel()
+    })
+  })
 }
 

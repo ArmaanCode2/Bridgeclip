@@ -57,6 +57,8 @@ interface ActiveRun {
   startedAt: string
   abort: AbortController
   stopping: boolean
+  /** The current task runs on agy, so a quit waits for it to save its result. */
+  agyTask?: boolean
 }
 
 const active = new Map<string, ActiveRun>()
@@ -85,12 +87,14 @@ export function runnerSnapshot(): RunnerSnapshot {
 }
 
 function changed(): void {
+  // One snapshot for both: each one reads the agy pacing record and settings from disk.
+  const snapshot = runnerSnapshot()
   try {
-    writeJsonAtomic(runnerPath(), { queue, running: runnerSnapshot().running })
+    writeJsonAtomic(runnerPath(), { queue, running: snapshot.running })
   } catch {
     logger.warn('longform.runner.not_saved', {})
   }
-  sendToWindow('longform:runner', runnerSnapshot())
+  sendToWindow('longform:runner', snapshot)
 }
 
 function liveFor(videoId: string): Map<string, LivePhase> {
@@ -162,6 +166,8 @@ export function getVideo(id: unknown): VideoDetail {
 /** Live progress of running phases that report it (Voice), by video and phase. */
 const progress = new Map<string, PhaseProgress>()
 let progressTimer: NodeJS.Timeout | null = null
+/** Videos whose progress changed since the last window update. */
+const progressVideos = new Set<string>()
 
 function progressFor(videoId: string): Map<string, PhaseProgress> {
   const found = new Map<string, PhaseProgress>()
@@ -177,10 +183,14 @@ function setProgress(videoId: string, phaseId: string, value: PhaseProgress | nu
   const key = `${videoId}:${phaseId}`
   if (value) progress.set(key, value)
   else progress.delete(key)
+  // Every video that reported in this second gets its update, not only the first one.
+  progressVideos.add(videoId)
   if (progressTimer) return
   progressTimer = setTimeout(() => {
     progressTimer = null
-    sendToWindow('longform:videoChanged', { videoId })
+    const videos = [...progressVideos]
+    progressVideos.clear()
+    for (const id of videos) sendToWindow('longform:videoChanged', { videoId: id })
   }, 1000)
 }
 
@@ -395,6 +405,7 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
   while (task) {
     const current: SkillTask = task
     run.task = current
+    run.agyTask = current !== 'voice' && choiceFor(project, def.id, current).provider === 'antigravity'
     changed()
     project = await updateProject(video, (file) => {
       const choice = choiceFor(file, def.id, current)
@@ -788,16 +799,42 @@ export function guardQuit(event: { preventDefault: () => void }, reopenWindow: (
     }
     quitAfterAgy = true
     holding = true
-    if (!agyRunActive()) {
-      app.quit()
+    quitWhenAgyDone()
+  }).catch(() => { asking = false })
+}
+
+const QUIT_POLL_MS = 500
+/** After the agy run ends, how long its task may take to read its log and save the phase. */
+const SAVE_GRACE_MS = 60_000
+/** Still running this long after app.quit(): something (the unsaved-edits prompt) cancelled it. */
+const QUIT_CANCELLED_MS = 10_000
+
+/**
+ * Quits once the agy run is over and any agy task has saved its result, so a finished run is never
+ * recorded as interrupted. If that quit is then cancelled, Long-form carries on as before.
+ */
+function quitWhenAgyDone(): void {
+  let gateFreeAt: number | null = null
+  const attempt = (): void => {
+    if (agyRunActive()) {
+      gateFreeAt = null
+      setTimeout(attempt, QUIT_POLL_MS)
       return
     }
-    const off = onAgyGateChange(() => {
-      if (agyRunActive()) return
-      off()
-      app.quit()
-    })
-  }).catch(() => { asking = false })
+    gateFreeAt ??= Date.now()
+    const saving = [...active.values()].some((run) => run.agyTask)
+    if (saving && Date.now() - gateFreeAt < SAVE_GRACE_MS) {
+      setTimeout(attempt, QUIT_POLL_MS)
+      return
+    }
+    app.quit()
+    setTimeout(() => {
+      quitAfterAgy = false
+      holding = false
+      pump()
+    }, QUIT_CANCELLED_MS)
+  }
+  attempt()
 }
 
 /** will-quit: Claude and voice tasks stop now (their phases show interrupted on the next start). */

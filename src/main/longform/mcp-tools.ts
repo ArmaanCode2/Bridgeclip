@@ -23,7 +23,7 @@ export interface TaskToolsContext {
 }
 
 // YouTube makes a thumbnail only when no frame fits (tasks/youtube.md).
-const IMAGE_TASKS: readonly SkillTask[] = ['images', 'style', 'youtube']
+export const IMAGE_TASKS: readonly SkillTask[] = ['images', 'style', 'youtube']
 const SOUND_TASKS: readonly SkillTask[] = ['sound']
 
 const INSTRUCTIONS = [

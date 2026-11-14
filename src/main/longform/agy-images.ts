@@ -9,7 +9,8 @@ import { logger } from '../logger'
 import { isWithinDirectory } from '../security'
 import { DEFAULT_AGY_MODEL, MODEL_NAME } from '../../shared/longform'
 import { acquireAgyRun } from './agy-gate'
-import { agyConversationFolder, agySubConversations, findAgyLimit, readAgyLimit, CONVERSATION_ID, type AgyLimitFound } from './agy-transcript'
+import { agyConversationFolder, agySubConversations, findAgyLimit, parseAgyOutput, readAgyLimit, type AgyLimitFound } from './agy-transcript'
+import type { AgyRunReport } from './task-common'
 import { checkAgy, parseAgyEmail } from './agy'
 import { skillFolder } from './skill'
 
@@ -44,16 +45,6 @@ export interface ImageRequest {
   out: string
   /** Absolute path to write. */
   outFile: string
-}
-
-export interface AgyRunReport {
-  conversationId: string | null
-  images: number
-  result: 'ok' | 'limit' | 'error'
-  account: string | null
-  startedAt: string
-  endedAt: string
-  detail: string | null
 }
 
 export interface ImagesContext {
@@ -283,36 +274,11 @@ export function buildImagesPrompt(requests: ImageRequest[]): string {
   return lines.join('\n').trim()
 }
 
-interface AgyOutput {
-  conversationId: string | null
-  status: string | null
-  error: string | null
-  text: string
-}
-
-/** The last JSON object agy printed: `conversation_id`, `status`, `error`. */
-function parseAgyOutput(stdout: string): AgyOutput {
-  const output: AgyOutput = { conversationId: null, status: null, error: null, text: stdout }
-  const candidates = [stdout.trim(), ...stdout.split(/\r?\n/).map((line) => line.trim()).filter((line) => line.startsWith('{')).reverse()]
-  for (const candidate of candidates) {
-    try {
-      const parsed: unknown = JSON.parse(candidate)
-      if (!isRecord(parsed)) continue
-      const id = parsed.conversation_id ?? parsed.conversationId
-      output.conversationId = typeof id === 'string' && CONVERSATION_ID.test(id) ? id : null
-      output.status = typeof parsed.status === 'string' ? parsed.status : null
-      const error = parsed.error
-      output.error = typeof error === 'string' ? error : isRecord(error) && typeof error.message === 'string' ? error.message : null
-      return output
-    } catch { /* try the next candidate */ }
-  }
-  return output
-}
 
 /** The image model agy reported, if any. The first line of a transcript is the prompt we sent, so it is skipped. */
-function reportedModel(conversationId: string | null, output: AgyOutput): string {
+function reportedModel(conversationId: string | null, stdout: string): string {
   const pattern = /gemini-[A-Za-z0-9._-]*image[A-Za-z0-9._-]*/i
-  const fromOutput = output.text.match(pattern)?.[0]
+  const fromOutput = stdout.match(pattern)?.[0]
   if (fromOutput) return fromOutput
   if (!conversationId) return 'not reported'
   for (const id of [conversationId, ...agySubConversations(conversationId)]) {
@@ -430,7 +396,7 @@ export async function makeImages(context: ImagesContext, requests: ImageRequest[
     // Never stopped partway: `signal` is not wired to the run, so a cancelled call still lets it finish.
     const exit = await run.exited
     const endedAt = new Date().toISOString()
-    const output = parseAgyOutput(stdout)
+    const output = parseAgyOutput(stdout) ?? { conversationId: null, status: null, tokens: 0, error: null }
     logger.info('longform.images.agy_exit', { code: exit.code, conversation: output.conversationId, status: output.status })
 
     // 5. and 6. Find, match and convert.
@@ -445,7 +411,7 @@ export async function makeImages(context: ImagesContext, requests: ImageRequest[
       return { id: request.id, status: 'done', path: request.out, width: converted.width, height: converted.height }
     })
     const made = images.filter((image) => image.status === 'done').length
-    const model = reportedModel(conversationId, output)
+    const model = reportedModel(conversationId, stdout)
 
     // 7. The limit. It only matters when something is missing: a 429 that agy got past is not a block.
     let limit: AgyLimitFound = conversationId ? readAgyLimit(conversationId) : { limited: false, resetAt: null, message: null }

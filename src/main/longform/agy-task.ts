@@ -3,8 +3,8 @@ import { homedir } from 'os'
 import { join } from 'path'
 import { resolveCli, spawnCli, type ResolvedCli } from '../assistant/cli-process'
 import { checkAgy, parseAgyEmail } from './agy'
-import { acquireAgyRun, agyRunActive, onAgyGateChange, type AgyTicket } from './agy-gate'
-import { CONVERSATION_ID, findAgyLimit, readAgyLimit } from './agy-transcript'
+import { acquireAgyRun, agyRunActive, onAgyGateChange, sleep, type AgyTicket } from './agy-gate'
+import { findAgyLimit, parseAgyOutput, readAgyLimit } from './agy-transcript'
 import { accountLabel } from './settings'
 import { skillFolder } from './skill'
 import { NO_LOG, clip, interruptedOutcome, outcome, readTaskLog, taskEnvironment, taskPrompt, type TaskContext, type TaskOutcome } from './task-common'
@@ -51,15 +51,6 @@ function writeAgySettings(context: TaskContext): string {
   return file
 }
 
-function sleep(ms: number, signal: AbortSignal): Promise<boolean> {
-  return new Promise((resolve) => {
-    if (signal.aborted) return resolve(false)
-    const timer = setTimeout(() => { signal.removeEventListener('abort', onAbort); resolve(true) }, ms)
-    const onAbort = (): void => { clearTimeout(timer); resolve(false) }
-    signal.addEventListener('abort', onAbort, { once: true })
-  })
-}
-
 /** checkAgy shows an old status while another agy run is going, so the account is read between runs. */
 function agyIdle(signal: AbortSignal): Promise<boolean> {
   return new Promise((resolve) => {
@@ -74,41 +65,6 @@ function agyIdle(signal: AbortSignal): Promise<boolean> {
     const off = onAgyGateChange(() => { if (!agyRunActive()) done(true) })
     signal.addEventListener('abort', onAbort, { once: true })
   })
-}
-
-interface AgyOutput {
-  conversationId: string | null
-  status: string | null
-  tokens: number
-  error: string | null
-}
-
-/** `--output-format json`: `conversation_id`, `status`, `usage.total_tokens`, `error`. Null when stdout isn't JSON. */
-export function parseAgyOutput(stdout: string): AgyOutput | null {
-  const text = stdout.trim()
-  let value: unknown = null
-  try {
-    value = JSON.parse(text)
-  } catch {
-    const start = text.indexOf('{')
-    const end = text.lastIndexOf('}')
-    if (start >= 0 && end > start) {
-      try { value = JSON.parse(text.slice(start, end + 1)) } catch { /* not JSON */ }
-    }
-  }
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
-  const json = value as Record<string, unknown>
-  const usage = json.usage && typeof json.usage === 'object' ? json.usage as Record<string, unknown> : {}
-  const rawError = json.error
-  const error = typeof rawError === 'string' && rawError.trim()
-    ? rawError
-    : rawError && typeof rawError === 'object' && typeof (rawError as { message?: unknown }).message === 'string' ? (rawError as { message: string }).message : null
-  return {
-    conversationId: typeof json.conversation_id === 'string' && CONVERSATION_ID.test(json.conversation_id) ? json.conversation_id : null,
-    status: typeof json.status === 'string' ? json.status : null,
-    tokens: typeof usage.total_tokens === 'number' && Number.isFinite(usage.total_tokens) && usage.total_tokens > 0 ? usage.total_tokens : 0,
-    error
-  }
 }
 
 type RunEnd = { kind: 'ok' } | { kind: 'account' } | { kind: 'limit'; resumeAfter: string; reason: string } | { kind: 'error'; reason: string }

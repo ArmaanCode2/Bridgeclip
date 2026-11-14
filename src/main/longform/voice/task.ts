@@ -663,7 +663,9 @@ export async function runVoiceTask(context: TaskContext, onProgress: (progress: 
     ]
     writeVoiceLogs(folder, report)
     const failed = script.paragraphs.filter((paragraph) => manifest.entries[paragraph.id].status === 'failed').length
-    onProgress({ done: total, total, label: `Narration ready: ${Math.floor(narrationSeconds / 60)}:${String(Math.round(narrationSeconds % 60)).padStart(2, '0')}${failed ? ` · ${failed} paragraph${failed === 1 ? '' : 's'} still failing checks` : ''}` })
+    // Round the whole length first, so 299.6 s reads 5:00, never 4:60.
+    const wholeSeconds = Math.round(narrationSeconds)
+    onProgress({ done: total, total, label: `Narration ready: ${Math.floor(wholeSeconds / 60)}:${String(wholeSeconds % 60).padStart(2, '0')}${failed ? ` · ${failed} paragraph${failed === 1 ? '' : 's'} still failing checks` : ''}` })
     return outcome('done')
   } catch (error) {
     if (stopped()) return interruptedOutcome(context)

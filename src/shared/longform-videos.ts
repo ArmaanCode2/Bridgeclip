@@ -172,7 +172,8 @@ export const AGY_LIMIT_DEFAULTS: AgyLimits = { gapSeconds: 60, runsPerHour: 10, 
 export function stricterAgyLimits(value: Partial<AgyLimits>): AgyLimits {
   const pick = (key: keyof AgyLimits, stricter: (a: number, b: number) => number): number => {
     const raw = value[key]
-    return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? stricter(Math.round(raw), AGY_LIMIT_DEFAULTS[key]) : AGY_LIMIT_DEFAULTS[key]
+    // At least 1: a cap of 0 would block every run, and 0 runs an hour would break the hourly check.
+    return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? stricter(Math.max(1, Math.round(raw)), AGY_LIMIT_DEFAULTS[key]) : AGY_LIMIT_DEFAULTS[key]
   }
   return {
     gapSeconds: pick('gapSeconds', Math.max),
