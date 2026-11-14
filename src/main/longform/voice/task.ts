@@ -6,6 +6,7 @@ import { readJson, writeJsonAtomic, writeJsonAtomicAsync } from '../json-file'
 import { loadLongformSettings } from '../settings'
 import { checkQwen } from '../qwen'
 import { STYLE_NAME } from '../videos'
+import { videoVoice } from '../voices'
 import { interruptedOutcome, outcome, taskEnvironment, type TaskContext, type TaskOutcome } from '../task-common'
 import { getEnginePath, resolvePythonPath, runtimeEnvironment } from '../../pipeline-runner'
 import { loadSettings } from '../../settings-store'
@@ -68,7 +69,7 @@ function minutesLeft(seconds: number): string {
 }
 
 /** A model folder name inside the Qwen folder, or a full path; null when it has no config.json. */
-function modelFolder(qwenDir: string, name: string | null): string | null {
+export function modelFolder(qwenDir: string, name: string | null): string | null {
   if (!name || name.includes('\0')) return null
   const folder = isAbsolute(name) ? name : join(qwenDir, name)
   if (!isAbsolute(name) && (name.includes('..') || /[\\/]/.test(name))) return null
@@ -195,9 +196,13 @@ export async function runVoiceTask(context: TaskContext, onProgress: (progress: 
     const designName = text(projectVoice.designModel) ?? text(style.designModel) ?? settings.qwen.designModel
     const baseModel = modelFolder(qwen.dir, baseName)
     const designModel = modelFolder(qwen.dir, designName)
-    const refWav = join(folder, 'style', 'voice', 'ref.wav')
-    const refTxt = join(folder, 'style', 'voice', 'ref.txt')
+    // A saved voice picked for this video (docs/LONGFORM_PLAN.md § 12) is cloned instead of the style's.
+    const savedVoice = videoVoice(folder)
+    const refWav = savedVoice ? savedVoice.wav : join(folder, 'style', 'voice', 'ref.wav')
+    const refTxt = savedVoice ? savedVoice.txt : join(folder, 'style', 'voice', 'ref.txt')
     if (!baseModel && !designModel) return blocked(`Neither Qwen model was found in ${qwen.dir} (${baseName}, ${designName}).`)
+    if (savedVoice?.broken) return blocked(`The saved voice “${savedVoice.title}” picked for this video is incomplete: a change of voice didn’t finish. Pick it again in Narration → Change voice.`)
+    if (savedVoice && !baseModel) return blocked(`This video uses the saved voice “${savedVoice.title}”, which only the Base model can clone, and the Base model (${baseName}) isn’t installed in ${qwen.dir}.`)
     if (!existsSync(refWav) && baseModel && !designModel) return blocked(`style/voice/ref.wav is missing and the VoiceDesign model (${designName}) isn’t installed to make it.`)
     const language = text(project.language) ?? text(style.language) ?? 'English'
     const english = /^(english|en)$/i.test(language)
@@ -224,8 +229,10 @@ export async function runVoiceTask(context: TaskContext, onProgress: (progress: 
     }
     report.setup = {
       narrator: setup.narrator, baseModel: setup.baseModel, designModel: setup.designModel, designOnly: setup.designOnly,
-      language, speed: speedValue, whisper: setup.whisper.small, whisperDoubt: setup.whisper.medium, python: setup.python
+      language, speed: speedValue, whisper: setup.whisper.small, whisperDoubt: setup.whisper.medium, python: setup.python,
+      reference: savedVoice ? 'voice/ref.wav' : 'style/voice/ref.wav'
     }
+    if (savedVoice) report.notes.push(`Cloned the saved voice “${savedVoice.title}” picked for this video (voice/ref.wav), not the style’s voice.`)
     if (setup.designOnly) report.notes.push(`No Base model is installed (${baseName}), so VoiceDesign spoke every paragraph from the description. The voice can drift between paragraphs.`)
     if (speedValue !== 1) report.notes.push(`The voice speed is set to ${speedValue}, but speak.py has no speed setting, so every paragraph was spoken at Qwen’s natural pace (1.0). Nothing was stretched afterwards.`)
     if (!english) report.notes.push(`The language is ${language}, so the checks used Whisper's multilingual ${setup.whisper.small} model; digits are mapped back to English words only.`)
@@ -272,7 +279,8 @@ export async function runVoiceTask(context: TaskContext, onProgress: (progress: 
     }
 
     // ---- 1. The narrator's reference clip (only when missing) ---------------------------------------------------
-    let refText = readTextFile(refTxt) ?? text(style.refText)
+    // A saved voice's words are only in its own ref.txt; the style's words belong to another clip.
+    let refText = readTextFile(refTxt) ?? (savedVoice ? null : text(style.refText))
     if (!existsSync(refWav) && !setup.designOnly) {
       refText ??= SAMPLE_REF_TEXT
       onProgress({ done: 0, total: script.paragraphs.length, label: 'Designing the narrator’s voice (VoiceDesign, about 5 min)' })
@@ -318,7 +326,7 @@ export async function runVoiceTask(context: TaskContext, onProgress: (progress: 
         }
       }
     }
-    if (!setup.designOnly && !refText) return blocked('style/voice/ref.txt is missing: the Base model needs the exact words spoken in ref.wav.')
+    if (!setup.designOnly && !refText) return blocked(`${savedVoice ? 'voice/ref.txt' : 'style/voice/ref.txt'} is missing: the Base model needs the exact words spoken in ref.wav.`)
 
     // Pace band from the reference clip.
     let paceBand = FALLBACK_PACE

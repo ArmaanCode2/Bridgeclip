@@ -9,6 +9,7 @@ import { runAgyTask } from './agy-task'
 import { runClaudeTask } from './claude-task'
 import { runVoiceTask } from './voice'
 import { stopTaskTools } from './mcp-tools'
+import { onVoiceTurnFree, voiceChanging, voiceLabBusy } from './qwen-turn'
 import { setLongformWindow, longformWindow, sendToWindow } from './events'
 import { checkedChoice, loadLongformSettings, longformDataFolder } from './settings'
 import { interruptedOutcome, outcome, type AgyRunReport, type TaskContext, type TaskOutcome } from './task-common'
@@ -250,6 +251,10 @@ function pump(): void {
     const key = keyOf(entry.videoId, entry.phaseId)
     if (active.has(key)) continue
     if (entry.slot !== 'none' && [...active.values()].some((run) => run.slot === entry.slot)) continue
+    // Qwen runs one job at a time: a Voice phase waits while the voice lab makes a voice.
+    if (entry.slot === 'voice' && voiceLabBusy()) continue
+    // A video whose voice files are being swapped starts nothing until the swap is done.
+    if (voiceChanging(`video:${entry.videoId}`)) continue
     queue = queue.filter((other) => other !== entry)
     const run: ActiveRun = { videoId: entry.videoId, phaseId: entry.phaseId, slot: entry.slot, task: null, startedAt: new Date().toISOString(), abort: new AbortController(), stopping: false }
     active.set(key, run)
@@ -750,6 +755,7 @@ export function startLongformRunner(getWindow: Parameters<typeof setLongformWind
   setLongformWindow(getWindow)
   recoverAgyGate()
   onAgyGateChange(() => sendToWindow('longform:runner', runnerSnapshot()))
+  onVoiceTurnFree(() => pump())
   queue = savedQueue()
   for (const video of loadRegistry()) {
     const project = tryReadProject(video.folder)

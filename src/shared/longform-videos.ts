@@ -103,6 +103,8 @@ export interface NewVideoRequest {
   /** An existing style's folder name, or the name for a new one. */
   style: string
   newStyle: boolean
+  /** A saved voice (its folder name) for this video only; null uses the style's voice. */
+  voice: string | null
   researchMode: 'auto' | 'imported' | 'both'
   runMode: RunMode
   /** "Don't stop for approvals". */

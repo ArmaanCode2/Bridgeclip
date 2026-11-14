@@ -21,6 +21,8 @@ export interface VoiceRunReport {
     whisper: string
     whisperDoubt: string
     python: string
+    /** The reference clip, relative to the video: `style/voice/ref.wav`, or `voice/ref.wav` for a saved voice. */
+    reference: string
   } | null
   refNote: { seconds: number; wps: number; band: [number, number] } | null
   designed: { seconds: number; seed: number; match: number | null; copiedTo: string | null; description: string } | null
@@ -90,7 +92,7 @@ export function writeVoiceLogs(folder: string, report: VoiceRunReport): void {
       model: setup?.narrator ?? null,
       designModel: setup?.designModel ?? null,
       device: 'CPU',
-      voice: setup?.designOnly ? 'VoiceDesign from the description, every paragraph' : 'cloned from style/voice/ref.wav',
+      voice: setup?.designOnly ? 'VoiceDesign from the description, every paragraph' : `cloned from ${setup?.reference ?? 'style/voice/ref.wav'}`,
       seed: 7,
       language: setup?.language ?? null,
       transcriber: setup ? `faster-whisper ${setup.whisper} (int8, CPU, local files only); ${setup.whisperDoubt} to settle a doubt` : null
@@ -114,7 +116,7 @@ export function writeVoiceLogs(folder: string, report: VoiceRunReport): void {
       gaps: { betweenParagraphsInChapterSeconds: report.join.gapInChapter, betweenChaptersSeconds: report.join.gapBetweenChapters, leadPadSeconds: report.join.lead, tailPadSeconds: report.join.tail }
     } : {}),
     ...(report.words ? { wordMatch: { scriptWords: report.words.total, exact: report.words.exact, fuzzy: report.words.fuzzy, unmatched: report.words.unmatched, unmatchedShare: report.words.unmatchedShare, fuzzyWords: report.words.fuzzyWords, missed: report.words.missed } } : {}),
-    ...(report.refNote ? { reference: { file: 'style/voice/ref.wav', seconds: report.refNote.seconds, wordsPerSecond: report.refNote.wps, paceBand: report.refNote.band } } : {}),
+    ...(report.refNote ? { reference: { file: setup?.reference ?? 'style/voice/ref.wav', seconds: report.refNote.seconds, wordsPerSecond: report.refNote.wps, paceBand: report.refNote.band } } : {}),
     ...(report.designed ? { designedReference: report.designed } : {}),
     paragraphs: report.paragraphs.map(({ paragraph, entry }) => ({
       id: paragraph.id,
@@ -147,7 +149,7 @@ export function writeVoiceLogs(folder: string, report: VoiceRunReport): void {
   if (setup) {
     lines.push('## Engine and settings', '')
     lines.push(`- Engine: Qwen3-TTS, run with \`speak.py --jobs\` from \`${setup.python}\`.`)
-    lines.push(`- Narration model: \`${setup.narrator}\`${setup.designOnly ? ' (VoiceDesign for every paragraph, because no Base model is installed; the voice can drift)' : ', cloning `style/voice/ref.wav` with its exact words from `style/voice/ref.txt`'}.`)
+    lines.push(`- Narration model: \`${setup.narrator}\`${setup.designOnly ? ' (VoiceDesign for every paragraph, because no Base model is installed; the voice can drift)' : `, cloning \`${setup.reference}\` with its exact words from \`${setup.reference.replace(/\.wav$/, '.txt')}\``}.`)
     lines.push(`- Voice design model: ${setup.designModel ? `\`${setup.designModel}\`` : 'not installed'}${report.designed ? `; used once to make the reference clip (${report.designed.seconds} s, seed ${report.designed.seed}, Whisper heard ${percent(report.designed.match)} of its words)` : '; not used in this run'}.`)
     if (report.designed) {
       lines.push(`- Voice description: ${report.designed.description}`)

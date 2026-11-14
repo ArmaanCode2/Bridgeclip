@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { FolderOpen, ImageOff, Play, Trash2 } from 'lucide-react'
+import { FolderOpen, ImageOff, Mic, Play, Trash2 } from 'lucide-react'
 import type { StyleCharacter, StyleSummary } from '../../shared/longform-look'
+import { VOICE_LIMITS } from '../../shared/longform-voices'
 import { getApi } from '../lib/ipc'
 import { errorMessage, localFileUrl } from '../lib/utils'
 import { BackLink } from '../components/ClipList'
@@ -11,10 +12,13 @@ import { Badge } from '../components/ui/Badge'
 import { Button } from '../components/ui/Button'
 import { Callout } from '../components/ui/Callout'
 import { ConfirmDialog, type ConfirmRequest } from '../components/ui/ConfirmDialog'
+import { TextInput } from '../components/ui/Field'
+import { Select } from '../components/ui/Select'
 import { Skeleton } from '../components/ui/Skeleton'
 import { Checkerboard, MediaImage, Swatch, useExclusiveAudio } from './look-shared'
 import { shortDate } from './format'
 import { useStylesStore } from './use-styles-store'
+import { useVoicesStore } from './use-voices-store'
 
 /** One channel style in full: palette, fonts, the sample, every character and the narrator's voice. */
 export function StyleDetailView({ name, onNewVideo }: { name: string; onNewVideo: (styleName: string) => void }): React.JSX.Element {
@@ -200,24 +204,104 @@ export function StyleDetailView({ name, onNewVideo }: { name: string; onNewVideo
 }
 
 function VoicePanel({ style }: { style: StyleSummary }): React.JSX.Element {
-  const { file, text, description } = style.voice
+  const { file, text, description, preset } = style.voice
+  const voices = useVoicesStore((s) => s.voices)
+  const [open, setOpen] = useState<'use' | 'save' | null>(null)
+  const [choice, setChoice] = useState('')
+  const [title, setTitle] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [saved, setSaved] = useState<string | null>(null)
+  const [confirm, setConfirm] = useState<ConfirmRequest | null>(null)
+  const closeConfirm = useCallback(() => setConfirm(null), [])
+
+  useEffect(() => { if (open === 'use' && voices === null) void useVoicesStore.getState().load() }, [open, voices])
+
+  const usable = (voices ?? []).filter((voice) => voice.file && voice.text)
+  const chosen = usable.find((voice) => voice.name === choice) ?? null
+
+  const askUse = (): void => {
+    if (!chosen) return
+    setConfirm({
+      title: `Give ${style.title} the voice “${chosen.title}”?`,
+      body: 'Its clip and words replace this style’s voice. Videos already made with this style keep their own voice.',
+      confirmLabel: 'Use this voice',
+      onConfirm: () => {
+        setBusy(true)
+        setError(null)
+        getApi().longform.setStyleVoice(style.name, chosen.name).then(
+          (list) => { useStylesStore.getState().applyStyles(list); setOpen(null) },
+          (err) => setError(errorMessage(err, 'Could not change the voice.'))
+        ).finally(() => setBusy(false))
+      }
+    })
+  }
+
+  const saveToVoices = (): void => {
+    setBusy(true)
+    setError(null)
+    getApi().longform.saveStyleVoice(style.name, title).then(
+      (list) => { useVoicesStore.getState().applyVoices(list); setSaved(title.trim()); setOpen(null); setTitle('') },
+      (err) => setError(errorMessage(err, 'Could not save the voice.'))
+    ).finally(() => setBusy(false))
+  }
+
   return (
     <Panel>
       <PanelHeader title="Voice" description="The narrator's reference clip. Every video that uses this style is read to match it." />
       {file ? (
         <div className="mt-3 flex items-center gap-2">
           <Play className="h-3.5 w-3.5 shrink-0 text-ink-subtle" aria-hidden />
-          <audio controls preload="metadata" src={localFileUrl(file)} aria-label={`Voice clip for ${style.title}`} className="h-10 w-full" />
+          <audio key={`${file}:${style.voice.version ?? ''}`} controls preload="metadata" src={localFileUrl(file)} aria-label={`Voice clip for ${style.title}`} className="h-10 w-full" />
         </div>
       ) : (
-        <p className="mt-3 text-xs text-ink-subtle">There is no voice clip yet.</p>
+        <p className="mt-3 text-xs text-ink-subtle">There is no voice clip yet. The first Voice phase with this style designs one, or give it a saved voice.</p>
       )}
-      {(text || description) && (
+      {(text || description || preset) && (
         <div className="mt-3 space-y-1.5 text-xs">
+          {preset && <p className="text-ink-subtle">From the saved voice <span className="text-ink-muted">{preset.title}</span></p>}
           {text && <p className="leading-relaxed text-ink-muted" data-selectable>&ldquo;{text}&rdquo;</p>}
           {description && <p className="leading-relaxed text-ink-subtle" data-selectable>{description}</p>}
         </div>
       )}
+
+      {error && <Callout tone="danger" className="mt-3" onDismiss={() => setError(null)}>{error}</Callout>}
+      {saved && <Callout tone="success" className="mt-3" onDismiss={() => setSaved(null)}>Saved to Voices as {saved}.</Callout>}
+
+      {open === 'use' ? (
+        <div className="mt-3 space-y-2">
+          {voices !== null && usable.length === 0 ? (
+            <p className="text-xs text-ink-subtle">There are no saved voices yet. Make one on Styles → Voices.</p>
+          ) : (
+            <Select
+              aria-label="Saved voice"
+              value={choice}
+              options={usable.map((voice) => ({ value: voice.name, label: voice.title, detail: voice.kind === 'designed' ? 'Designed' : 'Copied from a file' }))}
+              placeholder={voices === null ? 'Loading voices…' : 'Choose a saved voice'}
+              disabled={busy || voices === null}
+              onChange={setChoice}
+            />
+          )}
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" variant="primary" loading={busy} disabled={!chosen} onClick={askUse}>Use this voice</Button>
+            <Button size="sm" variant="ghost" disabled={busy} onClick={() => setOpen(null)}>Cancel</Button>
+          </div>
+        </div>
+      ) : open === 'save' ? (
+        <form className="mt-3 space-y-2" onSubmit={(event) => { event.preventDefault(); if (title.trim()) saveToVoices() }}>
+          <TextInput aria-label="Name for the saved voice" value={title} maxLength={VOICE_LIMITS.title} placeholder={`${style.title} narrator`} autoFocus disabled={busy} onChange={(event) => setTitle(event.target.value)} />
+          <div className="flex flex-wrap gap-2">
+            <Button type="submit" size="sm" variant="primary" loading={busy} disabled={!title.trim()}>Save to Voices</Button>
+            <Button size="sm" variant="ghost" disabled={busy} onClick={() => setOpen(null)}>Cancel</Button>
+          </div>
+        </form>
+      ) : (
+        <div className="mt-3 flex flex-wrap gap-2">
+          <Button size="sm" icon={<Mic className="h-3.5 w-3.5" />} onClick={() => { setError(null); setSaved(null); setOpen('use') }}>Use a saved voice</Button>
+          {file && text && <Button size="sm" variant="ghost" onClick={() => { setError(null); setSaved(null); setOpen('save') }}>Save to Voices</Button>}
+        </div>
+      )}
+      {confirm && <ConfirmDialog request={confirm} onClose={closeConfirm} />}
     </Panel>
   )
 }

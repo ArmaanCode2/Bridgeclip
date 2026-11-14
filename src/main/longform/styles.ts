@@ -182,7 +182,11 @@ function voiceOf(folder: string, raw: unknown, problems: string[]): StyleSummary
   const text = written || cleanText(voice?.refText, MAX_REF_TEXT) || null
   if (!file) problems.push('The narrator’s voice sample is missing (voice/ref.wav)')
   else if (!written) problems.push('voice/ref.txt is missing, so the voice can’t be cloned')
-  return { file, text, description: cleanText(voice?.instruct, 1000) || null }
+  const presetName = cleanText(voice?.preset, 40)
+  const preset = presetName ? { name: presetName, title: cleanText(voice?.presetTitle, 60) || presetName } : null
+  let version: number | null = null
+  try { version = file ? statSync(file).mtimeMs : null } catch { /* no clip */ }
+  return { file, text, description: cleanText(voice?.instruct, 1000) || null, preset, version }
 }
 
 /** Folder name → how many registered videos were made with that style. */
@@ -244,7 +248,7 @@ export function styleLibrary(): StyleSummary[] {
 }
 
 /** The style's folder, or an error when the name is invalid or no such style is in the storage folder. */
-function styleFolder(name: unknown): string {
+export function styleFolder(name: unknown): string {
   if (typeof name !== 'string' || !STYLE_NAME.test(name)) throw new Error('Invalid style')
   const storage = loadLongformSettings().storageFolder
   if (!storage) throw new Error('Choose a storage folder in Long-form Settings first.')
@@ -260,7 +264,8 @@ function styleFolder(name: unknown): string {
   return folder
 }
 
-function assertStyleIdle(name: string): void {
+/** Refuses while the style may be in use: a video using it runs, or a Style phase runs or waits. */
+export function assertStyleIdle(name: string): void {
   // A damaged video list is an error here: reading it as empty could let a style in use go.
   // A video whose project.json can't be read might be using the style too, so it counts as using it.
   const blocking = loadRegistry().find((video) => {

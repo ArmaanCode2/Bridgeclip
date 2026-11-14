@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { AudioLines, FileText, Pause, Play } from 'lucide-react'
+import { AudioLines, FileText, Mic, Pause, Play } from 'lucide-react'
 import type { NarrationParagraph, NarrationView as NarrationData } from '../../shared/longform-content'
 import { getApi } from '../lib/ipc'
 import { errorMessage, formatTimecode, localFileUrl } from '../lib/utils'
@@ -11,10 +11,12 @@ import { Page } from '../components/ui/Page'
 import { PageHeader } from '../components/ui/PageHeader'
 import { Panel, PanelHeader } from '../components/ui/Panel'
 import { ProgressBar } from '../components/ui/ProgressBar'
+import { Select } from '../components/ui/Select'
 import { Skeleton } from '../components/ui/Skeleton'
 import { NARRATION_STATUS, phaseSignature, useVideoPhase } from './content-shared'
 import { elapsed } from './format'
 import { useVideosStore } from './use-videos-store'
+import { useVoicesStore } from './use-voices-store'
 
 const LIVE = ['running', 'queued', 'stopping']
 /** While Voice runs, changes arrive many times a second; one read a second is plenty. */
@@ -163,9 +165,13 @@ export function NarrationView({ videoId }: { videoId: string }): React.JSX.Eleme
 
         <div className="grid gap-3 md:grid-cols-2">
           <Panel>
-            <PanelHeader title="Reference clip" description="The narrator's voice for this video's style. Every paragraph is read to match it." />
+            <PanelHeader
+              title="Reference clip"
+              description={data.ref.saved ? `The saved voice “${data.ref.saved.title}”, picked for this video. Every paragraph is read to match it.` : 'The narrator’s voice for this video’s style. Every paragraph is read to match it.'}
+            />
             {data.ref.file ? (
-              <audio controls preload="metadata" src={localFileUrl(data.ref.file)} aria-label="Reference clip" className="mt-3 h-10 w-full" />
+              // Keyed on the file's time: a voice change replaces the clip at the same path.
+              <audio key={`${data.ref.file}:${data.ref.version ?? ''}`} controls preload="metadata" src={localFileUrl(data.ref.file)} aria-label="Reference clip" className="mt-3 h-10 w-full" />
             ) : (
               <p className="mt-3 text-xs text-ink-subtle">The reference clip has not been made yet.</p>
             )}
@@ -176,6 +182,10 @@ export function NarrationView({ videoId }: { videoId: string }): React.JSX.Eleme
                 {data.ref.description && <p className="leading-relaxed text-ink-subtle" data-selectable>{data.ref.description}</p>}
               </div>
             )}
+            {data.ref.saved?.broken && (
+              <p className="mt-3 text-xs text-warning" role="alert">The last change of voice didn’t finish, so the clip and its words don’t match. Pick the voice again below.</p>
+            )}
+            <VoiceSwitch videoId={videoId} current={data.ref.saved?.name ?? null} broken={data.ref.saved?.broken === true} running={running} voiceDone={phase?.status === 'done'} onChanged={() => void load()} />
           </Panel>
 
           <Panel>
@@ -279,5 +289,63 @@ function ParagraphRow({ paragraph, playing, onToggle }: { paragraph: NarrationPa
       </div>
       {paragraph.note && <p className="mt-1.5 pl-[60px] text-xs leading-relaxed text-ink-muted" data-selectable>{paragraph.note}</p>}
     </li>
+  )
+}
+
+const STYLE_VOICE = '__style__'
+
+/** Picks a saved voice for this video, or goes back to the style's. Main refuses while the video runs. */
+function VoiceSwitch({ videoId, current, broken, running, voiceDone, onChanged }: {
+  videoId: string
+  current: string | null
+  /** The last change didn't finish: picking the same voice again finishes it. */
+  broken: boolean
+  running: boolean
+  voiceDone: boolean
+  onChanged: () => void
+}): React.JSX.Element {
+  const voices = useVoicesStore((s) => s.voices)
+  const [open, setOpen] = useState(false)
+  const [choice, setChoice] = useState(current ?? STYLE_VOICE)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => { if (open) void useVoicesStore.getState().load() }, [open])
+
+  const usable = (voices ?? []).filter((voice) => voice.file && voice.text)
+  const options = [
+    { value: STYLE_VOICE, label: 'The style’s voice' },
+    ...usable.map((voice) => ({ value: voice.name, label: voice.title, detail: voice.kind === 'designed' ? 'Designed' : 'Copied from a file' }))
+  ]
+  const next = choice === STYLE_VOICE ? null : choice
+
+  const apply = (): void => {
+    setBusy(true)
+    setError(null)
+    getApi().longform.setVideoVoice(videoId, next).then(
+      (detail) => { useVideosStore.getState().applyDetail(detail); setOpen(false); onChanged() },
+      (err) => setError(errorMessage(err, 'Could not change the voice.'))
+    ).finally(() => setBusy(false))
+  }
+
+  if (!open) {
+    return (
+      <div className="mt-3">
+        <Button size="sm" icon={<Mic className="h-3.5 w-3.5" />} disabled={running} tooltip={running ? 'Wait for the Voice phase to finish, or stop it' : undefined} onClick={() => { setChoice(current ?? STYLE_VOICE); setOpen(true) }}>
+          Change voice
+        </Button>
+      </div>
+    )
+  }
+  return (
+    <div className="mt-3 space-y-2">
+      <Select aria-label="Voice for this video" value={choice} options={options} placeholder={voices === null ? 'Loading voices…' : undefined} disabled={busy || running} onChange={setChoice} />
+      {voiceDone && next !== current && <p className="text-xs text-warning">The narration is finished, so it goes out of date, with every phase after it. The next Voice run reads every paragraph again.</p>}
+      {error && <Callout tone="danger" onDismiss={() => setError(null)}>{error}</Callout>}
+      <div className="flex flex-wrap gap-2">
+        <Button size="sm" variant="primary" loading={busy} disabled={running || (next === current && !broken)} onClick={apply}>Use this voice</Button>
+        <Button size="sm" variant="ghost" disabled={busy} onClick={() => setOpen(false)}>Cancel</Button>
+      </div>
+    </div>
   )
 }

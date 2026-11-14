@@ -17,8 +17,11 @@ import { Switch } from '../components/ui/Switch'
 import { TaskChoiceEditor } from './TaskChoiceEditor'
 import { useLongformStore } from './use-longform-store'
 import { useVideosStore } from './use-videos-store'
+import { useVoicesStore } from './use-voices-store'
 
 const NEW_STYLE = '__new__'
+/** The style's own voice; saved voice names can't hold underscores. */
+const STYLE_VOICE = '__style__'
 const LENGTHS = ['5', '6', '7', '8', '9', '10']
 const TOPIC_MIN = 3
 const TOPIC_MAX = 200
@@ -62,6 +65,8 @@ export function NewVideoPage({ onOpenVideo, onOpenSettings }: { onOpenVideo: (vi
   // A style picked on the Styles page is chosen once, then forgotten.
   const [styleChoice, setStyleChoice] = useState<string | null>(() => useVideosStore.getState().newVideoStyle)
   const [newStyleName, setNewStyleName] = useState('')
+  const [voiceChoice, setVoiceChoice] = useState(STYLE_VOICE)
+  const voices = useVoicesStore((s) => s.voices)
   const [research, setResearch] = useState<NewVideoRequest['researchMode']>('auto')
   const [youtube, setYoutube] = useState(false)
   const [runMode, setRunMode] = useState<RunMode>('phases')
@@ -76,6 +81,7 @@ export function NewVideoPage({ onOpenVideo, onOpenSettings }: { onOpenVideo: (vi
   useEffect(() => {
     useVideosStore.getState().setNewVideoStyle(null)
     void useLongformStore.getState().load()
+    void useVoicesStore.getState().load()
     let live = true
     getApi().longform.styles()
       .then((list) => { if (live) setStyles(list) })
@@ -98,6 +104,14 @@ export function NewVideoPage({ onOpenVideo, onOpenSettings }: { onOpenVideo: (vi
     { value: NEW_STYLE, label: 'New style…' }
   ]
 
+  // Only voices with a clip and words can be copied into a video.
+  const usableVoices = (voices ?? []).filter((voice) => voice.file && voice.text)
+  const voiceOptions: SelectOption[] = [
+    { value: STYLE_VOICE, label: 'The style’s voice', detail: isNewStyle ? 'Designed from the new style' : undefined },
+    ...usableVoices.map((voice) => ({ value: voice.name, label: voice.title, detail: voice.kind === 'designed' ? 'Designed' : 'Copied from a file' }))
+  ]
+  const chosenVoice = usableVoices.some((voice) => voice.name === voiceChoice) ? voiceChoice : STYLE_VOICE
+
   const topicTrimmed = topic.trim()
   const topicError = touched && (topicTrimmed.length < TOPIC_MIN ? `Enter a topic of at least ${TOPIC_MIN} characters.` : topicTrimmed.length > TOPIC_MAX ? `Keep the topic to ${TOPIC_MAX} characters or fewer.` : null)
   const styleError = touched && isNewStyle
@@ -118,6 +132,7 @@ export function NewVideoPage({ onOpenVideo, onOpenSettings }: { onOpenVideo: (vi
       notes: notes.trim(),
       style: isNewStyle ? newFolder : effectiveStyle,
       newStyle: isNewStyle,
+      voice: chosenVoice === STYLE_VOICE ? null : chosenVoice,
       researchMode: research,
       runMode,
       autonomous: runMode === 'one-go' && autonomous,
@@ -198,6 +213,16 @@ export function NewVideoPage({ onOpenVideo, onOpenSettings }: { onOpenVideo: (vi
             {styleError && <p role="alert" className="text-xs text-danger">{styleError}</p>}
           </Field>
         )}
+
+        <Field label="Voice" hint={chosenVoice === STYLE_VOICE ? 'The narrator of the style. Make and save voices on Styles → Voices.' : 'A copy of this saved voice reads this video only. To give a style a voice, use its page.'}>
+          <Select
+            aria-label="Voice"
+            value={chosenVoice}
+            options={voiceOptions}
+            disabled={creating}
+            onChange={setVoiceChoice}
+          />
+        </Field>
 
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Audience" hint="Optional">

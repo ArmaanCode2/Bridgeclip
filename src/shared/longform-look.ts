@@ -5,6 +5,7 @@
  * authorized for viewing or playback through `local-file://media/…`, or null.
  */
 import type { AgyPacingState } from './longform-videos'
+import type { VoiceUse } from './longform-voices'
 
 // ---- Styles (Phase 5) --------------------------------------------------------------------------------
 
@@ -38,7 +39,11 @@ export interface StyleSummary {
   /** refs/style-sample.png */
   sample: string | null
   characters: StyleCharacter[]
-  voice: { file: string | null; text: string | null; description: string | null }
+  /**
+   * `preset`: the saved voice it was given on the style page (style.json `voice.preset`), if any.
+   * `version`: the clip's modified time, so a player reloads a clip replaced at the same path.
+   */
+  voice: { file: string | null; text: string | null; description: string | null; preset: VoiceUse | null; version: number | null }
   /** How many videos were made with this style (their own copies stay when it changes). */
   usedBy: number
   /** Has everything contract § 6 lists (style.json, frame.md, the sample, a voice). */

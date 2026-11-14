@@ -48,6 +48,7 @@ import type {
   FreesoundResult, ImagesView, MusicEdit, SoundLibraryView, StoryboardView, StyleSummary, VideoSoundView
 } from '../shared/longform-look'
 import type { ChapterRenderView, LibraryEntry, ReviewView, YouTubeView } from '../shared/longform-final'
+import type { DesignVoiceRequest, SaveVoiceRequest, SavedVoice, TestVoiceRequest, VoiceLabState } from '../shared/longform-voices'
 import type { AiProvider, LocalWhisperMode, ModelPresetInput, ClaudePlanEffort, ClaudePlanModel, OpenaiCompatibleTimeout, ProviderTestResult, PublicModelPreset, TranscriptionSource } from '../shared/providers'
 import type { LocalWhisperDevice, LocalWhisperLanguage, LocalWhisperStatus, WhisperDeleteRequest, WhisperDeleteResult, WhisperListing, WhisperSetupProgress, WhisperSetupResult } from '../shared/whisper-models'
 import type { ScreenFraming, WebcamLocation, WebcamPosition } from '../shared/framing'
@@ -427,6 +428,28 @@ export interface BridgeClipAPI {
     library: () => Promise<LibraryEntry[]>
     youtube: (id: string) => Promise<YouTubeView>
     setYoutube: (id: string, enabled: boolean) => Promise<VideoDetail>
+    /** Saved narrator voices (docs/LONGFORM_PLAN.md § 12). */
+    voices: () => Promise<SavedVoice[]>
+    renameVoice: (name: string, title: string) => Promise<SavedVoice[]>
+    deleteVoice: (name: string) => Promise<SavedVoice[]>
+    openVoicesFolder: () => Promise<boolean>
+    /** Gives a style a saved voice; videos already made keep theirs. */
+    setStyleVoice: (style: string, voice: string) => Promise<StyleSummary[]>
+    /** Copies a style's own voice into the list. */
+    saveStyleVoice: (style: string, title: string) => Promise<SavedVoice[]>
+    /** A saved voice for one video, or null for the style's voice. */
+    setVideoVoice: (id: string, voice: string | null) => Promise<VideoDetail>
+    /** The voice lab. Its jobs run in the background and report through onVoiceLab. */
+    voiceLab: () => Promise<VoiceLabState>
+    onVoiceLab: (cb: (state: VoiceLabState) => void) => () => void
+    designVoice: (request: DesignVoiceRequest) => Promise<VoiceLabState>
+    /** Opens the file picker in main. The state is unchanged when cancelled. */
+    openVoiceFile: () => Promise<VoiceLabState>
+    cutVoiceClip: (start: number, end: number) => Promise<VoiceLabState>
+    testVoice: (request: TestVoiceRequest) => Promise<VoiceLabState>
+    saveVoice: (request: SaveVoiceRequest) => Promise<{ state: VoiceLabState; list: SavedVoice[] }>
+    discardVoiceDraft: () => Promise<VoiceLabState>
+    stopVoiceLab: () => Promise<VoiceLabState>
   }
 }
 
@@ -669,7 +692,23 @@ const api: BridgeClipAPI = {
     review: (id) => ipcRenderer.invoke('longform:review', id),
     library: () => ipcRenderer.invoke('longform:library'),
     youtube: (id) => ipcRenderer.invoke('longform:youtube', id),
-    setYoutube: (id, enabled) => ipcRenderer.invoke('longform:setYoutube', id, enabled)
+    setYoutube: (id, enabled) => ipcRenderer.invoke('longform:setYoutube', id, enabled),
+    voices: () => ipcRenderer.invoke('longform:voices'),
+    renameVoice: (name, title) => ipcRenderer.invoke('longform:renameVoice', name, title),
+    deleteVoice: (name) => ipcRenderer.invoke('longform:deleteVoice', name),
+    openVoicesFolder: () => ipcRenderer.invoke('longform:openVoicesFolder'),
+    setStyleVoice: (style, voice) => ipcRenderer.invoke('longform:setStyleVoice', style, voice),
+    saveStyleVoice: (style, title) => ipcRenderer.invoke('longform:saveStyleVoice', style, title),
+    setVideoVoice: (id, voice) => ipcRenderer.invoke('longform:setVideoVoice', id, voice),
+    voiceLab: () => ipcRenderer.invoke('longform:voiceLab'),
+    onVoiceLab: (callback) => subscribe('longform:voiceLab', callback),
+    designVoice: (request) => ipcRenderer.invoke('longform:designVoice', request),
+    openVoiceFile: () => ipcRenderer.invoke('longform:openVoiceFile'),
+    cutVoiceClip: (start, end) => ipcRenderer.invoke('longform:cutVoiceClip', { start, end }),
+    testVoice: (request) => ipcRenderer.invoke('longform:testVoice', request),
+    saveVoice: (request) => ipcRenderer.invoke('longform:saveVoice', request),
+    discardVoiceDraft: () => ipcRenderer.invoke('longform:discardVoiceDraft'),
+    stopVoiceLab: () => ipcRenderer.invoke('longform:stopVoiceLab')
   }
 }
 

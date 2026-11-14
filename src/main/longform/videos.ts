@@ -6,6 +6,8 @@ import { readJson, writeJsonAtomic, writeJsonAtomicAsync } from './json-file'
 import { checkedChoice, loadLongformSettings, longformDataFolder } from './settings'
 import { skillInfo } from './skill'
 import { sendToWindow } from './events'
+import { VOICE_NAME, setVideoVoiceFiles, usableVoice } from './voices'
+import { voiceChanging } from './qwen-turn'
 import {
   chapterAssetsReady, chaptersFromJson, chaptersFromScript, currentPhase, phaseDefs, phaseViews, videoStatus,
   type Approval, type LivePhase, type PhaseDef, type PhaseInputs, type PhaseState, type ProjectFile, type SavedPhaseStatus
@@ -351,6 +353,9 @@ export function checkedRequest(raw: unknown): NewVideoRequest {
     if (typeof value[key] !== 'boolean') throw new Error('Invalid video request')
     return value[key] as boolean
   }
+  // Missing means the style's voice, as before saved voices existed.
+  const voice = value.voice === undefined || value.voice === null ? null : value.voice
+  if (voice !== null && (typeof voice !== 'string' || !VOICE_NAME.test(voice))) throw new Error('Invalid voice')
   if (value.researchMode !== 'auto' && value.researchMode !== 'imported' && value.researchMode !== 'both') throw new Error('Invalid research mode')
   if (value.runMode !== 'one-go' && value.runMode !== 'phases') throw new Error('Invalid run mode')
   const rawModels = record(value.models)
@@ -369,6 +374,7 @@ export function checkedRequest(raw: unknown): NewVideoRequest {
     notes: text(value.notes, 5000, 'notes'),
     style,
     newStyle: flag('newStyle'),
+    voice,
     researchMode: value.researchMode,
     runMode: value.runMode,
     autonomous: flag('autonomous'),
@@ -399,7 +405,7 @@ function claimFolder(projects: string, slug: string): { folder: string; slug: st
   throw new Error('Too many videos share this topic. Change the topic a little.')
 }
 
-function briefText(request: NewVideoRequest): string {
+function briefText(request: NewVideoRequest, voiceTitle: string | null): string {
   const yes = (value: boolean): string => (value ? 'yes' : 'no')
   const research = { auto: 'BridgeClip researches the topic', imported: 'only the reports you attach', both: 'your reports plus its own research' }[request.researchMode]
   return [
@@ -409,6 +415,7 @@ function briefText(request: NewVideoRequest): string {
     `- Audience: ${request.audience || 'not given'}`,
     `- Angle: ${request.angle || 'not given; the research suggests three'}`,
     `- Style: ${request.style}${request.newStyle ? ' (a new style, made first)' : ''}`,
+    `- Voice: ${voiceTitle ? `the saved voice “${voiceTitle}” (voice/ref.wav), for this video only` : 'the style’s voice'}`,
     `- Research: ${research}`,
     `- YouTube files: ${yes(request.youtube)}`,
     `- Runs: ${request.runMode === 'one-go' ? 'in one go' : 'one phase at a time'}`,
@@ -421,7 +428,7 @@ function briefText(request: NewVideoRequest): string {
   ].join('\n')
 }
 
-function projectFor(request: NewVideoRequest, slug: string, skillVersion: string | null): Record<string, unknown> {
+function projectFor(request: NewVideoRequest, slug: string, skillVersion: string | null, voiceTitle: string | null): Record<string, unknown> {
   const qwen = loadLongformSettings().qwen
   return {
     schema: 2,
@@ -443,7 +450,8 @@ function projectFor(request: NewVideoRequest, slug: string, skillVersion: string
     research: { mode: request.researchMode, imported: [] },
     voice: {
       engine: 'qwen3-tts', device: 'cpu', designModel: qwen.designModel, model: qwen.baseModel,
-      voice: 'style/voice/ref.wav', speed: qwen.speed, allowKokoroFallback: false
+      voice: request.voice ? 'voice/ref.wav' : 'style/voice/ref.wav', speed: qwen.speed, allowKokoroFallback: false,
+      preset: request.voice, presetTitle: voiceTitle
     },
     output: { width: 1920, height: 1080, fps: 30 },
     models: { ...request.models, voice: { provider: 'local' } },
@@ -464,6 +472,9 @@ export async function createVideoFiles(raw: unknown): Promise<VideoEntry> {
   const styleExists = existsSync(join(styleFolder, 'style.json'))
   if (!request.newStyle && !styleExists) throw new Error('That style doesn’t exist yet. Tick New style to make it.')
   if (request.newStyle && styleExists) throw new Error('A style with that name already exists. Pick it from the list, or give the new style another name.')
+  if (!request.newStyle && voiceChanging(`style:${request.style}`)) throw new Error('This style’s voice is being changed. Try again in a moment.')
+  // Checked before the folder is made: the voice must still be in the list, with its clip and words.
+  const voiceTitle = request.voice ? usableVoice(request.voice).use.title : null
 
   for (const folder of SHARED_FOLDERS) mkdirSync(join(storage, folder), { recursive: true })
   const projects = join(storage, 'projects')
@@ -475,8 +486,10 @@ export async function createVideoFiles(raw: unknown): Promise<VideoEntry> {
     if (!request.newStyle) {
       cpSync(styleFolder, join(claimed.folder, 'style'), { recursive: true, dereference: true, force: true })
     }
-    await writeJsonAtomicAsync(projectPath(claimed.folder), projectFor(request, claimed.slug, skill.version))
-    writeFileSync(join(claimed.folder, 'brief.md'), briefText(request), 'utf8')
+    // A saved voice is copied too: deleting it from the list later never changes this video.
+    if (request.voice) await setVideoVoiceFiles(claimed.folder, request.voice)
+    await writeJsonAtomicAsync(projectPath(claimed.folder), projectFor(request, claimed.slug, skill.version, voiceTitle))
+    writeFileSync(join(claimed.folder, 'brief.md'), briefText(request, voiceTitle), 'utf8')
   } catch (error) {
     // The folder was made a moment ago by this call, so nothing else is in it.
     rmSync(claimed.folder, { recursive: true, force: true })

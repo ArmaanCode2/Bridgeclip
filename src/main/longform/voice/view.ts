@@ -1,9 +1,11 @@
-import { closeSync, openSync, readFileSync, readSync, statSync } from 'fs'
+import { readFileSync, statSync } from 'fs'
 import { join } from 'path'
 import { authorizeAudio } from '../../security'
 import { readJson } from '../json-file'
 import { loadLongformSettings } from '../settings'
 import { findVideo } from '../videos'
+import { videoVoice } from '../voices'
+import { wavSeconds } from './audio'
 import { readManifest } from './manifest'
 import { readVoiceLog } from './logs'
 import { parseScript, type VoiceScript } from './script-text'
@@ -26,36 +28,6 @@ function playable(file: string, folders: string[]): string | null {
   try { return authorizeAudio(file, folders) } catch { return null }
 }
 
-/** Length of a PCM WAV from its header, without reading the samples. */
-function wavSeconds(file: string): number | null {
-  let fd: number | undefined
-  try {
-    fd = openSync(file, 'r')
-    const header = Buffer.alloc(4096)
-    const read = readSync(fd, header, 0, header.length, 0)
-    if (read < 12 || header.toString('ascii', 0, 4) !== 'RIFF' || header.toString('ascii', 8, 12) !== 'WAVE') return null
-    let at = 12
-    let byteRate = 0
-    while (at + 8 <= read) {
-      const id = header.toString('ascii', at, at + 4)
-      const size = header.readUInt32LE(at + 4)
-      if (id === 'fmt ' && at + 16 <= read) byteRate = header.readUInt32LE(at + 16)
-      if (id === 'data') {
-        if (!byteRate) return null
-        // A streamed WAV may leave the size unset; the file length is the next best thing.
-        const bytes = size && size !== 0xffffffff ? size : statSync(file).size - at - 8
-        return Math.round((bytes / byteRate) * 100) / 100
-      }
-      at += 8 + size + (size % 2)
-    }
-    return null
-  } catch {
-    return null
-  } finally {
-    if (fd !== undefined) closeSync(fd)
-  }
-}
-
 function readText(file: string, max = 64 * 1024): string | null {
   try {
     if (statSync(file).size > max) return null
@@ -64,6 +36,11 @@ function readText(file: string, max = 64 * 1024): string | null {
   } catch {
     return null
   }
+}
+
+/** When the file last changed, so a player reloads a clip replaced at the same path. */
+function modifiedAt(file: string): number | null {
+  try { return statSync(file).mtimeMs } catch { return null }
 }
 
 function num(value: unknown): number | null {
@@ -131,8 +108,12 @@ export function narrationView(id: unknown): NarrationView {
   const project = readJson(join(folder, 'project.json'))
   const projectVoice = project && typeof project === 'object' && (project as { voice?: unknown }).voice && typeof (project as { voice?: unknown }).voice === 'object'
     ? (project as { voice: Record<string, unknown> }).voice : {}
-  const refFile = playable(join(folder, 'style', 'voice', 'ref.wav'), refFolders)
-  const description = typeof styleVoice.instruct === 'string' ? styleVoice.instruct : typeof projectVoice.voiceDescription === 'string' ? projectVoice.voiceDescription : null
+  // A saved voice picked for this video is the one its Voice phase clones.
+  const saved = videoVoice(folder)
+  const refFile = playable(saved ? saved.wav : join(folder, 'style', 'voice', 'ref.wav'), refFolders)
+  const description = saved
+    ? saved.description
+    : typeof styleVoice.instruct === 'string' ? styleVoice.instruct : typeof projectVoice.voiceDescription === 'string' ? projectVoice.voiceDescription : null
 
   const narrationFile = playable(join(folder, 'audio', 'narration.wav'), audioFolders)
   const chaptersRaw = readJson(join(folder, 'video', 'chapters.json'))
@@ -146,9 +127,11 @@ export function narrationView(id: unknown): NarrationView {
   return {
     ref: {
       file: refFile,
-      text: readText(join(folder, 'style', 'voice', 'ref.txt')) ?? (typeof styleVoice.refText === 'string' ? styleVoice.refText : null),
+      text: saved ? readText(saved.txt) : readText(join(folder, 'style', 'voice', 'ref.txt')) ?? (typeof styleVoice.refText === 'string' ? styleVoice.refText : null),
       description,
-      seconds: refFile ? wavSeconds(refFile) : null
+      seconds: refFile ? wavSeconds(refFile) : null,
+      saved: saved ? { name: saved.name, title: saved.title, broken: saved.broken } : null,
+      version: refFile ? modifiedAt(refFile) : null
     },
     narration: narrationFile ? { file: narrationFile, seconds: wavSeconds(narrationFile) ?? 0, lufs: log.lufs } : null,
     paragraphs,

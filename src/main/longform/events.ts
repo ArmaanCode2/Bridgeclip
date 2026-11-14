@@ -1,6 +1,6 @@
 import type { BrowserWindow } from 'electron'
 
-/** Sends Long-form's events (`longform:videoChanged`, `longform:runner`, `longform:activity`) to the main window. */
+/** Sends Long-form's events (`longform:videoChanged`, `longform:runner`, `longform:activity`, `longform:voiceLab`) to the main window. */
 
 let getWindow: () => BrowserWindow | null = () => null
 
@@ -13,7 +13,7 @@ export function longformWindow(): BrowserWindow | null {
   return window && !window.isDestroyed() ? window : null
 }
 
-export function sendToWindow(channel: 'longform:videoChanged' | 'longform:runner' | 'longform:activity', data: unknown): void {
+export function sendToWindow(channel: 'longform:videoChanged' | 'longform:runner' | 'longform:activity' | 'longform:voiceLab', data: unknown): void {
   try {
     longformWindow()?.webContents.send(channel, data)
   } catch { /* the window is closing */ }

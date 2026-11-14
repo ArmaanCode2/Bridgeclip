@@ -26,6 +26,11 @@ import { libraryEntries } from './library'
 import { chapterRenderView, rescanChapter } from './chapter-render'
 import { reviewView } from './review-view'
 import { setYoutube, youtubeView } from './youtube-view'
+import { deleteVoice, openVoicesFolder, renameVoice, voiceLibrary } from './voices'
+import { saveStyleVoice, setStyleVoice, setVideoVoice } from './voice-use'
+import {
+  cutVoiceClip, designVoice, discardVoiceDraft, initVoiceLab, openVoiceFile, saveVoice, stopVoiceLab, testVoice, voiceLabState
+} from './voice-lab'
 
 /**
  * Long-form's IPC channels, all under `longform:`. `handle` is ipc-handlers' wrapper, so every
@@ -127,4 +132,22 @@ export function registerLongformIpc(handle: typeof ipcMain.handle, getMainWindow
   handle('longform:library', () => libraryEntries())
   handle('longform:youtube', (_event, id: unknown) => youtubeView(id))
   handle('longform:setYoutube', (_event, id: unknown, enabled: unknown) => setYoutube(id, enabled))
+
+  // Saved voices and the voice lab (Phase 9). The lab's file picker opens in main.
+  initVoiceLab()
+  handle('longform:voices', () => voiceLibrary())
+  handle('longform:renameVoice', (_event, name: unknown, title: unknown) => renameVoice(name, title))
+  handle('longform:deleteVoice', (_event, name: unknown) => deleteVoice(name))
+  handle('longform:openVoicesFolder', () => openVoicesFolder())
+  handle('longform:setStyleVoice', (_event, style: unknown, voice: unknown) => setStyleVoice(style, voice))
+  handle('longform:saveStyleVoice', (_event, style: unknown, title: unknown) => saveStyleVoice(style, title))
+  handle('longform:setVideoVoice', (_event, id: unknown, voice: unknown) => setVideoVoice(id, voice))
+  handle('longform:voiceLab', () => voiceLabState())
+  handle('longform:designVoice', (_event, request: unknown) => designVoice(request))
+  handle('longform:openVoiceFile', () => openVoiceFile())
+  handle('longform:cutVoiceClip', (_event, request: unknown) => cutVoiceClip(request))
+  handle('longform:testVoice', (_event, request: unknown) => testVoice(request))
+  handle('longform:saveVoice', (_event, request: unknown) => saveVoice(request))
+  handle('longform:discardVoiceDraft', () => discardVoiceDraft())
+  handle('longform:stopVoiceLab', () => stopVoiceLab())
 }

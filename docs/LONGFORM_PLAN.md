@@ -11,6 +11,7 @@ Status (2026-11-13):
 - Phases 5 and 6 are built (2026-11-14): the Styles page with a sound library and music tab, and a video's Storyboard (with approval), Images and Sound views. Checked in the app with the sample's real style, storyboard, images and sounds.
 - Phases 7 and 8 are built (2026-11-14): each chapter's render is scanned frame by frame by BridgeClip after its task (a glitch blocks the phase), the Chapter and Review views with fix rounds and **Approve final video**, the Library, and the YouTube files view with its on/off switch. Checked in the app with the sample's renders and a synthetic glitched render.
 - **Every phase is built. No real Claude or agy task has run through the app yet**: the first real video is the true end-to-end test. Log out and Sign in for agy still need checking with the user.
+- Phase 9 (Voices) was added and built on 2026-11-14: saved narrator voices made in the app (§ 12). Not committed.
 
 Long-form makes 5–10 minute YouTube explainer videos in animated motion graphics from a topic. The work is done by the `armaan-longform` skill, which these tools run:
 - Claude Code, on the Claude Max plan;
@@ -47,6 +48,7 @@ BridgeClip gets a second, fully separate mode that starts these tasks, shows the
 | 2026-11-13 | **One Claude phase at a time** across the whole app; a second one waits in a queue. Images (`agy`) and Voice (CPU) can run beside it. |
 | 2026-11-13 | **Download caches are shared** in one `.cache/` folder inside the storage folder, so npm packages and similar aren't downloaded again for every video. Temp files stay per video. |
 | 2026-11-13 | **The phase list in § 5a is confirmed.** |
+| 2026-11-14 | **Voices.** The user can make narrator voices in the app and save them: design one from a description, or copy one from their own audio file. A saved voice can be given to a style, picked for a new video, or changed on one video later. Qwen runs one job at a time, so making a voice and a Voice phase take turns (§ 12). |
 
 ## 2. What the sample run proved (2026-11-08 to 2026-11-12)
 
@@ -86,6 +88,7 @@ Each phase ends with something you can use. Phases run in order, because each on
 | 6 | Sound | Freesound search run by the app (CC0 only, key from Settings), a sound library that grows with each video, a music folder, and where each sound goes | Hear the sound effects and music picked for each shot | **Built**; no real Sound task run through the app yet |
 | 7 | Animation and final video | Each chapter as its own phase, built and rendered with HyperFrames; an all-frames glitch scan; review with contact sheets and fix rounds; final mix with music under the voice; −14 LUFS master; `final.mp4` | Run chapters one at a time, and watch the finished video | **Built**; no real animate or review task run through the app yet |
 | 8 | YouTube and Library | **Library** page for finished videos. YouTube folder, optional per video and off by default (title options, description with sources and chapters, tags, captions, three thumbnails, upload checklist) | Find every finished video, and upload to YouTube | **Built**; no real YouTube task run through the app yet |
+| 9 | Voices | A **Voices** tab on the Styles page. Saved voices to play, rename and delete. **Design a voice** from a description, or **copy one from a file** (cut a part, fix Whisper's words). Hear a test sentence, then save. Give a saved voice to a style, pick one for a new video, or change it on one video (§ 12) | Make or copy a narrator voice, save it, and use it in any video | **Built**; copy from a file checked with real Whisper; design and test checked with a stand-in for `speak.py`, because real Qwen ran out of memory in float32 on this PC that day (§ 12) |
 
 **How each app phase is worked:**
 1. Before the phase, show a short table of what will change and wait for the user's OK. Run an optional quick `armaan-think` pass on the design.
@@ -422,9 +425,89 @@ From `sample\CHECKPOINT.md` and every `logs/<task>.md` "Needs fixing upstream". 
 |---|---|
 | Skill | `C:\Users\armaa\.claude\skills\armaan-longform\` (copies in `~/.gemini/skills/` and `~/.gemini/antigravity/skills/`) |
 | Skill backup (before Phase 0b) | `E:\antigravity\bridgeclip\skill-backups\armaan-longform-1.0.0\` |
+| Skill backup (before Phase 9) | `E:\antigravity\bridgeclip\skill-backups\armaan-longform-1.1.0\` |
 | Storage folder | Picked in Long-form Settings; one folder per video inside it (§ 5b) |
 | Qwen | `E:\antigravity\bridgeclip\qwen tts\` (`speak.py`, `venv`, VoiceDesign and Base models; env `QWEN_TTS_DIR`, `QWEN_TTS_PYTHON`) |
 | `agy` | `~/AppData/Local/agy/bin/agy` (1.5.3), conversations in `~/.gemini/antigravity-cli/brain/` |
 | Sample | `E:\antigravity\bridgeclip\sample\` (`CHECKPOINT.md`, `env.sh`, `runner/` settings files, the project with every task log) |
 | Freesound key | `E:\antigravity\bridgeclip\sample\freesound.txt`. Never print it or copy it into the repo. |
 | Style prompt (original) | `E:\antigravity\prompts\video\vidoe.txt` |
+
+## 12. Phase 9: Voices
+
+Today a voice comes only from a new style: the Style phase writes a description, and the first Voice phase turns it into `style/voice/ref.wav`. Nothing in the app makes, saves or imports a voice. Phase 9 adds that.
+
+### What the user gets
+
+| Part | What it does |
+|---|---|
+| **Voices tab** (Styles page, next to Looks and Sounds & music) | Every saved voice: play its clip and test sentence, read its words and description, rename, delete, open its folder. |
+| **Design a voice** | Write a description and the words to speak. VoiceDesign makes the clip (about 5 minutes on the CPU) and Whisper checks the words. Listen, then **Try another take** (the next seed) or keep it. |
+| **Copy from a file** | Pick an audio or video file. Play it, set where the part starts and ends (10–15 s is best). The app cuts and levels that part, and Whisper writes down the words. Fix any word Whisper got wrong: the words must match the clip exactly. |
+| **Test** | The Base model, the one that reads every paragraph, says a test sentence in the new voice (about 2 minutes). Optional. |
+| **Save** | Give it a name. A copied voice needs a tick: "This is my voice, or I have permission to use it." |
+| **On a style** | Style page → Voice → **Use a saved voice** copies it into the style. Videos already made keep theirs. **Save to Voices** copies a style's own voice into the list. |
+| **On a new video** | New video → **Voice**: the style's voice (default) or a saved voice, for this video only. |
+| **On one video later** | Narration view → **Voice** → change it. Refused while the video runs. A finished Voice phase and every phase after it becomes out of date, and the next Voice run speaks every paragraph again. |
+
+### Where the files live
+
+| Path | What |
+|---|---|
+| `<storage>/voices/<name>/ref.wav` | The clip, mono 24 kHz. |
+| `<storage>/voices/<name>/ref.txt` | The exact words in the clip. |
+| `<storage>/voices/<name>/voice.json` | Title, kind (designed or copied), description, seed, source file name, date. |
+| `<storage>/voices/<name>/preview.wav` | The test sentence, when one was made. |
+| `<storage>/voices/.draft/` | The voice being made. One at a time; removed on save, on discard and when the app starts. |
+| `<video>/voice/` | A copy of the saved voice picked for this video. When it exists, the Voice phase clones it instead of `style/voice/`, and never designs or copies a voice back to the style. |
+| `<storage>/styles/<style>/voice/` | A style's voice. **Use a saved voice** copies `ref.wav` and `ref.txt` here and records `voice.preset` in `style.json`. |
+
+### How it runs
+
+| Rule | Why |
+|---|---|
+| One Qwen job at a time. The voice lab refuses to start while a Voice phase runs, and a Voice phase waits in the queue while the lab works. | Qwen 1.7B needs 7–8 GB; two at once run out of memory. |
+| The lab runs `speak.py` and `voice_tools.py check` the same way the Voice phase does. Whisper's words come from `check` with an empty text. | No new Python. |
+| A file is decoded with ffmpeg (first 20 minutes) to a mono 24 kHz WAV for playback. The cut part is levelled to −20 LUFS. | Any format plays in the app, and Qwen gets a clean, even clip. |
+| Lengths: a cut is 3–20 s. Outside 10–15.5 s is a note, not an error. | The same band the Voice phase warns about. |
+| Every name, text, seed and time from the page is checked in main. Files are picked with the native dialog in main and played through the scoped audio authorization. | The page is not trusted. |
+| A saved voice is a copy everywhere it goes. Deleting it never changes a style or a video. | Same rule as styles. |
+
+### Not doing
+
+| Not doing | Why |
+|---|---|
+| Qwen's named CustomVoice speakers | Needs another model, which isn't installed. |
+| Languages other than English | Every video is English today. |
+| Editing a saved voice's clip | Make a new one instead; a voice in use shouldn't change under a video. |
+| Giving a new style the saved voice of its first video | The style page's **Use a saved voice** does it in one click. |
+
+### Files
+
+| | Files |
+|---|---|
+| New | `src/shared/longform-voices.ts`, `src/main/longform/voices.ts` (the list and its files), `src/main/longform/voice-use.ts` (styles and videos), `src/main/longform/voice-lab.ts` (design, copy, test, save), `src/main/longform/qwen-turn.ts` (one Qwen job at a time), `src/renderer/longform/VoicesTab.tsx`, `src/renderer/longform/VoiceLab.tsx`, `src/renderer/longform/use-voices-store.ts` |
+| Changed | `ipc.ts`, `events.ts`, `runner.ts` (the queue waits for the lab), `voice/task.ts`, `voice/logs.ts` and `voice/view.ts` (`<video>/voice/`), `voice/audio.ts` (the WAV length reader moved here), `videos.ts` (New video's voice), `styles.ts`, the shared types, `src/preload/index.ts`, `StylesPage.tsx`, `StyleDetailView.tsx`, `NewVideoPage.tsx`, `NarrationView.tsx` |
+| Docs | This plan, `ARCHITECTURE.md`, `DESIGN.md`, `CHANGELOG.md`. The skill's `project-contract.md` and `tasks/voice.md` learn `<video>/voice/` (back up 1.1.0 first, then 1.1.1, copied to both `~/.gemini` folders). |
+
+### Checks
+
+| Check | How |
+|---|---|
+| Nothing else broke | `npm run typecheck`, `npm run lint`, `npm test`, `npm run build`; the earlier app drivers run again. |
+| Design | In the real app with a separate profile: design a voice on Qwen for real, try another take, test, save. |
+| Copy | Copy from `qwen tts/samples/test-clone.wav`: cut, fix the words, test, save. |
+| Use | Give a saved voice to a style; make a new video with a saved voice; change the voice on a video and see the Voice phase go out of date; run a short Voice phase with a saved voice. |
+| Turns | Start a voice while a Voice phase runs (refused), and a Voice phase while the lab works (waits, then starts). |
+
+### What was checked (2026-11-14)
+
+| Check | Result |
+|---|---|
+| Copy from a file | In the app with real ffmpeg and Whisper: `test-clone.wav` cut to 6.4 s, Whisper wrote its words exactly; the save needs the permission tick; rename works. |
+| Design, another take, test, save | In the app with a stand-in `speak.py` that reads the same job file: seeds 7 then 8, Whisper heard 100% of the words, the test used the draft clip and the fixed words, and the save kept it as `preview.wav`. |
+| Real Qwen | Not finished. With other apps using about 16 GB, the 1.7B model can't load in float32 ("not enough memory"). The bfloat16 fallback loads, but took over 30 minutes for 18 words. Close other apps before designing a voice. |
+| Style and New video | A saved voice given to a style, a style's voice saved back to the list, a new video with a saved voice (files, `project.json`, `brief.md`). |
+| Voice phase | Cloned `<video>/voice/ref.wav` and said so in `logs/voice.md`; it designed nothing. Changing the voice made the finished phase out of date. |
+| Turns and locks | A Voice phase stayed queued while the lab worked, then started when it stopped; the lab refused while the Voice phase ran. A swap that stops halfway is seen as unfinished and blocks the phase until the voice is picked again. |
+| Nothing else broke | typecheck, lint, build; `npm test` with only the 5 known Windows failures; the Phase 5–6 app driver passes. |

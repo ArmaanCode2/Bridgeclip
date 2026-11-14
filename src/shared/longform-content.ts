@@ -4,6 +4,8 @@
  * the skill's references/project-contract.md.
  */
 
+import type { VoiceUse } from './longform-voices'
+
 // ---- Research (Phase 3) ------------------------------------------------------------------------------
 
 export interface ResearchQuote {
@@ -144,8 +146,17 @@ export interface NarrationParagraph {
 }
 
 export interface NarrationView {
-  /** The narrator's reference clip in the video's style. */
-  ref: { file: string | null; text: string | null; description: string | null; seconds: number | null }
+  /** The narrator's reference clip: the video's saved voice (`voice/`) when one was picked, else the style's. */
+  ref: {
+    file: string | null
+    text: string | null
+    description: string | null
+    seconds: number | null
+    /** `broken`: its clip and words don't match, because a change of voice didn't finish. */
+    saved: (VoiceUse & { broken: boolean }) | null
+    /** The clip's modified time, so a player reloads a clip replaced at the same path. */
+    version: number | null
+  }
   narration: { file: string; seconds: number; lufs: number | null } | null
   paragraphs: NarrationParagraph[]
   chapters: { id: string; title: string; start: number; end: number; frames: number }[] | null

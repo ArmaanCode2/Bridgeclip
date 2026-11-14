@@ -12,10 +12,11 @@ import { Segmented } from '../components/ui/Segmented'
 import { Skeleton } from '../components/ui/Skeleton'
 import { SoundLibraryTab } from './SoundLibraryTab'
 import { StyleDetailView } from './StyleDetailView'
+import { VoicesTab } from './VoicesTab'
 import { MediaImage, Swatch } from './look-shared'
 import { useStylesStore } from './use-styles-store'
 
-type Tab = 'looks' | 'sounds'
+type Tab = 'looks' | 'voices' | 'sounds'
 
 interface StylesPageProps {
   /** Opens New video with this style chosen. */
@@ -23,7 +24,7 @@ interface StylesPageProps {
   onOpenSettings: () => void
 }
 
-/** Styles: the channel looks made by the Style phase, and the shared sound library and music. */
+/** Styles: the channel looks made by the Style phase, saved narrator voices, and the shared sound library and music. */
 export function StylesPage({ onNewVideo, onOpenSettings }: StylesPageProps): React.JSX.Element {
   const openStyle = useStylesStore((s) => s.openStyle)
   if (openStyle) return <StyleDetailView name={openStyle} onNewVideo={onNewVideo} />
@@ -43,7 +44,7 @@ function StylesHome({ onOpenSettings }: { onOpenSettings: () => void }): React.J
       <PageHeader
         eyebrow="Long-form"
         title="Styles"
-        description="The look of your channel, and the sounds that go with it."
+        description="The look of your channel, its narrators, and the sounds that go with it."
         className="items-center"
         actions={
           <>
@@ -51,7 +52,7 @@ function StylesHome({ onOpenSettings }: { onOpenSettings: () => void }): React.J
               label="Styles sections"
               value={tab}
               onChange={setTab}
-              options={[{ value: 'looks', label: 'Looks' }, { value: 'sounds', label: 'Sounds & music' }]}
+              options={[{ value: 'looks', label: 'Looks' }, { value: 'voices', label: 'Voices' }, { value: 'sounds', label: 'Sounds & music' }]}
             />
             {tab === 'looks' && (
               <Button variant="ghost" iconOnly aria-label="Refresh styles" tooltip="Refresh styles" disabled={loading} icon={<RefreshCw className={cn('h-3.5 w-3.5', loading && 'animate-spin')} />} onClick={() => void useStylesStore.getState().load()} />
@@ -86,6 +87,8 @@ function StylesHome({ onOpenSettings }: { onOpenSettings: () => void }): React.J
               </ul>
             )}
           </>
+        ) : tab === 'voices' ? (
+          <VoicesTab onOpenSettings={onOpenSettings} />
         ) : (
           <SoundLibraryTab onOpenSettings={onOpenSettings} />
         )}

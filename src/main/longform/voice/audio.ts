@@ -1,5 +1,5 @@
 import { spawn } from 'child_process'
-import { writeFileSync } from 'fs'
+import { closeSync, openSync, readSync, statSync, writeFileSync } from 'fs'
 import { resolveBinary } from '../../tools'
 
 /**
@@ -200,4 +200,34 @@ export async function level(input: string, output: string, lufs: number, truePea
   ].join(':')
   await runFfmpeg(['-hide_banner', '-nostdin', '-y', '-i', input, '-af', `loudnorm=${target}:${measured}`, '-ar', '48000', '-ac', '1', '-c:a', 'pcm_s16le', output], signal)
   return measureLoudness(output, signal)
+}
+
+/** Length of a PCM WAV from its header, without reading the samples. */
+export function wavSeconds(file: string): number | null {
+  let fd: number | undefined
+  try {
+    fd = openSync(file, 'r')
+    const header = Buffer.alloc(4096)
+    const read = readSync(fd, header, 0, header.length, 0)
+    if (read < 12 || header.toString('ascii', 0, 4) !== 'RIFF' || header.toString('ascii', 8, 12) !== 'WAVE') return null
+    let at = 12
+    let byteRate = 0
+    while (at + 8 <= read) {
+      const id = header.toString('ascii', at, at + 4)
+      const size = header.readUInt32LE(at + 4)
+      if (id === 'fmt ' && at + 16 <= read) byteRate = header.readUInt32LE(at + 16)
+      if (id === 'data') {
+        if (!byteRate) return null
+        // A streamed WAV may leave the size unset; the file length is the next best thing.
+        const bytes = size && size !== 0xffffffff ? size : statSync(file).size - at - 8
+        return Math.round((bytes / byteRate) * 100) / 100
+      }
+      at += 8 + size + (size % 2)
+    }
+    return null
+  } catch {
+    return null
+  } finally {
+    if (fd !== undefined) closeSync(fd)
+  }
 }
