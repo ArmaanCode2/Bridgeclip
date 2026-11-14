@@ -1,0 +1,331 @@
+import { useEffect, useId, useMemo, useState } from 'react'
+import { ChevronRight, ListChecks, Play, Settings } from 'lucide-react'
+import { COSTLY_EFFORTS, LONGFORM_TASK_INFO, type LongformTaskChoice, type LongformTaskId } from '../../shared/longform'
+import type { NewVideoRequest, RunMode } from '../../shared/longform-videos'
+import { getApi } from '../lib/ipc'
+import { cn, errorMessage } from '../lib/utils'
+import { Page } from '../components/ui/Page'
+import { PageHeader } from '../components/ui/PageHeader'
+import { Panel } from '../components/ui/Panel'
+import { Button } from '../components/ui/Button'
+import { Callout } from '../components/ui/Callout'
+import { Field, TextArea, TextInput } from '../components/ui/Field'
+import { Segmented, onRadioKeyDown } from '../components/ui/Segmented'
+import { Select, type SelectOption } from '../components/ui/Select'
+import { SettingRow } from '../components/ui/SettingRow'
+import { Switch } from '../components/ui/Switch'
+import { TaskChoiceEditor } from './TaskChoiceEditor'
+import { useLongformStore } from './use-longform-store'
+import { useVideosStore } from './use-videos-store'
+
+const NEW_STYLE = '__new__'
+const LENGTHS = ['5', '6', '7', '8', '9', '10']
+const TOPIC_MIN = 3
+const TOPIC_MAX = 200
+
+const RUN_MODES: { id: RunMode; title: string; sentence: string; icon: React.ReactNode }[] = [
+  {
+    id: 'one-go',
+    title: 'Run in one go',
+    sentence: 'Phases start one after another by themselves and wait through limits. They stop at each approval, unless you turn that off.',
+    icon: <Play className="h-4 w-4" />
+  },
+  {
+    id: 'phases',
+    title: 'Divide in phases',
+    sentence: 'Creating the video makes its folder and phase list and starts nothing. Every phase has its own Start button.',
+    icon: <ListChecks className="h-4 w-4" />
+  }
+]
+
+/** The folder name a new style is saved under: lowercase letters, digits and dashes, up to 40. */
+function styleFolderName(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40).replace(/-+$/, '')
+}
+
+/** New video: a topic and a few choices, then one Create. The video opens in Projects. */
+export function NewVideoPage({ onOpenVideo, onOpenSettings }: { onOpenVideo: (videoId: string) => void; onOpenSettings: () => void }): React.JSX.Element {
+  const settings = useLongformStore((s) => s.settings)
+  const claude = useLongformStore((s) => s.claude)
+  const agy = useLongformStore((s) => s.agy)
+  const loadError = useLongformStore((s) => s.loadError)
+  const topicId = useId()
+  const modelsId = useId()
+
+  const [topic, setTopic] = useState('')
+  const [minutes, setMinutes] = useState('7')
+  const [audience, setAudience] = useState('')
+  const [angle, setAngle] = useState('')
+  const [notes, setNotes] = useState('')
+  const [styles, setStyles] = useState<string[] | null>(null)
+  const [stylesError, setStylesError] = useState<string | null>(null)
+  // A style picked on the Styles page is chosen once, then forgotten.
+  const [styleChoice, setStyleChoice] = useState<string | null>(() => useVideosStore.getState().newVideoStyle)
+  const [newStyleName, setNewStyleName] = useState('')
+  const [research, setResearch] = useState<NewVideoRequest['researchMode']>('auto')
+  const [youtube, setYoutube] = useState(false)
+  const [runMode, setRunMode] = useState<RunMode>('phases')
+  const [autonomous, setAutonomous] = useState(false)
+  const [modelsOpen, setModelsOpen] = useState(false)
+  const [edited, setEdited] = useState<Partial<Record<LongformTaskId, LongformTaskChoice>>>({})
+
+  const [touched, setTouched] = useState(false)
+  const [creating, setCreating] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    useVideosStore.getState().setNewVideoStyle(null)
+    void useLongformStore.getState().load()
+    let live = true
+    getApi().longform.styles()
+      .then((list) => { if (live) setStyles(list) })
+      .catch((err) => { if (live) { setStyles([]); setStylesError(errorMessage(err, 'Could not read your styles.')) } })
+    return () => { live = false }
+  }, [])
+
+  // Models come from Settings; anything changed here belongs to this video only.
+  const models = useMemo<Record<LongformTaskId, LongformTaskChoice> | null>(
+    () => (settings ? { ...settings.tasks, ...edited } : null),
+    [settings, edited]
+  )
+  const costly = models ? LONGFORM_TASK_INFO.filter((info) => COSTLY_EFFORTS.includes(models[info.id].effort)) : []
+
+  const effectiveStyle = styleChoice ?? (styles === null ? null : styles[0] ?? NEW_STYLE)
+  const isNewStyle = effectiveStyle === NEW_STYLE
+  const newFolder = styleFolderName(newStyleName)
+  const styleOptions: SelectOption[] = [
+    ...(styles ?? []).map((name) => ({ value: name, label: name })),
+    { value: NEW_STYLE, label: 'New style…' }
+  ]
+
+  const topicTrimmed = topic.trim()
+  const topicError = touched && (topicTrimmed.length < TOPIC_MIN ? `Enter a topic of at least ${TOPIC_MIN} characters.` : topicTrimmed.length > TOPIC_MAX ? `Keep the topic to ${TOPIC_MAX} characters or fewer.` : null)
+  const styleError = touched && isNewStyle
+    ? (newFolder === '' ? 'Give the new style a name.' : (styles ?? []).includes(newFolder) ? 'A style with that name already exists. Choose it from the list.' : null)
+    : null
+
+  const create = async (): Promise<void> => {
+    setTouched(true)
+    setError(null)
+    if (!models || effectiveStyle === null) return
+    if (topicTrimmed.length < TOPIC_MIN || topicTrimmed.length > TOPIC_MAX) return
+    if (isNewStyle && (newFolder === '' || (styles ?? []).includes(newFolder))) return
+    const request: NewVideoRequest = {
+      topic: topicTrimmed,
+      targetMinutes: Number(minutes),
+      audience: audience.trim(),
+      angle: angle.trim(),
+      notes: notes.trim(),
+      style: isNewStyle ? newFolder : effectiveStyle,
+      newStyle: isNewStyle,
+      researchMode: research,
+      runMode,
+      autonomous: runMode === 'one-go' && autonomous,
+      youtube,
+      models
+    }
+    setCreating(true)
+    try {
+      const detail = await getApi().longform.createVideo(request)
+      const store = useVideosStore.getState()
+      store.selectVideo(detail.id)
+      store.applyDetail(detail)
+      void store.loadVideos()
+      onOpenVideo(detail.id)
+    } catch (err) {
+      setError(errorMessage(err, 'Could not create the video.'))
+      setCreating(false)
+    }
+  }
+
+  const needsSetup = error !== null && /storage folder|skill/i.test(error)
+
+  return (
+    <Page width="narrow">
+      <PageHeader eyebrow="Long-form" title="New video" description="Start a 5–10 minute explainer from a topic." />
+
+      <Panel className="mt-5 space-y-4">
+        {loadError && !settings && (
+          <Callout tone="danger" title="Could not load Long-form settings" action={<Button size="sm" onClick={() => void useLongformStore.getState().load()}>Try again</Button>}>
+            {loadError}
+          </Callout>
+        )}
+        <Field label="Topic" htmlFor={topicId} hint={`What the video is about, in a sentence. ${TOPIC_MIN}–${TOPIC_MAX} characters.`}>
+          <TextInput
+            id={topicId}
+            value={topic}
+            maxLength={TOPIC_MAX + 50}
+            placeholder="For example: Why the Roman concrete in the Pantheon never cracked"
+            aria-invalid={topicError ? true : undefined}
+            aria-required
+            disabled={creating}
+            onChange={(event) => setTopic(event.target.value)}
+            className={cn(topicError && 'border-danger/60')}
+          />
+          {topicError && <p role="alert" className="text-xs text-danger">{topicError}</p>}
+        </Field>
+
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Length" hint="Minutes, 5 to 10.">
+            <div>
+              <Segmented label="Length in minutes" value={minutes} options={LENGTHS.map((value) => ({ value, label: value }))} onChange={setMinutes} />
+            </div>
+          </Field>
+          <Field label="Style" hint={stylesError ?? 'The look of the video. A new style is made in the first phase.'}>
+            <Select
+              aria-label="Style"
+              value={effectiveStyle ?? ''}
+              options={styleOptions}
+              placeholder={styles === null ? 'Loading styles…' : 'Choose a style'}
+              disabled={creating || styles === null}
+              onChange={setStyleChoice}
+            />
+          </Field>
+        </div>
+
+        {isNewStyle && (
+          <Field label="New style name" hint={newFolder ? `Saved as ${newFolder}` : 'Letters, digits and dashes.'}>
+            <TextInput
+              aria-label="New style name"
+              value={newStyleName}
+              placeholder="For example: Warm paper"
+              maxLength={60}
+              disabled={creating}
+              aria-invalid={styleError ? true : undefined}
+              onChange={(event) => setNewStyleName(event.target.value)}
+              className={cn(styleError && 'border-danger/60')}
+            />
+            {styleError && <p role="alert" className="text-xs text-danger">{styleError}</p>}
+          </Field>
+        )}
+
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Audience" hint="Optional">
+            <TextInput aria-label="Audience" value={audience} placeholder="Who is watching" disabled={creating} onChange={(event) => setAudience(event.target.value)} />
+          </Field>
+          <Field label="Angle" hint="Optional">
+            <TextInput aria-label="Angle" value={angle} placeholder="The take or the question" disabled={creating} onChange={(event) => setAngle(event.target.value)} />
+          </Field>
+        </div>
+
+        <Field label="Notes" hint="Optional. Anything the researcher and writer should know.">
+          <TextArea aria-label="Notes" rows={2} value={notes} disabled={creating} onChange={(event) => setNotes(event.target.value)} />
+        </Field>
+
+        <Field label="Research" hint="Attaching your own report comes in a later update.">
+          <div>
+            <Segmented<NewVideoRequest['researchMode']>
+              label="Research"
+              value={research}
+              onChange={setResearch}
+              options={[{ value: 'auto', label: 'Automatic' }, { value: 'imported', label: 'My own report' }, { value: 'both', label: 'Both' }]}
+            />
+          </div>
+        </Field>
+
+        <SettingRow
+          title="YouTube files"
+          description="Title, description, tags and a thumbnail brief, made at the end."
+          control={<Switch label="YouTube files" checked={youtube} disabled={creating} onChange={setYoutube} />}
+        />
+
+        <div className="space-y-2">
+          <p id="lf-run-mode-label" className="text-sm font-medium text-ink">How should it run?</p>
+          <div role="radiogroup" aria-labelledby="lf-run-mode-label" className="grid gap-2 sm:grid-cols-2">
+            {RUN_MODES.map((mode) => {
+              const selected = runMode === mode.id
+              return (
+                <button
+                  key={mode.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  tabIndex={selected ? 0 : -1}
+                  disabled={creating}
+                  onKeyDown={onRadioKeyDown}
+                  onClick={() => setRunMode(mode.id)}
+                  className={cn('glass-tile glass-tile-hover rounded-2xl p-3 text-left', selected && 'glass-selected')}
+                >
+                  <span className="flex items-center gap-2 text-sm font-medium text-ink">
+                    <span className={cn('shrink-0', selected ? 'text-accent' : 'text-ink-subtle')}>{mode.icon}</span>
+                    {mode.title}
+                  </span>
+                  <span className="mt-1 block text-xs leading-relaxed text-ink-muted">{mode.sentence}</span>
+                </button>
+              )
+            })}
+          </div>
+          {runMode === 'one-go' && (
+            <SettingRow
+              title="Don't stop for approvals"
+              description="Each phase is approved for you and the next one starts. You can still stop at any time."
+              control={<Switch label="Don't stop for approvals" checked={autonomous} disabled={creating} onChange={setAutonomous} />}
+            />
+          )}
+        </div>
+
+        <div>
+          <button
+            type="button"
+            aria-expanded={modelsOpen}
+            aria-controls={modelsId}
+            onClick={() => {
+              const next = !modelsOpen
+              setModelsOpen(next)
+              if (next) { void useLongformStore.getState().loadAgy() }
+            }}
+            className="-ml-1.5 inline-flex h-7 items-center gap-1.5 rounded-full px-2 text-sm font-medium text-ink transition-colors hover:bg-white/[0.06]"
+          >
+            <ChevronRight className={cn('h-4 w-4 text-ink-subtle transition-transform duration-200', modelsOpen && 'rotate-90')} />
+            Models and effort for this video
+          </button>
+          <p className="ml-6 mt-0.5 text-xs text-ink-subtle">Filled in from Long-form Settings. Changes here apply to this video only.</p>
+          {modelsOpen && (
+            <div id={modelsId} className="mt-2 space-y-2">
+              {!models && <p className="text-xs text-ink-subtle">Loading Long-form settings…</p>}
+              {models && LONGFORM_TASK_INFO.map((info) => (
+                <TaskChoiceEditor
+                  key={info.id}
+                  info={info}
+                  choice={models[info.id]}
+                  models={agy?.models ?? []}
+                  claude={claude}
+                  agy={agy}
+                  factcheckClash={info.id === 'factcheck' && models.script.provider === models.factcheck.provider && models.script.model === models.factcheck.model}
+                  onSave={async (next) => { setEdited((current) => ({ ...current, [info.id]: next })); return null }}
+                />
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="border-t border-white/[0.06] pt-3">
+          <p className="text-xs text-ink-subtle">Effort is medium unless you change it. xhigh is costly.</p>
+          {costly.length > 0 && (
+            <p className="mt-1 text-xs text-warning">
+              {costly.map((info) => info.label).join(', ')} {costly.length === 1 ? 'is' : 'are'} set high enough to use a lot of your Claude usage.
+            </p>
+          )}
+        </div>
+
+        {error && (
+          <Callout
+            tone="danger"
+            title="Could not create the video"
+            action={needsSetup ? <Button size="sm" icon={<Settings className="h-3.5 w-3.5" />} onClick={onOpenSettings}>Open Long-form Settings</Button> : undefined}
+            onDismiss={() => setError(null)}
+          >
+            {error}
+          </Callout>
+        )}
+
+        <div className="flex items-center justify-end gap-3">
+          {!models && <span className="text-xs text-ink-subtle">Loading settings…</span>}
+          <Button variant="primary" loading={creating} disabled={!models || effectiveStyle === null} onClick={() => void create()}>
+            {creating ? 'Creating…' : 'Create video'}
+          </Button>
+        </div>
+      </Panel>
+    </Page>
+  )
+}

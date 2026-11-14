@@ -1,0 +1,390 @@
+import { LONGFORM_TASK_INFO, type LongformTaskChoice, type LongformTaskId } from '../../shared/longform'
+import type {
+  ApprovalId, PhaseKind, PhaseProgress, PhaseStatus, PhaseView, RunMode, RunnerSlot, SkillTask, VideoStatus
+} from '../../shared/longform-videos'
+import type { ChapterScan } from '../../shared/longform-final'
+
+/**
+ * A video's phases (docs/LONGFORM_PHASE2.md § Phases): the table, chapters, what each phase needs,
+ * the status the page shows, rewrite rounds and redo. Everything here is a pure function of
+ * project.json, a few files the tasks wrote, and what the runner is doing right now.
+ */
+
+export type SavedPhaseStatus = 'pending' | 'running' | 'stopping' | 'done' | 'paused' | 'blocked' | 'interrupted' | 'skipped'
+
+export interface Approval {
+  at: string
+  by: 'user' | 'autonomous'
+  note: string
+}
+
+/** `phases.<id>` in project.json. `task`, `session` and `rounds` are the app's own bookkeeping. */
+export interface PhaseState {
+  status: SavedPhaseStatus
+  startedAt: string | null
+  finishedAt: string | null
+  tokens: number | null
+  reason: string | null
+  resumeAfter: string | null
+  outOfDate: boolean
+  choices?: Partial<Record<SkillTask, LongformTaskChoice>>
+  model?: string
+  effort?: string
+  /** The task it is on, or stopped at; Continue starts there. */
+  task?: SkillTask | null
+  /** That task's Claude session when it was cut short; Continue resumes it. */
+  session?: string | null
+  /** Rewrite rounds run so far (Script). */
+  rounds?: number
+  /** BridgeClip's own all-frames scan of a chapter's render (chapter phases). */
+  scan?: ChapterScan
+  /** The chapter's animate task finished in this run, so Continue only scans the render again. */
+  rendered?: boolean
+}
+
+export interface TaskState {
+  status?: string
+  finishedAt?: string
+  account?: string
+  agyConversations?: string[]
+  claudeSessions?: string[]
+  rounds?: number
+  chapters?: Record<string, { status: string; finishedAt?: string }>
+  [key: string]: unknown
+}
+
+/** project.json, schema 2 (the skill's references/project-contract.md § 2). Unknown fields are kept. */
+export interface ProjectFile {
+  schema: number
+  createdAt: string
+  topic: string
+  workingTitle?: string
+  slug: string
+  targetMinutes: number
+  style: string
+  newStyle: boolean
+  autonomous: boolean
+  runMode: RunMode
+  youtube: { enabled: boolean }
+  /** Checked when read: every task has a valid choice. Other fields (imageModel, voice) stay. */
+  models: Record<LongformTaskId, LongformTaskChoice> & Record<string, unknown>
+  approvals: Record<ApprovalId, Approval | null>
+  tasks: Record<string, TaskState>
+  phases: Record<string, PhaseState>
+  [key: string]: unknown
+}
+
+export interface ChapterInfo {
+  id: string
+  title: string
+}
+
+export interface PhaseDef {
+  id: string
+  kind: PhaseKind
+  label: string
+  chapter: string | null
+  tasks: SkillTask[]
+  approval: ApprovalId | null
+  slot: RunnerSlot
+  /** Phase ids that must be done (and approved, where they have an approval). */
+  needs: string[]
+  /** The "Chapters (set by the script)" row shown before a script exists. Never runs. */
+  placeholder?: boolean
+}
+
+/** What the phase rules read from the video's folder besides project.json. */
+export interface PhaseInputs {
+  chapters: ChapterInfo[] | null
+  /** Every image the chapter's shots use is done or skipped in assets/manifest.json. */
+  chapterAssetsReady: (chapterId: string) => boolean
+}
+
+export type LivePhase = 'queued' | 'running' | 'stopping'
+
+/**
+ * The voice task runs on this PC (the voice runner in `voice/`, Qwen3-TTS), so this choice is never
+ * used to start anything. It only gives the task a value where every task needs one.
+ */
+export const VOICE_CHOICE: LongformTaskChoice = { provider: 'claude', model: 'sonnet', effort: 'low' }
+export const MAX_REWRITE_ROUNDS = 2
+export const CHAPTER_ID = /^ch\d{2}$/
+const MAX_CHAPTERS = 60
+const PLACEHOLDER_ID = 'chapters'
+const PLACEHOLDER_LABEL = 'Chapters (set by the script)'
+
+// ---- Chapters ---------------------------------------------------------------------------------
+
+function chapterLabel(chapter: ChapterInfo): string {
+  if (chapter.id === 'ch00') return 'Cold open'
+  const number = Number(chapter.id.slice(2))
+  return chapter.title ? `Chapter ${number}: ${chapter.title}` : `Chapter ${number}`
+}
+
+/** "Chapter 1: A brain in every arm (0:30–1:40)" → "A brain in every arm". */
+export function cleanChapterTitle(heading: string): string {
+  return heading
+    .replace(/\s*\([^()]*\d:\d\d[^()]*\)\s*$/, '')
+    .replace(/^chapter\s+\d+\s*[:.–-]\s*/i, '')
+    .trim()
+    .slice(0, 120)
+}
+
+/** `video/chapters.json`, written by the voice task. Null when it is missing or has no chapters. */
+export function chaptersFromJson(raw: unknown): ChapterInfo[] | null {
+  const list = raw && typeof raw === 'object' ? (raw as { chapters?: unknown }).chapters : null
+  if (!Array.isArray(list)) return null
+  const chapters: ChapterInfo[] = []
+  for (const entry of list.slice(0, MAX_CHAPTERS)) {
+    const { id, title } = (entry && typeof entry === 'object' ? entry : {}) as { id?: unknown; title?: unknown }
+    if (typeof id !== 'string' || !CHAPTER_ID.test(id) || chapters.some((chapter) => chapter.id === id)) continue
+    chapters.push({ id, title: typeof title === 'string' ? cleanChapterTitle(title) : '' })
+  }
+  return chapters.length ? chapters : null
+}
+
+/** `script/script.md`'s `##` headings, in order: ch00 (the cold open), ch01, …. */
+export function chaptersFromScript(text: string): ChapterInfo[] | null {
+  const chapters: ChapterInfo[] = []
+  let fenced = false
+  for (const line of text.split(/\r?\n/)) {
+    if (/^\s*```/.test(line)) fenced = !fenced
+    if (fenced) continue
+    const match = line.match(/^##\s+(.+?)\s*#*\s*$/)
+    if (!match || chapters.length >= MAX_CHAPTERS) continue
+    chapters.push({ id: `ch${String(chapters.length).padStart(2, '0')}`, title: cleanChapterTitle(match[1]) })
+  }
+  return chapters.length ? chapters : null
+}
+
+/** Shot ids per chapter from storyboard.json, and the generated images each shot uses from assets.json. */
+export function chapterAssetsReady(chapterId: string, storyboard: unknown, assets: unknown, manifest: unknown): boolean {
+  const chapters = storyboard && typeof storyboard === 'object' ? (storyboard as { chapters?: unknown }).chapters : null
+  if (!Array.isArray(chapters) || !Array.isArray(assets)) return false
+  const chapter = chapters.find((entry) => entry && typeof entry === 'object' && (entry as { id?: unknown }).id === chapterId) as { shots?: unknown } | undefined
+  const shots = new Set<string>()
+  if (chapter && Array.isArray(chapter.shots)) {
+    for (const shot of chapter.shots) {
+      const id = shot && typeof shot === 'object' ? (shot as { id?: unknown }).id : null
+      if (typeof id === 'string') shots.add(id)
+    }
+  }
+  const usedHere = (shot: unknown): boolean => typeof shot === 'string' && (shots.has(shot) || shot.startsWith(`${chapterId}-`))
+  const status = manifest && typeof manifest === 'object' ? manifest as Record<string, unknown> : {}
+  for (const asset of assets) {
+    if (!asset || typeof asset !== 'object') continue
+    const { id, reuse, usedIn } = asset as { id?: unknown; reuse?: unknown; usedIn?: unknown }
+    // A reused file is never generated.
+    if (typeof id !== 'string' || typeof reuse === 'string' || !Array.isArray(usedIn) || !usedIn.some(usedHere)) continue
+    const entry = status[id]
+    const state = entry && typeof entry === 'object' ? (entry as { status?: unknown }).status : null
+    if (state !== 'done' && state !== 'skipped') return false
+  }
+  return true
+}
+
+// ---- The phase table ----------------------------------------------------------------------------
+
+/** For each task: this phase's own choice, else the video's. */
+export function choiceFor(project: ProjectFile, phaseId: string, task: SkillTask): LongformTaskChoice {
+  if (task === 'voice') return VOICE_CHOICE
+  return project.phases[phaseId]?.choices?.[task] ?? project.models[task]
+}
+
+export function phaseDefs(project: ProjectFile, chapters: ChapterInfo[] | null): PhaseDef[] {
+  const phase = (id: string, kind: PhaseKind, label: string, tasks: SkillTask[], approval: ApprovalId | null, needs: string[], slot: RunnerSlot = 'claude'): PhaseDef =>
+    ({ id, kind, label, chapter: null, tasks, approval, slot, needs })
+  const researchSlot: RunnerSlot = choiceFor(project, 'research', 'research').provider === 'antigravity' ? 'agy' : 'claude'
+  const chapterDefs: PhaseDef[] = chapters
+    ? chapters.map((chapter) => ({ ...phase(chapter.id, 'chapter', chapterLabel(chapter), ['animate'], null, ['storyboard', 'voice']), chapter: chapter.id }))
+    : [{ ...phase(PLACEHOLDER_ID, 'chapter', PLACEHOLDER_LABEL, ['animate'], null, ['script']), placeholder: true }]
+  const youtube = project.youtube.enabled
+  return [
+    phase('research', 'research', 'Research', ['research'], 'sources', [], researchSlot),
+    phase('style', 'style', 'Style', ['style'], 'style', []),
+    phase('script', 'script', 'Script', ['script', 'factcheck'], 'script', project.newStyle ? ['research', 'style'] : ['research']),
+    phase('storyboard', 'storyboard', 'Storyboard', ['storyboard'], 'storyboard', ['script']),
+    phase('voice', 'voice', 'Voice', ['voice'], null, ['script'], 'voice'),
+    phase('images', 'images', 'Images', ['images'], null, ['storyboard'], 'images'),
+    phase('sound', 'sound', 'Sound', ['sound'], null, ['storyboard', 'voice']),
+    ...chapterDefs,
+    phase('review', 'review', 'Review', ['review'], 'final', [...chapterDefs.map((def) => def.id), 'sound']),
+    // Without YouTube files there is nothing to run: the phase is just marked done.
+    phase('ending', 'ending', 'Ending', youtube ? ['youtube'] : [], null, ['review'], youtube ? 'claude' : 'none')
+  ]
+}
+
+// ---- Status ---------------------------------------------------------------------------------------
+
+/** Done, and approved where it has an approval (or the video doesn't stop for approvals). */
+export function isSatisfied(project: ProjectFile, def: PhaseDef): boolean {
+  if (def.placeholder) return false
+  if (def.id === 'style' && !project.newStyle) return true
+  const saved = project.phases[def.id]
+  if (saved?.status !== 'done') return false
+  return def.approval === null || project.approvals[def.approval] !== null || project.autonomous
+}
+
+/** The labels of what this phase still needs, in table order. */
+export function missingNeeds(project: ProjectFile, def: PhaseDef, defs: PhaseDef[], inputs: PhaseInputs): string[] {
+  const missing = def.needs
+    .map((id) => defs.find((entry) => entry.id === id))
+    .filter((need): need is PhaseDef => !!need && !isSatisfied(project, need))
+    .map((need) => need.label)
+  if (def.chapter) {
+    const images = defs.find((entry) => entry.id === 'images')!
+    if (!isSatisfied(project, images) && !inputs.chapterAssetsReady(def.chapter)) missing.push('Images')
+  }
+  return missing
+}
+
+/** The status from project.json alone, before the runner's queued and running are laid over it. */
+export function savedStatus(project: ProjectFile, def: PhaseDef, missing: string[]): PhaseStatus {
+  if (def.placeholder) return 'locked'
+  if (def.id === 'style' && !project.newStyle) return 'skipped'
+  const saved = project.phases[def.id]
+  switch (saved?.status) {
+    case 'done':
+      return def.approval && project.approvals[def.approval] === null && !project.autonomous ? 'waiting-approval' : 'done'
+    case 'skipped':
+    case 'paused':
+    case 'blocked':
+    case 'interrupted':
+      return saved.status
+    // Saved as running but not running now: BridgeClip closed during it.
+    case 'running':
+    case 'stopping':
+      return 'interrupted'
+    default:
+      return missing.length ? 'locked' : 'ready'
+  }
+}
+
+function costHint(def: PhaseDef): string {
+  if (def.tasks.length === 0) return 'No usage: YouTube files are off for this video.'
+  if (def.kind === 'voice') return 'Runs on this PC: about 12–14× slower than real time, no Claude usage.'
+  return def.tasks
+    .map((task) => LONGFORM_TASK_INFO.find((info) => info.id === task)?.costHint)
+    .filter((hint): hint is string => !!hint)
+    .join(' · ')
+}
+
+export function phaseViews(
+  project: ProjectFile, defs: PhaseDef[], inputs: PhaseInputs, live: ReadonlyMap<string, LivePhase>,
+  progress: ReadonlyMap<string, PhaseProgress> = new Map()
+): PhaseView[] {
+  return defs.map((def) => {
+    const missing = missingNeeds(project, def, defs, inputs)
+    const base = savedStatus(project, def, missing)
+    const status: PhaseStatus = live.get(def.id) ?? base
+    const saved = project.phases[def.id]
+    const choices: Partial<Record<SkillTask, LongformTaskChoice>> = {}
+    // Voice runs on this PC (Qwen3-TTS), so it has no model or effort to choose.
+    for (const task of def.tasks) if (task !== 'voice') choices[task] = choiceFor(project, def.id, task)
+    return {
+      id: def.id,
+      kind: def.kind,
+      label: def.label,
+      chapter: def.chapter,
+      status,
+      needs: status === 'locked' ? missing : [],
+      approval: def.approval,
+      approved: def.approval ? project.approvals[def.approval] !== null : false,
+      outOfDate: saved?.outOfDate === true,
+      tasks: def.tasks,
+      choices,
+      slot: def.slot,
+      startedAt: saved?.startedAt ?? null,
+      finishedAt: saved?.finishedAt ?? null,
+      tokens: typeof saved?.tokens === 'number' ? saved.tokens : null,
+      reason: saved?.reason ?? null,
+      resumeAfter: saved?.resumeAfter ?? null,
+      // Voice picks up at the next unfinished paragraph without a session.
+      canContinue: (!!saved?.session || def.kind === 'voice' || (def.kind === 'chapter' && saved?.rendered === true)) && (status === 'interrupted' || status === 'paused' || status === 'blocked'),
+      costHint: costHint(def),
+      progress: status === 'running' || status === 'stopping' ? progress.get(def.id) ?? null : null
+    }
+  })
+}
+
+const CURRENT_ORDER: PhaseStatus[] = ['running', 'stopping', 'queued', 'blocked', 'interrupted', 'waiting-approval', 'paused']
+
+/** The phase that best says where the video is. */
+export function currentPhase(views: PhaseView[]): PhaseView | null {
+  for (const status of CURRENT_ORDER) {
+    const found = views.find((view) => view.status === status)
+    if (found) return found
+  }
+  return null
+}
+
+export function videoStatus(views: PhaseView[]): VideoStatus {
+  const has = (...statuses: PhaseStatus[]): boolean => views.some((view) => statuses.includes(view.status))
+  if (has('running', 'stopping', 'queued')) return 'running'
+  if (has('blocked')) return 'blocked'
+  if (has('waiting-approval', 'interrupted')) return 'waiting'
+  if (has('paused')) return 'paused'
+  if (views.find((view) => view.id === 'ending')?.status === 'done') return 'done'
+  return 'idle'
+}
+
+// ---- Redo and rewrite rounds ------------------------------------------------------------------------
+
+/** Every phase that uses this one's output, directly or further down. Chapters also use Images. */
+export function downstreamOf(defs: PhaseDef[], phaseId: string): string[] {
+  const uses = (def: PhaseDef, id: string): boolean => def.needs.includes(id) || (id === 'images' && def.chapter !== null)
+  const found = new Set<string>()
+  const pending = [phaseId]
+  while (pending.length) {
+    const id = pending.shift()!
+    for (const def of defs) {
+      if (def.id !== phaseId && !found.has(def.id) && uses(def, id)) {
+        found.add(def.id)
+        pending.push(def.id)
+      }
+    }
+  }
+  return defs.map((def) => def.id).filter((id) => found.has(id))
+}
+
+/**
+ * A redo is starting: every finished phase downstream is out of date and loses its approval. The
+ * phase being redone loses its own approval too, since what was approved is about to change.
+ */
+export function markRedo(project: ProjectFile, defs: PhaseDef[], phaseId: string): void {
+  const own = defs.find((def) => def.id === phaseId)
+  if (own?.approval) project.approvals[own.approval] = null
+  for (const id of downstreamOf(defs, phaseId)) {
+    const saved = project.phases[id]
+    if (saved?.status !== 'done') continue
+    saved.outOfDate = true
+    const approval = defs.find((def) => def.id === id)?.approval
+    if (approval) project.approvals[approval] = null
+  }
+}
+
+/** `script/factcheck.json` `summary` asks for a rewrite when anything is not fully supported. */
+export function needsRewrite(factcheck: unknown): boolean {
+  const summary = factcheck && typeof factcheck === 'object' ? (factcheck as { summary?: unknown }).summary : null
+  if (!summary || typeof summary !== 'object') return false
+  const count = (key: string): number => {
+    const value = (summary as Record<string, unknown>)[key]
+    return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0
+  }
+  return count('unsupported') + count('contradicted') + count('partly') > 0
+}
+
+/**
+ * The task to run after `finished`, or null when the phase is done. Script runs script, then
+ * factcheck, then up to two rewrite rounds of script and factcheck again.
+ */
+export function nextTask(def: PhaseDef, finished: SkillTask, rounds: number, factcheck: unknown): { task: SkillTask; rounds: number } | null {
+  if (def.id === 'script') {
+    if (finished === 'script') return { task: 'factcheck', rounds }
+    if (finished === 'factcheck' && rounds < MAX_REWRITE_ROUNDS && needsRewrite(factcheck)) return { task: 'script', rounds: rounds + 1 }
+    return null
+  }
+  const index = def.tasks.indexOf(finished)
+  const next = index >= 0 ? def.tasks[index + 1] : undefined
+  return next ? { task: next, rounds } : null
+}

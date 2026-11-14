@@ -1,0 +1,145 @@
+import { lstatSync, mkdirSync } from 'fs'
+import { join } from 'path'
+import { cliEnvironment } from '../assistant/cli-process'
+import { readJson } from './json-file'
+import { loadLongformSettings } from './settings'
+import { qwenPython } from './qwen'
+import { skillFolder } from './skill'
+import type { LongformTaskChoice } from '../../shared/longform'
+import type { SkillTask } from '../../shared/longform-videos'
+
+/** What the Claude and agy task launchers share: the prompt, the environment, and reading the task's log. */
+
+/** One agy run, as the gate and the Activity page see it. */
+export interface AgyRunReport {
+  conversationId: string | null
+  images: number
+  result: 'ok' | 'limit' | 'error'
+  account: string | null
+  startedAt: string
+  endedAt: string
+  detail: string | null
+}
+
+export interface TaskContext {
+  videoId: string
+  videoFolder: string
+  storageFolder: string
+  phaseId: string
+  task: SkillTask
+  chapter: string | null
+  choice: LongformTaskChoice
+  /** Continue: the Claude session to resume. */
+  resumeSession: string | null
+  /** Stop. A Claude task ends at once; an agy run is never cut short, only the waits around it. */
+  signal: AbortSignal
+  /** True once BridgeClip is quitting, so a cut-short task says why. */
+  quitting: () => boolean
+  onSession: (sessionId: string) => void
+  onTokens: (tokens: number) => void
+  onConversation: (conversationId: string) => void
+  onAccount: (account: string) => void
+  /** `images` for an image run through BridgeClip's tool, `task` for the task's own agy run. */
+  onAgyRun: (run: AgyRunReport, kind: 'task' | 'images') => void
+}
+
+export interface TaskOutcome {
+  status: 'done' | 'paused' | 'blocked' | 'interrupted'
+  reason: string | null
+  resumeAfter: string | null
+  /** Keep the Claude session, so Continue resumes it (the task was cut short). */
+  keepSession: boolean
+}
+
+export const NO_LOG = 'The task ended without writing its log.'
+
+export function outcome(status: TaskOutcome['status'], reason: string | null = null, resumeAfter: string | null = null, keepSession = false): TaskOutcome {
+  return { status, reason, resumeAfter, keepSession }
+}
+
+export function interruptedOutcome(context: TaskContext): TaskOutcome {
+  return outcome('interrupted', context.quitting() ? 'BridgeClip closed while this ran.' : 'Stopped by you.', null, true)
+}
+
+export function clip(text: string, max = 600): string {
+  const single = text.replace(/\s+/g, ' ').trim()
+  return single.length > max ? `${single.slice(0, max - 1)}…` : single
+}
+
+export function isoOrNull(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const time = Date.parse(value)
+  return Number.isFinite(time) ? new Date(time).toISOString() : null
+}
+
+/** The skill's task mode, exactly as the skill takes it. */
+export function taskPrompt(context: TaskContext, account: string | null): string {
+  const skill = skillFolder()
+  const parts = [`task=${context.task}`, `project=${context.videoFolder}`]
+  if (context.chapter) parts.push(`chapter=${context.chapter}`)
+  if (account) parts.push(`account=${account}`)
+  let prompt = `Use the armaan-longform skill in task mode: ${parts.join(' ')}. Skill folder: ${skill}. Read ${join(skill, 'SKILL.md')} first.`
+  if (context.resumeSession) prompt += ' You were stopped partway; continue from where the files show you got to.'
+  return prompt
+}
+
+/**
+ * The child's environment: temp files and the Python cache inside the video's `.work/`, the npm
+ * cache shared in the storage folder, and the Qwen folder. Nothing else from BridgeClip's own
+ * environment (cliEnvironment allowlists it, so no API keys).
+ */
+export function taskEnvironment(pathValue: string, context: TaskContext, extra: Record<string, string> = {}): Record<string, string> {
+  const settings = loadLongformSettings()
+  const temp = join(context.videoFolder, '.work', 'tmp')
+  const pycache = join(context.videoFolder, '.work', 'pycache')
+  const npmCache = join(context.storageFolder, '.cache', 'npm')
+  for (const folder of [temp, pycache, npmCache]) mkdirSync(folder, { recursive: true })
+  const env: Record<string, string> = {
+    TEMP: temp,
+    TMP: temp,
+    TMPDIR: temp,
+    PYTHONPYCACHEPREFIX: pycache,
+    npm_config_cache: npmCache,
+    ARMAAN_LONGFORM_ROOT: context.storageFolder,
+    PYTHONIOENCODING: 'utf-8'
+  }
+  if (settings.qwen.dir) env.QWEN_TTS_DIR = settings.qwen.dir
+  const python = qwenPython(settings.qwen)
+  if (python) env.QWEN_TTS_PYTHON = python
+  return cliEnvironment(pathValue, { ...env, ...extra })
+}
+
+/**
+ * `logs/<task>.json` as the task left it, read after it exits. A log older than this run is from
+ * an earlier run and doesn't count. Animate reads its own chapter's entry. Null when the log is
+ * missing, stale or still says running.
+ */
+export function readTaskLog(context: TaskContext, sinceMs: number): TaskOutcome | null {
+  const file = join(context.videoFolder, 'logs', `${context.task}.json`)
+  try {
+    // A little slack for file systems that store times coarsely.
+    if (lstatSync(file).mtimeMs < sinceMs - 2000) return null
+  } catch {
+    return null
+  }
+  const raw = readJson(file)
+  if (!raw || typeof raw !== 'object') return null
+  let entry = raw as Record<string, unknown>
+  if (context.task === 'animate' && context.chapter) {
+    const chapters = entry.chapters && typeof entry.chapters === 'object' ? entry.chapters as Record<string, unknown> : {}
+    const own = chapters[context.chapter]
+    if (!own || typeof own !== 'object') return null
+    entry = { reason: (raw as Record<string, unknown>).reason, ...own as Record<string, unknown> }
+  }
+  const reason = typeof entry.reason === 'string' && entry.reason.trim() ? clip(entry.reason) : null
+  switch (entry.status) {
+    case 'done':
+      return outcome('done')
+    case 'paused':
+      return outcome('paused', reason ?? 'The task paused. Continue when you’re ready.', isoOrNull(entry.resumeAfter))
+    case 'blocked':
+      return outcome('blocked', reason ?? `The task stopped and needs you. Open logs/${context.task}.md to see why.`)
+    default:
+      return null
+  }
+}
