@@ -1,7 +1,7 @@
 import { commitBeforeNavigation } from './lib/navigation'
 import { Fragment, useCallback, useEffect, useState } from 'react'
 import { Layout } from './components/Layout'
-import { NAV_ITEMS, SIDEBAR_SHORTCUT_KEY, type Page } from './components/Sidebar'
+import { NAV_ITEMS, SIDEBAR_SHORTCUT_KEY, type AppPage, type Page } from './components/Sidebar'
 import { ClipPage } from './pages/ClipPage'
 import { LibraryPage } from './pages/LibraryPage'
 import { JobsPage } from './pages/JobsPage'
@@ -14,6 +14,16 @@ import { BridgeClipLogo } from './components/brand/BridgeClipLogo'
 import { useSettingsStore } from './store/use-settings-store'
 import { useJobStore } from './store/use-job-store'
 import { useSidebarStore } from './store/use-sidebar-store'
+import { useModeStore, type AppMode } from './store/use-mode-store'
+import { LONGFORM_FIRST_PAGE, LONGFORM_NAV_ITEMS, type LongformPage } from './longform/nav'
+import { LongformLibraryPage } from './longform/LongformLibraryPage'
+import { LongformSettingsPage } from './longform/LongformSettingsPage'
+import { NewVideoPage } from './longform/NewVideoPage'
+import { ProjectsPage } from './longform/ProjectsPage'
+import { StylesPage } from './longform/StylesPage'
+import { useStylesStore } from './longform/use-styles-store'
+import { ActivityPage } from './longform/ActivityPage'
+import { useVideosStore } from './longform/use-videos-store'
 import { useUpdateStore } from './store/use-update-store'
 import { useChangelogStore } from './store/use-changelog-store'
 import { useAssistantStore } from './store/use-assistant-store'
@@ -28,6 +38,9 @@ export default function App(): React.JSX.Element {
   const [loadError, setLoadError] = useState(false)
   const [retry, setRetry] = useState(0)
   const [page, setPage] = useState<Page>('clip')
+  /** Each mode remembers its own page while the app is open; Long-form's first page is its Settings. */
+  const [lfPage, setLfPage] = useState<LongformPage>(LONGFORM_FIRST_PAGE)
+  const mode = useModeStore((s) => s.mode)
   const [pageVisit, setPageVisit] = useState(0)
   const [libraryRun, setLibraryRun] = useState<{ outputDir: string; clipIndex?: number } | null>(null)
   /** Set when Help → Check for Updates… asks for Settings → About. */
@@ -41,13 +54,24 @@ export default function App(): React.JSX.Element {
 
   // Sidebar destinations always open the page root, even when already active.
   // In-page navigation keeps setPage so links to a specific job retain focus.
-  const navigateRoot = useCallback((destination: Page): void => {
+  const navigateRoot = useCallback((destination: AppPage): void => {
     // Keep a modal's progress and cancel controls mounted during an upload.
     if (document.querySelector('[role="dialog"][aria-modal="true"]')) return
     const go = (): void => {
-      if (destination === 'jobs') useJobStore.getState().focusJob(null)
-      setLibraryRun(null)
-      setPage(destination)
+      if (destination.startsWith('lf-')) {
+        useModeStore.getState().setMode('longform')
+        // The Projects entry in the sidebar always opens the list, not the last video.
+        if (destination === 'lf-projects') useVideosStore.getState().selectVideo(null)
+        // The Styles entry always opens the grid, not the last style.
+        if (destination === 'lf-styles') useStylesStore.getState().selectStyle(null)
+        setLfPage(destination as LongformPage)
+      } else {
+        // A Clips destination (from the assistant, say) switches to Clips first.
+        useModeStore.getState().setMode('clips')
+        if (destination === 'jobs') useJobStore.getState().focusJob(null)
+        setLibraryRun(null)
+        setPage(destination as Page)
+      }
       setPageVisit((visit) => visit + 1)
     }
     // A failed save (e.g. the project changed elsewhere) must not trap the user in the editor.
@@ -56,8 +80,48 @@ export default function App(): React.JSX.Element {
     })
   }, [])
 
+  /** Switching mode keeps each mode's page; a pending editor save finishes first. */
+  const switchMode = useCallback((next: AppMode): void => {
+    if (useModeStore.getState().mode === next) return
+    if (document.querySelector('[role="dialog"][aria-modal="true"]')) return
+    const go = (): void => {
+      useModeStore.getState().setMode(next)
+      setPageVisit((visit) => visit + 1)
+    }
+    void commitBeforeNavigation().then(go, () => {
+      if (window.confirm('Your latest clip edits could not be saved. Leave the editor and discard them?')) go()
+    })
+  }, [])
+
+  /** Opens one video's phases in Projects (after New video creates it, or from Activity). */
+  const openLongformVideo = useCallback((videoId: string): void => {
+    useModeStore.getState().setMode('longform')
+    useVideosStore.getState().selectVideo(videoId)
+    setLfPage('lf-projects')
+    setPageVisit((visit) => visit + 1)
+  }, [])
+
+  /** Opens one finished video's YouTube files inside Projects (from the Library). */
+  const openLongformYoutube = useCallback((videoId: string): void => {
+    useModeStore.getState().setMode('longform')
+    const videos = useVideosStore.getState()
+    videos.selectVideo(videoId)
+    videos.selectView('youtube')
+    setLfPage('lf-projects')
+    setPageVisit((visit) => visit + 1)
+  }, [])
+
+  /** Opens one style's detail on the Styles page (from a video's Style phase or header). */
+  const openLongformStyle = useCallback((styleName: string): void => {
+    useModeStore.getState().setMode('longform')
+    useStylesStore.getState().selectStyle(styleName)
+    setLfPage('lf-styles')
+    setPageVisit((visit) => visit + 1)
+  }, [])
+
   useEffect(() => { if (page !== 'library') setLibraryRun(null) }, [page])
   const viewLibraryRun = useCallback((outputDir: string, clipIndex?: number): void => {
+    useModeStore.getState().setMode('clips')
     setLibraryRun({ outputDir, clipIndex })
     setPage('library')
     setPageVisit((visit) => visit + 1)
@@ -112,6 +176,7 @@ export default function App(): React.JSX.Element {
     const unsubscribes = [
       api.update.onState((state) => useUpdateStore.getState().set(state)),
       api.update.onShow(() => {
+        useModeStore.getState().setMode('clips')
         setPage('settings')
         setShowUpdates((count) => count + 1)
       })
@@ -127,7 +192,8 @@ export default function App(): React.JSX.Element {
     useChangelogStore.getState().setOpen(true)
   }), [])
 
-  // ⌘1 Create, ⌘2 Library, ⌘3 Jobs, ⌘4 Accounts, ⌘5 Posts, ⌘6 Automations, ⌘7 Chat, ⌘, Settings,
+  // Clips: ⌘1 Create, ⌘2 Library, ⌘3 Jobs, ⌘4 Accounts, ⌘5 Posts, ⌘6 Automations, ⌘7 Chat, ⌘, Settings.
+  // Long-form: ⌘1 New video, ⌘2 Projects, ⌘3 Activity, ⌘4 Styles, ⌘5 Library, ⌘, Settings.
   // ⌘\ collapse or expand the sidebar (Ctrl on Windows/Linux).
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent): void => {
@@ -137,7 +203,8 @@ export default function App(): React.JSX.Element {
         useSidebarStore.getState().toggle()
         return
       }
-      const item = NAV_ITEMS.find((n) => n.shortcut === e.key)
+      const items: readonly { id: AppPage; shortcut: string }[] = useModeStore.getState().mode === 'clips' ? NAV_ITEMS : LONGFORM_NAV_ITEMS
+      const item = items.find((n) => n.shortcut === e.key)
       if (!item) return
       e.preventDefault()
       navigateRoot(item.id)
@@ -149,21 +216,32 @@ export default function App(): React.JSX.Element {
   // Each page starts at the top.
   useEffect(() => {
     document.getElementById('page-scroll')?.scrollTo({ top: 0 })
-  }, [page, pageVisit])
+  }, [page, lfPage, mode, pageVisit])
 
   return (
     <>
       {settingsLoaded ? (
-        <Layout currentPage={page} onNavigate={navigateRoot}>
+        <Layout currentPage={mode === 'clips' ? page : lfPage} onNavigate={navigateRoot} onModeChange={switchMode}>
           <Fragment key={pageVisit}>
-            {page === 'clip' && <ClipPage onNavigate={setPage} />}
-            {page === 'library' && <LibraryPage onNavigate={setPage} initialRun={libraryRun?.outputDir} initialClipIndex={libraryRun?.clipIndex} />}
-            {page === 'jobs' && <JobsPage onNavigate={setPage} onViewLibrary={viewLibraryRun} />}
-            {page === 'assistant' && <AssistantPage onOpenSettings={openAssistantSettings} />}
-            {page === 'accounts' && <AccountsPage onNavigate={setPage} />}
-            {page === 'posts' && <PostsPage onNavigate={setPage} />}
-            {page === 'automations' && <AutomationsPage onNavigate={setPage} onViewLibrary={viewLibraryRun} />}
-            {page === 'settings' && <SettingsPage showUpdates={showUpdates} />}
+            {mode === 'clips' && page === 'clip' && <ClipPage onNavigate={setPage} />}
+            {mode === 'clips' && page === 'library' && <LibraryPage onNavigate={setPage} initialRun={libraryRun?.outputDir} initialClipIndex={libraryRun?.clipIndex} />}
+            {mode === 'clips' && page === 'jobs' && <JobsPage onNavigate={setPage} onViewLibrary={viewLibraryRun} />}
+            {mode === 'clips' && page === 'assistant' && <AssistantPage onOpenSettings={openAssistantSettings} />}
+            {mode === 'clips' && page === 'accounts' && <AccountsPage onNavigate={setPage} />}
+            {mode === 'clips' && page === 'posts' && <PostsPage onNavigate={setPage} />}
+            {mode === 'clips' && page === 'automations' && <AutomationsPage onNavigate={setPage} onViewLibrary={viewLibraryRun} />}
+            {mode === 'clips' && page === 'settings' && <SettingsPage showUpdates={showUpdates} />}
+            {mode === 'longform' && lfPage === 'lf-settings' && <LongformSettingsPage />}
+            {mode === 'longform' && lfPage === 'lf-new' && <NewVideoPage onOpenVideo={openLongformVideo} onOpenSettings={() => navigateRoot('lf-settings')} />}
+            {mode === 'longform' && lfPage === 'lf-projects' && <ProjectsPage onNavigate={navigateRoot} onOpenStyle={openLongformStyle} />}
+            {mode === 'longform' && lfPage === 'lf-activity' && <ActivityPage onOpenVideo={openLongformVideo} />}
+            {mode === 'longform' && lfPage === 'lf-styles' && (
+              <StylesPage
+                onNewVideo={(styleName) => { useVideosStore.getState().setNewVideoStyle(styleName); navigateRoot('lf-new') }}
+                onOpenSettings={() => navigateRoot('lf-settings')}
+              />
+            )}
+            {mode === 'longform' && lfPage === 'lf-library' && <LongformLibraryPage onOpenYoutube={openLongformYoutube} />}
           </Fragment>
         </Layout>
       ) : (

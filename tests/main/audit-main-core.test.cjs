@@ -55,6 +55,7 @@ function ipcWithLibrary(library) {
     './tools': {},
     './zernio/service': {},
     './zernio/posts': {},
+    './longform/ipc': { registerLongformIpc() {} },
     './automations': {},
     './clip-editor': {},
     './output-storage': {},

@@ -202,6 +202,7 @@ test('the native picker authorizes media and shell opening rejects aliased appli
       './tools': {},
       './zernio/service': {},
       './zernio/posts': {},
+      './longform/ipc': { registerLongformIpc() {} },
       './automations': {},
       './library-posting': {},
       './library-management': {}

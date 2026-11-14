@@ -147,7 +147,7 @@ const SETTINGS_VERSION = 14
 const OPT_IN_BETA_VERSION = 12
 const SWITCHES = ['off', 'on']
 
-type PersistedSecret = { scheme: 'safeStorage' | 'base64'; value: string } | ''
+export type PersistedSecret = { scheme: 'safeStorage' | 'base64'; value: string } | ''
 
 interface PersistedModelPreset extends ModelPreset {
   apiKey: PersistedSecret
@@ -491,7 +491,7 @@ function canEncrypt(): boolean {
     (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text')
 }
 
-function encodeSecret(value: string): PersistedSecret {
+export function encodeSecret(value: string): PersistedSecret {
   if (!value) return ''
   if (canEncrypt()) {
     return { scheme: 'safeStorage', value: safeStorage.encryptString(value).toString('base64') }
@@ -507,7 +507,7 @@ const decrypted = new Map<string, string>()
  * plain base64 strings written by versions <= 0.1.16. `legacy` reports whether
  * the value should be re-encrypted.
  */
-function decodeSecret(value: unknown): { value: string; legacy: boolean } {
+export function decodeSecret(value: unknown): { value: string; legacy: boolean } {
   if (!value) return { value: '', legacy: false }
   if (typeof value === 'string') {
     if (!canEncrypt()) throw new Error('Secure key storage is unavailable')

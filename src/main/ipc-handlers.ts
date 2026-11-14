@@ -52,6 +52,7 @@ import {
   reschedulePost,
   retryPost
 } from './zernio/posts'
+import { registerLongformIpc } from './longform/ipc'
 
 export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): void {
   const selectedOutputDirectories = new Set<string>()
@@ -60,6 +61,7 @@ export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): 
     assertTrustedSender(event, getMainWindow())
     return listener(event, ...args)
   })
+  registerLongformIpc(handle, getMainWindow)
   handle('settings:load', () => {
     return publicSettings(loadSettings())
   })

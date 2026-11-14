@@ -37,6 +37,17 @@ import type {
   AssistantSignInState
 } from '../shared/assistant'
 
+import type {
+  AgyAccountAction, AgyStatus, LongformSettingsUpdate, LongformSettingsView, LongformSkillCheck, LongformSkillInfo, LongformTaskChoice, LongformTaskId, QwenCheck
+} from '../shared/longform'
+import type {
+  ActivityEntry, ApprovalId, DeletePreview, DeleteResult, NewVideoRequest, RunMode, RunnerSnapshot, SkillTask, VideoDetail, VideoSummary
+} from '../shared/longform-videos'
+import type { NarrationView, ResearchView, ScriptEdit, ScriptView } from '../shared/longform-content'
+import type {
+  FreesoundResult, ImagesView, MusicEdit, SoundLibraryView, StoryboardView, StyleSummary, VideoSoundView
+} from '../shared/longform-look'
+import type { ChapterRenderView, LibraryEntry, ReviewView, YouTubeView } from '../shared/longform-final'
 import type { AiProvider, LocalWhisperMode, ModelPresetInput, ClaudePlanEffort, ClaudePlanModel, OpenaiCompatibleTimeout, ProviderTestResult, PublicModelPreset, TranscriptionSource } from '../shared/providers'
 import type { LocalWhisperDevice, LocalWhisperLanguage, LocalWhisperStatus, WhisperDeleteRequest, WhisperDeleteResult, WhisperListing, WhisperSetupProgress, WhisperSetupResult } from '../shared/whisper-models'
 import type { ScreenFraming, WebcamLocation, WebcamPosition } from '../shared/framing'
@@ -332,6 +343,91 @@ export interface BridgeClipAPI {
     /** Help → Changelog asks the window to show the changelog. */
     onShow: (cb: () => void) => () => void
   }
+  /** Long-form mode: its own settings, the armaan-longform skill, and the agy and Claude Code sign-ins. */
+  longform: {
+    settings: () => Promise<LongformSettingsView>
+    updateSettings: (update: LongformSettingsUpdate) => Promise<LongformSettingsView>
+    /** Opens the folder picker in main; null when cancelled. */
+    chooseFolder: (which: 'storage' | 'qwen') => Promise<LongformSettingsView | null>
+    setFreesoundKey: (key: string) => Promise<LongformSettingsView>
+    clearFreesoundKey: () => Promise<LongformSettingsView>
+    saveAccountLabel: (email: string, label: string) => Promise<LongformSettingsView>
+    skillInfo: () => Promise<LongformSkillInfo>
+    checkSkills: () => Promise<LongformSkillCheck>
+    openSkillFolder: () => Promise<boolean>
+    openTaskFile: (task: LongformTaskId) => Promise<boolean>
+    claudeStatus: () => Promise<AssistantProviderStatus>
+    qwenCheck: () => Promise<QwenCheck>
+    /** Pass true for a fresh check; otherwise this session's last one. */
+    agyStatus: (refresh?: boolean) => Promise<AgyStatus>
+    agyAccountAction: () => Promise<AgyAccountAction>
+    agyLogOut: () => Promise<AgyAccountAction>
+    agySignIn: () => Promise<AgyAccountAction>
+    agyCancelSignIn: () => Promise<void>
+    agyOpenSignInPage: () => Promise<boolean>
+    onAgyAccountAction: (cb: (state: AgyAccountAction) => void) => () => void
+    /** Videos: every video BridgeClip knows, newest first. */
+    videos: () => Promise<VideoSummary[]>
+    video: (id: string) => Promise<VideoDetail>
+    /** Existing channel styles in the storage folder. */
+    styles: () => Promise<string[]>
+    createVideo: (request: NewVideoRequest) => Promise<VideoDetail>
+    startPhase: (id: string, phaseId: string) => Promise<VideoDetail>
+    /** A Claude or voice task stops now; an agy run is always allowed to finish first. */
+    stopPhase: (id: string, phaseId: string) => Promise<VideoDetail>
+    continuePhase: (id: string, phaseId: string) => Promise<VideoDetail>
+    approve: (id: string, approval: ApprovalId, note?: string) => Promise<VideoDetail>
+    setRunMode: (id: string, mode: RunMode) => Promise<VideoDetail>
+    setPhaseChoice: (id: string, phaseId: string, task: SkillTask, choice: LongformTaskChoice) => Promise<VideoDetail>
+    deletePreview: (id: string) => Promise<DeletePreview>
+    deleteVideo: (id: string) => Promise<DeleteResult>
+    openVideoFolder: (id: string) => Promise<boolean>
+    runner: () => Promise<RunnerSnapshot>
+    activity: () => Promise<ActivityEntry[]>
+    onVideoChanged: (cb: (change: { videoId: string }) => void) => () => void
+    onRunner: (cb: (snapshot: RunnerSnapshot) => void) => () => void
+    onActivity: (cb: (entry: ActivityEntry) => void) => () => void
+    /** Research: sources, notes, angles, attached reports and BridgeClip's quote check. */
+    research: (id: string) => Promise<ResearchView>
+    /** Opens the file picker in main and copies the report into research/imported/. Null when cancelled. */
+    attachReport: (id: string) => Promise<ResearchView | null>
+    removeReport: (id: string, name: string) => Promise<ResearchView>
+    chooseAngle: (id: string, index: number) => Promise<ResearchView>
+    /** Fetches each source page and looks for each quote, word for word. Can take a minute. */
+    checkQuotes: (id: string) => Promise<ResearchView>
+    script: (id: string) => Promise<ScriptView>
+    saveScript: (id: string, edit: ScriptEdit) => Promise<ScriptView>
+    /** Runs the fact-check again on the saved script (the Script phase continues at its fact-check). */
+    recheckScript: (id: string) => Promise<VideoDetail>
+    narration: (id: string) => Promise<NarrationView>
+    /** Opens a file inside the video folder (research, script, logs, audio) in its default app. */
+    openVideoFile: (id: string, relativePath: string) => Promise<boolean>
+    /** Styles: every channel style in the storage folder, with its images and voice authorized for viewing. */
+    styleLibrary: () => Promise<StyleSummary[]>
+    deleteStyle: (name: string) => Promise<StyleSummary[]>
+    openStyleFolder: (name: string) => Promise<boolean>
+    storyboard: (id: string) => Promise<StoryboardView>
+    images: (id: string) => Promise<ImagesView>
+    /** The shared sound library and music folder. */
+    soundLibrary: () => Promise<SoundLibraryView>
+    /** Freesound text search, CC0 only. Needs the key from Settings. */
+    searchFreesound: (query: string, minDuration?: number, maxDuration?: number) => Promise<FreesoundResult[]>
+    addFreesound: (id: number, kind: 'sfx' | 'music') => Promise<SoundLibraryView>
+    /** Opens the file picker in main and copies the tracks into library/music. Null when cancelled. */
+    addMusic: () => Promise<SoundLibraryView | null>
+    updateMusic: (name: string, edit: MusicEdit) => Promise<SoundLibraryView>
+    removeLibrarySound: (kind: 'sfx' | 'music', id: string) => Promise<SoundLibraryView>
+    videoSound: (id: string) => Promise<VideoSoundView>
+    /** A chapter's render, the animate task's report, the app's glitch scan and its contact sheets. */
+    chapterRender: (id: string, chapter: string) => Promise<ChapterRenderView>
+    /** Runs BridgeClip's all-frames scan on the chapter's render again. */
+    rescanChapter: (id: string, chapter: string) => Promise<ChapterRenderView>
+    review: (id: string) => Promise<ReviewView>
+    /** Every video with a final render, newest first. */
+    library: () => Promise<LibraryEntry[]>
+    youtube: (id: string) => Promise<YouTubeView>
+    setYoutube: (id: string, enabled: boolean) => Promise<VideoDetail>
+  }
 }
 
 function subscribe<T>(channel: string, callback: (data: T) => void): () => void {
@@ -507,6 +603,73 @@ const api: BridgeClipAPI = {
   },
   changelog: {
     onShow: (callback) => subscribe('changelog:show', () => callback())
+  },
+  longform: {
+    settings: () => ipcRenderer.invoke('longform:settings'),
+    updateSettings: (update) => ipcRenderer.invoke('longform:updateSettings', update),
+    chooseFolder: (which) => ipcRenderer.invoke('longform:chooseFolder', which),
+    setFreesoundKey: (key) => ipcRenderer.invoke('longform:setFreesoundKey', key),
+    clearFreesoundKey: () => ipcRenderer.invoke('longform:clearFreesoundKey'),
+    saveAccountLabel: (email, label) => ipcRenderer.invoke('longform:saveAccountLabel', email, label),
+    skillInfo: () => ipcRenderer.invoke('longform:skillInfo'),
+    checkSkills: () => ipcRenderer.invoke('longform:checkSkills'),
+    openSkillFolder: () => ipcRenderer.invoke('longform:openSkillFolder'),
+    openTaskFile: (task) => ipcRenderer.invoke('longform:openTaskFile', task),
+    claudeStatus: () => ipcRenderer.invoke('longform:claudeStatus'),
+    qwenCheck: () => ipcRenderer.invoke('longform:qwenCheck'),
+    agyStatus: (refresh = false) => ipcRenderer.invoke('longform:agyStatus', refresh),
+    agyAccountAction: () => ipcRenderer.invoke('longform:agyAccountAction'),
+    agyLogOut: () => ipcRenderer.invoke('longform:agyLogOut'),
+    agySignIn: () => ipcRenderer.invoke('longform:agySignIn'),
+    agyCancelSignIn: () => ipcRenderer.invoke('longform:agyCancelSignIn'),
+    agyOpenSignInPage: () => ipcRenderer.invoke('longform:agyOpenSignInPage'),
+    onAgyAccountAction: (callback) => subscribe('longform:agyAccountAction', callback),
+    videos: () => ipcRenderer.invoke('longform:videos'),
+    video: (id) => ipcRenderer.invoke('longform:video', id),
+    styles: () => ipcRenderer.invoke('longform:styles'),
+    createVideo: (request) => ipcRenderer.invoke('longform:createVideo', request),
+    startPhase: (id, phaseId) => ipcRenderer.invoke('longform:startPhase', id, phaseId),
+    stopPhase: (id, phaseId) => ipcRenderer.invoke('longform:stopPhase', id, phaseId),
+    continuePhase: (id, phaseId) => ipcRenderer.invoke('longform:continuePhase', id, phaseId),
+    approve: (id, approval, note) => ipcRenderer.invoke('longform:approve', id, approval, note),
+    setRunMode: (id, mode) => ipcRenderer.invoke('longform:setRunMode', id, mode),
+    setPhaseChoice: (id, phaseId, task, choice) => ipcRenderer.invoke('longform:setPhaseChoice', id, phaseId, task, choice),
+    deletePreview: (id) => ipcRenderer.invoke('longform:deletePreview', id),
+    deleteVideo: (id) => ipcRenderer.invoke('longform:deleteVideo', id),
+    openVideoFolder: (id) => ipcRenderer.invoke('longform:openVideoFolder', id),
+    runner: () => ipcRenderer.invoke('longform:runner'),
+    activity: () => ipcRenderer.invoke('longform:activity'),
+    onVideoChanged: (callback) => subscribe('longform:videoChanged', callback),
+    onRunner: (callback) => subscribe('longform:runner', callback),
+    onActivity: (callback) => subscribe('longform:activity', callback),
+    research: (id) => ipcRenderer.invoke('longform:research', id),
+    attachReport: (id) => ipcRenderer.invoke('longform:attachReport', id),
+    removeReport: (id, name) => ipcRenderer.invoke('longform:removeReport', id, name),
+    chooseAngle: (id, index) => ipcRenderer.invoke('longform:chooseAngle', id, index),
+    checkQuotes: (id) => ipcRenderer.invoke('longform:checkQuotes', id),
+    script: (id) => ipcRenderer.invoke('longform:script', id),
+    saveScript: (id, edit) => ipcRenderer.invoke('longform:saveScript', id, edit),
+    recheckScript: (id) => ipcRenderer.invoke('longform:recheckScript', id),
+    narration: (id) => ipcRenderer.invoke('longform:narration', id),
+    openVideoFile: (id, relativePath) => ipcRenderer.invoke('longform:openVideoFile', id, relativePath),
+    styleLibrary: () => ipcRenderer.invoke('longform:styleLibrary'),
+    deleteStyle: (name) => ipcRenderer.invoke('longform:deleteStyle', name),
+    openStyleFolder: (name) => ipcRenderer.invoke('longform:openStyleFolder', name),
+    storyboard: (id) => ipcRenderer.invoke('longform:storyboard', id),
+    images: (id) => ipcRenderer.invoke('longform:images', id),
+    soundLibrary: () => ipcRenderer.invoke('longform:soundLibrary'),
+    searchFreesound: (query, minDuration, maxDuration) => ipcRenderer.invoke('longform:searchFreesound', query, minDuration, maxDuration),
+    addFreesound: (id, kind) => ipcRenderer.invoke('longform:addFreesound', id, kind),
+    addMusic: () => ipcRenderer.invoke('longform:addMusic'),
+    updateMusic: (name, edit) => ipcRenderer.invoke('longform:updateMusic', name, edit),
+    removeLibrarySound: (kind, id) => ipcRenderer.invoke('longform:removeLibrarySound', kind, id),
+    videoSound: (id) => ipcRenderer.invoke('longform:videoSound', id),
+    chapterRender: (id, chapter) => ipcRenderer.invoke('longform:chapterRender', id, chapter),
+    rescanChapter: (id, chapter) => ipcRenderer.invoke('longform:rescanChapter', id, chapter),
+    review: (id) => ipcRenderer.invoke('longform:review', id),
+    library: () => ipcRenderer.invoke('longform:library'),
+    youtube: (id) => ipcRenderer.invoke('longform:youtube', id),
+    setYoutube: (id, enabled) => ipcRenderer.invoke('longform:setYoutube', id, enabled)
   }
 }
 
