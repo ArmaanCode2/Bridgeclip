@@ -1,0 +1,285 @@
+import { lstatSync, readdirSync } from 'fs'
+import { delimiter, dirname, isAbsolute, join } from 'path'
+import { spawnCli } from '../assistant/cli-process'
+import { getEnginePath, resolvePythonPath, runtimeEnvironment } from '../pipeline-runner'
+import { isWithinDirectory, authorizeImage, authorizeVideo } from '../security'
+import { loadSettings } from '../settings-store'
+import { resolveBinary } from '../tools'
+import { readJson } from './json-file'
+import { isVideoBusy } from './runner'
+import { skillFolder } from './skill'
+import { findVideo, phaseState, tryReadProject, updateProject } from './videos'
+import type { ChapterRenderView, ChapterScan, SheetImage } from '../../shared/longform-final'
+
+/**
+ * A chapter's render (docs/LONGFORM_PLAN.md § 3 Phase 7): BridgeClip's own all-frames glitch scan
+ * (the skill's scripts/frame_scan.py), and the chapter's render view. The scan result is kept in
+ * project.json `phases.<chNN>.scan`; the animate task's own report is read from logs/animate.json.
+ */
+
+const CHAPTER_ID = /^ch\d{2}$/
+const SCAN_TIMEOUT_MS = 15 * 60 * 1000
+const OUTPUT_LIMIT = 256 * 1024
+const DETAIL_LIMIT = 2000
+const MAX_SHEETS = 30
+const MAX_JSON_BYTES = 4 * 1024 * 1024
+const BUSY_MESSAGE = 'A phase of this video is running, queued or waiting to continue after a limit. Stop it first, then scan again.'
+
+function record(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null
+}
+
+function checkedChapter(raw: unknown): string {
+  if (typeof raw !== 'string' || !CHAPTER_ID.test(raw)) throw new Error('Invalid chapter')
+  return raw
+}
+
+function number(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
+function text(value: unknown, max = 2000): string | null {
+  return typeof value === 'string' && value.trim() ? value.trim().slice(0, max) : null
+}
+
+/** A plain file inside the video's folder, or null (missing, a folder, or reached through a link). */
+function plainFile(folder: string, path: string): { size: number; modified: number } | null {
+  try {
+    const info = lstatSync(path)
+    if (!info.isFile() || !isWithinDirectory(path, folder)) return null
+    return { size: info.size, modified: info.mtimeMs }
+  } catch {
+    return null
+  }
+}
+
+/** The chapter's entry in video/chapters.json, tolerant of a missing or odd file. */
+function chapterEntry(folder: string, chapter: string): Record<string, unknown> | null {
+  const file = record(readJson(join(folder, 'video', 'chapters.json'), 2 * 1024 * 1024, folder))
+  if (!file || !Array.isArray(file.chapters)) return null
+  return file.chapters.map(record).find((entry) => entry?.id === chapter) ?? null
+}
+
+// ---- The scan -------------------------------------------------------------------------------------
+
+/** Keeps the start and the end of a long output: the end holds the verdict or the traceback. */
+function trimmed(output: string): string {
+  const value = output.replace(/\r\n?/g, '\n').trim()
+  if (value.length <= DETAIL_LIMIT) return value
+  return `${value.slice(0, 800).trimEnd()}\n…\n${value.slice(-(DETAIL_LIMIT - 804)).trimStart()}`
+}
+
+function failed(detail: string, exitCode: number | null = null, frames: number | null = null): ChapterScan {
+  return { ok: false, glitch: false, exitCode, frames, detail: trimmed(detail), scannedAt: new Date().toISOString() }
+}
+
+/** Slack for a file system whose modified times are coarse, or a clock a little behind the phase's start. */
+const STALE_SLACK_MS = 5000
+/** frame_scan.py's last line when it finds a glitch. Its other failures also exit 1 (sys.exit with a message). */
+const GLITCH_VERDICT = /^verdict:\s*GLITCH\b/im
+
+/**
+ * Runs frame_scan.py on renders/chapters/<chapter>.mp4 with BridgeClip's engine Python (it has numpy)
+ * and ffmpeg first on PATH. Exit 0 is clean; exit 1 is a glitch only when the output carries the
+ * script's glitch verdict (a missing numpy or ffmpeg, a decode failure or a frame count mismatch also
+ * exit 1). `notBefore` (epoch ms) is when the animate task started: an older render wasn't made by it.
+ * A scan that can't run, is stopped or times out comes back as a failed scan; it never throws.
+ */
+export async function scanChapterRender(videoFolder: string, chapter: string, signal?: AbortSignal, notBefore?: number): Promise<ChapterScan> {
+  const id = checkedChapter(chapter)
+  const relative = `renders/chapters/${id}.mp4`
+  const render = join(videoFolder, 'renders', 'chapters', `${id}.mp4`)
+  const rendered = plainFile(videoFolder, render)
+  if (!rendered) return failed(`${relative} is missing`)
+  if (notBefore !== undefined && rendered.modified < notBefore - STALE_SLACK_MS) {
+    return failed(`${relative} is older than this run, so the animate task didn’t render it again. Redo the chapter.`)
+  }
+  if (signal?.aborted) return failed('The scan was stopped.')
+
+  const script = join(skillFolder(), 'scripts', 'frame_scan.py')
+  if (!plainFile(skillFolder(), script)) return failed(`The armaan-longform skill’s scripts/frame_scan.py was not found (${script}).`)
+
+  let python: string
+  try {
+    python = resolvePythonPath(getEnginePath(), loadSettings().pythonPath)
+  } catch (error) {
+    return failed(`BridgeClip’s Python could not be found: ${error instanceof Error ? error.message : 'unknown error'}`)
+  }
+
+  const env: Record<string, string> = {}
+  for (const [key, value] of Object.entries(runtimeEnvironment())) if (typeof value === 'string') env[key] = value
+  // frame_scan.py starts `ffmpeg` by name, so BridgeClip’s own copy goes first on PATH.
+  const ffmpeg = resolveBinary('ffmpeg')
+  const path = env.PATH ?? ''
+  env.PATH = isAbsolute(ffmpeg) ? `${dirname(ffmpeg)}${path ? delimiter : ''}${path}` : path
+  env.PYTHONIOENCODING = 'utf-8'
+  env.PYTHONDONTWRITEBYTECODE = '1'
+
+  const frames = number(chapterEntry(videoFolder, id)?.frames)
+  const args = [script, relative, ...(frames !== null && Number.isInteger(frames) && frames > 0 ? ['--frames', String(frames)] : [])]
+  const run = spawnCli({ command: python, prefixArgs: [], pathValue: env.PATH }, args, { cwd: videoFolder, env })
+  run.child.stdin?.on('error', () => {})
+  run.child.stdin?.end()
+
+  let stdout = ''
+  let stderr = ''
+  run.child.stdout?.setEncoding('utf8')
+  run.child.stderr?.setEncoding('utf8')
+  run.child.stdout?.on('data', (chunk: string) => { if (stdout.length < OUTPUT_LIMIT) stdout += chunk })
+  run.child.stderr?.on('data', (chunk: string) => { if (stderr.length < OUTPUT_LIMIT) stderr += chunk })
+
+  let timedOut = false
+  const onAbort = (): void => run.stop()
+  signal?.addEventListener('abort', onAbort, { once: true })
+  const timer = setTimeout(() => {
+    timedOut = true
+    run.stop()
+  }, SCAN_TIMEOUT_MS)
+  const { code } = await run.exited
+  clearTimeout(timer)
+  signal?.removeEventListener('abort', onAbort)
+
+  if (signal?.aborted) return failed('The scan was stopped.')
+  if (timedOut) return failed('The scan took longer than 15 minutes and was stopped.')
+  const counted = Number(stdout.match(/frames decoded:\s*(\d+)/i)?.[1])
+  const framesSeen = Number.isFinite(counted) ? counted : null
+  if (code === null) return failed(stderr.trim() || `Could not start Python (${python}).`)
+  // A clean scan's stderr can hold ffmpeg or numpy warnings; it is only the explanation when something went wrong.
+  const detail = code === 0 ? stdout : [stdout.trim(), stderr.trim()].filter(Boolean).join('\n')
+  const glitch = code === 1 && GLITCH_VERDICT.test(stdout)
+  return { ok: code === 0, glitch, exitCode: code, frames: framesSeen, detail: trimmed(detail || `frame_scan.py exited with code ${code} and printed nothing.`), scannedAt: new Date().toISOString() }
+}
+
+// ---- The view -------------------------------------------------------------------------------------
+
+/** What the animate task wrote about the scan: a sentence, or an object turned into one line. */
+function scanText(value: unknown): string | null {
+  const direct = text(value)
+  if (direct) return direct
+  const object = record(value)
+  if (!object) return null
+  const parts = Object.entries(object)
+    .filter(([, entry]) => ['string', 'number', 'boolean'].includes(typeof entry))
+    .map(([key, entry]) => `${key}: ${String(entry)}`)
+  return parts.length ? parts.join(', ').slice(0, 2000) : null
+}
+
+function errorCount(value: unknown): number | null {
+  if (Array.isArray(value)) return value.length
+  const count = typeof value === 'string' && /^\d+$/.test(value.trim()) ? Number(value) : number(value)
+  return count !== null && count >= 0 ? Math.floor(count) : null
+}
+
+/** project.json phases.<id>.scan, checked: it is written by the app, but the file can be edited by hand. */
+function savedScan(raw: unknown): ChapterScan | null {
+  const value = record(raw)
+  if (!value || typeof value.ok !== 'boolean' || typeof value.detail !== 'string') return null
+  const exitCode = number(value.exitCode)
+  const frames = number(value.frames)
+  return {
+    ok: value.ok,
+    // Scans saved before the field existed: exit 1 with the verdict in the saved words.
+    glitch: typeof value.glitch === 'boolean' ? value.glitch : !value.ok && exitCode === 1 && GLITCH_VERDICT.test(value.detail),
+    exitCode: exitCode !== null && Number.isInteger(exitCode) ? exitCode : null,
+    frames: frames !== null && Number.isInteger(frames) && frames >= 0 ? frames : null,
+    detail: value.detail.slice(0, DETAIL_LIMIT),
+    scannedAt: typeof value.scannedAt === 'string' ? value.scannedAt : ''
+  }
+}
+
+function chapterSheets(folder: string, chapter: string): SheetImage[] {
+  const sheets = join(folder, 'review', 'sheets')
+  let names: string[]
+  try {
+    names = readdirSync(sheets, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && entry.name.toLowerCase().startsWith(`${chapter}-`) && entry.name.toLowerCase().endsWith('.png'))
+      .map((entry) => entry.name)
+      .sort()
+      .slice(0, MAX_SHEETS)
+  } catch {
+    return []
+  }
+  return names.map((name) => {
+    try {
+      return { name, file: authorizeImage(join(sheets, name), folder) }
+    } catch {
+      return { name, file: null }
+    }
+  })
+}
+
+export function chapterRenderView(id: unknown, chapter: unknown): ChapterRenderView {
+  const video = findVideo(id)
+  const ch = checkedChapter(chapter)
+  const folder = video.folder
+  const entry = chapterEntry(folder, ch)
+
+  const renderPath = join(folder, 'renders', 'chapters', `${ch}.mp4`)
+  const rendered = plainFile(folder, renderPath)
+  let render: string | null = null
+  if (rendered) {
+    try { render = authorizeVideo(renderPath, folder) } catch { render = null }
+  }
+
+  const log = record(readJson(join(folder, 'logs', 'animate.json'), MAX_JSON_BYTES, folder))
+  const task = record(record(log?.chapters)?.[ch])
+
+  return {
+    id: ch,
+    title: text(entry?.title, 200) ?? ch,
+    start: number(entry?.start),
+    end: number(entry?.end),
+    frames: number(entry?.frames),
+    render,
+    renderBytes: rendered ? rendered.size : null,
+    taskStatus: text(task?.status, 100),
+    // The contract names the key `scan`; the sample's animate task wrote `frameScan`.
+    taskScan: scanText(task?.scan) ?? scanText(task?.frameScan),
+    checkErrors: errorCount(task?.checkErrors),
+    appScan: savedScan((tryReadProject(folder)?.phases[ch] as Record<string, unknown> | undefined)?.scan),
+    sheets: chapterSheets(folder, ch)
+  }
+}
+
+/** Hand scans running now, by video id and chapter, so Stop and quit can reach them and a second click joins the first. */
+const rescans = new Map<string, { abort: AbortController; done: Promise<ChapterRenderView> }>()
+
+/** True while a hand scan of one of the video's chapters runs. The runner counts it as busy. */
+export function rescanInFlight(videoId: string): boolean {
+  return [...rescans.keys()].some((key) => key.startsWith(`${videoId}:`))
+}
+
+/** Stops every hand scan (quit). Each one ends without saving. */
+export function stopRescans(): void {
+  for (const { abort } of rescans.values()) abort.abort()
+}
+
+/** Scans again by hand and keeps the result where the phase's own scan is kept. Refused while the video is busy. */
+export function rescanChapter(id: unknown, chapter: unknown): Promise<ChapterRenderView> {
+  const video = findVideo(id)
+  const ch = checkedChapter(chapter)
+  const key = `${video.id}:${ch}`
+  const running = rescans.get(key)
+  if (running) return running.done
+  if (isVideoBusy(video.id)) return Promise.reject(new Error(BUSY_MESSAGE))
+  const abort = new AbortController()
+  const done = (async (): Promise<ChapterRenderView> => {
+    const scan = await scanChapterRender(video.folder, ch, abort.signal)
+    if (abort.signal.aborted) throw new Error('The scan was stopped.')
+    // Checked again after the wait: a phase started meanwhile may be rendering this chapter, and its own scan wins.
+    // This scan leaves the list first, since the runner counts hand scans as busy and would count this one.
+    let saved = false
+    await updateProject(video, (project) => {
+      rescans.delete(key)
+      if (abort.signal.aborted || isVideoBusy(video.id)) return
+      phaseState(project, ch).scan = scan
+      saved = true
+    })
+    if (!saved) throw new Error(abort.signal.aborted ? 'The scan was stopped.' : 'A phase of this video started while the scan ran, so the scan result was not saved. Scan again when it has finished.')
+    return chapterRenderView(video.id, ch)
+  })()
+  rescans.set(key, { abort, done })
+  const forget = (): void => { if (rescans.get(key)?.done === done) rescans.delete(key) }
+  done.then(forget, forget)
+  return done
+}
