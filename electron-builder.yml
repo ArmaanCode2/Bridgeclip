@@ -43,6 +43,7 @@ extraResources:
     to: engine
     filter:
       - "clip_engine/**/*"
+      - "longform/**/*.py"
       - "assets/**/*"
       - "requirements.txt"
       - "requirements.lock"
