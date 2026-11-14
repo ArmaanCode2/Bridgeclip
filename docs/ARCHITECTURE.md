@@ -135,3 +135,61 @@ Automatic planning (no Jev, not longform) checks each searched part's picks agai
 ### Screen content in split views
 
 The screen panel preserves the complete semantic focus region (paragraph, code example, or chart with labels) and fits it without stretching, with dark padding when its aspect ratio differs. It no longer cuts the sides away to fill a tall panel. Tiny vision boxes retain surrounding context and enlargement stays within the existing upscale limit; absent focus uses the largest unobscured screen region. Camera avoidance cannot discard any part of a known focus. Rendering, face placement and Inspect Framing use the same fitted destination geometry. Vision is prompted to identify complete content blocks rather than isolated words or cursors. Existing clips retain their recorded rendering; these rules apply to new renders.
+
+## Long-form mode
+
+Long-form makes 5–10 minute explainer videos with the `armaan-longform` skill (`~/.claude/skills/armaan-longform`). It is a separate mode, switched at the top of the sidebar, with its own pages and settings. The plan and its phases are in [LONGFORM_PLAN.md](LONGFORM_PLAN.md).
+
+Its main-process code lives in `src/main/longform/`, and its IPC channels all start with `longform:`. They go through the same trusted-sender check as every other channel.
+
+- **Settings** (`settings.ts`): saved in `<userData>/longform/settings.json`, apart from Clips' `settings.json`. The Freesound key is encrypted with the same safeStorage helpers as Clips' keys, goes in through `longform:setFreesoundKey`, and never comes back to the renderer. Folders change only through the native picker in main.
+- **Skill** (`skill.ts`): reads the skill's `VERSION` and the two copies `agy` reads in `~/.gemini`. Check skills runs the skill's read-only `scripts/preflight.py` with the Long-form folders. It never passes the Freesound key.
+- **agy** (`agy.ts`): found by the shared CLI finder (`resolveCli('agy')`, including `%LOCALAPPDATA%\agy\bin`) and run with the allowlisted environment, so no `GEMINI_API_KEY` reaches it. `agy --log-file <file> models` gives the model list and the signed-in account. Only one `agy` command runs at a time. **Log out** and **Sign in** run only on a click: Log out removes the Windows credential `gemini:antigravity`, and Sign in runs `agy acp --login`. The app never signs in, signs out or switches accounts by itself.
+- **Claude Code**: the status comes from `checkProvider('claude')`, and sign-in uses the assistant's sign-in flow. Long-form never signs Claude Code out.
+
+### Long-form videos, phases and the runner
+
+Phase 2 adds videos and the task runner (details in [LONGFORM_PHASE2.md](LONGFORM_PHASE2.md)).
+
+- **Videos** (`videos.ts`, `phases.ts`): each video is a folder `<storage>/projects/<slug>/` with the skill's `project.json` (schema 2). Only the app writes `project.json`, atomically and one write at a time per video. `<userData>/longform/videos.json` remembers every video's folder. The phase list and its rules (what each phase needs, approvals, chapters from the script, rewrite rounds, out of date after a redo) are pure functions.
+- **Runner** (`runner.ts`): one phase per slot across all videos, with slots `claude`, `agy`, `images` and `voice`, plus a FIFO queue saved in `runner.json`.
+  - Run in one go chains ready phases and stops at approvals.
+  - A phase paused by a limit continues at its reset time while BridgeClip is open.
+  - On start-up, phases cut short show as interrupted.
+- **Claude tasks** (`claude-task.ts`) start Claude Code in the video folder with `--permission-mode acceptEdits --add-dir <storage>`, so writes stay inside the video and storage folders. `--disallowedTools "Bash(agy:*)"` keeps tasks from running `agy` themselves. They also get `--setting-sources user` for the user's skills and plugins, and `--strict-mcp-config` with BridgeClip's own MCP server, its token passed only in the environment. TEMP and the Python cache point into the video's `.work/`, and the npm cache into `<storage>/.cache`. The session id is saved to `project.json` as soon as the run reports it.
+- **agy tasks** (`agy-task.ts`) and **image runs** (`agy-images.ts`) go through the pacing gate (`agy-gate.ts`): one run at a time, a gap after each run, hourly, daily and image caps, and a block until a limit's reset. The gate's record lives in `agy-runs.json`. After each run the app reads agy's transcript for a hidden 429 (`agy-transcript.ts`) and checks that the Google account didn't change. An agy run is never stopped partway: Stop waits for it, and quitting while one runs asks first. The other quit handlers do nothing while that quit is held.
+- **Tools for Claude tasks** (`mcp-tools.ts`): a separate loopback MCP server with `make_images` (the app runs agy, finds the images in agy's conversation and sub-agent folders, and saves real PNGs through `nativeImage`), `find_sounds` and `download_sound` (Freesound, CC0 only, key from main). Tasks never see the key.
+- **Delete video** (`delete-video.ts`) removes the video folder, the recorded Claude sessions (in the video's Claude project folder and any other `~/.claude` entry named after the session id, plus hand-run sessions whose own log points at the video folder) and the recorded agy conversations (`brain/<id>/`, `conversations/<id>.*`, and their sub-agents). It only touches well-formed ids, never follows links, and reports what it couldn't remove.
+
+### Long-form research, script and voice
+
+Phases 3 and 4 add the screens and code that work inside a video.
+
+- **Research** (`research.ts`, `quote-check.ts`): reads `research/sources.json`, `notes.md` and `angles.md`. **Attach report** copies a file the user picks into `research/imported/` (never a link). Choosing an angle writes `project.json` `angle`. **Check quotes** fetches each source page and looks for each quote word for word, writing `research/quote-check.json`: every hop is checked as a public address, with a time and size cap, and PDFs are reported as unreadable. `sources.json` is never changed.
+- **Script** (`script.ts`): parses `script/script.md` into chapters and paragraphs and merges `claims.json` with `factcheck.json`. A save rewrites only the edited paragraphs' lines, keeping every other byte. It refuses a stale revision or a busy video. If the script was approved, saving clears the approval and marks later phases out of date. **Run fact-check again** continues the Script phase at its fact-check with the rewrite rounds used up, so no automatic rewrite replaces the user's edits. The Script phase refuses to start when the fact-checker and the writer use the same model.
+- **Voice** (`voice/`, `engine/longform/voice_tools.py`): the app's own runner, following the skill's `tasks/voice.md`.
+  - It designs the narrator once with VoiceDesign when the style has no reference clip, then clones every paragraph with the Base model through Qwen's `speak.py` on the CPU.
+  - Every take is checked for pace, clipping, long pauses, and garbled words (faster-whisper in the engine's Python).
+  - It keeps `audio/narration/manifest.json`, so a stopped run continues at the next unfinished paragraph.
+  - Then it joins and levels the paragraphs, aligns Whisper's timings to the script's own words, and writes `paragraphs.json`, `words.json` and frame-exact `video/chapters.json`. Progress goes to the phase row.
+- **Audio playback:** `authorizeAudio` (`security.ts`) lets the `local-file` protocol serve a `.wav` or `.mp3` only when main authorized that exact file. Clips' job inputs still refuse audio.
+
+### Long-form look and sound
+
+Phases 5 and 6 add read-mostly views of what the Style, Storyboard, Images and Sound tasks wrote, plus the shared libraries.
+
+- **Styles** (`styles.ts`): lists every `<storage>/styles/<name>/` with its palette, fonts, sample image, characters' sheets and cut-out poses, and reference voice. **Delete style** removes only the library copy, refused while a Style phase runs or queues, or while a video using it is busy; every video keeps the copy it took when it started.
+- **Storyboard and images** (`storyboard.ts`, `images-view.ts`): parse `storyboard.json`, `assets.json` and `assets/manifest.json` tolerantly, since AI tasks write them, and resolve every image inside the video folder. The Images view shows the app's agy pacing, so the user can see when the image step continues after a limit.
+- **Sound library and music** (`sound-library.ts`): `<storage>/library/sfx` and `library/music` with their `index.json` files (unknown fields kept; a damaged index is never overwritten). The user can search Freesound (CC0 only, the key stays in main), add tracks to the music folder (copied, with the duration from ffprobe), edit their credits and remove sounds while no Sound phase runs.
+- **A video's sound** (`video-sound.ts`): `audio/cues.json` and `credits.json`, with each cue placed in its chapter from `video/chapters.json`.
+- **Viewing files:** images and audio shown on these pages are authorized one by one with `authorizeImage` and `authorizeAudio` (`security.ts`), each limited to its style, library or video folder. The `local-file` handler serves them from that separate list. Clips' media goes through its own check exactly as before.
+
+### Long-form chapters, review and Library
+
+Phases 7 and 8 finish the mode.
+
+- **Chapter scan** (`chapter-render.ts`): after a chapter phase's animate task reports done, the runner runs the skill's `scripts/frame_scan.py` on `renders/chapters/<id>.mp4` with the engine's Python. It decodes every frame and looks for single-frame and periodic glitches, which happen when a render silently loses an image on one worker. The result is saved in `project.json` `phases.<id>.scan`. A glitch, or a scan that can't run, blocks the phase with the reason instead of calling it done, and **Scan again** runs it by hand.
+- **Review** (`review-view.ts`): the final video's numbers from `logs/review.json` (length, frames, resolution, integrated loudness, true peak), the review's blocking items and calls for the user, the chapters it asks to fix (a fix round is a redo of that chapter, after which Review runs again), the contact sheets, and **Approve final video**.
+- **Library** (`library.ts`): every video with `renders/final.mp4`, newest first, with a thumbnail (`upload/thumbnail.png`, else a review sheet, else a frame taken once with ffmpeg into `.work/`).
+- **YouTube files** (`youtube-view.ts`): reads `upload/` (titles, description, chapters, tags, caption count, thumbnails, pinned comment, checklist) and flags lengths and sizes YouTube refuses. Turning the files on or off writes `project.json` `youtube.enabled`; when the Ending phase already ran, it is marked out of date so it can be run again.
+- **Video playback:** chapter renders and the final video are authorized one by one with `authorizeVideo`, limited to the video folder, like Long-form images and audio.
