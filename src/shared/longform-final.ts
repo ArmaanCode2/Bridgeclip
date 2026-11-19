@@ -18,6 +18,10 @@ export interface ChapterScan {
   /** The scan's own words, trimmed. */
   detail: string
   scannedAt: string
+  /** The person watched the flagged frames and kept the render (Keep this render). */
+  kept?: boolean
+  /** The scan did not run: the render is older than the run, so the animate task did not make it. Not saved. */
+  stale?: boolean
 }
 
 export interface SheetImage {

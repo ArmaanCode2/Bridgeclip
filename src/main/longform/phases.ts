@@ -301,6 +301,7 @@ export function phaseViews(
       resumeAfter: saved?.resumeAfter ?? null,
       // Voice picks up at the next unfinished paragraph without a session.
       canContinue: (!!saved?.session || def.kind === 'voice' || (def.kind === 'chapter' && saved?.rendered === true)) && (status === 'interrupted' || status === 'paused' || status === 'blocked'),
+      canKeep: def.kind === 'chapter' && saved?.rendered === true && status === 'blocked',
       costHint: costHint(def),
       progress: status === 'running' || status === 'stopping' ? progress.get(def.id) ?? null : null
     }

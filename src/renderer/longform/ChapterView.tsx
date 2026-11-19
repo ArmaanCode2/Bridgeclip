@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { RotateCcw, ScanSearch } from 'lucide-react'
+import { Check, RotateCcw, ScanSearch } from 'lucide-react'
 import type { ChapterRenderView, ChapterScan } from '../../shared/longform-final'
 import { getApi } from '../lib/ipc'
 import { errorMessage, formatTimecode } from '../lib/utils'
@@ -21,9 +21,10 @@ import { useVideosStore } from './use-videos-store'
 
 const LIVE = ['running', 'queued', 'stopping']
 
-/** The scan's result as one badge: Clean, Glitch (the scan's verdict), could not scan, or not scanned. */
+/** The scan's result as one badge: Clean, Glitch (the scan's verdict), kept with a flag, could not scan, or not scanned. */
 function scanBadge(scan: ChapterScan | null): { label: string; tone: Tone } {
   if (!scan) return { label: 'Not scanned', tone: 'neutral' }
+  if (scan.glitch && scan.kept) return { label: 'Kept with a flag', tone: 'warning' }
   if (scan.glitch) return { label: 'Glitch', tone: 'danger' }
   if (!scan.ok) return { label: 'Couldn’t scan', tone: 'warning' }
   return { label: 'Clean', tone: 'success' }
@@ -50,6 +51,8 @@ export function ChapterView({ videoId, chapter }: { videoId: string; chapter: st
   const [scanError, setScanError] = useState<string | null>(null)
   const [redoing, setRedoing] = useState(false)
   const [redoError, setRedoError] = useState<string | null>(null)
+  const [keeping, setKeeping] = useState(false)
+  const [keepError, setKeepError] = useState<string | null>(null)
   const [confirm, setConfirm] = useState<ConfirmRequest | null>(null)
   const closeConfirm = useCallback(() => setConfirm(null), [])
 
@@ -68,9 +71,30 @@ export function ChapterView({ videoId, chapter }: { videoId: string; chapter: st
     }
   }
 
+  const keep = async (): Promise<void> => {
+    setKeeping(true)
+    setKeepError(null)
+    try {
+      useVideosStore.getState().applyDetail(await getApi().longform.keepChapterRender(videoId, chapter))
+      void reload()
+    } catch (err) {
+      setKeepError(errorMessage(err, 'Could not keep this render.'))
+    } finally {
+      setKeeping(false)
+    }
+  }
+
+  const askKeep = (): void => setConfirm({
+    title: `Keep this render of ${name}?`,
+    body: 'BridgeClip scans it once more and marks the chapter done, even if a frame is flagged. Keep it only after watching the flagged moment and seeing nothing missing or broken.',
+    confirmLabel: 'Keep render',
+    tone: 'primary',
+    onConfirm: () => void keep()
+  })
+
   const askRedo = (): void => setConfirm({
     title: `Redo ${name}?`,
-    body: 'The chapter renders again and replaces this render. Phases that used it, such as the review and the ending, become out of date.',
+    body: `The chapter renders again and replaces this render, which is kept as .work/${chapter}-previous.mp4. Phases that used it, such as the review and the ending, become out of date.`,
     confirmLabel: 'Redo chapter',
     tone: 'primary',
     onConfirm: () => void redo()
@@ -132,6 +156,7 @@ export function ChapterView({ videoId, chapter }: { videoId: string; chapter: st
       <div className="mt-4 space-y-3">
         {error && <Callout tone="warning" title="Could not refresh this chapter" action={<Button size="sm" onClick={() => void reload()}>Try again</Button>}>{error}</Callout>}
         {redoError && <Callout tone="danger" title="Could not redo this chapter" onDismiss={() => setRedoError(null)}>{redoError}</Callout>}
+        {phase?.canKeep && phase.reason && <Callout tone="warning" title="The frame scan blocked this chapter">{phase.reason}</Callout>}
         {view.checkErrors !== null && view.checkErrors > 0 && (
           <Callout tone="danger" title={view.checkErrors === 1 ? 'The animate check reported 1 error' : `The animate check reported ${view.checkErrors} errors`}>
             Redo the chapter once the cause is fixed.
@@ -192,12 +217,19 @@ export function ChapterView({ videoId, chapter }: { videoId: string; chapter: st
                 </Disclosure>
               )}
               <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5">
-                <Button size="sm" icon={<ScanSearch className="h-3.5 w-3.5" />} loading={scanning} disabled={!view.render || live || scanning} tooltip={!view.render ? 'There is no render to scan' : undefined} onClick={() => void scanAgain()}>
+                <Button size="sm" icon={<ScanSearch className="h-3.5 w-3.5" />} loading={scanning} disabled={!view.render || live || scanning || keeping} tooltip={!view.render ? 'There is no render to scan' : undefined} onClick={() => void scanAgain()}>
                   Scan again
                 </Button>
-                <span className="text-2xs text-ink-subtle">{scanning ? 'Scanning every frame. This can take a few minutes.' : 'Reads every frame, so it can take a few minutes.'}</span>
+                {phase?.canKeep && (
+                  <Button size="sm" variant="primary" icon={<Check className="h-3.5 w-3.5" />} loading={keeping} disabled={!view.render || live || scanning || keeping}
+                    tooltip={!view.render ? 'There is no render to keep' : 'Watch the flagged moment first'} onClick={askKeep}>
+                    Keep this render
+                  </Button>
+                )}
+                <span className="text-2xs text-ink-subtle">{scanning || keeping ? 'Scanning every frame. This can take a few minutes.' : 'Reads every frame, so it can take a few minutes.'}</span>
               </div>
               {scanError && <p role="alert" className="mt-2 text-xs text-danger" data-selectable>{scanError}</p>}
+              {keepError && <p role="alert" className="mt-2 text-xs text-danger" data-selectable>{keepError}</p>}
             </Panel>
           </div>
         </div>

@@ -424,6 +424,8 @@ export interface BridgeClipAPI {
     chapterRender: (id: string, chapter: string) => Promise<ChapterRenderView>
     /** Runs BridgeClip's all-frames scan on the chapter's render again. */
     rescanChapter: (id: string, chapter: string) => Promise<ChapterRenderView>
+    /** Keeps a chapter's render that the frame scan blocked, after scanning it once more. */
+    keepChapterRender: (id: string, chapter: string) => Promise<VideoDetail>
     review: (id: string) => Promise<ReviewView>
     /** Every video with a final render, newest first. */
     library: () => Promise<LibraryEntry[]>
@@ -691,6 +693,7 @@ const api: BridgeClipAPI = {
     videoSound: (id) => ipcRenderer.invoke('longform:videoSound', id),
     chapterRender: (id, chapter) => ipcRenderer.invoke('longform:chapterRender', id, chapter),
     rescanChapter: (id, chapter) => ipcRenderer.invoke('longform:rescanChapter', id, chapter),
+    keepChapterRender: (id, chapter) => ipcRenderer.invoke('longform:keepChapterRender', id, chapter),
     review: (id) => ipcRenderer.invoke('longform:review', id),
     library: () => ipcRenderer.invoke('longform:library'),
     youtube: (id) => ipcRenderer.invoke('longform:youtube', id),

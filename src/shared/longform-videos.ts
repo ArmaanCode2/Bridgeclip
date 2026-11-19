@@ -51,6 +51,8 @@ export interface PhaseView {
   resumeAfter: string | null
   /** A Claude session is saved, so Continue resumes it instead of starting over. */
   canContinue: boolean
+  /** A chapter the frame scan blocked after its animate task finished: the person may keep the render. */
+  canKeep: boolean
   costHint: string
   /** Live progress of a running phase that reports it (Voice: paragraphs done). */
   progress: PhaseProgress | null

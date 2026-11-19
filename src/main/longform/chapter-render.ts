@@ -77,6 +77,23 @@ function failed(detail: string, exitCode: number | null = null, frames: number |
 const STALE_SLACK_MS = 5000
 /** frame_scan.py's last line when it finds a glitch. Its other failures also exit 1 (sys.exit with a message). */
 const GLITCH_VERDICT = /^verdict:\s*GLITCH\b/im
+/** frame_scan.py's line for each single-frame glitch: "  frame 822  diff to previous 3.30, …". */
+const FLAGGED_FRAME = /^\s*frame (\d+)\s+diff to previous/gm
+/** The skill renders chapters at 30 fps (references/project-contract.md). */
+const CHAPTER_FPS = 30
+
+/** Where a scan's glitch is, in plain words: "frame 822 (about 0:27)", or a count and the first one. */
+export function glitchWhere(scan: ChapterScan): string {
+  const frames = [...scan.detail.matchAll(FLAGGED_FRAME)].map((match) => Number(match[1]))
+  if (!frames.length) return /PERIODIC GLITCH/.test(scan.detail) ? 'a repeating pattern of odd frames' : 'a frame'
+  const at = (frame: number): string => {
+    const seconds = Math.floor(frame / CHAPTER_FPS)
+    return `about ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
+  }
+  return frames.length === 1
+    ? `frame ${frames[0]} (${at(frames[0])})`
+    : `${frames.length} frames, the first at frame ${frames[0]} (${at(frames[0])})`
+}
 
 /**
  * Runs frame_scan.py on renders/chapters/<chapter>.mp4 with BridgeClip's engine Python (it has numpy)
@@ -92,7 +109,7 @@ export async function scanChapterRender(videoFolder: string, chapter: string, si
   const rendered = plainFile(videoFolder, render)
   if (!rendered) return failed(`${relative} is missing`)
   if (notBefore !== undefined && rendered.modified < notBefore - STALE_SLACK_MS) {
-    return failed(`${relative} is older than this run, so the animate task didn’t render it again. Redo the chapter.`)
+    return { ...failed(`${relative} is older than this run, so the animate task didn’t render it again.`), stale: true }
   }
   if (signal?.aborted) return failed('The scan was stopped.')
 
@@ -183,7 +200,8 @@ function savedScan(raw: unknown): ChapterScan | null {
     exitCode: exitCode !== null && Number.isInteger(exitCode) ? exitCode : null,
     frames: frames !== null && Number.isInteger(frames) && frames >= 0 ? frames : null,
     detail: value.detail.slice(0, DETAIL_LIMIT),
-    scannedAt: typeof value.scannedAt === 'string' ? value.scannedAt : ''
+    scannedAt: typeof value.scannedAt === 'string' ? value.scannedAt : '',
+    ...(value.kept === true ? { kept: true } : {})
   }
 }
 

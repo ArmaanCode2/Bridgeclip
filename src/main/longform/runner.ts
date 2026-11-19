@@ -1,5 +1,5 @@
 import { app, dialog, type MessageBoxOptions } from 'electron'
-import { existsSync } from 'fs'
+import { existsSync, mkdirSync, renameSync } from 'fs'
 import { basename, dirname, join } from 'path'
 import { logger, errorSummary } from '../logger'
 import { readJson, writeJsonAtomic } from './json-file'
@@ -13,7 +13,7 @@ import { onVoiceTurnFree, voiceChanging, voiceLabBusy } from './qwen-turn'
 import { setLongformWindow, longformWindow, sendToWindow } from './events'
 import { checkedChoice, loadLongformSettings, longformDataFolder } from './settings'
 import { interruptedOutcome, outcome, type AgyRunReport, type TaskContext, type TaskOutcome } from './task-common'
-import { rescanInFlight, scanChapterRender, stopRescans } from './chapter-render'
+import { glitchWhere, rescanInFlight, scanChapterRender, stopRescans } from './chapter-render'
 import {
   MAX_REWRITE_ROUNDS, choiceFor, downstreamOf, markRedo, missingNeeds, nextTask, type LivePhase, type PhaseDef, type ProjectFile
 } from './phases'
@@ -113,8 +113,9 @@ export function isVideoBusy(videoId: string): boolean {
   return queue.some((entry) => entry.videoId === videoId)
     || [...active.values()].some((run) => run.videoId === videoId)
     || [...timers.keys()].some((key) => key.startsWith(`${videoId}:`))
-    // A frame scan started by hand (Scan again) is work on the video too.
+    // A frame scan started by hand (Scan again, Keep this render) is work on the video too.
     || rescanInFlight(videoId)
+    || [...keeping].some((key) => key.startsWith(`${videoId}:`))
 }
 
 /** After a delete: no timer or queue entry may point at the video. */
@@ -385,6 +386,17 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
     return
   }
 
+  // A redo means a new render. With the old one in place, the animate task sees an up-to-date
+  // chapter and skips it, and the scan then refuses the old file, so it waits in .work instead.
+  if (entry.mode === 'start' && def.kind === 'chapter' && def.chapter) {
+    const moved = moveRenderAside(video.folder, def.chapter)
+    if (moved !== true) {
+      await updateProject(video, (file) => { Object.assign(phaseState(file, def.id), { status: 'blocked', reason: moved }) }).catch(warnWrite)
+      logActivity(video, def.id, 'blocked', { provider: providerOf(project, def, null), detail: moved })
+      return
+    }
+  }
+
   const now = new Date().toISOString()
   project = await updateProject(video, (file) => {
     const phase = phaseState(file, def.id)
@@ -463,11 +475,16 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
       await endScan(video, def, outcome('interrupted', quitting ? 'BridgeClip closed during the frame scan.' : 'Stopped during the frame scan. Continue scans again.'), startedAt)
       return
     }
-    await updateProject(video, (file) => { phaseState(file, def.id).scan = scan }).catch(warnWrite)
+    const { stale, ...saved } = scan
+    await updateProject(video, (file) => { phaseState(file, def.id).scan = saved }).catch(warnWrite)
     if (!scan.ok) {
+      // A flagged frame is often the picture itself (a fast move, a one-frame flash), which renders
+      // again identically, so the person decides: keep the render or redo the chapter.
       const reason = scan.glitch
-        ? 'BridgeClip’s frame scan found a glitch in the render. Redo the chapter: a second render usually comes out clean.'
-        : `BridgeClip’s frame scan could not check the render: ${scan.detail.split('\n').find((line) => line.trim()) ?? 'no reason given'} Fix that, then Continue to scan again.`
+        ? `BridgeClip’s frame scan flagged ${glitchWhere(scan)}. A fast move or a one-frame flash can look like a lost frame. Open the chapter and watch that moment: if it looks right, Keep this render; if a picture is missing or broken, Redo the chapter.`
+        : stale
+          ? `BridgeClip’s frame scan didn’t run: ${scan.detail} Open the chapter and Keep this render to scan and keep the existing file, or Redo the chapter to render it again.`
+          : `BridgeClip’s frame scan could not check the render: ${scan.detail.split('\n').find((line) => line.trim()) ?? 'no reason given'} Fix that, then Continue to scan again.`
       await endScan(video, def, outcome('blocked', reason), startedAt)
       return
     }
@@ -507,7 +524,7 @@ async function endPhase(video: VideoEntry, defs: PhaseDef[], def: PhaseDef, task
   if (result.status === 'paused' && result.resumeAfter) armTimer(video.id, def.id, result.resumeAfter)
 }
 
-async function finishPhase(video: VideoEntry, def: PhaseDef, startedAt: number): Promise<void> {
+async function finishPhase(video: VideoEntry, def: PhaseDef, startedAt: number, detail?: string): Promise<void> {
   setProgress(video.id, def.id, null)
   const now = new Date().toISOString()
   const project = await updateProject(video, (file) => {
@@ -519,7 +536,7 @@ async function finishPhase(video: VideoEntry, def: PhaseDef, startedAt: number):
     provider: providerOf(project, def, null),
     durationMs: Date.now() - startedAt,
     tokens: project.phases[def.id]?.tokens ?? null,
-    detail: def.tasks.length === 0 ? 'Nothing to run: YouTube files are off.' : null
+    detail: detail ?? (def.tasks.length === 0 ? 'Nothing to run: YouTube files are off.' : null)
   })
   // A phase waiting for approval stops the chain until the user approves, and so does a Stop
   // pressed while its last agy run was finishing.
@@ -642,6 +659,63 @@ export function continuePhase(id: unknown, phaseId: unknown): VideoDetail {
   }
   enqueue(video, project, def, 'continue', 'user')
   return getVideo(video.id)
+}
+
+/** Keep this render requests scanning now, by video and chapter, so a second click doesn't start another. */
+const keeping = new Set<string>()
+
+/**
+ * Keep this render: the person watched the chapter and keeps the render the frame scan blocked. A
+ * fast move or a one-frame flash looks like a lost frame to the scan and renders again identically,
+ * so Redo can't clear it. The render is scanned once more first, so what is kept is the current file
+ * with its flags on record; a scan that can't run keeps nothing.
+ */
+export async function keepChapterRender(id: unknown, phaseId: unknown): Promise<VideoDetail> {
+  const { video, project, def, status } = loadPhase(id, phaseId)
+  if (def.kind !== 'chapter' || !def.chapter) throw new Error('Only a chapter’s render can be kept.')
+  if (status.status !== 'blocked' || phaseState(project, def.id).rendered !== true) {
+    throw new Error('Keep this render is for a chapter whose finished render the frame scan blocked.')
+  }
+  const key = keyOf(video.id, def.id)
+  if (keeping.has(key)) throw new Error('This render is already being scanned to keep it.')
+  if (isVideoBusy(video.id)) throw new Error('A phase of this video is running, queued or scanning. Wait for it to finish, then keep the render.')
+  keeping.add(key)
+  try {
+    const startedAt = Date.now()
+    const scan = await scanChapterRender(video.folder, def.chapter)
+    if (!scan.ok && !scan.glitch) {
+      throw new Error(`The render could not be scanned, so it was not kept: ${scan.detail.split('\n').find((line) => line.trim()) ?? 'no reason given'}`)
+    }
+    let kept = false
+    await updateProject(video, (file) => {
+      // Checked again inside the write, without this request counting as busy: a run started during the scan wins.
+      keeping.delete(key)
+      const phase = phaseState(file, def.id)
+      if (phase.status !== 'blocked' || isVideoBusy(video.id)) return
+      phase.scan = scan.glitch ? { ...scan, kept: true } : scan
+      kept = true
+    })
+    if (!kept) throw new Error('This chapter changed while its render was scanned. Look at it again, then keep the render.')
+    await finishPhase(video, def, startedAt, scan.glitch
+      ? `Render kept by you. The frame scan flagged ${glitchWhere(scan)}.`
+      : 'Render kept by you. The frame scan came back clean.')
+  } finally {
+    keeping.delete(key)
+  }
+  return getVideo(video.id)
+}
+
+/** Moves renders/chapters/<chapter>.mp4 to .work/<chapter>-previous.mp4, replacing an older one. True when moved or absent. */
+function moveRenderAside(folder: string, chapter: string): true | string {
+  const render = join(folder, 'renders', 'chapters', `${chapter}.mp4`)
+  if (!existsSync(render)) return true
+  try {
+    mkdirSync(join(folder, '.work'), { recursive: true })
+    renameSync(render, join(folder, '.work', `${chapter}-previous.mp4`))
+    return true
+  } catch (error) {
+    return `The previous render (renders/chapters/${chapter}.mp4) could not be moved aside for the new one: ${error instanceof Error ? error.message : 'unknown error'}. Close anything playing it, then redo the chapter.`
+  }
 }
 
 /** A Claude or voice task stops now. An agy run always finishes first; the phase stops after it. */
