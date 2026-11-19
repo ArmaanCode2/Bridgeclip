@@ -48,8 +48,15 @@ MIN_SPIKES, MAX_SPIKES, SECONDS_PER_SPIKE = 30, 90, 240
 # Chat reacts a few seconds after something happens (stream delay, then typing).
 MOMENT_BEFORE_SECONDS = 20
 MOMENT_AFTER_SECONDS = 5
-# Chat and video lengths differ by more than this: another stream or a cut video.
+# Chat and video lengths differ by more than this: another stream or a cut video. A local
+# file has no VOD id to prove it is the same stream, so its length must match closely:
+# a few seconds cut from the start would shift every reaction off its moment.
 MAX_LENGTH_DIFFERENCE_SECONDS = 30
+MAX_LOCAL_LENGTH_DIFFERENCE_SECONDS = 5
+# Checks end after this many fail in a row; one refused moment does not end them.
+MAX_FAILED_CHECKS_IN_A_ROW = 3
+# Errors that would fail every check alike: a bad key, no credits, a missing model or endpoint.
+EVERY_REQUEST_FAILS = frozenset({'auth', 'quota', 'model_not_found', 'endpoint_not_found', 'model_missing', 'url_missing'})
 MAX_SAMPLES = 8
 
 # Planner checks for reactions no clip covers: 10 per job, rising to 15 for streams of five hours or more.
@@ -241,7 +248,8 @@ def chat_mismatch(info: ChatInfo, video_url: str, video_duration: float) -> Opti
         return 'different_vod'
     if not vod and not os.path.isabs(video_url or ''):
         return 'unsupported_source'
-    if abs(video_duration - info.length) > MAX_LENGTH_DIFFERENCE_SECONDS:
+    allowed = MAX_LENGTH_DIFFERENCE_SECONDS if vod else MAX_LOCAL_LENGTH_DIFFERENCE_SECONDS
+    if abs(video_duration - info.length) > allowed:
         return 'length_mismatch'
     return None
 
@@ -376,11 +384,22 @@ def match_spikes(spikes: list[dict], clips: list[tuple[int, int]]) -> list[dict]
     matches = []
     for spike in spikes:
         clip = next((list(span) for span in clips if covers_moment(spike, *span)), None)
-        a, b = spike['moment_ms']
-        near = None if clip else next(
-            (list(span) for span in clips if span[0] - NEAR_CLIP_MS < b and a < span[1] + NEAR_CLIP_MS), None)
+        near = None if clip else next((list(span) for span in clips if near_clip(spike, *span)), None)
         matches.append({**spike, 'clip_ms': clip, 'near_clip_ms': near})
     return matches
+
+
+def near_clip(spike: dict, start_ms: int, end_ms: int) -> bool:
+    """Whether a clip touches, or ends or starts within NEAR_CLIP_MS of, the reaction's moment."""
+    a, b = spike['moment_ms']
+    return start_ms - NEAR_CLIP_MS < b and a < end_ms + NEAR_CLIP_MS
+
+
+def fails_every_request(error: BaseException) -> bool:
+    """A provider error that no other request would avoid (a planner error keeps the provider's as its cause)."""
+    reason = getattr(error, 'reason', None) or getattr(error.__cause__, 'reason', None)
+    text = str(error)
+    return reason in EVERY_REQUEST_FAILS or 'out of credits' in text or bool(re.search(r'\((401|402|404)\)', text))
 
 
 def analyze_chat(path: str, video_url: str, video_duration: float, clips: list[tuple[int, int]],
@@ -421,8 +440,9 @@ def check_limit(video_duration: float) -> int:
     return max(MIN_CHECKS, min(MAX_CHECKS, round(video_duration / 3600 * CHECKS_PER_HOUR)))
 
 
-def spikes_to_check(report: dict, limit: int, judged: list[tuple[int, int]] = ()) -> list[dict]:
-    """Reactions away from every clip that point at something on screen, strongest first.
+def spikes_to_check(report: dict, limit: int, judged: list[tuple[int, int]] = (),
+                    range_start: Optional[float] = None, range_end: Optional[float] = None) -> list[dict]:
+    """Reactions away from every clip that point at something on screen, strongest first, inside the job's range.
 
     `judged` are moments the planner or Jev already turned down; a reaction inside
     one is marked and left alone rather than argued again.
@@ -432,6 +452,9 @@ def spikes_to_check(report: dict, limit: int, judged: list[tuple[int, int]] = ()
     open_spikes = []
     for spike in report['spikes']:
         if spike['clip_ms'] is not None or spike['near_clip_ms'] is not None or spike['label'] in NOT_ON_SCREEN:
+            continue
+        seconds = spike['time_ms'] / 1000
+        if (range_start is not None and seconds < range_start) or (range_end is not None and seconds > range_end):
             continue
         if any(covers_moment(spike, start, end) for start, end in judged):
             spike['check'] = {'status': 'skipped', 'reason': 'already_judged_by_the_planner'}

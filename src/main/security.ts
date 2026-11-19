@@ -65,7 +65,7 @@ export function authorizeChatFile(path: string): string {
   const canonical = realpathSync(path)
   const file = statSync(canonical)
   if (!isChatFileName(canonical) || !file.isFile() || file.size > MAX_CHAT_FILE_BYTES) {
-    throw new Error('Choose a Twitch chat .json file of 2 GB or less')
+    throw new Error('Choose a TwitchDownloader chat .json or .json.gz file of 2 GB or less')
   }
   selectedChats.set(canonical, { dev: file.dev, ino: file.ino })
   return canonical

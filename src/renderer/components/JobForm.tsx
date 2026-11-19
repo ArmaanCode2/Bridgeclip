@@ -1,4 +1,4 @@
-import { normalizeVideoSource, twitchSourceError } from '../../shared/video-source'
+import { normalizeVideoSource, twitchSourceError, twitchVodId } from '../../shared/video-source'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { ArrowLeft, ArrowRight, Check, CheckCircle2, Clock3, ListVideo, Minus, Plus, Sparkles } from 'lucide-react'
 import { cn, MOD_KEY, parseTimecode, sourceLabel } from '../lib/utils'
@@ -275,7 +275,9 @@ function VideoStep({ draft, update, trimError, disabled }: { draft: ClipDraft; u
         {/* A chat belongs to one VOD: a new or cleared video drops it. */}
         <SourcePicker value={draft.source} onChange={(source) => update(source === draft.source ? { source } : { source, chatPath: '' })} disabled={disabled} />
       </section>
-      {draft.source && <ChatFileRow value={draft.chatPath} onChange={(chatPath) => update({ chatPath })} disabled={disabled} />}
+      {/* Chat lines up only with a Twitch VOD link or a local file of that VOD. */}
+      {(twitchVodId(draft.source) || (draft.source && !/^https?:\/\//i.test(draft.source.trim()))) &&
+        <ChatFileRow value={draft.chatPath} onChange={(chatPath) => update({ chatPath })} disabled={disabled} />}
       <SettingRow
         title="Preferred part of the video"
         description="Suggest where to find clips. The full source is transcribed; boundaries may expand to preserve complete ideas."
@@ -326,7 +328,7 @@ function ChatFileRow({ value, onChange, disabled }: { value: string; onChange: (
         onChange(file)
       }
     } catch {
-      setError('Choose a TwitchDownloader chat .json file of 2 GB or less.')
+      setError('Choose a TwitchDownloader chat .json or .json.gz file of 2 GB or less.')
     }
   }
   return (

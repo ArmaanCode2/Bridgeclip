@@ -543,6 +543,8 @@ class IntelligencePlannerService:
         self._progress = progress
         if (discovery_feedback is None and chat_moment is None) or not hasattr(self, 'audit'):
             self.audit = {'requests': []}
+            # Candidates this run's planning left out (score floor, judge, overlaps), for the chat check.
+            self.dropped_intervals = []
         self._discovery_feedback = discovery_feedback
 
         # With Jev the range guides discovery, never transcript coverage or
@@ -847,6 +849,7 @@ class IntelligencePlannerService:
             segments = [c for c in segments
                 if any(overlaps([c.start_time_ms, c.end_time_ms], span) for span in discovery_feedback['search_intervals'])
                 and not any(overlaps([c.start_time_ms, c.end_time_ms], old['interval']) for old in discovery_feedback['previous_candidates'])]
+        proposed = list(segments)
         judged = 0
         if judging and segments:
             if progress:
@@ -878,6 +881,10 @@ class IntelligencePlannerService:
         # Jev keeps boundary alternatives until review; otherwise overlaps drop here.
         ranked = self._finalize_clips(segments, clip_count, allow_alternatives=jev_enabled and bool(transcript))
         final = self._apply_score_floor(ranked, min_score) if min_score is not None else ranked
+        if chat_moment is None:
+            kept = {id(clip) for clip in final}
+            self.dropped_intervals = getattr(self, 'dropped_intervals', []) + [
+                (clip.start_time_ms, clip.end_time_ms) for clip in proposed if id(clip) not in kept]
         skipped = len(ranked) - len(final)
         if skipped:
             below = all(c.virality_score < min_score and not getattr(c, "_unscored", False) for c in final)

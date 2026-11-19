@@ -1,6 +1,6 @@
 import { randomUUID } from 'crypto'
 import { app } from 'electron'
-import { copyFile } from 'fs/promises'
+import { copyFile, link } from 'fs/promises'
 import { join } from 'path'
 import { loadSettings } from './settings-store'
 import { ensureOutputDir } from './file-manager'
@@ -134,9 +134,10 @@ export async function startClipJobRequest(request: unknown, options: { resumeTra
     return { error: 'Could not create the clipping run. Check the output folder and retry.' }
   }
   // The run keeps its own copy, so Run again and Continue still find the chat after the original moves.
+  // A hard link on the same drive costs no space or time; another drive gets a real copy.
   if (chatSource) {
     const copy = join(settings.outputDirectory, jobId, chatSource.toLowerCase().endsWith('.gz') ? 'chat.json.gz' : 'chat.json')
-    try { await copyFile(chatSource, copy) } catch {
+    try { await link(chatSource, copy).catch(() => copyFile(chatSource, copy)) } catch {
       try { finishRunRecord(settings.outputDirectory, jobId, 'failed', 'Could not copy the Twitch chat file.') } catch { /* Output folder may be unavailable. */ }
       return { error: 'Could not copy the Twitch chat file. Check the output folder and retry.' }
     }

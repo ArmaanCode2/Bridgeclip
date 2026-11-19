@@ -69,7 +69,7 @@ export function parseClipChat(value: unknown): ClipChat | null {
     time_ms: value.time_ms,
     people: value.people,
     normal: value.normal,
-    label: boundedText(value.label, 32) ?? 'other',
+    label: boundedText(value.label, 32) || 'other',
     words: Array.isArray(value.words) ? value.words.filter((word): word is string => typeof word === 'string').slice(0, 4).map((word) => word.slice(0, 32)) : [],
     found: value.found === true
   }

@@ -37,6 +37,7 @@ from clip_engine.services.editorial_vision import EditorialVision
 from clip_engine.services.editorial_review import protect_acknowledgments, review_duplicate_candidates, editorial_summary
 from clip_engine.services.chat_signals import (
     CLIP_GAP_MS,
+    MAX_FAILED_CHECKS_IN_A_ROW,
     NOT_ON_SCREEN,
     analyze_chat,
     chat_summary,
@@ -44,7 +45,9 @@ from clip_engine.services.chat_signals import (
     check_limit,
     clip_chat,
     covers_moment,
+    fails_every_request,
     frame_times,
+    near_clip,
     planner_moment,
     protected_interval,
     spikes_to_check,
@@ -54,7 +57,7 @@ from clip_engine.services.intelligence_planner import (
     ClipPlanResponse,
     ClipPlanSegment,
     IntelligencePlannerService,
-    VisualPlanningUnsupportedError,
+    PlanningApiCosts,
 )
 from clip_engine.services.memory_monitor import (
     force_gc,
@@ -89,6 +92,8 @@ from clip_engine.services.webhook_service import (
 )
 
 logger = logging.getLogger(__name__)
+
+MAX_AUDIT_CANDIDATES = 128
 
 
 class JobStatus(str, Enum):
@@ -590,12 +595,7 @@ class AIClippingPipeline:
                         if any(overlaps([c.start_time_ms, c.end_time_ms], span) for span in feedback['search_intervals'])
                         and not any(overlaps([c.start_time_ms, c.end_time_ms], old['interval']) for old in feedback['previous_candidates'])]
                     edit_audit['discovery']['status'] = 'completed'
-                    if extra.api_costs:
-                        if clip_plan.api_costs:
-                            for field in ('prompt_tokens', 'completion_tokens', 'total_tokens', 'estimated_cost_usd', 'attempts'):
-                                setattr(clip_plan.api_costs, field, getattr(clip_plan.api_costs, field) + getattr(extra.api_costs, field))
-                        else:
-                            clip_plan.api_costs = extra.api_costs
+                    self._add_planning_costs(clip_plan, extra)
                 except asyncio.CancelledError:
                     raise
                 except Exception:
@@ -631,10 +631,21 @@ class AIClippingPipeline:
                 # The stage the selection loop reported, so the timeline gains no row.
                 stage = "reviewing" if jev_enabled else "planning"
                 await self._check_chat(job_id, request, accepted, video_duration, effective_end_time, edit_audit, stage)
+                # Turned down by the selection loop, or by the planner's score floor or judge.
                 judged = [tuple(entry['original_interval']) for entry in edit_audit['candidates'] if entry['status'] != 'accepted']
-                accepted.extend(await self._find_chat_clips(
+                judged += list(getattr(self.intelligence_planner, 'dropped_intervals', []))
+                found = await self._find_chat_clips(
                     job_id, edit_audit['chat'], accepted, planning_args, clip_plan, download_result.video_path, work_dir,
-                    video_duration, jev_enabled, stage, review_chat_clip, judged, speech_required=jev_enabled))
+                    video_duration, jev_enabled, stage, review_chat_clip, judged, speech_required=jev_enabled)
+                for segment in found:
+                    # The Edit Inspector and render bookkeeping follow every accepted clip, chat ones included.
+                    # The app reads at most MAX_AUDIT_CANDIDATES (src/shared/editorial.ts); more would hide the whole trace.
+                    if len(edit_audit['candidates']) >= MAX_AUDIT_CANDIDATES:
+                        break
+                    edit_audit['candidates'].append({'candidate_index': len(edit_audit['candidates']), 'title': segment.summary or '',
+                        'discovery_pass': 1, 'original_interval': [segment.start_time_ms, segment.end_time_ms],
+                        'clip_index': None, 'status': 'accepted', 'report': segment.editorial, 'source': 'chat'})
+                accepted.extend(found)
                 edit_audit['planner'] = getattr(self.intelligence_planner, 'audit', edit_audit['planner'])
                 self._save_chat_report(job_id, edit_audit['chat'])
                 save_edit_audit()
@@ -1262,10 +1273,10 @@ class AIClippingPipeline:
         """
         self._update_progress(job_id, JobStatus.PLANNING, 36, "Checking Twitch chat...", stage_id=stage)
         try:
+            # The whole video: Jev picks can reach past a preferred range. Only the checks keep to it.
             report = await asyncio.to_thread(
                 analyze_chat, request.chat_path, request.video_url, video_duration,
                 [(clip.start_time_ms, clip.end_time_ms) for clip in clips],
-                request.start_time_seconds, end_time_seconds,
             )
         except asyncio.CancelledError:
             raise
@@ -1331,7 +1342,8 @@ class AIClippingPipeline:
         """
         min_seconds, max_seconds = resolve_clip_duration_bounds(
             planning_args['duration_ranges'], planning_args['min_duration_seconds'], planning_args['max_duration_seconds'])
-        todo = spikes_to_check(report, check_limit(video_duration), judged)
+        todo = spikes_to_check(report, check_limit(video_duration), judged,
+                               planning_args.get('start_time_seconds'), planning_args.get('end_time_seconds'))
         if not todo:
             return []
         if provider_of(self.settings) == 'claude-plan':
@@ -1352,9 +1364,10 @@ class AIClippingPipeline:
             return any(candidate.start_time_ms < c.end_time_ms + CLIP_GAP_MS and c.start_time_ms < candidate.end_time_ms + CLIP_GAP_MS
                        for c in clips + found)
 
+        failures_in_a_row = 0
         for number, spike in enumerate(todo, 1):
-            if any(covers_moment(spike, c.start_time_ms, c.end_time_ms) for c in found):
-                spike['check'] = {'status': 'covered_by_a_found_clip'}
+            if any(near_clip(spike, c.start_time_ms, c.end_time_ms) for c in found):
+                spike['check'] = {'status': 'skipped', 'reason': 'near_a_found_clip'}
                 continue
             seconds = spike['time_ms'] // 1000
             self._update_progress(job_id, JobStatus.PLANNING, 38,
@@ -1373,6 +1386,7 @@ class AIClippingPipeline:
                 continue
             audit_before = getattr(self.intelligence_planner, 'audit', None)
             first_request = len(audit_before['requests']) if audit_before else 0
+            plan = None
             try:
                 frames = await sample_frames_at(
                     video_path, os.path.join(work_dir, 'chat_frames', str(spike['time_ms'])), frame_times(spike, window),
@@ -1384,6 +1398,7 @@ class AIClippingPipeline:
                     'jev_enabled': False, 'chat_moment': moment, 'progress': None,
                 })
                 self._add_planning_costs(clip_plan, plan)
+                failures_in_a_row = 0
                 segment = plan.segments[0] if plan.segments else None
                 if segment is None:
                     reason = 'nothing_there'
@@ -1405,21 +1420,26 @@ class AIClippingPipeline:
             except Exception as error:
                 logger.warning("Chat moment at %ss could not be checked: %s", seconds, type(error).__name__)
                 spike['check'] = {'status': 'failed'}
+                failures_in_a_row += 1
                 try:
                     raise_if_stopped()
                 except Exception:
                     # The Claude plan stopped answering: spend nothing more on optional checks.
                     break
-                # A bad key, missing model or no credits fails every check alike.
-                if getattr(error, 'retryable', True) is False and not isinstance(error, VisualPlanningUnsupportedError):
+                # A bad key, no credits or a missing model fails every check alike; one refused moment does not.
+                if fails_every_request(error) or failures_in_a_row >= MAX_FAILED_CHECKS_IN_A_ROW:
                     break
                 continue
             finally:
                 audit = getattr(self.intelligence_planner, 'audit', None)
                 if audit:
                     # A planner that had no audit yet starts one with this request.
-                    for record in audit['requests'][first_request if audit is audit_before else 0:]:
+                    new_records = audit['requests'][first_request if audit is audit_before else 0:]
+                    for record in new_records:
                         record['kind'] = 'chat'
+                    if plan is None:
+                        # The planner bills each attempt before it fails; those calls still cost money.
+                        self._add_failed_request_costs(clip_plan, new_records)
             if reason:
                 spike['check'] = {'status': 'no_clip', 'reason': reason}
                 if reason == 'review_budget':
@@ -1451,6 +1471,23 @@ class AIClippingPipeline:
         for name in ('prompt_tokens', 'completion_tokens', 'total_tokens', 'estimated_cost_usd', 'attempts'):
             setattr(clip_plan.api_costs, name, getattr(clip_plan.api_costs, name) + getattr(extra.api_costs, name))
         clip_plan.api_costs.cost_incomplete = clip_plan.api_costs.cost_incomplete or extra.api_costs.cost_incomplete
+
+    def _add_failed_request_costs(self, clip_plan: ClipPlanResponse, records: list[dict]) -> None:
+        """Count planner requests that were billed but ended in an error, from their audit records."""
+        used = [r['usage'] for r in records if isinstance(r.get('usage'), dict)]
+        if not used:
+            return
+        if not clip_plan.api_costs:
+            clip_plan.api_costs = PlanningApiCosts(provider=provider_of(self.settings))
+        costs = clip_plan.api_costs
+        for usage in used:
+            for name in ('prompt_tokens', 'completion_tokens', 'total_tokens'):
+                setattr(costs, name, getattr(costs, name) + (usage.get(name) or 0))
+            if usage.get('cost') is None:
+                costs.cost_incomplete = True
+            else:
+                costs.estimated_cost_usd += usage['cost']
+            costs.attempts += 1
 
     def _get_local_output_dir(self, job_id: str) -> str:
         """Get the local output directory for a job, creating it if needed."""
