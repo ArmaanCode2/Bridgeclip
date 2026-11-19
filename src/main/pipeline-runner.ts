@@ -495,6 +495,7 @@ export function startClipJob(
     } : {}),
     ...(config.clipRequest ? { clip_request: config.clipRequest } : {}),
     ...(config.resumeTranscript ? { resume_transcript: config.resumeTranscript } : {}),
+    ...(config.chatPath ? { chat_file: config.chatPath } : {}),
     max_clips: config.maxClips,
     auto_clip_count: config.autoClipCount,
     duration_ranges: config.durationRanges,

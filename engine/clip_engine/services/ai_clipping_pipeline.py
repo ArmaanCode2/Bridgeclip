@@ -35,6 +35,13 @@ from clip_engine.services.coherence_review import CoherenceReviewer, CoherenceRe
 from clip_engine.services.editorial_context import analyze_reactions, empty_report, repair_context_boundaries
 from clip_engine.services.editorial_vision import EditorialVision
 from clip_engine.services.editorial_review import protect_acknowledgments, review_duplicate_candidates, editorial_summary
+from clip_engine.services.chat_signals import (
+    NOT_ON_SCREEN,
+    analyze_chat,
+    chat_summary,
+    clip_chat,
+    protected_interval,
+)
 from clip_engine.services.intelligence_planner import (
     MAX_CLIP_REQUEST_CHARS,
     ClipPlanResponse,
@@ -128,6 +135,8 @@ class ClippingJobRequest:
     caption_preset: str = 'pop'
     # transcript.json from an earlier run of the same video; when set, it replaces transcription.
     resume_transcript_path: Optional[str] = None
+    # A TwitchDownloader chat file for this VOD; when set, the chat check runs before rendering.
+    chat_path: Optional[str] = None
 
     def __post_init__(self):
         validate_video_speed(self.video_speed)
@@ -570,6 +579,12 @@ class AIClippingPipeline:
                 if not pending:
                     break
             raise_if_stopped()
+            if request.chat_path:
+                # The stage the selection loop reported, so the timeline gains no row.
+                stage = "reviewing" if jev_enabled else "planning"
+                await self._check_chat(job_id, request, accepted, video_duration, effective_end_time, edit_audit, stage)
+                self._save_chat_report(job_id, edit_audit['chat'])
+                save_edit_audit()
             clip_plan.segments = accepted
             clip_plan.total_clips = len(accepted)
             if not accepted:
@@ -899,6 +914,7 @@ class AIClippingPipeline:
                         description=segment.description,
                         chapters=self._chapter_dicts(segment),
                         editorial=editorial_summary(segment.editorial),
+                        chat=segment.chat,
                     )
 
                 upload_tasks = [
@@ -1040,6 +1056,8 @@ class AIClippingPipeline:
                 },
                 "api_costs": api_costs,
             }
+            if edit_audit and edit_audit.get('chat'):
+                metrics["chat_check"] = chat_summary(edit_audit['chat'])
 
             job_output = JobOutput(
                 job_id=job_id,
@@ -1171,6 +1189,61 @@ class AIClippingPipeline:
             self._current_owner_user_id = None
 
 
+    async def _check_chat(
+        self,
+        job_id: str,
+        request: ClippingJobRequest,
+        clips: list[ClipPlanSegment],
+        video_duration: float,
+        end_time_seconds: Optional[float],
+        edit_audit: dict,
+        stage: str,
+    ) -> None:
+        """Mark each selected clip that holds a big Twitch chat reaction and keep that moment out of pacing cuts.
+
+        Never fails the job and never removes, rescores or reorders a clip. The
+        report, with the reactions no clip covers, is saved as chat_signals.json.
+        """
+        self._update_progress(job_id, JobStatus.PLANNING, 36, "Checking Twitch chat...", stage_id=stage)
+        try:
+            report = await asyncio.to_thread(
+                analyze_chat, request.chat_path, request.video_url, video_duration,
+                [(clip.start_time_ms, clip.end_time_ms) for clip in clips],
+                request.start_time_seconds, end_time_seconds,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Chat check failed; rendering the clips without it")
+            report = {'status': 'skipped', 'reason': 'error'}
+        for spike in report.get('spikes', []):
+            # Review & edit can hold alternatives with the same span; each gets the badge.
+            for clip in (c for c in clips if spike['clip_ms'] == [c.start_time_ms, c.end_time_ms]):
+                if clip.chat is None or spike['people'] > clip.chat['people']:
+                    clip.chat = clip_chat(spike)
+                # Chat answering the streamer (a poll, yes or no) points at nothing on screen.
+                if spike['label'] in NOT_ON_SCREEN:
+                    continue
+                # Chat reacted to something on screen, often without speech: tight pacing must not cut it.
+                if clip.editorial is None:
+                    clip.editorial = empty_report()
+                protected = protected_interval(spike, clip.start_time_ms, clip.end_time_ms)
+                if protected:
+                    clip.editorial.setdefault('protected_source', []).append(protected)
+        edit_audit['chat'] = report
+        # A skipped file is decided in milliseconds; its reason must not be lost to the progress rate limit.
+        self._last_progress_key = None
+        self._update_progress(job_id, JobStatus.PLANNING, 37, chat_summary(report), stage_id=stage)
+
+    def _save_chat_report(self, job_id: str, report: dict) -> None:
+        """chat_signals.json: every reaction, the clip it is in, and what each check found."""
+        if not self.local_mode:
+            return
+        try:
+            self._save_local_json(job_id, 'chat_signals', report)
+        except OSError:
+            logger.warning("Could not save chat_signals.json", exc_info=True)
+
     def _get_local_output_dir(self, job_id: str) -> str:
         """Get the local output directory for a job, creating it if needed."""
         output_dir = os.path.join(self.settings.local_output_dir, job_id)
@@ -1253,6 +1326,7 @@ class AIClippingPipeline:
                 chapters=self._chapter_dicts(segment),
                 subtitle_url=subtitle_url,
                 editorial=editorial_summary(segment.editorial),
+                chat=segment.chat,
             ))
 
             if progress: progress(i + 1, len(rendered_clips))

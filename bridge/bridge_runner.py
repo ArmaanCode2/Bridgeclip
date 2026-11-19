@@ -403,6 +403,7 @@ async def run(config: dict) -> bool:
         keyterms=config.get("keyterms") or None,
         clip_request=config.get("clip_request"),
         resume_transcript_path=config.get("resume_transcript"),
+        chat_path=config.get("chat_file"),
     )
 
     emit({
@@ -493,6 +494,13 @@ def validate_config(config: object) -> dict:
         or not os.path.isabs(resume) or os.path.basename(resume) != "transcript.json"
     ):
         raise ValueError("Invalid saved transcript")
+    # Main copies the chosen chat file into the run folder under one of these names.
+    chat = config.get("chat_file")
+    if chat is not None and (
+        not isinstance(chat, str) or len(chat) > 4096 or "\0" in chat
+        or not os.path.isabs(chat) or os.path.basename(chat) not in ("chat.json", "chat.json.gz")
+    ):
+        raise ValueError("Invalid chat file")
     # Local Whisper, or a saved transcript, means no cloud transcription model is used.
     local_transcription = os.environ.get("TRANSCRIPTION_SOURCE") == "local" or resume is not None
     for field in ("planner_model", "transcription_model"):

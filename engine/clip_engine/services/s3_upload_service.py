@@ -54,6 +54,8 @@ class ClipArtifact:
     chapters: Optional[list[dict]] = None
     subtitle_url: Optional[str] = None
     editorial: Optional[dict] = None
+    # The Twitch chat reaction inside this clip, when a chat file was given (chat_signals.clip_chat).
+    chat: Optional[dict] = None
 
 
 @dataclass

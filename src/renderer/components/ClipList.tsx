@@ -130,6 +130,8 @@ function GeneratedClipList({ output, outputDir: runDirectory, leading, onNewClip
   // Older BridgeClip engine runs do not record output format; use the first thumbnail for those.
   const [aspect, setAspect] = useState<number | null>(null)
   const settings = output.metrics?.requested_settings
+  // The Twitch chat check's one-line result, when the run had a chat file.
+  const chatCheck = output.metrics?.chat_check
   const requestedAspect = settings && typeof settings === 'object' && !Array.isArray(settings)
     ? (settings as Record<string, unknown>).aspect_ratio : null
   const videoSpeed = settings && typeof settings === 'object' && !Array.isArray(settings)
@@ -344,6 +346,8 @@ function GeneratedClipList({ output, outputDir: runDirectory, leading, onNewClip
       {typeof videoSpeed === 'number' && videoSpeed > 1 && (
         <p className="mt-3 text-xs text-ink-muted">All clips exported at {videoSpeed}× speed · Original voice pitch</p>
       )}
+
+      {typeof chatCheck === 'string' && <p className="mt-3 text-xs text-ink-muted">{chatCheck.slice(0, 300)}</p>}
 
       {(deleteError || exportError) && (
         <Callout tone="danger" className="mt-3" onDismiss={() => { setExportError(null); setDeleteError(null) }}>

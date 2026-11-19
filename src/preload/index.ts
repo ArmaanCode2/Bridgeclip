@@ -313,6 +313,7 @@ export interface BridgeClipAPI {
   }
   dialog: {
     selectVideo: () => Promise<string | null>
+    selectChat: () => Promise<string | null>
   }
   clips: {
     bulkExport: (clips: { path: string; name: string }[]) => Promise<{ success: boolean; count: number; failedCount: number; destDir?: string }>
@@ -602,7 +603,8 @@ const api: BridgeClipAPI = {
     showItemInFolder: (path) => ipcRenderer.invoke('shell:showItemInFolder', path)
   },
   dialog: {
-    selectVideo: () => ipcRenderer.invoke('dialog:selectVideo')
+    selectVideo: () => ipcRenderer.invoke('dialog:selectVideo'),
+    selectChat: () => ipcRenderer.invoke('dialog:selectChat')
   },
   clips: {
     bulkExport: (clips) => ipcRenderer.invoke('clips:bulkExport', clips)

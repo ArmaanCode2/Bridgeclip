@@ -25,6 +25,9 @@ export function validateJobConfig(value: unknown, options: { transcriptionOption
   if (v.clipRequest !== undefined && (typeof v.clipRequest !== 'string' || v.clipRequest.includes('\0') || trimClipRequest(v.clipRequest).length > CLIP_REQUEST_MAX_CHARS)) throw new Error(`Describe what to clip in ${CLIP_REQUEST_MAX_CHARS} characters or fewer`)
   if (v.videoSpeed !== undefined && !isVideoSpeed(v.videoSpeed)) throw new Error('Video speed must be between 1× and 2×')
   if (v.workflow !== undefined && !['automatic', 'review'].includes(v.workflow)) throw new Error('Invalid workflow')
+  if (v.chatPath !== undefined && (typeof v.chatPath !== 'string' || v.chatPath.length > 4096 || v.chatPath.includes('\0') ||
+    !isAbsolute(v.chatPath) || !/\.json(\.gz)?$/i.test(v.chatPath))) throw new Error('Choose a Twitch chat .json file')
+  if (v.chatPath !== undefined && v.workflow === 'review') throw new Error('Twitch chat works with Automatic clipping')
   if (v.clippingMode !== undefined && !['quality', 'economy', 'advanced'].includes(v.clippingMode)) throw new Error('Invalid clipping mode')
   if (v.clippingMode === 'advanced' && (!isModelId(v.plannerModel) || !(options.transcriptionOptional && v.transcriptionModel === undefined) && !isModelId(v.transcriptionModel))) throw new Error('Choose both models in Advanced mode')
   if (v.clippingMode !== 'advanced' && (v.plannerModel !== undefined || v.transcriptionModel !== undefined)) throw new Error('Custom models require Advanced mode')
@@ -48,7 +51,7 @@ export function validateJobConfig(value: unknown, options: { transcriptionOption
 }
 
 const JOB_REQUEST_FIELDS: readonly (keyof ClipJobRequest)[] = [
-  'workflow', 'videoUrl', 'clippingMode', 'plannerModel', 'transcriptionModel', 'clipRequest', 'maxClips', 'autoClipCount',
+  'workflow', 'videoUrl', 'clippingMode', 'plannerModel', 'transcriptionModel', 'clipRequest', 'chatPath', 'maxClips', 'autoClipCount',
   'durationRanges', 'aspectRatio', 'layoutStyle', 'layoutVision', 'pacing', 'videoSpeed', 'includeCaptions', 'captionPreset',
   'includeTitle', 'startTimeSeconds', 'endTimeSeconds', 'bannerPlatform', 'bannerChannelUrl'
 ]

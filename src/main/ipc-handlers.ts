@@ -17,7 +17,7 @@ import type { WhisperSetupProgress } from '../shared/whisper-models'
 import { cancelTrackedJob, dismissJob, initJobManager, listJobs, liveJobIds } from './job-manager'
 import { resumeClipJobRequest, startClipJobRequest } from './job-start'
 import { logger, getLogFilePath } from './logger'
-import { assertAbsolutePath, assertMediaPath, assertTrustedSender, authorizeMedia, isTrustedExternalUrl, isWebUrl, isWithinDirectory, openAuthorizedMedia } from './security'
+import { assertAbsolutePath, assertMediaPath, assertTrustedSender, authorizeChatFile, authorizeMedia, isTrustedExternalUrl, isWebUrl, isWithinDirectory, openAuthorizedMedia } from './security'
 import { getModelCatalog } from './openrouter-models'
 import { getYouTubePreview } from './youtube-preview'
 import { resolveBinary, supportsCaptionFilter } from './tools'
@@ -320,6 +320,20 @@ export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): 
 
     if (result.canceled || result.filePaths.length === 0) return null
     return authorizeMedia(result.filePaths[0])
+  })
+
+  handle('dialog:selectChat', async () => {
+    const window = getMainWindow()
+    if (!window) return null
+
+    const result = await dialog.showOpenDialog(window, {
+      properties: ['openFile'],
+      title: 'Choose a Twitch Chat File',
+      filters: [{ name: 'Twitch chat (TwitchDownloader JSON)', extensions: ['json', 'gz'] }]
+    })
+
+    if (result.canceled || result.filePaths.length === 0) return null
+    return authorizeChatFile(result.filePaths[0])
   })
 
   handle('clips:bulkExport', async (_event, clips: { path: string; name: string }[]) => {

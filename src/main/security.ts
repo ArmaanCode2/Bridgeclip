@@ -56,6 +56,35 @@ export function assertMediaPath(path: unknown, outputDirectory: string): asserts
   }
 }
 
+const MAX_CHAT_FILE_BYTES = 2 * 1024 ** 3
+const RUN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const isChatFileName = (path: string): boolean => /\.json(\.gz)?$/i.test(path)
+const selectedChats = new Map<string, { dev: number; ino: number }>()
+/** A Twitch chat file chosen in the native picker; a renderer-supplied path cannot grant access. */
+export function authorizeChatFile(path: string): string {
+  const canonical = realpathSync(path)
+  const file = statSync(canonical)
+  if (!isChatFileName(canonical) || !file.isFile() || file.size > MAX_CHAT_FILE_BYTES) {
+    throw new Error('Choose a Twitch chat .json file of 2 GB or less')
+  }
+  selectedChats.set(canonical, { dev: file.dev, ino: file.ino })
+  return canonical
+}
+/** A chat file picked this session, or an earlier run's copy inside the library (Run again, Continue). */
+export function assertChatFile(path: unknown, outputDirectory: string): string {
+  if (typeof path !== 'string' || !isAbsolute(path) || !isChatFileName(path)) throw new Error('Invalid chat file')
+  const canonical = realpathSync(path)
+  const file = statSync(canonical)
+  const selected = selectedChats.get(canonical)
+  const isSelectedFile = selected?.dev === file.dev && selected.ino === file.ino
+  // Only <library>/<run id>/chat.json(.gz), the copy job start makes.
+  let parts: string[] = []
+  try { parts = relative(realpathSync(outputDirectory), canonical).split(sep) } catch { /* No library folder yet. */ }
+  const isRunCopy = parts.length === 2 && RUN_ID.test(parts[0]) && ['chat.json', 'chat.json.gz'].includes(parts[1])
+  if (!file.isFile() || file.size > MAX_CHAT_FILE_BYTES || !(isSelectedFile || isRunCopy)) throw new Error('Choose the chat file again')
+  return canonical
+}
+
 /** Open the authorized inode once so a later path replacement cannot change the bytes we read. */
 export async function openAuthorizedMedia(path: string, outputDirectory: string): Promise<{ handle: FileHandle; size: number; canonical: string }> {
   assertMediaPath(path, outputDirectory)

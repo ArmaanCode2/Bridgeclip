@@ -84,6 +84,8 @@ class ClipPlanSegment:
     # Set when the clip judge scored this clip: the planner's score (None when it
     # gave none), the judge's, and the judge's reason. virality_score mixes both.
     ranking: Optional[dict] = None
+    # Set by the chat check: the strongest Twitch chat reaction inside the clip.
+    chat: Optional[dict] = None
 
 
 @dataclass

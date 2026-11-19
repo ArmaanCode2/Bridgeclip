@@ -1,5 +1,7 @@
 import { randomUUID } from 'crypto'
 import { app } from 'electron'
+import { copyFile } from 'fs/promises'
+import { join } from 'path'
 import { loadSettings } from './settings-store'
 import { ensureOutputDir } from './file-manager'
 import { getBridgeRunnerPath, getEnginePath, preflightCheck, resolvePythonPath, runtimeEnvironment, validatePython, type ClipJobConfig } from './pipeline-runner'
@@ -7,7 +9,7 @@ import { checkLocalWhisper } from './provider-checks'
 import { createRunRecord, finishRunRecord } from './run-history'
 import { enqueueJob, resumableJob } from './job-manager'
 import { logger } from './logger'
-import { assertMediaPath, isWebUrl } from './security'
+import { assertChatFile, assertMediaPath, isWebUrl } from './security'
 import { assertPublicWebUrl } from './network-policy'
 import { validateJobConfig } from './validation'
 import { checkProvider } from './assistant/providers'
@@ -118,6 +120,10 @@ export async function startClipJobRequest(request: unknown, options: { resumeTra
   }
 
   ensureOutputDir(settings.outputDirectory)
+  let chatSource: string | null = null
+  if (config.chatPath) {
+    try { chatSource = assertChatFile(config.chatPath, settings.outputDirectory) } catch { return { error: 'Could not use the Twitch chat file. Start a new job and choose it again.' } }
+  }
 
   const jobId = randomUUID()
   logger.info('job.start.request', { jobId, sourceType: isWebUrl(config.videoUrl) ? 'remote' : 'local', aspectRatio: config.aspectRatio, resumed: !transcribes })
@@ -126,6 +132,16 @@ export async function startClipJobRequest(request: unknown, options: { resumeTra
   } catch {
     try { finishRunRecord(settings.outputDirectory, jobId, 'failed', 'Could not start this run.') } catch { /* Output folder may be unavailable. */ }
     return { error: 'Could not create the clipping run. Check the output folder and retry.' }
+  }
+  // The run keeps its own copy, so Run again and Continue still find the chat after the original moves.
+  if (chatSource) {
+    const copy = join(settings.outputDirectory, jobId, chatSource.toLowerCase().endsWith('.gz') ? 'chat.json.gz' : 'chat.json')
+    try { await copyFile(chatSource, copy) } catch {
+      try { finishRunRecord(settings.outputDirectory, jobId, 'failed', 'Could not copy the Twitch chat file.') } catch { /* Output folder may be unavailable. */ }
+      return { error: 'Could not copy the Twitch chat file. Check the output folder and retry.' }
+    }
+    config.chatPath = copy
+    submitted.chatPath = copy
   }
   // Starts now when a slot is free; otherwise waits its turn in the queue.
   const job = enqueueJob(jobId, config, settings.outputDirectory, submitted)

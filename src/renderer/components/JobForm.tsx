@@ -1,7 +1,8 @@
 import { normalizeVideoSource, twitchSourceError } from '../../shared/video-source'
-import { useEffect, useMemo, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { ArrowLeft, ArrowRight, Check, CheckCircle2, Clock3, ListVideo, Minus, Plus, Sparkles } from 'lucide-react'
 import { cn, MOD_KEY, parseTimecode, sourceLabel } from '../lib/utils'
+import { getApi } from '../lib/ipc'
 import { useDraftStore, type ClipDraft, type WizardStep } from '../store/use-draft-store'
 import { useActiveJobs } from '../store/use-job-store'
 import type { ClipJobRequest } from '../../shared/jobs'
@@ -76,6 +77,8 @@ export function buildJobRequest(
     // Local Whisper does the transcribing, so there is no cloud transcription model to send.
     ...(clippingMode === 'advanced' ? { plannerModel: draft.plannerModel, ...(transcriptionSource === 'local' ? {} : { transcriptionModel: draft.transcriptionModel }) } : {}),
     ...(draft.clipRequest?.trim() ? { clipRequest: draft.clipRequest.trim() } : {}),
+    // The chat check runs in Automatic runs only.
+    ...(draft.workflow === 'automatic' && draft.chatPath ? { chatPath: draft.chatPath } : {}),
     maxClips: draft.autoClipCount ? null : draft.maxClips,
     autoClipCount: draft.autoClipCount,
     durationRanges: draft.durations.length > 0 ? draft.durations : null,
@@ -270,8 +273,10 @@ function VideoStep({ draft, update, trimError, disabled }: { draft: ClipDraft; u
           <h2 id="video-source-heading" className="text-sm font-semibold text-ink">{WIZARD_STEPS[0].title}</h2>
           <p className="mt-0.5 text-xs text-ink-muted">{WIZARD_STEPS[0].description}</p>
         </div>
-        <SourcePicker value={draft.source} onChange={(source) => update({ source })} disabled={disabled} />
+        {/* A chat belongs to one VOD: a new or cleared video drops it. */}
+        <SourcePicker value={draft.source} onChange={(source) => update(source === draft.source ? { source } : { source, chatPath: '' })} disabled={disabled} />
       </section>
+      {draft.workflow !== 'review' && draft.source && <ChatFileRow value={draft.chatPath} onChange={(chatPath) => update({ chatPath })} disabled={disabled} />}
       <SettingRow
         title="Preferred part of the video"
         description="Suggest where to find clips. The full source is transcribed; boundaries may expand to preserve complete ideas."
@@ -304,6 +309,42 @@ function VideoStep({ draft, update, trimError, disabled }: { draft: ClipDraft; u
           </p>
         </div>
       )}
+    </div>
+  )
+}
+
+const fileName = (path: string): string => path.split(/[\\/]/).pop() || path
+
+/** Optional Twitch chat file. Clips chat reacted to get a badge, and tight pacing keeps those moments. */
+function ChatFileRow({ value, onChange, disabled }: { value: string; onChange: (chatPath: string) => void; disabled?: boolean }): React.JSX.Element {
+  const [error, setError] = useState<string | null>(null)
+  const browse = async (): Promise<void> => {
+    try {
+      // The native picker in main grants access; a typed path could not.
+      const file = await getApi().dialog.selectChat()
+      if (file) {
+        setError(null)
+        onChange(file)
+      }
+    } catch {
+      setError('Choose a TwitchDownloader chat .json file of 2 GB or less.')
+    }
+  }
+  return (
+    <div>
+      <SettingRow
+        title="Twitch chat (optional)"
+        description={value
+          ? <span className="block truncate" title={value}>{fileName(value)}</span>
+          : 'A TwitchDownloader chat .json for this VOD. Clips chat reacted to get a badge, and tight pacing keeps those moments.'}
+        control={value
+          ? <div className="flex shrink-0 gap-1">
+              <Button size="sm" variant="ghost" onClick={browse} disabled={disabled}>Replace</Button>
+              <Button size="sm" variant="ghost" onClick={() => { setError(null); onChange('') }} disabled={disabled}>Remove</Button>
+            </div>
+          : <Button size="sm" onClick={browse} disabled={disabled}>Choose file</Button>}
+      />
+      {error && <p role="alert" className="mt-1.5 text-2xs text-danger">{error}</p>}
     </div>
   )
 }
@@ -626,6 +667,8 @@ function ReviewStep({ draft, trim, onEdit }: {
       { step: 'clips', label: 'Plan', value: provider.aiProvider === 'openrouter' ? 'OpenRouter' : provider.plannerModel }
     )
   }
+  // Last, so the fixed positions above stay put.
+  if (draft.workflow === 'automatic' && draft.chatPath) rows.splice(2, 0, { step: 'video', label: 'Twitch chat', value: fileName(draft.chatPath) })
 
   const billingHint = provider.billingHint
 
