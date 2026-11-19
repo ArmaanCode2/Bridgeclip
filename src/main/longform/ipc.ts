@@ -10,7 +10,8 @@ import {
 import { checkSkills, openSkillFolder, openTaskFile, skillInfo } from './skill'
 import { openVideoFolder, styles } from './videos'
 import {
-  approve, continuePhase, createVideo, getVideo, keepChapterRender, listVideos, recheckScript, runnerSnapshot, setPhaseChoice, setRunMode, startPhase, stopPhase
+  approve, continuePhase, createVideo, getVideo, keepChapterRender, listVideos, recheckScript, runnerSnapshot, setChapterNote, setPhaseChoice, setRunMode,
+  startPhase, stopPhase
 } from './runner'
 import { deletePreview, deleteVideo } from './delete-video'
 import { activityEntries } from './activity'
@@ -127,6 +128,7 @@ export function registerLongformIpc(handle: typeof ipcMain.handle, getMainWindow
   handle('longform:chapterRender', (_event, id: unknown, chapter: unknown) => chapterRenderView(id, chapter))
   handle('longform:rescanChapter', (_event, id: unknown, chapter: unknown) => rescanChapter(id, chapter))
   handle('longform:keepChapterRender', (_event, id: unknown, chapter: unknown) => keepChapterRender(id, chapter))
+  handle('longform:setChapterNote', (_event, id: unknown, chapter: unknown, text: unknown) => setChapterNote(id, chapter, text))
   handle('longform:review', (_event, id: unknown) => reviewView(id))
 
   // The Library and YouTube files (Phase 8).

@@ -1,0 +1,380 @@
+# Long-form: next plan (hand-off)
+
+This file is the hand-off for the next round of Long-form work in BridgeClip. A new agent should be able to read it once and know what exists, what to build, in what order, and which rules keep the app from breaking.
+
+Written 2026-11-19, after the user approved the phases below. Updated the same day: skills for styles (Phase 3) and adding a skill from a zip (Phase 8). Read it whole before touching code.
+
+---
+
+## 0. How to work with this user
+
+| Rule | Detail |
+|---|---|
+| Explain first, then build | Before writing code, explain your understanding of the phase you are about to build in plain words and tables, and wait for the user's "yes". |
+| One phase at a time | Build, check and finish one phase before starting the next. Each phase must work on its own. |
+| Simple words and tables | English is not the user's first language. Short sentences, tables, no jargon walls. |
+| Ask before committing and before building the installer | Commit only when the user says so. Build the Windows installer only when asked. |
+| Don't run tests or experiments when the user only asks for a plan | When building, do run the checks in § 4. |
+| Never touch the clip maker's Twitch chat feature | It is finished (commits `7a2d037`, `90a2d76`, `61dd3ad`, `90b5694`). This plan is Long-form only. |
+| Never test on the user's real videos | Use copies (see § 4). The real project is `E:\antigravity\longform\projects\why-does-human-body-becomes-insulin-resistant`. |
+
+---
+
+## 1. Where things stand
+
+| Item | State |
+|---|---|
+| Branch | `longform-mode` (not pushed). Main branch is `master`. |
+| Last commits | `f9fcdf7` Offer Keep after a no-log chapter run, and redo with the task's renders moved · `0c3506f` Let a flagged chapter render be kept, and make Redo render again · `90b5694`…`7a2d037` Twitch chat check (clip maker) · `3201c16` Long-form saved voices |
+| Installed app | `E:\antigravity\bridgeclip\system` (user installs from `code\dist\BridgeClip-0.1.19-win-x64.exe`, built from `f9fcdf7`) |
+| Long-form storage | `E:\antigravity\longform\` → `projects\`, `styles\`, `library\`, `.cache\` (npm cache); `voices\` appears when a voice is first saved; `skills\` appears when a skill is first imported (Phase 8) |
+| App settings | `%APPDATA%\BridgeClip\settings.json`, Long-form settings and `longform\activity.json` in `%APPDATA%\BridgeClip\longform\` |
+| Earlier design docs | `docs/LONGFORM_PLAN.md` (the original plan, decisions and phases 0–9), `docs/LONGFORM_PHASE2.md` |
+| Skill | `C:\Users\armaa\.claude\skills\armaan-longform\` version **1.2.0** (`VERSION`; chapter notes, Phase 1), copies in `~\.gemini\skills\armaan-longform\` and `~\.gemini\antigravity\skills\armaan-longform\`, backups in `E:\antigravity\bridgeclip\skill-backups\` (latest: `armaan-longform-1.1.1`) |
+| HyperFrames skills | `~\.claude\plugins\cache\claude-plugins-official\hyperframes\0.8.61\skills\` (Three.js adapter: `hyperframes-animation/adapters/three.md`; preview, selection, render: `hyperframes-cli/references/preview-render.md`) |
+
+---
+
+## 2. How Long-form works today (the parts this plan touches)
+
+### 2.1 Phases and the runner
+
+| Piece | File | What it does |
+|---|---|---|
+| Phase list and live state | `src/main/longform/phases.ts` | Builds each phase's `PhaseView` (status, choices, `canContinue`, `canKeep`) from `project.json` |
+| Runner | `src/main/longform/runner.ts` | Owns every phase change: queue, start, continue, stop, finish. `runPhase` starts tasks; chapters end with BridgeClip's frame scan. `finishPhase`, `endScan`, `endPhase` write the result. `isVideoBusy` counts queued/running phases, limit timers, hand scans and Keep scans. |
+| Claude tasks | `src/main/longform/claude-task.ts`, `task-common.ts` | Runs Claude Code with `--model`, `--effort`, `--permission-mode acceptEdits`, `--add-dir <storage>`, `--allowedTools CLAUDE_TASK_TOOLS`, `--disallowedTools Bash(agy:*)`. The prompt is built by `taskPrompt()`: `Use the armaan-longform skill in task mode: task=<t> project=<folder> chapter=<chNN> …` |
+| agy (images) | `agy-task.ts`, `agy-images.ts`, `agy-gate.ts`, `mcp-tools.ts` | Claude tasks never run `agy`; they call the app's MCP tool `make_images` (max 6 images per call, max 3 `refs` per image, sizes 16:9 or 1:1). `agy-gate.ts` enforces pacing. |
+| Project file writes | `src/main/longform/videos.ts` | `updateProject(video, (file) => …)` is the only way to write `project.json`; `phaseState(file, id)` gets a phase's saved state |
+| Styles | `src/main/longform/styles.ts` | `styleLibrary()`, `styleFolder()`, `assertStyleIdle(name)` (refuses while a video using the style is busy), `deleteStyle()` |
+| Style snapshot | `videos.ts` | When a video starts, `styles/<style>/` is copied to `<project>/style/`. A started video never sees later style edits. |
+| IPC | `src/main/longform/ipc.ts`, `src/preload/index.ts` | Every page action goes through a `handle('longform:…')` entry and a preload function |
+| Activity log | `src/main/longform/activity.ts` | `<userData>/longform/activity.json`, last 500 entries |
+| Pages | `src/renderer/longform/` | `VideoDetailView.tsx`, `PhaseRow.tsx` (row buttons, the **Change** model editor `PhaseChoices`), `ChapterView.tsx` (render, scan, Keep, Redo), `StylesPage.tsx`, `StyleDetailView.tsx`, `NewVideoPage.tsx`, `TaskChoiceEditor.tsx` |
+| Shared types | `src/shared/longform.ts` (models: `CLAUDE_MODEL_ALIASES` sonnet/opus/haiku/fable, `LONGFORM_EFFORTS` low…max, `COSTLY_EFFORTS` xhigh/max), `longform-videos.ts` (`PhaseView`), `longform-final.ts` (`ChapterScan`, `ChapterRenderView`) |
+
+### 2.2 A chapter run, step by step (after `0c3506f` and `f9fcdf7`)
+
+1. **Start or Redo** (`startPhase`, mode `start`): `moveRenderAside()` moves `renders/chapters/<ch>.mp4` and the task's own `.work/<ch>-render*.mp4` into `.work/previous/`. Without this, the animate task sees an up-to-date chapter, skips it, or copies its `.work` render back.
+2. The animate task builds `video/<ch>/` (a HyperFrames project: `index.html` + one sub-composition per shot in `compositions/`) and renders `renders/chapters/<ch>.mp4`.
+3. When the task finishes, the runner sets `phases.<ch>.rendered = true` and runs `scanChapterRender()` (`chapter-render.ts`, the skill's `scripts/frame_scan.py`, with `notBefore` = the phase's start).
+4. Clean → done. Glitch → blocked with "flagged frame N (about m:ss)…". Render older than the run → blocked with a `stale` reason.
+5. **Continue** on a rendered chapter only scans again (`scanOnly`).
+6. **Keep this render** (Chapter view, `keepChapterRender()`): allowed on a blocked chapter whose render exists and whose animate task finished it (`rendered === true` or `logs/animate.json` lists the chapter as `done`). It scans again, stores `scan.kept = true` when a frame was flagged, and finishes the phase.
+
+Lesson behind this: the frame scan's single-frame rule flags real one-frame impacts (ch05 frame 822, a high-five star) on every render, so Redo can never clear them. Four Claude runs were wasted before the fixes.
+
+### 2.3 The skill (what tasks read)
+
+| File | Use |
+|---|---|
+| `SKILL.md` | Task mode entry point and rules (rule 8 = agy pacing) |
+| `tasks/animate.md` | Builds and renders one chapter. **Resuming:** skips a chapter whose MP4 is newer than its inputs. **Fix round:** rebuilds only shots named in `review/review.md`. |
+| `tasks/style.md` | Makes a new style: direction, palette roles, fonts (OFL only), `refs/style-sample.png`, 1–3 original characters (sheet + 8 poses + cut-outs), `frame.md`, voice |
+| `references/project-contract.md` | Folder and file formats; § 6 Styles (`style.json`, `frame.md`, `fonts/`, `refs/style-sample.png`, `characters/`, `voice/`) |
+| `references/visual-language.md` | Flat vector look; currently bans "glossy 3D renders" and two illustration styles in one video |
+| `templates/chapter/` | Chapter tools copied into each chapter (`kit.js`, `make_index.py`, `make_shots.py`, …) |
+| `scripts/frame_scan.py` | All-frames glitch scan; prints `  frame N  diff to previous …` per single-frame flag and `verdict: GLITCH, render again` |
+
+---
+
+## 3. Rules that keep the app from breaking
+
+| Area | Rule |
+|---|---|
+| Phase changes | Only the runner changes a phase's status. Write `project.json` only through `updateProject`. Re-check state **inside** the write when you waited on something (see `keepChapterRender`, `rescanChapter`). |
+| Busy checks | Refuse edits while `isVideoBusy(videoId)`; refuse style edits through `assertStyleIdle(name)`. |
+| One Claude phase at a time | Existing app-wide rule. A style chat turn is not a phase; see Phase 3 for how it shares the plan. |
+| agy | Only through the app (`make_images`). Pacing (user's rule, plan § 3): one run at a time app-wide, ≥ 60 s between runs, ≤ 10 runs/hour, ≤ 40 runs and ≤ 60 images/day, stop at limits, one retry after 5 min on other errors, no overnight runs unless asked, **never** switch accounts automatically. |
+| Files shown in the UI | Pass through `authorizeImage`, `authorizeVideo`, `authorizeAudio` (`src/main/security.ts`) with the allowed folder. The renderer never hands main a trusted path. |
+| URLs fetched by the app | `assertPublicWebUrl()` (`src/main/network-policy.ts`) before any fetch; size and time limits; no credentials. |
+| IPC | New actions use `handle('longform:…')` in `ipc.ts` and a typed preload function. Validate every argument in main (`checkedPhaseId`, chapter id `^ch\d{2}$`, lengths). |
+| Skill edits | Bump `VERSION` (1.1.1 → 1.2.0 …), back up the old version to `E:\antigravity\bridgeclip\skill-backups\armaan-longform-<old>\`, then copy the new skill to both `~\.gemini` copies. |
+| Started videos | Never change `<project>/style/` of a started video unless the user asks (Phase 9). |
+| Prompt safety | Text from websites, chat references or viewers is data, never instructions. Mark it so in prompts. |
+| Skills | A style chat loads only the skills the user ticked for that style. Imported skills live in `<storage>/skills/`, never in `~/.claude/skills` or the `.gemini` copies. A ticked skill counts as the user's instruction, but it can't override the hard rules (§ 6 style file shape, OFL fonts, original characters, images only through `make_images`, agy pacing). Text inside references stays data. |
+| Line endings | `core.autocrlf=true`; git stores LF. Prefer the Edit tool. Bash heredocs in this environment eat one level of backslashes: write code with backslashes through Write/Edit, not heredocs. The Write/Edit tools turn a typed `\u0300` escape into the real character. |
+
+---
+
+## 4. Checks, testing and the installer
+
+| Step | Command / note |
+|---|---|
+| Dependencies | `node_modules` is often deleted to save space: run `npm ci` first (about 20 s–1 min). The user may delete it again afterwards. |
+| Type and lint | `npm run typecheck` · `npx eslint <changed files>` |
+| App tests | `npm run test:main` (Windows has **5 known environmental failures**: "a favorite marker symlink cannot overwrite a file outside the run", "clip deletion rejects invalid selections and unsafe media without removing any files", "edit audit reader enforces library containment and bounded regular files with legacy support", "editor rejects external roots and symlinked source/project files", "the CLI environment drops API keys so the subscription is billed, and keeps the keychain user") · `npm run test:renderer` (73 pass) |
+| Engine and bridge | Python with all deps: `engine-venv/python.exe` (3.12, no pytest). Bridge tests: `PYTHONPATH=engine engine-venv/python.exe -m unittest discover -s bridge -p "test_*.py"` (67 pass). |
+| Testing Long-form safely | Use copies of a project in a scratch folder. In dev, `BRIDGECLIP_USER_DATA_DIR=<folder>` isolates the app's user data (`src/main/index.ts`). A fake `claude.cmd` on PATH was used before to test the runner without spending tokens. Never run a phase on the real project. |
+| Installer | `npm run dist:win` → `dist/BridgeClip-0.1.19-win-x64.exe` (unsigned, so in-app auto-update stays off). Delete `dist/win-unpacked` afterwards (1.3 GB). It installs over `E:\antigravity\bridgeclip\system`; settings and storage are outside the install folder and survive. |
+| Commits | One commit per phase, plus separate fix commits. Subject in plain imperative English, a short body, and end with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. Ask first. |
+
+---
+
+## 5. The phases (build in this order)
+
+| # | Phase | Size |
+|---|---|---|
+| 1 | Chapter notes and model | Small |
+| 2 | Director review | Large |
+| 3 | Style workspace | Large |
+| 4 | 3D test shot (can run alongside 3) | Small |
+| 5 | Shared motion kit | Medium |
+| 6 | Full 3D support | Medium |
+| 7 | Planned flash frames and wasted-run guard | Small |
+| 8 | Style workspace extras (including adding a skill from a zip) | Medium |
+| 9 | Video links and apply style to a video | Medium |
+
+Each phase ships on its own: after it, the app works even if later phases never land.
+
+---
+
+### Phase 1: Chapter notes and model
+
+**Goal:** before running a chapter, the user picks its model and effort and writes special instructions; a Redo can carry a note so the new chapter follows it.
+
+**User sees**
+
+| Where | What |
+|---|---|
+| Chapter view: new "Before you run" panel | Model picker (sonnet, opus, haiku, fable), effort picker (low → max; warn on xhigh/max), Note box ("special instructions for this chapter"), Save |
+| Chapter row (`PhaseRow.tsx`) | The note's first line under the chapter name when a note exists; the existing **Change** editor keeps working |
+| Redo dialog (row and Chapter view) | "What should change?" box, filled with the current note. Redo saves the note, then redoes. |
+| Note history | Past notes with the time and which run used them (a disclosure under the Note box) |
+
+**How it works**
+
+| Part | Detail |
+|---|---|
+| Model and effort | Already stored per phase and task (`phases.<ch>.choices.animate`, set by `setPhaseChoice` in `runner.ts`). The panel reuses `TaskChoiceEditor`/`PhaseChoices`; nothing new in storage. |
+| Note storage | `<project>/notes/<ch>.md` (current note) and `<project>/notes/<ch>.history.json` (`[{ at, text, usedBy: <run startedAt> | null }]`). Max 4,000 characters, plain text. |
+| Save | New IPC `longform:setChapterNote(videoId, chapter, text)` in main: validate, refuse while that chapter is queued/running/stopping, write the file, add a history entry, update `phases.<ch>.noteUpdatedAt`. |
+| Passing it on | `taskPrompt()` (`task-common.ts`) adds `note=notes/<ch>.md` when the file exists and is not empty. Continue re-reads the same file. When a run starts, the runner marks the newest history entry `usedBy`. |
+| Skill (`tasks/animate.md`) | New "Your note" section: read the note before building; follow it unless it breaks a hard rule (timing to narration, style rules, contract formats); in `logs/animate.md` list each point as done, partly done or not possible, with the reason. On a Redo with a note, rebuild what the note touches, not only re-render. |
+| Redo | Unchanged path: `startPhase` → `runPhase` mode `start` → `moveRenderAside()` → fresh run with the note. |
+
+**Done when:**
+1. A note saved in the Chapter view appears on the row.
+2. Start or Redo puts `note=notes/<ch>.md` in the task prompt (see the Claude session's first message).
+3. The log reports each note point.
+4. A note can't be saved while the chapter runs.
+5. Typecheck, lint and tests pass.
+
+**Status (2026-11-19): built, not committed.** 1, 2, 4 and 5 checked: `tests/main/longform-notes.test.cjs` (9 tests) and a click-through of the built app on a slim copy of the project with a fake `claude.cmd`. 3 is not verified: the user chose to skip a real Claude run, so the first real chapter run with a note checks it. Added after review: Continue on a rendered chapter is refused when the note changed after the render (use Redo or Keep); a resumed session is told when the note was cleared; the history marks a run once its Claude session starts (the first run that used a note keeps the mark); a note that can't be read blocks the chapter before Claude starts; the panel warns when the skill is older than 1.2.0.
+
+---
+
+### Phase 2: Director review
+
+**Goal:** watch a chapter live before its final render, point at things (circle, box, click), say what to change (with reference images or links), apply the changes, check them, and render once.
+
+**User sees (Chapter view, a "Review" tab or mode)**
+
+| Step | User | App |
+|---|---|---|
+| Watch | Plays and scrubs the chapter | Live preview from the chapter's source, no render |
+| Point | Draws a circle or box, or clicks | Finds the elements under it, grabs a picture of the area, shows "Targets: label 'Weight kept off'…", and lets the user confirm or click a better one |
+| Say | Types the change, attaches images or links | Saves a pinned note at that moment |
+| Apply | Picks model and effort (Phase 1 pickers), clicks **Apply changes** | One Claude fix run edits only the targets and reports each note |
+| Check | Watches each changed spot; marks it OK or reopens it with a follow-up | Preview reloads by itself; each note jumps to its spot |
+| Render | Clicks **Render chapter** | Final render, then the frame scan (as today) |
+
+**How it works**
+
+| Part | Detail |
+|---|---|
+| Preview server | The app starts HyperFrames for `<project>/video/<ch>/` on a free local port: `npx hyperframes play --port <p>` (embeddable `<hyperframes-player>`), or `npx hyperframes preview --background --port <p>` (Studio, URL `http://localhost:<p>/#project/<name>`). Both reload on file changes. Stop it when the view closes (`npx hyperframes preview --stop` for Studio). Needs Node on PATH. HyperFrames' own renders already depend on it. |
+| Player in the app | An Electron webview or BrowserView showing the player URL (localhost and the app-started port only), with the app's drawing layer on top |
+| Finding targets | A small preload helper in that view: at the paused time, hit-test a grid of points inside the drawn box (`document.elementsFromPoint`), collect `data-hf-id` / id / classes / text / bounding box, and walk up to the shot's sub-composition (`data-composition-src`) to name the source file. **Fallback** if the player can't be inspected: Studio selection, `npx hyperframes preview --context --json --context-fields selection`, which returns source file, composition, current time, `data-hf-id`/selector, bounding box, text and a thumbnail. |
+| Area picture | `webContents.capturePage(rect)` of the box, saved with the note |
+| Notes file | `<project>/review/notes/<ch>.json`: `[{ id, time, shot, composition, targets: [{ hfId, selector, text, box }], box: { x, y, w, h } (video pixels), text, refs: [paths], crop, status: open|applied|declined|ok, result, appliedIn }]`; pictures and references in `<project>/review/notes/<ch>/` |
+| References | Images: chosen through a picker in main (`dialog`), copied in. Links: fetched by main after `assertPublicWebUrl`, with image type and size checks. |
+| Fix run | The animate task with `fix=review/notes/<ch>.json` (extends its existing "Fix round"): change only the targets, keep timing to the narration, write each note's `status` and `result` back, add a section to `logs/animate.md`. A note on an image asset (not a code element) makes a new image through `make_images` (counts against quota). |
+| Render without tokens | The animate task records its exact render command in `logs/animate.json` (`chapters.<ch>.render.command`, new contract field). **Render chapter** runs that command from the app (no Claude run), then the usual scan and copy into `renders/chapters/`. If the field is missing, fall back to a Claude "render only" run. |
+| Speed-ups | `npx hyperframes render --quality draft` to watch motion fast; `npx hyperframes render -c compositions/<shot>.html -o <file>` to re-render one shot |
+
+**Done when:**
+1. A chapter plays in the app.
+2. A circle on a label lists that label as the target.
+3. Notes save, and Apply changes edits only those elements; the per-note results appear.
+4. Render chapter renders and scans without a Claude run.
+5. Closing the view stops the preview server.
+
+**Risks:**
+- Live playback may be choppy on the 4 GB GPU: watch a draft render instead, and use the live view only to pause and point.
+- The player may not be inspectable in the app: use Studio selection instead.
+
+---
+
+### Phase 3: Style workspace
+
+**Goal:** make or edit any style (new or existing) by chatting, with references, any model and effort, live preview and undo. A style no longer needs a video.
+
+**User sees**
+
+| Left: live preview | Right: chat |
+|---|---|
+| Style sample, palette swatches, fonts with sample text, character sheets and poses, voice | Model and effort pickers, changeable for any message |
+| Reference board: images, website screenshots, extracted colours and fonts | Attach images (drag, paste, browse) and links |
+| Versions: v1, v2… with "Go back to this version" | Tokens per message; notices when images are queued or paused |
+| | **Skills for this style**: the skills Claude Code has for you, plus skills you imported (Phase 8); tick the ones this style should use |
+
+Entry points: Styles page → **New style**, or open any style. `NewVideoPage`'s "New style…" keeps working (the video's Style phase).
+
+**How it works**
+
+| Part | Detail |
+|---|---|
+| Brain | Claude Code on the user's plan, `cwd = styles/<name>/`, `--add-dir` that folder only, `--permission-mode acceptEdits`, the same allowed tools as tasks, `--disallowedTools Bash(agy:*)`. Live text through `--output-format stream-json` parsed like the Assistant (`src/main/assistant/stream-parsers.ts`, `createClaudeStreamParser`). The session continues with `--resume <id>`; the model and effort can change per message. If a resume fails after a model switch, start a new session with a short summary (the Assistant does this when switching CLIs, `assistant-service.ts`). |
+| Chat store | `styles/<name>/.chat/conversation.json` (messages, session id, model, effort, tokens, ticked skills) |
+| App tools for the chat (loopback MCP, as `mcp-tools.ts`) | `capture_site(url)`: a hidden, sandboxed BrowserWindow (no Node, public URLs only, 20 s limit) takes a screenshot (1440×900 and a capped full page) and reads computed colours (backgrounds, text, headings, buttons, links, CSS custom properties) and font families → `refs/inputs/site-N.png` + `site-N.json`. `fetch_image(url)`. `find_colors(image)` → main colours with shares. `list_fonts` / `install_font` (the OFL library and armaan-motion's `scripts/fonts.py`). `make_images` scoped to the style folder (same pacing gate). |
+| Colour finder | `engine/longform/palette.py` (Pillow + numpy k-means; both are in `engine-venv`), run by main |
+| References | `styles/<name>/refs/inputs/`: copies of images, site captures, `board.json` (list with type, source, colours, fonts, starred), `board.png` (one picture of the board) |
+| Skills for this style | The list, read-only: `~/.claude/skills/*/SKILL.md` and the skills of enabled plugins (`enabledPlugins` in `~/.claude/settings.json`, paths from `plugins/installed_plugins.json`, as the skill's `scripts/_paths.py` finds them), named as the Skill tool takes them (`design-md`, `ui-ux-pro-max:ui-ux-pro-max`), with each one's description; plus imported skills from `<storage>/skills/` (Phase 8). `armaan-longform` is left out: the chat already follows `style-chat.md`. At most 8 ticked, saved in `.chat/conversation.json`. The chat gets the list at a session's first message, again in a new session after a model switch, and on the next message when the list changes: installed skills load with the Skill tool by exact name, imported ones by reading `<storage>/skills/<name>/SKILL.md`. A ticked skill that is gone shows as missing and is left out. Each skill adds tokens, so the list shows each one's size. Ticking doesn't touch the style's files, so it needs no `assertStyleIdle`. |
+| Skill | New `tasks/style-chat.md`: keep the § 6 file shape; check contrast (≥ 4.5:1); free (OFL) fonts only, never a website's fonts (show "inspired by X → using Y"); characters are always new originals; never copy logos or existing characters; images only through `make_images`, with the starred references (≤ 3) as `refs`; one line per change in `CHANGES.md`. Ticked skills: follow them below these rules (user's words > these rules > ticked skills > other skills), name the skills used in `CHANGES.md`, never edit a skill's files, and run an imported skill's scripts only when that skill allows it (Phase 8). Contract § 6 lists `.chat/` and `.versions/` as app folders that tasks ignore. |
+| Versions | After each message that changed files, main copies only the changed files into `styles/<name>/.versions/<n>/` plus `manifest.json` (`n`, `at`, message, files). Never `.chat/` or `.versions/` themselves. Keep the last 30. Restore = copy back and record a new version. |
+| Video copies | Starting a video copies the style **without** `.chat/` and `.versions/` (a filter on the copy in `createVideoFiles`, `videos.ts`); Phase 9's "apply style" uses the same copy. A video needs the look, not the chat or old versions. |
+| Safety | Before a turn that may write: `assertStyleIdle(name)`. Started videos keep their own copy. Image runs wait behind the app-wide agy gate. Chat turns may run while a video works (only image runs wait); if the user prefers, the chat waits for videos instead (one rule). |
+| Pages | New `StyleWorkspace.tsx` (or grow `StyleDetailView.tsx`), "New style" on `StylesPage.tsx`, IPC and preload for: start, send, stop, list versions, restore, add reference, list skills, set ticked skills |
+
+**Done when:**
+1. A new style made from 2 images and a website has a palette, fonts and a style sample.
+2. "Warmer colours" changes only the palette.
+3. Undo restores the previous version.
+4. Editing waits while a video using the style runs.
+5. The chat continues after restarting the app.
+6. With `design-md` ticked, "make it feel like Stripe" uses it and `CHANGES.md` says so; a new video's `style/` has no `.chat/` or `.versions/`.
+
+---
+
+### Phase 4: 3D test shot
+
+**Goal:** measure 3D before building it in.
+
+| Step | Detail |
+|---|---|
+| Build | One 10-second flat cartoon 3D shot (a cell with outlines, camera orbit) through HyperFrames' Three.js adapter, in a **test copy** of a chapter. Follow `hyperframes-animation/adapters/three.md`: render from `hf-seek` time, set `data-duration` on the root, load models first, no `Date.now()`/clock deltas, fixed renderer size and pixel ratio, no history-based post-processing. |
+| Measure | Render time per second of video against a 2D shot; GPU memory on the 4 GB card; render twice and compare (ffmpeg ssim must be 1.0); frame scan result |
+| Result | Numbers and a working recipe (written into this file's § 7 and as a draft for the skill). They set Phase 6's limits: shots per chapter, maximum length, size. |
+
+---
+
+### Phase 5: Shared motion kit
+
+**Goal:** chapters reuse animated pieces, so they cost fewer tokens (chapters cost 0.3–0.5 M tokens today) and look consistent.
+
+| Part | Detail |
+|---|---|
+| Where | `styles/<name>/kit/`: `kit.js` modules (cards, labels, charts, transitions, icons) and `kit.md` (catalog: name, use, settings, preview picture) |
+| Animate task | Read the catalog first and reuse pieces. At the end of a chapter, add new general pieces to the style kit (with catalog entry and preview), and to the video's own `style/kit/`. Pieces only one chapter needs stay in the chapter. |
+| First fill | A one-time task copies the reusable pieces from the current video's chapter kits (`video/ch00`…`ch05/assets/js/kit.js`; ch05 added `K.card`, `K.padlock`, `K.chain`, `K.cal`, `K.flip`, `K.spark`, `K.pdot`) into the style's kit, **working on copies** |
+| Consistency | One chapter runs at a time (existing rule), so kit writes never clash; each kit change saves a style version (Phase 3) |
+| App | The Style workspace shows the kit catalog with previews |
+| Done when | A new chapter reuses kit pieces, and its token count is lower than ch00–ch05's |
+
+---
+
+### Phase 6: Full 3D support
+
+| Part | Detail |
+|---|---|
+| Style | A "3D look" block in `style.json`: cartoon shade steps, outline width and colour, light direction, palette mapping, the 3D shot limit (from Phase 4). Previewed in the workspace ("show me a 3D test"). |
+| Skill | `visual-language.md` allows flat 3D but still bans glossy 3D. The storyboard may mark `3d: true` shots within the limit. The animate task gets the Three.js recipe and a `three-kit.js` (cartoon material from the palette, outlines, camera paths, seeded particles). Models are built from code; optional free (CC0) model files are stored locally in the style, never loaded from the internet. |
+| App | A "3D" tag on storyboard shots; a longer render estimate; chapter notes can ask for 3D |
+| Not 3D | Mascots stay 2D |
+
+---
+
+### Phase 7: Planned flash frames and wasted-run guard
+
+| Part | Detail |
+|---|---|
+| Planned flashes | The animate task lists frames it means to "pop" in `logs/animate.json` → `chapters.<ch>.flashes: [frame…]`. In `scanChapterRender()`, single-frame flags within ±1 of a listed frame count as expected (badge "Clean (planned flash)"). Periodic glitches, dark frames and frame-count mismatches are never auto-accepted. |
+| Wasted-run guard | The runner compares the render (size and modified time) before and after each chapter run; `phases.<ch>.noRenderRuns` counts runs in a row without a new render. At 2 it blocks with "2 runs made no new render. Open the chapter: Keep it, or Redo with a note.", with no automatic retry or chaining. The count resets on a new render. |
+
+---
+
+### Phase 8: Style workspace extras
+
+| Part | Detail |
+|---|---|
+| "Redo just this" buttons | On the sample, each character, the palette and the fonts; each one pre-fills a chat message the user can edit |
+| Use my image as the style sample | The user's picture becomes `refs/style-sample.png` (validated, 16:9, converted to PNG), with no AI image cost |
+| Compare versions | Two versions side by side: sample, palette, fonts |
+| Add a skill from a zip | Below |
+
+**Add a skill from a zip**
+
+| Step | Detail |
+|---|---|
+| Pick | Skills list → **Add skill from zip…**. The file picker opens in main; `.zip` only, at most 20 MB. |
+| Unpack | Main runs a small script with `engine-venv` Python (`zipfile`, no new library) into a staging folder, `<userData>/longform/skill-import/`. Refused: more than 500 files or 50 MB unpacked, absolute paths, `..`, links, programs (`.exe`, `.dll`, `.msi`, `.so`, `.dylib`), more than one `SKILL.md` at the top. `SKILL.md` sits at the root or in one top folder and has a `name` (`^[a-z0-9-]{1,64}$`) and a `description`. |
+| Review | The app shows `SKILL.md` as plain text, every file with its size, a licence file if there is one, and a warning on scripts (`.py`, `.js`, `.ts`, `.sh`, `.ps1`, `.bat`, `.cmd`): "Claude can run these." Nothing runs. **Install** or **Cancel** (Cancel deletes the staging folder). |
+| Install | Copied to `<storage>/skills/<name>/` with `skill.json` (zip name, installed time, SHA-256 of the zip, `allowScripts: false`). A name used by an installed Claude Code skill or plugin skill is refused ("rename it in SKILL.md"); an imported skill with the same name asks before **Replace**. |
+| Use | It appears in every style's Skills list (Phase 3), unticked. The chat reads it by path, outside its `--add-dir`, so it can't edit it. "Allow scripts" is a switch per skill, off by default. |
+| Remove | **Remove skill** deletes the folder after asking; refused while a style chat turn runs. Styles that ticked it show it as missing and leave it out. |
+| App | The review dialog in the Style workspace; IPC and preload for import, install, cancel, remove and allow scripts. Every name and staging id is checked in main. |
+| Limits of the guard | Bash can't be fenced to a folder (as for every task), and "allow scripts" is a rule the chat follows, not a lock. The review screen is the real guard: import only zips you trust. |
+
+**Done when:** a zip with a skill installs after review and shows in two styles' lists; a ticked one is used (`CHANGES.md` says so); a zip with a `..` path, a link or an `.exe` is refused; removing the skill leaves both styles working.
+
+---
+
+### Phase 9: Video links and apply style to a video
+
+| Part | Detail |
+|---|---|
+| Video and YouTube links | The engine's yt-dlp and ffmpeg grab a few frames onto the reference board (public URLs, size and length limits) |
+| Apply this style to video X | Copies the current style into that video's `style/` (without `.chat/` and `.versions/`, as for a new video), marks its style-dependent phases (images, chapters) out of date with the existing redo marking, and shows a cost warning. Never automatic. |
+
+---
+
+## 6. Key decisions (agreed with the user)
+
+| Decision | Why |
+|---|---|
+| Chapter notes are files in the video folder; the task gets their path | Continue re-reads them, history is kept, the user can open them |
+| A note can't override hard rules; the task reports each point | Notes can't break timing or style, and misses are visible |
+| Director review edits the source, never the MP4 | The next render stays correct; targets are exact elements, not guessed pixels |
+| Render chapter re-runs the recorded render command from the app | No tokens for a re-render after fixes |
+| The style chat is Claude Code in the style folder; images only come from the app's agy tool | Same terms-safe setup and pacing as the rest of Long-form |
+| Website fonts are never downloaded; the closest OFL font is used | Font licences |
+| Copy a look, never logos or existing characters | The user's videos stay theirs |
+| Versions keep only changed files | A style with characters is about 25 MB |
+| Started videos keep their style copy | Editing a style never breaks a video; updating one is the user's choice (Phase 9) |
+| 3D goes through HyperFrames' Three.js adapter, flat cartoon only, tested first | Same renderer and frame scan, consistent look, known render cost |
+| The kit grows from real chapters, one chapter at a time | Only pieces that were actually used, and no clashes |
+| A style chat uses only the skills the user ticks for it | The user decides; nothing loads by itself, and fewer tokens |
+| Imported skills live in `<storage>/skills/`, never in `~/.claude/skills` | Claude Code, agy and other projects never load them by themselves; one import serves every style; the chat can't edit them; style versions and video copies stay small |
+| A skill can't override the hard rules | Same as chapter notes: a skill can't break fonts, characters, image pacing or the style file shape |
+| A video's style copy leaves out `.chat/` and `.versions/` | A video needs the look, not the chat or old versions |
+
+## 7. Risky assumptions and fallbacks
+
+| Assumption | If it fails | Checked in |
+|---|---|---|
+| A Claude session continues when the model changes mid-chat | New session with a summary | Phase 3, first |
+| The HyperFrames player can be inspected inside the app's view | Studio selection (`preview --context`) | Phase 2, first |
+| Live playback is smooth enough on the 4 GB GPU | Draft render to watch, live view to point | Phase 2 |
+| 3D renders at an acceptable speed | Fewer and shorter 3D shots, or render the 3D layer separately | Phase 4 (fill in the numbers here) |
+| The animate task follows notes reliably | The per-point report shows misses; Redo with a sharper note | Phase 1 |
+| The image model copies reference styles closely | The app checks images against the starred references; "use my image as the style sample" (Phase 8) | Phase 3 |
+| A ticked skill helps and doesn't fight `style-chat.md`'s rules | Untick it; `CHANGES.md` shows what it changed; go back to a version | Phase 3 |
+| The style chat can Read `<storage>/skills/<name>/` without `--add-dir` (`Read` is in the allowed tools) | Before each turn, copy the ticked imported skills into `.chat/skills/`, overwritten every turn so edits never stick | Phase 8, first |
+| The chat leaves an imported skill's scripts alone when they aren't allowed | It is a rule, not a lock; the review screen is the real guard | Phase 8 |
+
+## 8. Not doing
+
+| Item | Why |
+|---|---|
+| Notes for non-chapter phases | Not asked; easy to add later the same way |
+| An OpenRouter or agy brain for the style chat | One terms-safe setup; can be added later |
+| Automatic re-renders of old videos when a style changes | Too costly to do silently (Phase 9 makes it a choice) |
+| 3D mascots, internet-loaded 3D models, glossy 3D | Off-style, costly, or forbidden by the adapter's rules |
+| Pinterest or Instagram links; downloading website fonts | Login walls; font licences |
+| Painting fixes on the final MP4 | Edits go to the source |
+| Notes on the whole assembled video across chapters | Start per chapter; later a time can map to a chapter |
+| Any change to the clip maker | Out of scope |
+| Installing skills into `~/.claude/skills` or the `.gemini` copies from the app | It would change every Claude Code session and agy; that stays a by-hand step |
+| Skills for video tasks (the Style phase of a new video, storyboard, animate…) | Not asked; the same list could be reused later. To use skills for a style, make it in the Style workspace. |
+| Skills from a URL or a marketplace | Only a local zip the user reviews |

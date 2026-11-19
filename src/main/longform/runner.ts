@@ -14,6 +14,7 @@ import { setLongformWindow, longformWindow, sendToWindow } from './events'
 import { checkedChoice, loadLongformSettings, longformDataFolder } from './settings'
 import { interruptedOutcome, outcome, type AgyRunReport, type TaskContext, type TaskOutcome } from './task-common'
 import { chapterRenderView, glitchWhere, rescanInFlight, scanChapterRender, stopRescans } from './chapter-render'
+import { checkedNoteText, markNoteUsed, readChapterNote, saveChapterNote } from './chapter-notes'
 import {
   MAX_REWRITE_ROUNDS, choiceFor, downstreamOf, markRedo, missingNeeds, nextTask, type LivePhase, type PhaseDef, type ProjectFile
 } from './phases'
@@ -421,6 +422,12 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
 
   while (task) {
     const current: SkillTask = task
+    // A chapter never runs without its note: one that can't be read stops it here, before Claude starts.
+    const note = current === 'animate' && def.chapter ? noteCheck(video, def.chapter) : null
+    if (note?.problem) {
+      await endPhase(video, defs, def, current, outcome('blocked', note.problem), startedAt)
+      return
+    }
     run.task = current
     run.agyTask = current !== 'voice' && choiceFor(project, def.id, current).provider === 'antigravity'
     changed()
@@ -431,11 +438,25 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
     })
     const context = taskContext(video, def, current, run, resume, project)
     const local = current === 'voice'
+    const runStartedAt = phaseState(project, def.id).startedAt
+    if (note?.hasNote && def.chapter && runStartedAt) {
+      // The history records the run once its Claude session has started, not a run that never got going.
+      const chapter = def.chapter
+      const saveSession = context.onSession
+      let marked = false
+      context.onSession = (sessionId) => {
+        saveSession(sessionId)
+        if (marked) return
+        marked = true
+        markNoteForRun(video, chapter, runStartedAt)
+      }
+    }
     logActivity(video, def.id, 'started', {
       task: current,
       provider: local ? 'local' : context.choice.provider,
       model: local ? 'Qwen3-TTS' : context.choice.model,
-      detail: resume ? 'Continuing its Claude session' : local ? 'Picks up at the next unfinished paragraph' : null
+      detail: [resume ? 'Continuing its Claude session' : local ? 'Picks up at the next unfinished paragraph' : null, note?.hasNote ? 'With your chapter note' : null]
+        .filter(Boolean).join(' · ') || null
     })
     // Voice runs on this PC (Qwen3-TTS), the others on Claude Code or agy.
     const result = current === 'voice'
@@ -490,6 +511,25 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
     }
   }
   await finishPhase(video, def, startedAt)
+}
+
+/** Whether the chapter has a note for its animate task, or why its note can't be read. */
+function noteCheck(video: VideoEntry, chapter: string): { hasNote: boolean; problem: string | null } {
+  try {
+    return { hasNote: readChapterNote(video.folder, chapter) !== '', problem: null }
+  } catch (error) {
+    const detail = error instanceof Error && error.message ? error.message : 'unknown error.'
+    return { hasNote: false, problem: `This chapter’s note can’t be read: ${detail} Fix or delete notes/${chapter}.md, then start the chapter again.` }
+  }
+}
+
+/** The note's history records the run that used it. A history that can't be written never stops the run. */
+function markNoteForRun(video: VideoEntry, chapter: string, startedAt: string): void {
+  try {
+    markNoteUsed(video.folder, chapter, startedAt)
+  } catch (error) {
+    logger.warn('longform.note.not_marked', errorSummary(error))
+  }
 }
 
 /** The frame scan stopped or failed: the animate task stays done, so Continue runs only the scan. */
@@ -657,7 +697,34 @@ export function continuePhase(id: unknown, phaseId: unknown): VideoDetail {
   if (status.status !== 'interrupted' && status.status !== 'paused' && status.status !== 'blocked') {
     throw new Error('Only an interrupted, paused or blocked phase can continue.')
   }
+  // A rendered chapter's Continue only scans that render again, so a note saved since would be silently ignored.
+  const saved = project.phases[def.id]
+  if (def.kind === 'chapter' && saved?.rendered === true && saved.noteUpdatedAt && Date.parse(saved.noteUpdatedAt) > Date.parse(saved.startedAt ?? '')) {
+    throw new Error('You changed this chapter’s note after its render was made, and Continue only scans that render again. Redo the chapter to use the note, or Keep this render.')
+  }
   enqueue(video, project, def, 'continue', 'user')
+  return getVideo(video.id)
+}
+
+const NOTE_LIVE = 'This chapter is running or waiting for its turn. Stop it first, or wait for it to finish, then change its note.'
+
+/**
+ * Saves a chapter's note (docs/LONGFORM_NEXT_PLAN.md Phase 1). Refused while the chapter is queued,
+ * running or stopping: its animate task reads the note when it starts, and Continue reads it again.
+ */
+export async function setChapterNote(id: unknown, phaseId: unknown, rawText: unknown): Promise<VideoDetail> {
+  const { video, def, status } = loadPhase(id, phaseId)
+  if (def.kind !== 'chapter' || !def.chapter) throw new Error('Only a chapter has a note.')
+  const chapter = def.chapter
+  const text = checkedNoteText(rawText)
+  if (status.status === 'queued' || status.status === 'running' || status.status === 'stopping') throw new Error(NOTE_LIVE)
+  if (text === readChapterNote(video.folder, chapter)) return getVideo(video.id)
+  await updateProject(video, (file) => {
+    // Checked again inside the write, which waits its turn behind other writes.
+    if (active.has(keyOf(video.id, def.id)) || queue.some((entry) => entry.videoId === video.id && entry.phaseId === def.id)) throw new Error(NOTE_LIVE)
+    const now = new Date().toISOString()
+    if (saveChapterNote(video.folder, chapter, text, now)) phaseState(file, def.id).noteUpdatedAt = now
+  })
   return getVideo(video.id)
 }
 

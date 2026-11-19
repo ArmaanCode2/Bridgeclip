@@ -1,13 +1,14 @@
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { AudioLines, Check, Clapperboard, ClipboardCheck, FileText, Film, FolderOpen, Image as ImageIcon, Library, Palette, Paperclip, Pencil, Play, RotateCcw, Square, StepForward, Volume2, Youtube } from 'lucide-react'
 import { LONGFORM_EFFORT_LABELS, LONGFORM_PROVIDER_LABELS, LONGFORM_TASK_INFO, type LongformTaskChoice } from '../../shared/longform'
+import { CHAPTER_NOTE_MAX } from '../../shared/longform-final'
 import type { PhaseStatus, PhaseView, SkillTask, VideoDetail } from '../../shared/longform-videos'
 import { getApi } from '../lib/ipc'
 import { errorMessage } from '../lib/utils'
 import { Badge, type Tone } from '../components/ui/Badge'
 import { Button } from '../components/ui/Button'
 import { ProgressBar } from '../components/ui/ProgressBar'
-import { TextInput } from '../components/ui/Field'
+import { Field, TextArea, TextInput } from '../components/ui/Field'
 import { TaskChoiceEditor } from './TaskChoiceEditor'
 import { clockWithDate, elapsed, tokenCount } from './format'
 import { useLongformStore } from './use-longform-store'
@@ -41,6 +42,11 @@ TASK_LABELS.voice = 'Voice'
 /** The phase can't be changed or started while a run holds it. */
 const LIVE: readonly PhaseStatus[] = ['running', 'queued', 'stopping']
 
+/** A chapter note's first line with text, for the row. */
+function firstLine(note: string): string {
+  return note.split('\n').find((line) => line.trim())?.trim() ?? ''
+}
+
 type Confirm = 'approve' | 'redo' | null
 
 interface PhaseRowProps {
@@ -60,8 +66,10 @@ export function PhaseRow({ video, phase, primary, onOpenStyle }: PhaseRowProps):
   const [note, setNote] = useState('')
   const [editing, setEditing] = useState(false)
   const [attached, setAttached] = useState(false)
+  const noteId = useId()
 
   const status = PHASE_STATUS[phase.status]
+  const isChapter = phase.kind === 'chapter' && phase.chapter !== null
   const live = LIVE.includes(phase.status)
   const running = phase.status === 'running' || phase.status === 'stopping'
   const now = useNow(running)
@@ -161,8 +169,13 @@ export function PhaseRow({ video, phase, primary, onOpenStyle }: PhaseRowProps):
           {phase.kind === 'sound' && hasRun && (
             <Button size="sm" icon={<Volume2 className="h-3.5 w-3.5" />} onClick={() => openView('sound')}>Sound</Button>
           )}
-          {phase.kind === 'chapter' && hasOutput && (
-            <Button size="sm" icon={<Film className="h-3.5 w-3.5" />} aria-label={`Open ${phase.label}`} onClick={() => useVideosStore.getState().selectChapter(phase.id)}>Chapter</Button>
+          {/* Open before a chapter's first run too, to pick its model and write its note. */}
+          {phase.kind === 'chapter' && phase.chapter !== null && (
+            <Button size="sm" icon={<Film className="h-3.5 w-3.5" />} aria-label={`Open ${phase.label}`}
+              tooltip={hasOutput ? undefined : 'Pick its model and write a note before it runs'}
+              onClick={() => useVideosStore.getState().selectChapter(phase.id)}>
+              Chapter
+            </Button>
           )}
           {phase.kind === 'review' && hasOutput && (
             <Button size="sm" icon={<ClipboardCheck className="h-3.5 w-3.5" />} onClick={() => openView('review')}>Review</Button>
@@ -197,12 +210,18 @@ export function PhaseRow({ video, phase, primary, onOpenStyle }: PhaseRowProps):
           )}
           {phase.status === 'done' && (
             <Button size="sm" icon={<RotateCcw className="h-3.5 w-3.5" />} disabled={busy !== null || confirm === 'redo'}
-              onClick={() => { setConfirm('redo'); setError(null) }}>
+              onClick={() => { setConfirm('redo'); setError(null); if (isChapter) setNote(phase.note ?? '') }}>
               Redo
             </Button>
           )}
         </div>
       </div>
+
+      {phase.note && (
+        <p className="mt-1 truncate text-xs text-ink-muted" title={phase.note} data-selectable>
+          <span className="text-ink-subtle">Note: </span>{firstLine(phase.note)}
+        </p>
+      )}
 
       {stopsAfterRun && (phase.status === 'running' || phase.status === 'queued' || phase.status === 'stopping') && (
         <p className="mt-1 text-2xs text-ink-subtle">Stops after the current agy run. An agy run is never cut off partway.</p>
@@ -267,7 +286,14 @@ export function PhaseRow({ video, phase, primary, onOpenStyle }: PhaseRowProps):
               <TextInput inputSize="sm" className="mt-2" aria-label={`Note for approving ${phase.label} (optional)`} placeholder="Add a note (optional)" value={note} maxLength={500} disabled={busy !== null} onChange={(event) => setNote(event.target.value)} />
             </>
           ) : (
-            <p className="text-xs text-ink-muted">Redoing {phase.label.toLowerCase()} runs it again. Phases that used its output become out of date.</p>
+            <>
+              <p className="text-xs text-ink-muted">Redoing {phase.label.toLowerCase()} runs it again. Phases that used its output become out of date.</p>
+              {isChapter && (
+                <Field className="mt-2" label="What should change?" htmlFor={noteId} hint="Saved as this chapter’s note, then the chapter runs again. Leave it empty for no note.">
+                  <TextArea id={noteId} rows={3} maxLength={CHAPTER_NOTE_MAX} value={note} disabled={busy !== null} onChange={(event) => setNote(event.target.value)} />
+                </Field>
+              )}
+            </>
           )}
           <div className="mt-2.5 flex justify-end gap-2">
             <Button size="sm" variant="ghost" disabled={busy !== null} onClick={() => setConfirm(null)}>Cancel</Button>
@@ -279,7 +305,11 @@ export function PhaseRow({ video, phase, primary, onOpenStyle }: PhaseRowProps):
               onClick={() => {
                 const call = confirm === 'approve' && phase.approval
                   ? () => api.approve(video.id, phase.approval!, note.trim() || undefined)
-                  : () => api.startPhase(video.id, phase.id)
+                  : async () => {
+                    // A chapter's redo carries its note: saved first, so the new run reads it.
+                    if (isChapter && note.trim() !== (phase.note ?? '')) useVideosStore.getState().applyDetail(await api.setChapterNote(video.id, phase.id, note))
+                    return api.startPhase(video.id, phase.id)
+                  }
                 void run(confirm, call).then((ok) => { if (ok) { setConfirm(null); setNote('') } })
               }}
             >
@@ -295,7 +325,7 @@ export function PhaseRow({ video, phase, primary, onOpenStyle }: PhaseRowProps):
 }
 
 /** The model and effort of each task in this phase, for this video only. Saved as each one changes. */
-function PhaseChoices({ video, phase, tasks }: { video: VideoDetail; phase: PhaseView; tasks: SkillTask[] }): React.JSX.Element {
+export function PhaseChoices({ video, phase, tasks }: { video: VideoDetail; phase: PhaseView; tasks: SkillTask[] }): React.JSX.Element {
   const claude = useLongformStore((s) => s.claude)
   const agy = useLongformStore((s) => s.agy)
   return (

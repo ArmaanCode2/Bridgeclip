@@ -47,6 +47,20 @@ export interface ChapterRenderView {
   appScan: ChapterScan | null
   /** review/sheets/<id>-*.png */
   sheets: SheetImage[]
+  /** notes/<id>.history.json: the chapter's saved notes, oldest first. The current note is in PhaseView.note. */
+  noteHistory: ChapterNoteEntry[]
+}
+
+/** The longest chapter note BridgeClip saves, in characters. */
+export const CHAPTER_NOTE_MAX = 4000
+
+/** One saved chapter note (docs/LONGFORM_NEXT_PLAN.md Phase 1). */
+export interface ChapterNoteEntry {
+  at: string
+  /** Empty when the note was cleared. */
+  text: string
+  /** The `startedAt` of the first run that used it, or null when no run has yet. */
+  usedBy: string | null
 }
 
 export interface ReviewView {

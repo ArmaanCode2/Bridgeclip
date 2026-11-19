@@ -8,6 +8,7 @@ import { skillInfo } from './skill'
 import { sendToWindow } from './events'
 import { VOICE_NAME, setVideoVoiceFiles, usableVoice } from './voices'
 import { voiceChanging } from './qwen-turn'
+import { readChapterNote } from './chapter-notes'
 import {
   chapterAssetsReady, chaptersFromJson, chaptersFromScript, currentPhase, phaseDefs, phaseViews, videoStatus,
   type Approval, type LivePhase, type PhaseDef, type PhaseInputs, type PhaseState, type ProjectFile, type SavedPhaseStatus
@@ -123,6 +124,7 @@ function normalizedPhase(raw: unknown): PhaseState {
   phase.task = SKILL_TASKS.includes(value.task as SkillTask) ? value.task as SkillTask : null
   phase.session = typeof value.session === 'string' && UUID.test(value.session) ? value.session : null
   phase.rounds = typeof value.rounds === 'number' && value.rounds >= 0 ? Math.floor(value.rounds) : 0
+  if (typeof value.noteUpdatedAt !== 'string') delete phase.noteUpdatedAt
   const choices = record(value.choices)
   if (choices) {
     for (const key of Object.keys(choices)) {
@@ -238,6 +240,10 @@ export function phaseInputs(folder: string): PhaseInputs {
         manifest: readJson(join(folder, 'assets', 'manifest.json'))
       }
       return chapterAssetsReady(chapterId, files.storyboard, files.assets, files.manifest)
+    },
+    // A note that can't be read shows as none here; the run itself reports why (taskPrompt reads it again).
+    chapterNote: (chapterId) => {
+      try { return readChapterNote(folder, chapterId) || null } catch { return null }
     }
   }
 }

@@ -426,6 +426,8 @@ export interface BridgeClipAPI {
     rescanChapter: (id: string, chapter: string) => Promise<ChapterRenderView>
     /** Keeps a chapter's render that the frame scan blocked, after scanning it once more. */
     keepChapterRender: (id: string, chapter: string) => Promise<VideoDetail>
+    /** Saves a chapter's note for its animate task; empty clears it. Refused while the chapter runs. */
+    setChapterNote: (id: string, chapter: string, text: string) => Promise<VideoDetail>
     review: (id: string) => Promise<ReviewView>
     /** Every video with a final render, newest first. */
     library: () => Promise<LibraryEntry[]>
@@ -694,6 +696,7 @@ const api: BridgeClipAPI = {
     chapterRender: (id, chapter) => ipcRenderer.invoke('longform:chapterRender', id, chapter),
     rescanChapter: (id, chapter) => ipcRenderer.invoke('longform:rescanChapter', id, chapter),
     keepChapterRender: (id, chapter) => ipcRenderer.invoke('longform:keepChapterRender', id, chapter),
+    setChapterNote: (id, chapter, text) => ipcRenderer.invoke('longform:setChapterNote', id, chapter, text),
     review: (id) => ipcRenderer.invoke('longform:review', id),
     library: () => ipcRenderer.invoke('longform:library'),
     youtube: (id) => ipcRenderer.invoke('longform:youtube', id),

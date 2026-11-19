@@ -16,7 +16,7 @@ export function useVideoDetail(videoId: string): VideoDetail | null {
   return detail
 }
 
-const FOCUSABLE = 'button:not(:disabled), a[href], input:not(:disabled), video[controls], [tabindex="0"]'
+const FOCUSABLE = 'button:not(:disabled), a[href], input:not(:disabled), textarea:not(:disabled), video[controls], [tabindex="0"]'
 
 /**
  * Focus and keys for a dialog, like ConfirmDialog: focus moves to `initialRef`, Tab stays inside the

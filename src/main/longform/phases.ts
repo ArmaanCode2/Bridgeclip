@@ -40,6 +40,8 @@ export interface PhaseState {
   scan?: ChapterScan
   /** The chapter's animate task finished in this run, so Continue only scans the render again. */
   rendered?: boolean
+  /** When the chapter's note (notes/<chapter>.md) was last saved in BridgeClip. */
+  noteUpdatedAt?: string
 }
 
 export interface TaskState {
@@ -98,6 +100,8 @@ export interface PhaseInputs {
   chapters: ChapterInfo[] | null
   /** Every image the chapter's shots use is done or skipped in assets/manifest.json. */
   chapterAssetsReady: (chapterId: string) => boolean
+  /** The chapter's note, or null when there is none or it can't be read. */
+  chapterNote: (chapterId: string) => string | null
 }
 
 export type LivePhase = 'queued' | 'running' | 'stopping'
@@ -302,6 +306,7 @@ export function phaseViews(
       // Voice picks up at the next unfinished paragraph without a session.
       canContinue: (!!saved?.session || def.kind === 'voice' || (def.kind === 'chapter' && saved?.rendered === true)) && (status === 'interrupted' || status === 'paused' || status === 'blocked'),
       canKeep: def.kind === 'chapter' && saved?.rendered === true && status === 'blocked',
+      note: def.chapter ? inputs.chapterNote(def.chapter) : null,
       costHint: costHint(def),
       progress: status === 'running' || status === 'stopping' ? progress.get(def.id) ?? null : null
     }

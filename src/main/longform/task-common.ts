@@ -2,6 +2,7 @@ import { lstatSync, mkdirSync } from 'fs'
 import { join } from 'path'
 import { cliEnvironment } from '../assistant/cli-process'
 import { readJson } from './json-file'
+import { readChapterNote, readNoteHistory } from './chapter-notes'
 import { loadLongformSettings } from './settings'
 import { qwenPython } from './qwen'
 import { skillFolder } from './skill'
@@ -72,14 +73,24 @@ export function isoOrNull(value: unknown): string | null {
   return Number.isFinite(time) ? new Date(time).toISOString() : null
 }
 
-/** The skill's task mode, exactly as the skill takes it. */
+/**
+ * The skill's task mode, exactly as the skill takes it. A chapter with a note gets
+ * `note=notes/<chapter>.md`; a note that can't be read stops the task here, so it never runs without it.
+ */
 export function taskPrompt(context: TaskContext, account: string | null): string {
   const skill = skillFolder()
   const parts = [`task=${context.task}`, `project=${context.videoFolder}`]
   if (context.chapter) parts.push(`chapter=${context.chapter}`)
+  const note = context.task === 'animate' && context.chapter && readChapterNote(context.videoFolder, context.chapter) ? `notes/${context.chapter}.md` : null
+  if (note) parts.push(`note=${note}`)
   if (account) parts.push(`account=${account}`)
   let prompt = `Use the armaan-longform skill in task mode: ${parts.join(' ')}. Skill folder: ${skill}. Read ${join(skill, 'SKILL.md')} first.`
   if (context.resumeSession) prompt += ' You were stopped partway; continue from where the files show you got to.'
+  if (context.resumeSession && note) prompt += ' Read the note again: it may have changed.'
+  // A resumed session may still hold a note the person has since cleared.
+  else if (context.resumeSession && context.task === 'animate' && context.chapter && readNoteHistory(context.videoFolder, context.chapter).length > 0) {
+    prompt += ' This chapter has no note now: if you read one earlier, stop following it.'
+  }
   return prompt
 }
 

@@ -6,6 +6,7 @@ import { isWithinDirectory, authorizeImage, authorizeVideo } from '../security'
 import { loadSettings } from '../settings-store'
 import { resolveBinary } from '../tools'
 import { readJson } from './json-file'
+import { readNoteHistory } from './chapter-notes'
 import { isVideoBusy } from './runner'
 import { skillFolder } from './skill'
 import { findVideo, phaseState, tryReadProject, updateProject } from './videos'
@@ -255,7 +256,8 @@ export function chapterRenderView(id: unknown, chapter: unknown): ChapterRenderV
     taskScan: scanText(task?.scan) ?? scanText(task?.frameScan),
     checkErrors: errorCount(task?.checkErrors),
     appScan: savedScan((tryReadProject(folder)?.phases[ch] as Record<string, unknown> | undefined)?.scan),
-    sheets: chapterSheets(folder, ch)
+    sheets: chapterSheets(folder, ch),
+    noteHistory: readNoteHistory(folder, ch)
   }
 }
 

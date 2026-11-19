@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Check, RotateCcw, ScanSearch } from 'lucide-react'
+import { Check, Play, RotateCcw, ScanSearch } from 'lucide-react'
 import type { ChapterRenderView, ChapterScan } from '../../shared/longform-final'
 import { getApi } from '../lib/ipc'
 import { errorMessage, formatTimecode } from '../lib/utils'
@@ -12,6 +12,7 @@ import { Button } from '../components/ui/Button'
 import { Callout } from '../components/ui/Callout'
 import { ConfirmDialog, type ConfirmRequest } from '../components/ui/ConfirmDialog'
 import { Skeleton } from '../components/ui/Skeleton'
+import { ChapterNotePanel, RunChapterDialog, savedNoteOf } from './ChapterNotePanel'
 import { fileSize, phaseSignature } from './content-shared'
 import { Disclosure, Fact, SheetGrid, VideoPlayer, useVideoDetail } from './final-shared'
 import { clockWithDate, phaseName } from './format'
@@ -49,25 +50,39 @@ export function ChapterView({ videoId, chapter }: { videoId: string; chapter: st
 
   const [scanning, setScanning] = useState(false)
   const [scanError, setScanError] = useState<string | null>(null)
-  const [redoing, setRedoing] = useState(false)
-  const [redoError, setRedoError] = useState<string | null>(null)
   const [keeping, setKeeping] = useState(false)
   const [keepError, setKeepError] = useState<string | null>(null)
   const [confirm, setConfirm] = useState<ConfirmRequest | null>(null)
   const closeConfirm = useCallback(() => setConfirm(null), [])
+  const [running, setRunning] = useState<'start' | 'redo' | null>(null)
+  const closeRun = useCallback(() => setRunning(null), [])
+
+  // The Note box's text. While it is untouched it follows the saved note (saved here, on the row, or by hand).
+  const savedNote = phase?.note ?? ''
+  const [draft, setDraft] = useState(savedNote)
+  const [draftBase, setDraftBase] = useState(savedNote)
+  if (savedNote !== draftBase) {
+    setDraftBase(savedNote)
+    if (draft === draftBase) setDraft(savedNote)
+  }
 
   const name = view?.title || phaseName(chapter)
   const back = <BackLink label="Back to video" onClick={() => useVideosStore.getState().selectView(null)} />
 
-  const redo = async (): Promise<void> => {
-    setRedoing(true)
-    setRedoError(null)
+  /** Start or Redo with the dialog's note: saved first when it changed, so the run reads it. */
+  const runChapter = async (note: string): Promise<string | null> => {
+    const api = getApi().longform
     try {
-      useVideosStore.getState().applyDetail(await getApi().longform.startPhase(videoId, chapter))
+      if (note.trim() !== savedNote) {
+        const saved = await api.setChapterNote(videoId, chapter, note)
+        useVideosStore.getState().applyDetail(saved)
+        setDraft(savedNoteOf(saved, chapter))
+        void reload()
+      }
+      useVideosStore.getState().applyDetail(await api.startPhase(videoId, chapter))
+      return null
     } catch (err) {
-      setRedoError(errorMessage(err, 'Could not redo this chapter.'))
-    } finally {
-      setRedoing(false)
+      return errorMessage(err, running === 'start' ? 'Could not start this chapter.' : 'Could not redo this chapter.')
     }
   }
 
@@ -92,14 +107,6 @@ export function ChapterView({ videoId, chapter }: { videoId: string; chapter: st
     onConfirm: () => void keep()
   })
 
-  const askRedo = (): void => setConfirm({
-    title: `Redo ${name}?`,
-    body: 'The chapter renders again and replaces this render, which is kept in .work/previous. Phases that used it, such as the review and the ending, become out of date.',
-    confirmLabel: 'Redo chapter',
-    tone: 'primary',
-    onConfirm: () => void redo()
-  })
-
   const scanAgain = async (): Promise<void> => {
     setScanning(true)
     setScanError(null)
@@ -112,17 +119,38 @@ export function ChapterView({ videoId, chapter }: { videoId: string; chapter: st
     }
   }
 
+  // A chapter that never ran starts; one that ran is redone.
+  const fresh = phase?.status === 'ready' || phase?.status === 'locked'
+  const locked = phase?.status === 'locked'
   const header = (
     <PageHeader
       leading={back}
       eyebrow={detail?.title ?? 'Long-form'}
       title={name}
-      description="The chapter as rendered, and whether BridgeClip found a glitch in any frame."
+      description="Its model, effort and note before it runs; the render and BridgeClip’s glitch scan after."
       actions={
-        <Button icon={<RotateCcw className="h-3.5 w-3.5" />} loading={redoing} disabled={live || redoing} tooltip={live ? 'Wait for this chapter to stop first' : undefined} onClick={askRedo}>
-          Redo chapter
+        <Button
+          icon={fresh ? <Play className="h-3.5 w-3.5" /> : <RotateCcw className="h-3.5 w-3.5" />}
+          disabled={!phase || live || locked || running !== null}
+          tooltip={live ? 'Wait for this chapter to stop first' : locked && phase ? `This chapter needs ${phase.needs.join(', ')} first` : undefined}
+          onClick={() => setRunning(fresh ? 'start' : 'redo')}
+        >
+          {fresh ? 'Start chapter' : 'Redo chapter'}
         </Button>
       }
+    />
+  )
+  const runDialog = running && (
+    <RunChapterDialog
+      title={running === 'start' ? `Start ${name}?` : `Redo ${name}?`}
+      body={running === 'start'
+        ? 'The animate task builds and renders this chapter with the model and effort set below.'
+        : 'The chapter renders again and replaces this render, which is kept in .work/previous. Phases that used it, such as the review and the ending, become out of date.'}
+      label={running === 'start' ? 'Special instructions for this chapter' : 'What should change?'}
+      confirmLabel={running === 'start' ? 'Start chapter' : 'Redo chapter'}
+      initialNote={draft}
+      onConfirm={runChapter}
+      onClose={closeRun}
     />
   )
 
@@ -141,6 +169,7 @@ export function ChapterView({ videoId, chapter }: { videoId: string; chapter: st
           )}
         </div>
         {confirm && <ConfirmDialog request={confirm} onClose={closeConfirm} />}
+        {runDialog}
       </Page>
     )
   }
@@ -151,6 +180,9 @@ export function ChapterView({ videoId, chapter }: { videoId: string; chapter: st
   // found the chapter built can end without writing its log). The person may keep it after watching.
   const canKeep = phase?.status === 'blocked' && !!view.render && (phase.canKeep || view.taskStatus === 'done')
   const length = view.start !== null && view.end !== null ? Math.max(0, view.end - view.start) : null
+  const notePanel = detail && phase && (
+    <ChapterNotePanel video={detail} phase={phase} live={live} history={view.noteHistory} draft={draft} onDraft={setDraft} onSaved={() => void reload()} />
+  )
 
   return (
     <Page width="default">
@@ -158,7 +190,6 @@ export function ChapterView({ videoId, chapter }: { videoId: string; chapter: st
 
       <div className="mt-4 space-y-3">
         {error && <Callout tone="warning" title="Could not refresh this chapter" action={<Button size="sm" onClick={() => void reload()}>Try again</Button>}>{error}</Callout>}
-        {redoError && <Callout tone="danger" title="Could not redo this chapter" onDismiss={() => setRedoError(null)}>{redoError}</Callout>}
         {canKeep && phase?.reason && (
           <Callout tone="warning" title="This chapter is blocked">
             {phase.reason}{phase.reason.includes('Keep this render') ? '' : ' If the render below looks right, Keep this render; to make a new one, Redo the chapter.'}
@@ -169,6 +200,9 @@ export function ChapterView({ videoId, chapter }: { videoId: string; chapter: st
             Redo the chapter once the cause is fixed.
           </Callout>
         )}
+
+        {/* Before the first render there is nothing to watch yet, so the note comes first. */}
+        {!view.render && notePanel}
 
         <div className="grid gap-3 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
           <Panel padded={false} className="p-1.5">
@@ -241,6 +275,8 @@ export function ChapterView({ videoId, chapter }: { videoId: string; chapter: st
           </div>
         </div>
 
+        {view.render && notePanel}
+
         <Panel>
           <PanelHeader
             title="Contact sheets"
@@ -251,6 +287,7 @@ export function ChapterView({ videoId, chapter }: { videoId: string; chapter: st
       </div>
 
       {confirm && <ConfirmDialog request={confirm} onClose={closeConfirm} />}
+      {runDialog}
     </Page>
   )
 }

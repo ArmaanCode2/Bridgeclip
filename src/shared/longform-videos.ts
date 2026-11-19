@@ -53,6 +53,8 @@ export interface PhaseView {
   canContinue: boolean
   /** A chapter the frame scan blocked after its animate task finished: the person may keep the render. */
   canKeep: boolean
+  /** A chapter's note (notes/<chapter>.md): special instructions its animate task follows. Null without one. */
+  note: string | null
   costHint: string
   /** Live progress of a running phase that reports it (Voice: paragraphs done). */
   progress: PhaseProgress | null
