@@ -1,5 +1,5 @@
 import { app, dialog, type MessageBoxOptions } from 'electron'
-import { existsSync, mkdirSync, renameSync } from 'fs'
+import { existsSync, mkdirSync, readdirSync, renameSync } from 'fs'
 import { basename, dirname, join } from 'path'
 import { logger, errorSummary } from '../logger'
 import { readJson, writeJsonAtomic } from './json-file'
@@ -13,7 +13,7 @@ import { onVoiceTurnFree, voiceChanging, voiceLabBusy } from './qwen-turn'
 import { setLongformWindow, longformWindow, sendToWindow } from './events'
 import { checkedChoice, loadLongformSettings, longformDataFolder } from './settings'
 import { interruptedOutcome, outcome, type AgyRunReport, type TaskContext, type TaskOutcome } from './task-common'
-import { glitchWhere, rescanInFlight, scanChapterRender, stopRescans } from './chapter-render'
+import { chapterRenderView, glitchWhere, rescanInFlight, scanChapterRender, stopRescans } from './chapter-render'
 import {
   MAX_REWRITE_ROUNDS, choiceFor, downstreamOf, markRedo, missingNeeds, nextTask, type LivePhase, type PhaseDef, type ProjectFile
 } from './phases'
@@ -665,16 +665,20 @@ export function continuePhase(id: unknown, phaseId: unknown): VideoDetail {
 const keeping = new Set<string>()
 
 /**
- * Keep this render: the person watched the chapter and keeps the render the frame scan blocked. A
- * fast move or a one-frame flash looks like a lost frame to the scan and renders again identically,
- * so Redo can't clear it. The render is scanned once more first, so what is kept is the current file
- * with its flags on record; a scan that can't run keeps nothing.
+ * Keep this render: the person watched the chapter and keeps the render of a blocked chapter. A fast
+ * move or a one-frame flash looks like a lost frame to the scan and renders again identically, so
+ * Redo can't clear it; and an animate task that finds the chapter already built may end without
+ * writing its log. The render is scanned once more first, so what is kept is the current file with
+ * its flags on record; a scan that can't run keeps nothing.
  */
 export async function keepChapterRender(id: unknown, phaseId: unknown): Promise<VideoDetail> {
   const { video, project, def, status } = loadPhase(id, phaseId)
   if (def.kind !== 'chapter' || !def.chapter) throw new Error('Only a chapter’s render can be kept.')
-  if (status.status !== 'blocked' || phaseState(project, def.id).rendered !== true) {
-    throw new Error('Keep this render is for a chapter whose finished render the frame scan blocked.')
+  // Finished: the animate task finished in this run, or its log already lists the chapter as done.
+  const view = chapterRenderView(video.id, def.chapter)
+  const finished = phaseState(project, def.id).rendered === true || view.taskStatus === 'done'
+  if (status.status !== 'blocked' || !view.render || !finished) {
+    throw new Error('Keep this render is for a blocked chapter whose render exists and whose animate task finished it.')
   }
   const key = keyOf(video.id, def.id)
   if (keeping.has(key)) throw new Error('This render is already being scanned to keep it.')
@@ -705,16 +709,25 @@ export async function keepChapterRender(id: unknown, phaseId: unknown): Promise<
   return getVideo(video.id)
 }
 
-/** Moves renders/chapters/<chapter>.mp4 to .work/<chapter>-previous.mp4, replacing an older one. True when moved or absent. */
+/**
+ * Moves the chapter's render, and the animate task's own renders in .work (<chapter>-render*.mp4,
+ * which it copies back when it finds the chapter built), into .work/previous/, replacing older ones
+ * there. True when moved or absent; otherwise why not.
+ */
 function moveRenderAside(folder: string, chapter: string): true | string {
-  const render = join(folder, 'renders', 'chapters', `${chapter}.mp4`)
-  if (!existsSync(render)) return true
+  const work = join(folder, '.work')
+  let taskRenders: string[] = []
   try {
-    mkdirSync(join(folder, '.work'), { recursive: true })
-    renameSync(render, join(folder, '.work', `${chapter}-previous.mp4`))
+    taskRenders = readdirSync(work).filter((name) => name.startsWith(`${chapter}-render`) && name.toLowerCase().endsWith('.mp4'))
+  } catch { /* No .work folder yet. */ }
+  const files = [join(folder, 'renders', 'chapters', `${chapter}.mp4`), ...taskRenders.map((name) => join(work, name))].filter((file) => existsSync(file))
+  if (!files.length) return true
+  try {
+    mkdirSync(join(work, 'previous'), { recursive: true })
+    for (const file of files) renameSync(file, join(work, 'previous', basename(file)))
     return true
   } catch (error) {
-    return `The previous render (renders/chapters/${chapter}.mp4) could not be moved aside for the new one: ${error instanceof Error ? error.message : 'unknown error'}. Close anything playing it, then redo the chapter.`
+    return `The previous render of ${chapter} could not be moved aside for the new one: ${error instanceof Error ? error.message : 'unknown error'}. Close anything playing it, then redo the chapter.`
   }
 }
 

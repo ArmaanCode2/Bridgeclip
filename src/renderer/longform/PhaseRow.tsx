@@ -211,6 +211,8 @@ export function PhaseRow({ video, phase, primary, onOpenStyle }: PhaseRowProps):
       {(phase.reason || phase.resumeAfter || times.length > 0 || phase.tokens !== null) && (
         <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-ink-muted">
           {phase.reason && <span data-selectable>{phase.reason}</span>}
+          {/* A blocked chapter's choices (Keep this render, Redo chapter) are in its Chapter view, next to the render. */}
+          {phase.kind === 'chapter' && phase.status === 'blocked' && !phase.reason?.includes('Open the chapter') && <span>Open Chapter to watch the render and keep it or redo it.</span>}
           {phase.resumeAfter && <span>Continues at {clockWithDate(phase.resumeAfter)}</span>}
           {times.map((time) => <span key={time} className="font-mono text-2xs tabular text-ink-subtle">{time}</span>)}
           {phase.tokens !== null && <span className="font-mono text-2xs tabular text-ink-subtle">{tokenCount(phase.tokens)} tokens</span>}

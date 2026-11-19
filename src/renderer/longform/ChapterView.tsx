@@ -94,7 +94,7 @@ export function ChapterView({ videoId, chapter }: { videoId: string; chapter: st
 
   const askRedo = (): void => setConfirm({
     title: `Redo ${name}?`,
-    body: `The chapter renders again and replaces this render, which is kept as .work/${chapter}-previous.mp4. Phases that used it, such as the review and the ending, become out of date.`,
+    body: 'The chapter renders again and replaces this render, which is kept in .work/previous. Phases that used it, such as the review and the ending, become out of date.',
     confirmLabel: 'Redo chapter',
     tone: 'primary',
     onConfirm: () => void redo()
@@ -147,6 +147,9 @@ export function ChapterView({ videoId, chapter }: { videoId: string; chapter: st
 
   const status = phase ? PHASE_STATUS[phase.status] : null
   const scan = scanBadge(view.appScan)
+  // A blocked chapter with a render its animate task finished: in this run, or by its log (a task that
+  // found the chapter built can end without writing its log). The person may keep it after watching.
+  const canKeep = phase?.status === 'blocked' && !!view.render && (phase.canKeep || view.taskStatus === 'done')
   const length = view.start !== null && view.end !== null ? Math.max(0, view.end - view.start) : null
 
   return (
@@ -156,7 +159,11 @@ export function ChapterView({ videoId, chapter }: { videoId: string; chapter: st
       <div className="mt-4 space-y-3">
         {error && <Callout tone="warning" title="Could not refresh this chapter" action={<Button size="sm" onClick={() => void reload()}>Try again</Button>}>{error}</Callout>}
         {redoError && <Callout tone="danger" title="Could not redo this chapter" onDismiss={() => setRedoError(null)}>{redoError}</Callout>}
-        {phase?.canKeep && phase.reason && <Callout tone="warning" title="The frame scan blocked this chapter">{phase.reason}</Callout>}
+        {canKeep && phase?.reason && (
+          <Callout tone="warning" title="This chapter is blocked">
+            {phase.reason}{phase.reason.includes('Keep this render') ? '' : ' If the render below looks right, Keep this render; to make a new one, Redo the chapter.'}
+          </Callout>
+        )}
         {view.checkErrors !== null && view.checkErrors > 0 && (
           <Callout tone="danger" title={view.checkErrors === 1 ? 'The animate check reported 1 error' : `The animate check reported ${view.checkErrors} errors`}>
             Redo the chapter once the cause is fixed.
@@ -220,7 +227,7 @@ export function ChapterView({ videoId, chapter }: { videoId: string; chapter: st
                 <Button size="sm" icon={<ScanSearch className="h-3.5 w-3.5" />} loading={scanning} disabled={!view.render || live || scanning || keeping} tooltip={!view.render ? 'There is no render to scan' : undefined} onClick={() => void scanAgain()}>
                   Scan again
                 </Button>
-                {phase?.canKeep && (
+                {canKeep && (
                   <Button size="sm" variant="primary" icon={<Check className="h-3.5 w-3.5" />} loading={keeping} disabled={!view.render || live || scanning || keeping}
                     tooltip={!view.render ? 'There is no render to keep' : 'Watch the flagged moment first'} onClick={askKeep}>
                     Keep this render
