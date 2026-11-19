@@ -227,7 +227,7 @@ export function ClipCard({
           Editorial review: {clip.editorial.flags.includes('incomplete_reaction_context') ? 'incomplete reaction context' : `${clip.editorial.flags.length} flag${clip.editorial.flags.length === 1 ? '' : 's'}`}
         </p>}
         {clip.chat && <p className="mt-2 truncate text-2xs text-accent" title={`Twitch chat at ${formatTimecode(clip.chat.time_ms)}: ${clip.chat.people} people typing, usually ${clip.chat.normal}`}>
-          Chat{clip.chat.label !== 'other' ? ` · ${clip.chat.label}` : ''}: {clip.chat.people} people (usually {clip.chat.normal}){clip.chat.words.length > 0 ? ` · ${clip.chat.words.join(', ')}` : ''}
+          {clip.chat.found ? 'Found from chat' : 'Chat'}{clip.chat.label !== 'other' ? ` · ${clip.chat.label}` : ''}: {clip.chat.people} people (usually {clip.chat.normal}){clip.chat.words.length > 0 ? ` · ${clip.chat.words.join(', ')}` : ''}
         </p>}
         <p className="mt-1.5 truncate text-2xs text-ink-subtle">
           <span className="font-mono tabular" title="Position in the source video">

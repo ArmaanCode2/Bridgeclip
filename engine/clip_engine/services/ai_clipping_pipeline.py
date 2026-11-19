@@ -36,17 +36,25 @@ from clip_engine.services.editorial_context import analyze_reactions, empty_repo
 from clip_engine.services.editorial_vision import EditorialVision
 from clip_engine.services.editorial_review import protect_acknowledgments, review_duplicate_candidates, editorial_summary
 from clip_engine.services.chat_signals import (
+    CLIP_GAP_MS,
     NOT_ON_SCREEN,
     analyze_chat,
     chat_summary,
+    chat_window,
+    check_limit,
     clip_chat,
+    covers_moment,
+    frame_times,
+    planner_moment,
     protected_interval,
+    spikes_to_check,
 )
 from clip_engine.services.intelligence_planner import (
     MAX_CLIP_REQUEST_CHARS,
     ClipPlanResponse,
     ClipPlanSegment,
     IntelligencePlannerService,
+    VisualPlanningUnsupportedError,
 )
 from clip_engine.services.memory_monitor import (
     force_gc,
@@ -70,7 +78,7 @@ from clip_engine.services.transcription_service import (
     TranscriptionService,
     load_saved_transcript,
 )
-from clip_engine.services.visual_clip_sampling import has_visual_change, sample_visual_planning_frames
+from clip_engine.services.visual_clip_sampling import has_visual_change, sample_frames_at, sample_visual_planning_frames
 from clip_engine.services.video_downloader import (
     DownloadResult,
     VideoDownloaderService,
@@ -461,7 +469,9 @@ class AIClippingPipeline:
                 self._update_progress(job_id, JobStatus.PLANNING, 35,
                     f"Kept {found} clip{'s' if found != 1 else ''}; left out {skipped_weak} weaker "
                     f"moment{'s' if skipped_weak != 1 else ''}")
-            if not clip_plan.segments:
+            # An Automatic run with a chat file can still find clips in chat's reactions, after selection.
+            checks_chat = bool(request.chat_path) and request.workflow != 'review'
+            if not clip_plan.segments and not checks_chat:
                 edit_audit['outcome'] = 'no_candidates'
                 raise NoRequestedMomentsError() if request.clip_request else NoClipCandidatesError()
             reviewer = CoherenceReviewer(coherence_service, self.settings, transcription_result.segments, round(video_duration * 1000))
@@ -579,12 +589,40 @@ class AIClippingPipeline:
                 if not pending:
                     break
             raise_if_stopped()
-            if request.chat_path:
+            if checks_chat:
+                async def review_chat_clip(segment: ClipPlanSegment) -> Optional[str]:
+                    """A clip found from chat meets the same review as a planned one; returns why it failed, or None."""
+                    if not jev_enabled:
+                        segment.editorial = empty_report()
+                        reviewer.trace(segment.editorial).update(status='skipped', reason='disabled_by_user',
+                            original_interval=[segment.start_time_ms, segment.end_time_ms])
+                        return None
+                    # Half of Jev's budget stays for the final review of every selected clip.
+                    if coherence_service.enabled and (coherence_service.requests * 2 >= coherence_service.max_requests
+                            or coherence_service.reserved_tokens * 2 >= coherence_service.token_budget):
+                        return 'review_budget'
+                    segment.editorial = analyze_reactions(transcription_result.segments, segment.start_time_ms, segment.end_time_ms)
+                    segment.start_time_ms, segment.end_time_ms = repair_context_boundaries(
+                        segment.start_time_ms, segment.end_time_ms, segment.editorial, 0, round(video_duration * 1000), round(video_duration * 1000))
+                    if not await reviewer.prepare(segment, segment.editorial):
+                        return 'review_rejected'
+                    await protect_acknowledgments(editorial_service, transcription_result.segments,
+                                                  segment.start_time_ms, segment.end_time_ms, segment.editorial)
+                    return None
+
                 # The stage the selection loop reported, so the timeline gains no row.
                 stage = "reviewing" if jev_enabled else "planning"
                 await self._check_chat(job_id, request, accepted, video_duration, effective_end_time, edit_audit, stage)
+                judged = [tuple(entry['original_interval']) for entry in edit_audit['candidates'] if entry['status'] != 'accepted']
+                accepted.extend(await self._find_chat_clips(
+                    job_id, edit_audit['chat'], accepted, planning_args, clip_plan, download_result.video_path, work_dir,
+                    video_duration, jev_enabled, stage, review_chat_clip, judged, speech_required=jev_enabled))
+                edit_audit['planner'] = getattr(self.intelligence_planner, 'audit', edit_audit['planner'])
                 self._save_chat_report(job_id, edit_audit['chat'])
                 save_edit_audit()
+                if not accepted and not edit_audit['candidates']:
+                    edit_audit['outcome'] = 'no_candidates'
+                    raise NoRequestedMomentsError() if request.clip_request else NoClipCandidatesError()
             clip_plan.segments = accepted
             clip_plan.total_clips = len(accepted)
             if not accepted:
@@ -1243,6 +1281,158 @@ class AIClippingPipeline:
             self._save_local_json(job_id, 'chat_signals', report)
         except OSError:
             logger.warning("Could not save chat_signals.json", exc_info=True)
+
+    async def _find_chat_clips(
+        self,
+        job_id: str,
+        report: dict,
+        clips: list[ClipPlanSegment],
+        planning_args: dict,
+        clip_plan: ClipPlanResponse,
+        video_path: str,
+        work_dir: str,
+        video_duration: float,
+        jev_enabled: bool,
+        stage: str,
+        review: Callable[[ClipPlanSegment], Any],
+        judged: list[tuple[int, int]] = (),
+        speech_required: bool = False,
+    ) -> list[ClipPlanSegment]:
+        """Clips found where chat reacted but no clip is, checked against the frames and transcript there.
+
+        Each check is one planner request on a short window around one reaction,
+        strongest first, 10 to 15 per job. A clip is kept only when it scores at
+        least min_clip_score, holds most of the moment chat reacted to, shares no
+        footage with another clip and, with Jev, passes review. There is no limit
+        on how many are kept. A failed check skips that reaction; an error that
+        would fail every check ends them. Selected clips are never touched.
+
+        `judged` are moments the planner or Jev already turned down; they are not
+        argued again. With `speech_required` (Jev review in Automatic, which needs
+        speech), reactions over silence are skipped instead of paid for.
+        """
+        min_seconds, max_seconds = resolve_clip_duration_bounds(
+            planning_args['duration_ranges'], planning_args['min_duration_seconds'], planning_args['max_duration_seconds'])
+        todo = spikes_to_check(report, check_limit(video_duration), judged)
+        if not todo:
+            return []
+        if provider_of(self.settings) == 'claude-plan':
+            # Reaching the plan's limit stops every later step of the job, so optional checks never risk it.
+            report['checks'] = {'status': 'skipped', 'reason': 'claude_plan'}
+            return []
+        if is_longform(planning_args['aspect_ratio'], min_seconds):
+            report['checks'] = {'status': 'skipped', 'reason': 'longform'}
+            return []
+        sees_images = self.intelligence_planner.sees_images()
+        transcript = getattr(planning_args.get('transcript_result'), 'segments', None) or []
+        # Without Jev, clips come only from the chosen part of the video; with it, the range is a preference.
+        range_start, range_end = (None, None) if jev_enabled else (planning_args.get('start_time_seconds'), planning_args.get('end_time_seconds'))
+        found: list[ClipPlanSegment] = []
+
+        def collides(candidate: ClipPlanSegment) -> bool:
+            # Chat clips share no footage with any other clip, render padding included.
+            return any(candidate.start_time_ms < c.end_time_ms + CLIP_GAP_MS and c.start_time_ms < candidate.end_time_ms + CLIP_GAP_MS
+                       for c in clips + found)
+
+        for number, spike in enumerate(todo, 1):
+            if any(covers_moment(spike, c.start_time_ms, c.end_time_ms) for c in found):
+                spike['check'] = {'status': 'covered_by_a_found_clip'}
+                continue
+            seconds = spike['time_ms'] // 1000
+            self._update_progress(job_id, JobStatus.PLANNING, 38,
+                f"Looking at chat moment {number} of {len(todo)} ({seconds // 3600}:{seconds // 60 % 60:02d}:{seconds % 60:02d})...",
+                stage_id=stage)
+            window = chat_window(spike, max_seconds, video_duration, range_start, range_end)
+            speech = any(window[0] * 1000 <= s.start_time_ms and s.end_time_ms <= window[1] * 1000 for s in transcript)
+            if window[1] - window[0] < min_seconds:
+                spike['check'] = {'status': 'no_clip', 'reason': 'outside_the_chosen_range'}
+                continue
+            if not speech and not sees_images:
+                spike['check'] = {'status': 'no_clip', 'reason': 'needs_a_model_that_sees_images'}
+                continue
+            if not speech and speech_required:
+                spike['check'] = {'status': 'no_clip', 'reason': 'jev_needs_speech'}
+                continue
+            audit_before = getattr(self.intelligence_planner, 'audit', None)
+            first_request = len(audit_before['requests']) if audit_before else 0
+            try:
+                frames = await sample_frames_at(
+                    video_path, os.path.join(work_dir, 'chat_frames', str(spike['time_ms'])), frame_times(spike, window),
+                ) if sees_images else []
+                moment = planner_moment(spike, [(c.start_time_ms, c.end_time_ms, c.summary) for c in clips + found])
+                plan = await self.intelligence_planner.plan_clips(**{
+                    **planning_args, 'max_clips': 1, 'auto_clip_count': False, 'frames': frames,
+                    'start_time_seconds': window[0], 'end_time_seconds': window[1],
+                    'jev_enabled': False, 'chat_moment': moment, 'progress': None,
+                })
+                self._add_planning_costs(clip_plan, plan)
+                segment = plan.segments[0] if plan.segments else None
+                if segment is None:
+                    reason = 'nothing_there'
+                elif getattr(segment, '_unscored', False) or segment.virality_score < self.settings.min_clip_score:
+                    reason = 'score_too_low'
+                elif not covers_moment(spike, segment.start_time_ms, segment.end_time_ms):
+                    reason = 'misses_the_moment'
+                elif collides(segment):
+                    reason = 'overlaps_a_clip'
+                else:
+                    # Review may move the clip's edges, so the moment and overlap are checked again after it.
+                    reason = await review(segment)
+                    if reason is None and not covers_moment(spike, segment.start_time_ms, segment.end_time_ms):
+                        reason = 'misses_the_moment'
+                    elif reason is None and collides(segment):
+                        reason = 'overlaps_a_clip'
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                logger.warning("Chat moment at %ss could not be checked: %s", seconds, type(error).__name__)
+                spike['check'] = {'status': 'failed'}
+                try:
+                    raise_if_stopped()
+                except Exception:
+                    # The Claude plan stopped answering: spend nothing more on optional checks.
+                    break
+                # A bad key, missing model or no credits fails every check alike.
+                if getattr(error, 'retryable', True) is False and not isinstance(error, VisualPlanningUnsupportedError):
+                    break
+                continue
+            finally:
+                audit = getattr(self.intelligence_planner, 'audit', None)
+                if audit:
+                    # A planner that had no audit yet starts one with this request.
+                    for record in audit['requests'][first_request if audit is audit_before else 0:]:
+                        record['kind'] = 'chat'
+            if reason:
+                spike['check'] = {'status': 'no_clip', 'reason': reason}
+                if reason == 'review_budget':
+                    break
+                continue
+            segment.chat = clip_chat(spike, found=True)
+            protected = protected_interval(spike, segment.start_time_ms, segment.end_time_ms)
+            if protected:
+                if segment.editorial is None:
+                    segment.editorial = empty_report()
+                segment.editorial.setdefault('protected_source', []).append(protected)
+            spike['check'] = {'status': 'clip', 'clip_ms': [segment.start_time_ms, segment.end_time_ms],
+                              'score': round(segment.virality_score, 3), 'title': segment.summary}
+            found.append(segment)
+        report['checks'] = {'status': 'done', 'checked': sum(1 for s in todo if 'check' in s), 'clips_found': len(found)}
+        if found:
+            self._update_progress(job_id, JobStatus.PLANNING, 39,
+                f"Found {len(found)} more clip{'s' if len(found) != 1 else ''} from Twitch chat", stage_id=stage)
+        return sorted(found, key=lambda c: c.start_time_ms)
+
+    @staticmethod
+    def _add_planning_costs(clip_plan: ClipPlanResponse, extra: ClipPlanResponse) -> None:
+        """Count a follow-up planner request's usage in the run's planning costs."""
+        if not extra.api_costs:
+            return
+        if not clip_plan.api_costs:
+            clip_plan.api_costs = extra.api_costs
+            return
+        for name in ('prompt_tokens', 'completion_tokens', 'total_tokens', 'estimated_cost_usd', 'attempts'):
+            setattr(clip_plan.api_costs, name, getattr(clip_plan.api_costs, name) + getattr(extra.api_costs, name))
+        clip_plan.api_costs.cost_incomplete = clip_plan.api_costs.cost_incomplete or extra.api_costs.cost_incomplete
 
     def _get_local_output_dir(self, job_id: str) -> str:
         """Get the local output directory for a job, creating it if needed."""

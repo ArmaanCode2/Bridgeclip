@@ -101,3 +101,19 @@ async def sample_visual_planning_frames(
 
     frames = await asyncio.gather(*(sample(index, timestamp) for index, timestamp in enumerate(timestamps)))
     return [frame for frame in frames if frame is not None]
+
+
+async def sample_frames_at(video_path: str, folder: str, timestamps: list[float]) -> list[VisionFrame]:
+    """Frames at the given source seconds, for the chat check's look at one moment."""
+    frame_dir = Path(folder)
+    frame_dir.mkdir(parents=True, exist_ok=True)
+    semaphore = asyncio.Semaphore(4)
+
+    async def sample(index: int, timestamp: float) -> VisionFrame | None:
+        output = frame_dir / f"frame_{index:02d}.jpg"
+        async with semaphore:
+            success = await asyncio.to_thread(_sample_one, video_path, output, timestamp)
+        return VisionFrame(timestamp_ms=round(timestamp * 1000), file_path=str(output), width=FRAME_WIDTH, height=0) if success else None
+
+    frames = await asyncio.gather(*(sample(index, timestamp) for index, timestamp in enumerate(timestamps)))
+    return [frame for frame in frames if frame is not None]

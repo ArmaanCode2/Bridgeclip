@@ -28,6 +28,8 @@ export interface ClipChat {
   /** hype, fail, funny, shock, poll, question, greeting or other. */
   label: string
   words: string[]
+  /** The chat check found this clip; the planner had not picked it. */
+  found: boolean
 }
 
 export interface JobOutput {
@@ -67,7 +69,8 @@ function parseClipChat(value: unknown): ClipChat | null {
     people: value.people,
     normal: value.normal,
     label: boundedText(value.label, 32) ?? 'other',
-    words: Array.isArray(value.words) ? value.words.filter((word): word is string => typeof word === 'string').slice(0, 4).map((word) => word.slice(0, 32)) : []
+    words: Array.isArray(value.words) ? value.words.filter((word): word is string => typeof word === 'string').slice(0, 4).map((word) => word.slice(0, 32)) : [],
+    found: value.found === true
   }
 }
 

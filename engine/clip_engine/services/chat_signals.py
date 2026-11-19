@@ -50,10 +50,21 @@ MOMENT_BEFORE_SECONDS = 20
 MOMENT_AFTER_SECONDS = 5
 # Chat and video lengths differ by more than this: another stream or a cut video.
 MAX_LENGTH_DIFFERENCE_SECONDS = 30
+MAX_SAMPLES = 8
+
+# Planner checks for reactions no clip covers: 10 per job, rising to 15 for streams of five hours or more.
+MIN_CHECKS, MAX_CHECKS, CHECKS_PER_HOUR = 10, 15, 3
+# The clip window reaches back one full clip length before the reaction, and this far after it.
+WINDOW_AFTER_SECONDS = 15
+UNIFORM_FRAMES = 8
+# About 4 seconds apart where chat's reaction points.
+MOMENT_FRAMES = 6
 # A clip holds a reaction's moment when it covers this share of the estimated window.
 MOMENT_COVER_SHARE = 0.6
 # A reaction this close to a clip's edge is about that clip, not a moment of its own.
 NEAR_CLIP_MS = 15_000
+# A found clip keeps this much space from other clips, so render padding never shares footage.
+CLIP_GAP_MS = 2_000
 
 KNOWN_BOTS = frozenset({
     'nightbot', 'streamelements', 'fossabot', 'moobot', 'streamlabs', 'wizebot', 'sery_bot', 'botrixoficial',
@@ -333,6 +344,8 @@ def find_spikes(bins: ChatBins, start_seconds: Optional[float] = None, end_secon
             token for body in window for token in set(TOKEN.findall(_normalize(body)))
             if token not in STOPWORDS and token not in bins.streamer
         )
+        samples = list(dict.fromkeys(
+            text for text in (MENTION.sub('', body).strip()[:80] for body in window) if text))
         spikes.append({
             'time_ms': rise * 1000,
             'moment_ms': [max(0, rise - MOMENT_BEFORE_SECONDS) * 1000, (rise + MOMENT_AFTER_SECONDS) * 1000],
@@ -342,6 +355,8 @@ def find_spikes(bins: ChatBins, start_seconds: Optional[float] = None, end_secon
             'label': _label(classes, len(window)),
             'words': [word for word, n in words.most_common(4) if n >= 2],
             'strength': round(strength, 2),
+            # A few messages, no usernames, for the planner to see what chat was saying.
+            'samples': samples[:MAX_SAMPLES],
         })
     return spikes
 
@@ -396,9 +411,69 @@ def analyze_chat(path: str, video_url: str, video_duration: float, clips: list[t
     return {'status': 'checked', **report, 'messages': bins.messages, 'spikes': spikes}
 
 
-def clip_chat(spike: dict) -> dict:
-    """The few bounded fields a clip carries to its card."""
-    return {key: spike[key] for key in ('time_ms', 'people', 'normal', 'label', 'words')}
+def clip_chat(spike: dict, found: bool = False) -> dict:
+    """The few bounded fields a clip carries to its card; `found` marks a clip the chat check added."""
+    return {**{key: spike[key] for key in ('time_ms', 'people', 'normal', 'label', 'words')}, 'found': found}
+
+
+def check_limit(video_duration: float) -> int:
+    """How many uncovered reactions the planner looks at in one job."""
+    return max(MIN_CHECKS, min(MAX_CHECKS, round(video_duration / 3600 * CHECKS_PER_HOUR)))
+
+
+def spikes_to_check(report: dict, limit: int, judged: list[tuple[int, int]] = ()) -> list[dict]:
+    """Reactions away from every clip that point at something on screen, strongest first.
+
+    `judged` are moments the planner or Jev already turned down; a reaction inside
+    one is marked and left alone rather than argued again.
+    """
+    if report.get('status') != 'checked':
+        return []
+    open_spikes = []
+    for spike in report['spikes']:
+        if spike['clip_ms'] is not None or spike['near_clip_ms'] is not None or spike['label'] in NOT_ON_SCREEN:
+            continue
+        if any(covers_moment(spike, start, end) for start, end in judged):
+            spike['check'] = {'status': 'skipped', 'reason': 'already_judged_by_the_planner'}
+            continue
+        open_spikes.append(spike)
+    return sorted(open_spikes, key=lambda s: s['strength'], reverse=True)[:limit]
+
+
+def chat_window(spike: dict, max_clip_seconds: float, video_duration: float,
+                range_start: Optional[float] = None, range_end: Optional[float] = None) -> tuple[float, float]:
+    """The source range one clip around this reaction may come from, in seconds, inside the job's range."""
+    rise = spike['time_ms'] / 1000
+    start = max(0.0, rise - max_clip_seconds, range_start or 0.0)
+    end = min(video_duration, rise + WINDOW_AFTER_SECONDS, range_end if range_end is not None else video_duration)
+    return start, end
+
+
+def frame_times(spike: dict, window: tuple[float, float]) -> list[float]:
+    """Frames across the window, plus closer ones where chat's reaction points (a kill can last a second)."""
+    start, end = window
+    uniform = [start + (i + 0.5) * (end - start) / UNIFORM_FRAMES for i in range(UNIFORM_FRAMES)]
+    a, b = (max(start, min(end, ms / 1000)) for ms in spike['moment_ms'])
+    close = [a + (i + 0.5) * (b - a) / MOMENT_FRAMES for i in range(MOMENT_FRAMES)] if b > a else []
+    return sorted(uniform + close)
+
+
+def planner_moment(spike: dict, clips: list[tuple[int, int, Optional[str]]]) -> dict:
+    """What the planner is told about one reaction: when, how big, what chat said, and what to avoid."""
+    rise = spike['time_ms'] / 1000
+    return {
+        'reaction_at_seconds': rise,
+        'estimated_moment_seconds': [spike['moment_ms'][0] / 1000, spike['moment_ms'][1] / 1000],
+        'people_typing': spike['people'],
+        'usually_typing': spike['normal'],
+        'reaction_kind': spike['label'],
+        'common_words': spike['words'],
+        'sample_messages': spike.get('samples', []),
+        # Only clips near this window can overlap it; every title can repeat.
+        'existing_clips_seconds': [[start / 1000, end / 1000] for start, end, _ in clips
+                                   if abs(start / 1000 - rise) < 600 or abs(end / 1000 - rise) < 600],
+        'titles_in_use': [title for _, _, title in clips if title][:30],
+    }
 
 
 def protected_interval(spike: dict, start_ms: int, end_ms: int) -> Optional[list[int]]:
@@ -415,5 +490,12 @@ def chat_summary(report: dict) -> str:
     matched = sum(1 for spike in spikes if spike['clip_ms'] is not None)
     if not spikes:
         return 'Twitch chat checked: no big chat reactions found.'
-    return (f"Twitch chat checked: {len(spikes)} big reaction{'s' if len(spikes) != 1 else ''}, "
-            f"{matched} inside your clips.")
+    line = (f"Twitch chat checked: {len(spikes)} big reaction{'s' if len(spikes) != 1 else ''}, "
+            f"{matched} inside the planned clips")
+    checks = report.get('checks') or {}
+    found = checks.get('clips_found')
+    if found:
+        line += f", {found} more clip{'s' if found != 1 else ''} found from chat"
+    if checks.get('reason') == 'claude_plan':
+        line += '. Extra clips from chat are not searched on the Claude plan, to protect its usage limit'
+    return line + '.'
