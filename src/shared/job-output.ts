@@ -62,7 +62,8 @@ function boundedText(value: unknown, max: number): string | null {
   return typeof value === 'string' ? value.slice(0, max) : null
 }
 
-function parseClipChat(value: unknown): ClipChat | null {
+/** A clip's chat summary from the engine or a saved file, bounded; null when absent or malformed. */
+export function parseClipChat(value: unknown): ClipChat | null {
   if (!record(value) || !finite(value.time_ms) || !finite(value.people) || !finite(value.normal)) return null
   return {
     time_ms: value.time_ms,

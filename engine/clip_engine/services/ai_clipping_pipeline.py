@@ -469,8 +469,8 @@ class AIClippingPipeline:
                 self._update_progress(job_id, JobStatus.PLANNING, 35,
                     f"Kept {found} clip{'s' if found != 1 else ''}; left out {skipped_weak} weaker "
                     f"moment{'s' if skipped_weak != 1 else ''}")
-            # An Automatic run with a chat file can still find clips in chat's reactions, after selection.
-            checks_chat = bool(request.chat_path) and request.workflow != 'review'
+            # With a chat file, chat's reactions can still hold clips; the chat check after selection decides.
+            checks_chat = bool(request.chat_path)
             if not clip_plan.segments and not checks_chat:
                 edit_audit['outcome'] = 'no_candidates'
                 raise NoRequestedMomentsError() if request.clip_request else NoClipCandidatesError()
@@ -484,7 +484,24 @@ class AIClippingPipeline:
                 if not self.local_mode:
                     raise ValueError('Review projects require local mode')
                 from clip_engine.services.manual_editor import prepare_project
-                project = await prepare_project(request, clip_plan.segments, transcription_result.segments,
+                candidates = clip_plan.segments
+                if checks_chat:
+                    async def editor_reviews(segment: ClipPlanSegment) -> Optional[str]:
+                        # The editor project runs Jev on every candidate, chat ones included, and the person decides.
+                        return None
+
+                    await self._check_chat(job_id, request, candidates, video_duration, effective_end_time, edit_audit, "planning")
+                    candidates = candidates + await self._find_chat_clips(
+                        job_id, edit_audit['chat'], candidates, planning_args, clip_plan, download_result.video_path, work_dir,
+                        video_duration, jev_enabled, "planning", editor_reviews)
+                    edit_audit['planner'] = getattr(self.intelligence_planner, 'audit', edit_audit['planner'])
+                    self._save_chat_report(job_id, edit_audit['chat'])
+                    save_edit_audit()
+                    if not candidates:
+                        edit_audit['outcome'] = 'no_candidates'
+                        save_edit_audit()
+                        raise NoRequestedMomentsError() if request.clip_request else NoClipCandidatesError()
+                project = await prepare_project(request, candidates, transcription_result.segments,
                     download_result, self.rendering_service, reviewer, self._get_local_output_dir(job_id),
                     lambda message, percent=None, stage='preparing': self._update_progress(job_id, JobStatus.PLANNING,
                         {'preparing': 40, 'saving': 80, 'preview': 85}[stage] + (percent or 0) * {'preparing': .4, 'saving': .05, 'preview': .1}[stage], message,
@@ -503,7 +520,8 @@ class AIClippingPipeline:
                     metrics={'planned_clip_count': len(project['candidates']),
                         'api_costs': self._review_costs(clip_plan, costs),
                         'diagnostics': self._diagnostics.snapshot(),
-                        'pipeline_stages': self._stage_progress.update('completed')})
+                        'pipeline_stages': self._stage_progress.update('completed'),
+                        **({'chat_check': chat_summary(edit_audit['chat'])} if edit_audit.get('chat') else {})})
                 self._save_local_json(job_id, 'job_output', asdict(output))
                 self._update_progress(job_id, JobStatus.COMPLETED, 100, 'Ready to edit')
                 return ClippingJobResult(job_id=job_id, status=JobStatus.COMPLETED, output=output,

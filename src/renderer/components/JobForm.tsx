@@ -77,8 +77,7 @@ export function buildJobRequest(
     // Local Whisper does the transcribing, so there is no cloud transcription model to send.
     ...(clippingMode === 'advanced' ? { plannerModel: draft.plannerModel, ...(transcriptionSource === 'local' ? {} : { transcriptionModel: draft.transcriptionModel }) } : {}),
     ...(draft.clipRequest?.trim() ? { clipRequest: draft.clipRequest.trim() } : {}),
-    // The chat check runs in Automatic runs only.
-    ...(draft.workflow === 'automatic' && draft.chatPath ? { chatPath: draft.chatPath } : {}),
+    ...(draft.chatPath ? { chatPath: draft.chatPath } : {}),
     maxClips: draft.autoClipCount ? null : draft.maxClips,
     autoClipCount: draft.autoClipCount,
     durationRanges: draft.durations.length > 0 ? draft.durations : null,
@@ -276,7 +275,7 @@ function VideoStep({ draft, update, trimError, disabled }: { draft: ClipDraft; u
         {/* A chat belongs to one VOD: a new or cleared video drops it. */}
         <SourcePicker value={draft.source} onChange={(source) => update(source === draft.source ? { source } : { source, chatPath: '' })} disabled={disabled} />
       </section>
-      {draft.workflow !== 'review' && draft.source && <ChatFileRow value={draft.chatPath} onChange={(chatPath) => update({ chatPath })} disabled={disabled} />}
+      {draft.source && <ChatFileRow value={draft.chatPath} onChange={(chatPath) => update({ chatPath })} disabled={disabled} />}
       <SettingRow
         title="Preferred part of the video"
         description="Suggest where to find clips. The full source is transcribed; boundaries may expand to preserve complete ideas."
@@ -668,7 +667,7 @@ function ReviewStep({ draft, trim, onEdit }: {
     )
   }
   // Last, so the fixed positions above stay put.
-  if (draft.workflow === 'automatic' && draft.chatPath) rows.splice(2, 0, { step: 'video', label: 'Twitch chat', value: fileName(draft.chatPath) })
+  if (draft.chatPath) rows.splice(2, 0, { step: 'video', label: 'Twitch chat', value: fileName(draft.chatPath) })
 
   const billingHint = provider.billingHint
 

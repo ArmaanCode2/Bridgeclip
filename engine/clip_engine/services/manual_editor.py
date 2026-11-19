@@ -240,6 +240,9 @@ async def prepare_project(request, segments, transcript, download, renderer, rev
         if plan is not None and getattr(plan, 'camera_scan', None):
             c['camera_scan'] = plan.camera_scan
             c['dismissed_camera_markers'] = []
+        # The Twitch chat reaction in this candidate, or the one the chat check found it from.
+        if getattr(segment, 'chat', None):
+            c['chat'] = segment.chat
         if diagnostics:
             diagnostics.phase('jev')
         with_jev = uses_openrouter(getattr(reviewer, 'settings', None))
@@ -571,7 +574,8 @@ async def export_clip(run, project, c, output, source, transcript):
     output['clips'].append({'clip_index': index, 's3_url': str(path), 'duration_ms': result.duration_ms,
         'start_time_ms': a, 'end_time_ms': b, 'virality_score': c['score'], 'layout_type': result.layout_type,
         'summary': c['title'], 'tags': [], 'render_fallback': None,
-        'editor_candidate': c['id'], 'editor_revision': project['revision']})
+        'editor_candidate': c['id'], 'editor_revision': project['revision'],
+        **({'chat': c['chat']} if c.get('chat') else {})})
     output['total_clips'] = len(output['clips'])
     atomic_json(run / 'job_output.json', output)
     return index

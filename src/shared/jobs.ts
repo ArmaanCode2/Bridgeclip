@@ -13,7 +13,7 @@ export interface ClipJobRequest {
   transcriptionModel?: string
   /** What the user wants clipped, in their words. Omitted: the best moments. */
   clipRequest?: string
-  /** Automatic only: a TwitchDownloader chat file for this VOD. Main copies it into the run folder and points this at the copy. */
+  /** A TwitchDownloader chat file for this VOD. Main copies it into the run folder and points this at the copy. */
   chatPath?: string
   maxClips: number | null
   autoClipCount: boolean

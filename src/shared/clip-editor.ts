@@ -1,3 +1,5 @@
+import { parseClipChat, type ClipChat } from './job-output'
+
 /** Persisted source-time edits. Media paths and review results are main-process owned. */
 export type Crop = [number, number, number, number]
 export type CropCorner = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right'
@@ -38,6 +40,8 @@ export interface EditorCandidate extends CandidateEdit {
   requires_visual_context?: boolean; score: number; reason: string; review: EditorReview | null; exports: number[]
   /** Main-owned: SHA-256 of the last baked render identity, so undoing "Refine again" can restore Baked. */
   baked_hash?: string
+  /** Engine-owned: the Twitch chat reaction in this candidate, or the one the chat check found it from. */
+  chat?: ClipChat
 }
 export interface EditorProject {
   version: 1; revision: number; title: string; duration_ms: number; width: number; height: number
@@ -227,7 +231,9 @@ export function parseEditorProject(value: unknown): EditorProject {
       camera_scan = { start_ms, end_ms, frames, markers }
     }
     const baked_hash = typeof c.baked_hash === 'string' && /^[a-f0-9]{64}$/.test(c.baked_hash) ? c.baked_hash : undefined
-    return { ...edit, ...(camera_scan ? { camera_scan } : {}), ...(baked_hash ? { baked_hash } : {}), requires_visual_context: c.requires_visual_context === true, score: num(c.score, 0, 100), reason: clampText(c.reason, 4000), review,
+    // Kept through saves: parsing rewrites the project, so a field left out here would be lost.
+    const chat = parseClipChat(c.chat)
+    return { ...edit, ...(camera_scan ? { camera_scan } : {}), ...(baked_hash ? { baked_hash } : {}), ...(chat ? { chat } : {}), requires_visual_context: c.requires_visual_context === true, score: num(c.score, 0, 100), reason: clampText(c.reason, 4000), review,
       exports: arr(c.exports, 1000).map((n) => num(n, 0, 999)) }
   })
   if (!candidates.length) fail()
