@@ -30,7 +30,7 @@ Written 2026-11-19, after the user approved the phases below. Updated the same d
 | Long-form storage | `E:\antigravity\longform\` → `projects\`, `styles\`, `library\`, `.cache\` (npm cache); `voices\` appears when a voice is first saved; `skills\` appears when a skill is first imported (Phase 8) |
 | App settings | `%APPDATA%\BridgeClip\settings.json`, Long-form settings and `longform\activity.json` in `%APPDATA%\BridgeClip\longform\` |
 | Earlier design docs | `docs/LONGFORM_PLAN.md` (the original plan, decisions and phases 0–9), `docs/LONGFORM_PHASE2.md` |
-| Skill | `C:\Users\armaa\.claude\skills\armaan-longform\` version **1.2.0** (`VERSION`; chapter notes, Phase 1), copies in `~\.gemini\skills\armaan-longform\` and `~\.gemini\antigravity\skills\armaan-longform\`, backups in `E:\antigravity\bridgeclip\skill-backups\` (latest: `armaan-longform-1.1.1`) |
+| Skill | `C:\Users\armaa\.claude\skills\armaan-longform\` version **1.3.0** (`VERSION`; 1.2.0 chapter notes, 1.3.0 fix runs from Director review), copies in `~\.gemini\skills\armaan-longform\` and `~\.gemini\antigravity\skills\armaan-longform\`, backups in `E:\antigravity\bridgeclip\skill-backups\` (latest: `armaan-longform-1.2.0`) |
 | HyperFrames skills | `~\.claude\plugins\cache\claude-plugins-official\hyperframes\0.8.61\skills\` (Three.js adapter: `hyperframes-animation/adapters/three.md`; preview, selection, render: `hyperframes-cli/references/preview-render.md`) |
 
 ---
@@ -204,6 +204,20 @@ Each phase ships on its own: after it, the app works even if later phases never 
 - Live playback may be choppy on the 4 GB GPU: watch a draft render instead, and use the live view only to pause and point.
 - The player may not be inspectable in the app: use Studio selection instead.
 
+**Status (2026-11-20): built, not committed.** A probe of HyperFrames 0.9.65 on a copy came first and changed some details:
+
+| Plan said | Built |
+|---|---|
+| `play` or Studio, both reload on file changes | `npx hyperframes@<chapter's pinned version> play <chapter> --no-open --port <free>`; `play` doesn't reload, so the app reloads the view (file watcher, and after a fix run) |
+| Targets by `data-hf-id` | Real chapters have none: targets are the element id (`s03-pip-idle`), the shot file, its text and box. The player's same-origin frame is hit-tested from main (`WebFrameMain.executeJavaScript`, numbers only) |
+| Webview or BrowserView | A sandboxed `WebContentsView` with its own session (permissions refused, navigation locked to the player), placed over a box in the Chapter view; the main window's CSP and webview refusal are unchanged. It hides while a modal dialog is open, and stops with the window (close, reload, crash) |
+| Render chapter runs the recorded command | The app builds the documented command itself; only a checked `chapters.<ch>.renderWorkers` (1–16) comes from the log. It renders into `.work` and moves the file into place only when it finished |
+| — | The player listens on all network addresses (no host flag); it runs only while Review is open. npx runs from BridgeClip's own folder with the chapter as an argument |
+| — | After a fix run the chapter is "render pending" (set when the fix run starts): Continue and Keep refuse, the row offers Render chapter. Apply needs skill 1.3.0 and a built chapter; the result says how many notes were handled |
+| Speed-ups | Quick render: a draft render into `.work/review`, holding the Claude slot, without changing the phase |
+
+Checks: `tests/main/longform-review.test.cjs` (11, including fix runs through the runner with a fake `claude`) and a click-through of the built app on a copy of ch01 with the real player and renderer: plays and seeks (1), a box over Pip lists Pip (2), notes save, lock during the fix run and show results (3, with a fake `claude`), Render chapter renders and scans with no Claude run (4), leaving Review stops the player (5). Not verified: that a real Claude fix run edits only the targets (the user chose to skip a real run), and how smooth live playback is on the GPU.
+
 ---
 
 ### Phase 3: Style workspace
@@ -354,7 +368,7 @@ Entry points: Styles page → **New style**, or open any style. `NewVideoPage`'s
 | Assumption | If it fails | Checked in |
 |---|---|---|
 | A Claude session continues when the model changes mid-chat | New session with a summary | Phase 3, first |
-| The HyperFrames player can be inspected inside the app's view | Studio selection (`preview --context`) | Phase 2, first |
+| The HyperFrames player can be inspected inside the app's view | Studio selection (`preview --context`) | Phase 2, first: **holds** (open shadow root, same-origin frame) |
 | Live playback is smooth enough on the 4 GB GPU | Draft render to watch, live view to point | Phase 2 |
 | 3D renders at an acceptable speed | Fewer and shorter 3D shots, or render the 3D layer separately | Phase 4 (fill in the numbers here) |
 | The animate task follows notes reliably | The per-point report shows misses; Redo with a sharper note | Phase 1 |

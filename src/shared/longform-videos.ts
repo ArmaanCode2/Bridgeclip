@@ -55,6 +55,10 @@ export interface PhaseView {
   canKeep: boolean
   /** A chapter's note (notes/<chapter>.md): special instructions its animate task follows. Null without one. */
   note: string | null
+  /** A chapter whose sources changed since its render (review changes applied): Render chapter is next. */
+  renderPending: boolean
+  /** A chapter's fix run (review notes) is running or stopped partway; Continue carries on with it. */
+  fixRun: boolean
   costHint: string
   /** Live progress of a running phase that reports it (Voice: paragraphs done). */
   progress: PhaseProgress | null

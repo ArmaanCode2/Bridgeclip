@@ -49,6 +49,8 @@ export interface ChapterRenderView {
   sheets: SheetImage[]
   /** notes/<id>.history.json: the chapter's saved notes, oldest first. The current note is in PhaseView.note. */
   noteHistory: ChapterNoteEntry[]
+  /** video/<id>/index.html exists: the chapter can be reviewed live and rendered by BridgeClip. */
+  hasSource: boolean
 }
 
 /** The longest chapter note BridgeClip saves, in characters. */

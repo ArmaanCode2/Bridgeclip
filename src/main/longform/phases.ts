@@ -42,6 +42,10 @@ export interface PhaseState {
   rendered?: boolean
   /** When the chapter's note (notes/<chapter>.md) was last saved in BridgeClip. */
   noteUpdatedAt?: string
+  /** A fix run (review notes) is the chapter's current run, or stopped partway; Continue carries on with it. */
+  fixRun?: boolean
+  /** The chapter's sources changed since its render (a fix run, or a render that didn't finish): Render chapter is next. */
+  renderPending?: boolean
 }
 
 export interface TaskState {
@@ -305,8 +309,10 @@ export function phaseViews(
       resumeAfter: saved?.resumeAfter ?? null,
       // Voice picks up at the next unfinished paragraph without a session.
       canContinue: (!!saved?.session || def.kind === 'voice' || (def.kind === 'chapter' && saved?.rendered === true)) && (status === 'interrupted' || status === 'paused' || status === 'blocked'),
-      canKeep: def.kind === 'chapter' && saved?.rendered === true && status === 'blocked',
+      canKeep: def.kind === 'chapter' && saved?.rendered === true && saved.renderPending !== true && saved.fixRun !== true && status === 'blocked',
       note: def.chapter ? inputs.chapterNote(def.chapter) : null,
+      renderPending: def.kind === 'chapter' && saved?.renderPending === true,
+      fixRun: def.kind === 'chapter' && saved?.fixRun === true,
       costHint: costHint(def),
       progress: status === 'running' || status === 'stopping' ? progress.get(def.id) ?? null : null
     }

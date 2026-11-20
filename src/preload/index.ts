@@ -48,6 +48,9 @@ import type {
   FreesoundResult, ImagesView, MusicEdit, SoundLibraryView, StoryboardView, StyleSummary, VideoSoundView
 } from '../shared/longform-look'
 import type { ChapterRenderView, LibraryEntry, ReviewView, YouTubeView } from '../shared/longform-final'
+import type {
+  ChapterDraft, NewReviewNote, ReviewEvent, ReviewNoteChange, ReviewNotesView, ReviewPlayerState, ReviewPointing, ReviewSession, ReviewShape
+} from '../shared/longform-review'
 import type { DesignVoiceRequest, SaveVoiceRequest, SavedVoice, TestVoiceRequest, VoiceLabState } from '../shared/longform-voices'
 import type { AiProvider, LocalWhisperMode, ModelPresetInput, ClaudePlanEffort, ClaudePlanModel, OpenaiCompatibleTimeout, ProviderTestResult, PublicModelPreset, TranscriptionSource } from '../shared/providers'
 import type { LocalWhisperDevice, LocalWhisperLanguage, LocalWhisperStatus, WhisperDeleteRequest, WhisperDeleteResult, WhisperListing, WhisperSetupProgress, WhisperSetupResult } from '../shared/whisper-models'
@@ -428,6 +431,34 @@ export interface BridgeClipAPI {
     keepChapterRender: (id: string, chapter: string) => Promise<VideoDetail>
     /** Saves a chapter's note for its animate task; empty clears it. Refused while the chapter runs. */
     setChapterNote: (id: string, chapter: string, text: string) => Promise<VideoDetail>
+    /** Director review: starts HyperFrames' player for the chapter and the view that shows it (one at a time). */
+    reviewOpen: (id: string, chapter: string) => Promise<ReviewSession>
+    reviewClose: () => Promise<void>
+    /** Where the player view goes, in CSS pixels; null hides it. */
+    reviewBounds: (bounds: { x: number; y: number; width: number; height: number } | null) => Promise<void>
+    reviewState: () => Promise<ReviewPlayerState | null>
+    reviewSeek: (time: number) => Promise<void>
+    reviewReload: () => Promise<void>
+    /** Turns pointing on (box, circle or click) or off. */
+    reviewPoint: (shape: ReviewShape | null) => Promise<void>
+    reviewClearMark: () => Promise<void>
+    onReviewPointed: (callback: (pointing: ReviewPointing) => void) => () => void
+    onReviewEvent: (callback: (event: ReviewEvent) => void) => () => void
+    reviewNotes: (id: string, chapter: string) => Promise<ReviewNotesView>
+    saveReviewNote: (id: string, chapter: string, note: NewReviewNote) => Promise<ReviewNotesView>
+    updateReviewNote: (id: string, chapter: string, noteId: string, change: ReviewNoteChange) => Promise<ReviewNotesView>
+    deleteReviewNote: (id: string, chapter: string, noteId: string) => Promise<ReviewNotesView>
+    /** A picture from this computer, through main's file picker; null when cancelled. */
+    addReviewImage: (id: string, chapter: string, noteId: string) => Promise<ReviewNotesView | null>
+    addReviewLink: (id: string, chapter: string, noteId: string, url: string) => Promise<ReviewNotesView>
+    /** Apply changes: one Claude fix run for the chapter's open review notes. */
+    applyReview: (id: string, chapter: string) => Promise<VideoDetail>
+    /** Render chapter: BridgeClip renders and scans the chapter itself, without a Claude run. */
+    renderChapter: (id: string, chapter: string) => Promise<VideoDetail>
+    /** Quick render: a fast draft to watch, kept in .work/review. */
+    quickRender: (id: string, chapter: string) => Promise<ChapterDraft>
+    stopQuickRender: (id: string, chapter: string) => Promise<void>
+    chapterDraft: (id: string, chapter: string) => Promise<ChapterDraft>
     review: (id: string) => Promise<ReviewView>
     /** Every video with a final render, newest first. */
     library: () => Promise<LibraryEntry[]>
@@ -697,6 +728,27 @@ const api: BridgeClipAPI = {
     rescanChapter: (id, chapter) => ipcRenderer.invoke('longform:rescanChapter', id, chapter),
     keepChapterRender: (id, chapter) => ipcRenderer.invoke('longform:keepChapterRender', id, chapter),
     setChapterNote: (id, chapter, text) => ipcRenderer.invoke('longform:setChapterNote', id, chapter, text),
+    reviewOpen: (id, chapter) => ipcRenderer.invoke('longform:reviewOpen', id, chapter),
+    reviewClose: () => ipcRenderer.invoke('longform:reviewClose'),
+    reviewBounds: (bounds) => ipcRenderer.invoke('longform:reviewBounds', bounds),
+    reviewState: () => ipcRenderer.invoke('longform:reviewState'),
+    reviewSeek: (time) => ipcRenderer.invoke('longform:reviewSeek', time),
+    reviewReload: () => ipcRenderer.invoke('longform:reviewReload'),
+    reviewPoint: (shape) => ipcRenderer.invoke('longform:reviewPoint', shape),
+    reviewClearMark: () => ipcRenderer.invoke('longform:reviewClearMark'),
+    onReviewPointed: (callback) => subscribe('longform:reviewPointed', callback),
+    onReviewEvent: (callback) => subscribe('longform:reviewEvent', callback),
+    reviewNotes: (id, chapter) => ipcRenderer.invoke('longform:reviewNotes', id, chapter),
+    saveReviewNote: (id, chapter, note) => ipcRenderer.invoke('longform:saveReviewNote', id, chapter, note),
+    updateReviewNote: (id, chapter, noteId, change) => ipcRenderer.invoke('longform:updateReviewNote', id, chapter, noteId, change),
+    deleteReviewNote: (id, chapter, noteId) => ipcRenderer.invoke('longform:deleteReviewNote', id, chapter, noteId),
+    addReviewImage: (id, chapter, noteId) => ipcRenderer.invoke('longform:addReviewImage', id, chapter, noteId),
+    addReviewLink: (id, chapter, noteId, url) => ipcRenderer.invoke('longform:addReviewLink', id, chapter, noteId, url),
+    applyReview: (id, chapter) => ipcRenderer.invoke('longform:applyReview', id, chapter),
+    renderChapter: (id, chapter) => ipcRenderer.invoke('longform:renderChapter', id, chapter),
+    quickRender: (id, chapter) => ipcRenderer.invoke('longform:quickRender', id, chapter),
+    stopQuickRender: (id, chapter) => ipcRenderer.invoke('longform:stopQuickRender', id, chapter),
+    chapterDraft: (id, chapter) => ipcRenderer.invoke('longform:chapterDraft', id, chapter),
     review: (id) => ipcRenderer.invoke('longform:review', id),
     library: () => ipcRenderer.invoke('longform:library'),
     youtube: (id) => ipcRenderer.invoke('longform:youtube', id),

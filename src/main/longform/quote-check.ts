@@ -205,7 +205,7 @@ function statusProblem(status: number): string {
  * address must be public, so a DNS that answers differently the second time can't point a request
  * inside the network. `onBlocked` runs when an address is refused.
  */
-function publicOnlyAgent(onBlocked: () => void): Agent {
+export function publicOnlyAgent(onBlocked: () => void): Agent {
   return new Agent({
     connect: {
       lookup(hostname, options, callback) {

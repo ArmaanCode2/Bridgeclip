@@ -1,7 +1,8 @@
 import { app, dialog, type MessageBoxOptions } from 'electron'
-import { existsSync, mkdirSync, readdirSync, renameSync } from 'fs'
+import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from 'fs'
 import { basename, dirname, join } from 'path'
 import { logger, errorSummary } from '../logger'
+import { authorizeVideo } from '../security'
 import { readJson, writeJsonAtomic } from './json-file'
 import { addActivity } from './activity'
 import { agyPacingState, agyRunActive, onAgyGateChange, recoverAgyGate } from './agy-gate'
@@ -15,6 +16,11 @@ import { checkedChoice, loadLongformSettings, longformDataFolder } from './setti
 import { interruptedOutcome, outcome, type AgyRunReport, type TaskContext, type TaskOutcome } from './task-common'
 import { chapterRenderView, glitchWhere, rescanInFlight, scanChapterRender, stopRescans } from './chapter-render'
 import { checkedNoteText, markNoteUsed, readChapterNote, saveChapterNote } from './chapter-notes'
+import { chapterSource, renderChapterVideo, renderWorkers } from './hyperframes-cli'
+import { backUpNotes, markFixRun, notesProblem, openNoteCount } from './review-notes'
+import { forgetReviewVideo, reviewChanged, stopReviewForQuit } from './review-preview'
+import { skillInfo } from './skill'
+import type { ChapterDraft } from '../../shared/longform-review'
 import {
   MAX_REWRITE_ROUNDS, choiceFor, downstreamOf, markRedo, missingNeeds, nextTask, type LivePhase, type PhaseDef, type ProjectFile
 } from './phases'
@@ -44,8 +50,12 @@ interface QueueEntry {
   videoId: string
   phaseId: string
   slot: RunnerSlot
-  /** start: from the first task. continue: from the task it stopped at, resuming its Claude session. */
-  mode: 'start' | 'continue'
+  /**
+   * start: from the first task. continue: from the task it stopped at, resuming its Claude session.
+   * fix: a chapter's animate task applies its open review notes, without a render. render: BridgeClip
+   * renders a chapter itself, without Claude, then scans it.
+   */
+  mode: 'start' | 'continue' | 'fix' | 'render'
   /** Run in one go's queued phases are dropped by Stop after this phase. */
   by: 'user' | 'chain' | 'timer'
   queuedAt: string
@@ -114,9 +124,15 @@ export function isVideoBusy(videoId: string): boolean {
   return queue.some((entry) => entry.videoId === videoId)
     || [...active.values()].some((run) => run.videoId === videoId)
     || [...timers.keys()].some((key) => key.startsWith(`${videoId}:`))
-    // A frame scan started by hand (Scan again, Keep this render) is work on the video too.
+    // A frame scan started by hand (Scan again, Keep this render) is work on the video too, and so is a quick render.
     || rescanInFlight(videoId)
     || [...keeping].some((key) => key.startsWith(`${videoId}:`))
+    || [...drafts.keys()].some((key) => key.startsWith(`${videoId}:`))
+}
+
+/** The phase is queued, running or stopping: its files belong to the run until it ends. */
+export function chapterLive(videoId: string, phaseId: string): boolean {
+  return active.has(keyOf(videoId, phaseId)) || queue.some((entry) => entry.videoId === videoId && entry.phaseId === phaseId)
 }
 
 /** After a delete: no timer or queue entry may point at the video. */
@@ -129,11 +145,13 @@ export function forgetVideo(videoId: string): void {
   }
   queue = queue.filter((entry) => entry.videoId !== videoId)
   for (const key of [...progress.keys()]) if (key.startsWith(`${videoId}:`)) progress.delete(key)
+  for (const [key, abort] of drafts) if (key.startsWith(`${videoId}:`)) abort.abort()
+  forgetReviewVideo(videoId)
   changed()
 }
 
 /** The storage folder a video was made in (`<storage>/projects/<slug>`), even if Settings now point elsewhere. */
-function storageOf(video: VideoEntry): string {
+export function storageOf(video: VideoEntry): string {
   const projects = dirname(video.folder)
   return basename(projects) === 'projects' ? dirname(projects) : loadLongformSettings().storageFolder
 }
@@ -253,6 +271,8 @@ function pump(): void {
     const key = keyOf(entry.videoId, entry.phaseId)
     if (active.has(key)) continue
     if (entry.slot !== 'none' && [...active.values()].some((run) => run.slot === entry.slot)) continue
+    // A quick render is as heavy as a chapter's own render: Claude phases wait for it.
+    if (entry.slot === 'claude' && drafts.size > 0) continue
     // Qwen runs one job at a time: a Voice phase waits while the voice lab makes a voice.
     if (entry.slot === 'voice' && voiceLabBusy()) continue
     // A video whose voice files are being swapped starts nothing until the swap is done.
@@ -331,7 +351,7 @@ function recordAgyRun(video: VideoEntry, def: PhaseDef, task: SkillTask, model: 
   })
 }
 
-function taskContext(video: VideoEntry, def: PhaseDef, task: SkillTask, run: ActiveRun, resumeSession: string | null, project: ProjectFile): TaskContext {
+function taskContext(video: VideoEntry, def: PhaseDef, task: SkillTask, run: ActiveRun, resumeSession: string | null, project: ProjectFile, fix = false): TaskContext {
   const choice = choiceFor(project, def.id, task)
   const save = (change: (project: ProjectFile) => void): void => { void updateProject(video, change).catch(warnWrite) }
   return {
@@ -341,6 +361,7 @@ function taskContext(video: VideoEntry, def: PhaseDef, task: SkillTask, run: Act
     phaseId: def.id,
     task,
     chapter: def.chapter,
+    fix,
     choice,
     resumeSession,
     signal: run.abort.signal,
@@ -386,6 +407,12 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
     logActivity(video, def.id, 'blocked', { provider: providerOf(project, def, null), detail: sameModel })
     return
   }
+  if (entry.mode === 'render' && def.kind === 'chapter' && def.chapter) {
+    await runRender(video, run, def, defs, def.chapter)
+    return
+  }
+  // A fix run applies the chapter's review notes; Continue after a stopped one carries on with it.
+  const fixing = def.kind === 'chapter' && def.chapter !== null && (entry.mode === 'fix' || (entry.mode === 'continue' && project.phases[def.id]?.fixRun === true))
 
   // A redo means a new render. With the old one in place, the animate task sees an up-to-date
   // chapter and skips it, and the scan then refuses the old file, so it waits in .work instead.
@@ -402,14 +429,21 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
   project = await updateProject(video, (file) => {
     const phase = phaseState(file, def.id)
     // A chapter whose animate task already finished continues with the frame scan alone.
-    const scanOnly = entry.mode === 'continue' && def.kind === 'chapter' && phase.rendered === true
-    const fresh = !scanOnly && (entry.mode === 'start' || !phase.task || !def.tasks.includes(phase.task))
+    const scanOnly = entry.mode === 'continue' && def.kind === 'chapter' && phase.rendered === true && !fixing
+    const fresh = !scanOnly && (entry.mode === 'start' || entry.mode === 'fix' || !phase.task || !def.tasks.includes(phase.task))
     if (fresh) {
       if (phase.status === 'done') markRedo(file, defs, def.id)
       Object.assign(phase, { task: def.tasks[0] ?? null, session: null, rounds: 0, tokens: null, startedAt: now })
-      // A new render needs a new scan: the last one says nothing about it.
+      // A new render needs a new scan: the last one says nothing about it. A fix run changes the
+      // sources, so the render it leaves in place is out of date too.
       delete phase.scan
       phase.rendered = false
+      // From the first edit on, the render no longer matches the sources, however the fix run ends.
+      if (fixing) Object.assign(phase, { fixRun: true, renderPending: true })
+      else {
+        delete phase.fixRun
+        delete phase.renderPending
+      }
     }
     if (scanOnly) phase.task = null
     Object.assign(phase, { status: 'running', startedAt: phase.startedAt ?? now, finishedAt: null, reason: null, resumeAfter: null })
@@ -423,7 +457,8 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
   while (task) {
     const current: SkillTask = task
     // A chapter never runs without its note: one that can't be read stops it here, before Claude starts.
-    const note = current === 'animate' && def.chapter ? noteCheck(video, def.chapter) : null
+    // A fix run follows the review notes only, so it doesn't get the chapter note.
+    const note = current === 'animate' && def.chapter && !fixing ? noteCheck(video, def.chapter) : null
     if (note?.problem) {
       await endPhase(video, defs, def, current, outcome('blocked', note.problem), startedAt)
       return
@@ -436,7 +471,7 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
       Object.assign(phaseState(file, def.id), { task: current, model: choice.model, effort: choice.effort })
       setTaskStatus(file, defs, def, current, 'running')
     })
-    const context = taskContext(video, def, current, run, resume, project)
+    const context = taskContext(video, def, current, run, resume, project, fixing)
     const local = current === 'voice'
     const runStartedAt = phaseState(project, def.id).startedAt
     if (note?.hasNote && def.chapter && runStartedAt) {
@@ -455,8 +490,11 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
       task: current,
       provider: local ? 'local' : context.choice.provider,
       model: local ? 'Qwen3-TTS' : context.choice.model,
-      detail: [resume ? 'Continuing its Claude session' : local ? 'Picks up at the next unfinished paragraph' : null, note?.hasNote ? 'With your chapter note' : null]
-        .filter(Boolean).join(' · ') || null
+      detail: [
+        fixing ? 'Applying your review notes' : null,
+        resume ? 'Continuing its Claude session' : local ? 'Picks up at the next unfinished paragraph' : null,
+        note?.hasNote ? 'With your chapter note' : null
+      ].filter(Boolean).join(' · ') || null
     })
     // Voice runs on this PC (Qwen3-TTS), the others on Claude Code or agy.
     const result = current === 'voice'
@@ -482,16 +520,34 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
     rounds = next.rounds
     resume = null
   }
-  // A render can silently lose one image on one worker (plan § 2), so BridgeClip scans every frame
-  // of a chapter itself before calling it done, whatever the animate task reported.
+  if (fixing && def.chapter) {
+    await finishFix(video, def, def.chapter, startedAt)
+    return
+  }
   if (def.kind === 'chapter' && def.chapter) {
-    // The animate task is done: from here on, Continue only scans again (no second render).
-    project = await updateProject(video, (file) => { phaseState(file, def.id).rendered = true })
+    await scanAndFinish(video, def, def.chapter, run, startedAt)
+    return
+  }
+  await finishPhase(video, def, startedAt)
+}
+
+/**
+ * A render can silently lose one image on one worker (plan § 2), so BridgeClip scans every frame of a
+ * chapter itself before calling it done, whatever the animate task (or HyperFrames) reported.
+ */
+async function scanAndFinish(video: VideoEntry, def: PhaseDef, chapter: string, run: ActiveRun, startedAt: number): Promise<void> {
+  {
+    // The render is made: from here on, Continue only scans again (no second render).
+    const project = await updateProject(video, (file) => {
+      const phase = phaseState(file, def.id)
+      phase.rendered = true
+      delete phase.renderPending
+    })
     setProgress(video.id, def.id, { done: 0, total: 1, label: 'Scanning every frame of the render for glitches' })
     logActivity(video, def.id, 'waiting', { provider: 'app', detail: 'Scanning every frame of the render' })
     // The render must be from this run: an old file passing the scan says nothing about this one.
     const notBefore = Date.parse(phaseState(project, def.id).startedAt ?? '')
-    const scan = await scanChapterRender(video.folder, def.chapter, run.abort.signal, Number.isFinite(notBefore) ? notBefore : undefined)
+    const scan = await scanChapterRender(video.folder, chapter, run.abort.signal, Number.isFinite(notBefore) ? notBefore : undefined)
     if (run.abort.signal.aborted) {
       await endScan(video, def, outcome('interrupted', quitting ? 'BridgeClip closed during the frame scan.' : 'Stopped during the frame scan. Continue scans again.'), startedAt)
       return
@@ -511,6 +567,98 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
     }
   }
   await finishPhase(video, def, startedAt)
+}
+
+/**
+ * A fix run ended: the sources may have changed, so the chapter waits for a render. Each note it
+ * handled records the run first, so the page never shows a result without it; what is still open is said.
+ */
+async function finishFix(video: VideoEntry, def: PhaseDef, chapter: string, startedAt: number): Promise<void> {
+  setProgress(video.id, def.id, null)
+  const runStartedAt = tryReadProject(video.folder)?.phases[def.id]?.startedAt ?? null
+  let handled = 0
+  try {
+    if (runStartedAt) handled = markFixRun(video.folder, chapter, runStartedAt)
+  } catch (error) {
+    logger.warn('longform.review.not_marked', errorSummary(error))
+  }
+  const open = openNoteCount(video.folder, chapter)
+  const reason = handled === 0
+    ? 'The fix run ended without handling any review note. Open logs/animate.md to see why, then Apply changes again, or Redo the chapter.'
+    : open > 0
+      ? `The fix run handled ${handled} review ${handled === 1 ? 'note' : 'notes'}; ${open} ${open === 1 ? 'is' : 'are'} still open. Watch the changes in Review, then Render chapter or Apply changes again.`
+      : 'Your review notes were applied to the chapter’s sources. Watch the changes in Review, then Render chapter.'
+  const project = await updateProject(video, (file) => {
+    const phase = phaseState(file, def.id)
+    Object.assign(phase, { status: 'blocked', reason, resumeAfter: null, task: null, session: null, renderPending: true, rendered: false })
+    delete phase.fixRun
+    delete phase.scan
+  })
+  logActivity(video, def.id, 'finished', {
+    task: 'animate',
+    provider: providerOf(project, def, 'animate'),
+    durationMs: Date.now() - startedAt,
+    tokens: project.phases[def.id]?.tokens ?? null,
+    detail: `Review fix run: ${handled} handled, ${open} still open. The chapter needs a render.`
+  })
+  reviewChanged(video.id, chapter)
+}
+
+/**
+ * Render chapter: BridgeClip renders the chapter's current sources itself, with the command
+ * tasks/animate.md documents and no Claude run, then scans it like any chapter render. The old render
+ * waits in .work/previous. Until a render succeeds the chapter stays "render pending".
+ */
+async function runRender(video: VideoEntry, run: ActiveRun, def: PhaseDef, defs: PhaseDef[], chapter: string): Promise<void> {
+  const startedAt = Date.now()
+  const moved = moveRenderAside(video.folder, chapter)
+  if (moved !== true) {
+    await updateProject(video, (file) => { Object.assign(phaseState(file, def.id), { status: 'blocked', reason: moved }) }).catch(warnWrite)
+    logActivity(video, def.id, 'blocked', { provider: 'app', detail: moved })
+    return
+  }
+  const now = new Date().toISOString()
+  await updateProject(video, (file) => {
+    const phase = phaseState(file, def.id)
+    if (phase.status === 'done') markRedo(file, defs, def.id)
+    Object.assign(phase, { status: 'running', startedAt: now, finishedAt: null, reason: null, resumeAfter: null, task: null, session: null, renderPending: true, rendered: false })
+    delete phase.fixRun
+    delete phase.scan
+  })
+  logActivity(video, def.id, 'started', { provider: 'app', model: 'HyperFrames', detail: 'Render chapter: BridgeClip renders it, no Claude run' })
+  const label = 'Rendering the chapter with HyperFrames'
+  setProgress(video.id, def.id, { done: 0, total: 1, label })
+  // Into .work first: only a finished render takes the chapter's place, so a failed one can't later be moved over the last good one.
+  const output = join(video.folder, 'renders', 'chapters', `${chapter}.mp4`)
+  const temp = join(video.folder, '.work', `app-render-${chapter}.mp4`)
+  mkdirSync(dirname(output), { recursive: true })
+  mkdirSync(dirname(temp), { recursive: true })
+  const result = await renderChapterVideo({
+    videoFolder: video.folder,
+    storageFolder: storageOf(video),
+    chapter,
+    quality: 'delivery',
+    output: temp,
+    workers: renderWorkers(video.folder, chapter),
+    signal: run.abort.signal,
+    onLine: (line) => setProgress(video.id, def.id, { done: 0, total: 1, label: `${label}: ${line}` })
+  })
+  if (run.abort.signal.aborted) {
+    await endScan(video, def, outcome('interrupted', quitting ? 'BridgeClip closed during the render.' : 'Stopped during the render. Render chapter again when you’re ready.'), startedAt)
+    return
+  }
+  if (!result.ok) {
+    await endScan(video, def, outcome('blocked', `The render failed: ${result.detail} The previous render is in .work/previous.`), startedAt)
+    return
+  }
+  try {
+    rmSync(output, { force: true })
+    renameSync(temp, output)
+  } catch (error) {
+    await endScan(video, def, outcome('blocked', `The render finished but couldn’t be moved into renders/chapters: ${error instanceof Error ? error.message : 'unknown error'}. It is in .work/app-render-${chapter}.mp4.`), startedAt)
+    return
+  }
+  await scanAndFinish(video, def, chapter, run, startedAt)
 }
 
 /** Whether the chapter has a note for its animate task, or why its note can't be read. */
@@ -697,8 +845,12 @@ export function continuePhase(id: unknown, phaseId: unknown): VideoDetail {
   if (status.status !== 'interrupted' && status.status !== 'paused' && status.status !== 'blocked') {
     throw new Error('Only an interrupted, paused or blocked phase can continue.')
   }
-  // A rendered chapter's Continue only scans that render again, so a note saved since would be silently ignored.
   const saved = project.phases[def.id]
+  // Review changes are applied but not rendered: the next step is BridgeClip's own render, not Claude.
+  if (def.kind === 'chapter' && saved?.renderPending === true && saved.fixRun !== true) {
+    throw new Error('The review changes are applied but not rendered yet. Use Render chapter to render them.')
+  }
+  // A rendered chapter's Continue only scans that render again, so a note saved since would be silently ignored.
   if (def.kind === 'chapter' && saved?.rendered === true && saved.noteUpdatedAt && Date.parse(saved.noteUpdatedAt) > Date.parse(saved.startedAt ?? '')) {
     throw new Error('You changed this chapter’s note after its render was made, and Continue only scans that render again. Redo the chapter to use the note, or Keep this render.')
   }
@@ -728,6 +880,158 @@ export async function setChapterNote(id: unknown, phaseId: unknown, rawText: unk
   return getVideo(video.id)
 }
 
+// ---- Director review (Next plan, Phase 2) ----------------------------------------------------------------
+
+/** The first armaan-longform version whose animate task knows the fix run (`fix=`). */
+const FIX_SKILL_VERSION = [1, 3, 0]
+
+/** True for a version such as "1.2.0" below `minimum`; an unreadable version counts as below. */
+function versionBelow(version: string | null, minimum: number[]): boolean {
+  const parts = version?.trim().split('.').map(Number) ?? []
+  if (parts.length === 0 || parts.some((part) => !Number.isInteger(part))) return true
+  for (let index = 0; index < minimum.length; index++) {
+    const part = parts[index] ?? 0
+    if (part !== minimum[index]) return part < minimum[index]
+  }
+  return false
+}
+
+/** The chapter was built once: rendered, done, mid-review, or its animate task's log says so. */
+function chapterBuilt(folder: string, chapter: string, phase: ProjectFile['phases'][string] | undefined): boolean {
+  if (phase && (phase.status === 'done' || phase.rendered === true || phase.renderPending === true || phase.fixRun === true)) return true
+  const log = readJson(join(folder, 'logs', 'animate.json'), 4 * 1024 * 1024, folder) as { chapters?: Record<string, { status?: unknown }> } | null
+  return log?.chapters?.[chapter]?.status === 'done'
+}
+
+/**
+ * A chapter that can take a fix run or a render now: idle, unlocked, with a HyperFrames project; later
+ * phases not running. With `built`, also one its animate task finished once, so a half-built chapter
+ * is never rendered and passed as done.
+ */
+function reviewableChapter(id: unknown, phaseId: unknown, action: string, built: boolean): ReturnType<typeof loadPhase> & { chapter: string } {
+  const loaded = loadPhase(id, phaseId)
+  const { video, project, def, status } = loaded
+  if (def.kind !== 'chapter' || !def.chapter) throw new Error('Only a chapter can do that.')
+  if (status.status === 'queued' || status.status === 'running' || status.status === 'stopping') throw new Error('This chapter is already running or waiting for its turn.')
+  if (status.status === 'locked') throw new Error(`This chapter needs ${status.needs.join(', ')} first.`)
+  if (!chapterSource(video.folder, def.chapter)) throw new Error('This chapter has no HyperFrames project yet. Run the chapter first.')
+  if (built && !chapterBuilt(video.folder, def.chapter, project.phases[def.id])) {
+    throw new Error('This chapter’s animate task hasn’t finished building it yet. Start or Continue the chapter first.')
+  }
+  if (status.status === 'done' || status.status === 'waiting-approval') {
+    // As with a redo: a later phase running now would finish on the chapter being changed.
+    const { defs, views } = videoPhases(video, project, liveFor(video.id))
+    const busy = downstreamOf(defs, def.id)
+      .map((later) => views.find((view) => view.id === later))
+      .filter((view) => view && (view.status === 'queued' || view.status === 'running' || view.status === 'stopping'))
+    if (busy.length) throw new Error(`Stop ${busy.map((view) => view!.label).join(', ')} first, then ${action}.`)
+  }
+  return { ...loaded, chapter: def.chapter }
+}
+
+/** Apply changes: one Claude fix run applies the chapter's open review notes to its sources, without rendering. */
+export function applyReview(id: unknown, phaseId: unknown): VideoDetail {
+  const { video, project, def, chapter } = reviewableChapter(id, phaseId, 'apply the changes', true)
+  // An older skill doesn't know `fix=`: it would rebuild or skip the chapter and spend a run.
+  const skill = skillInfo()
+  if (!skill.found || versionBelow(skill.version, FIX_SKILL_VERSION)) {
+    throw new Error(`Apply changes needs version ${FIX_SKILL_VERSION.join('.')} or newer of the armaan-longform skill${skill.version ? ` (installed: ${skill.version})` : ''}.`)
+  }
+  const problem = notesProblem(video.folder, chapter)
+  if (problem) throw new Error(problem)
+  if (openNoteCount(video.folder, chapter) === 0) throw new Error('There are no open review notes to apply.')
+  if (isQuickRendering(video.id, chapter)) throw new Error('A quick render of this chapter is running. Wait for it, or stop it first.')
+  backUpNotes(video.folder, chapter)
+  enqueue(video, project, def, 'fix', 'user')
+  return getVideo(video.id)
+}
+
+/** Render chapter: BridgeClip renders and scans the chapter's current sources itself, without Claude. */
+export function renderChapter(id: unknown, phaseId: unknown): VideoDetail {
+  const { video, project, def, chapter } = reviewableChapter(id, phaseId, 'render the chapter', true)
+  if (isQuickRendering(video.id, chapter)) throw new Error('A quick render of this chapter is running. Wait for it, or stop it first.')
+  enqueue(video, project, def, 'render', 'user')
+  return getVideo(video.id)
+}
+
+/** Quick renders running now, by video and chapter. Claude phases wait while one runs: both are heavy. */
+const drafts = new Map<string, AbortController>()
+const DRAFT = /^(ch\d{2})-draft-(\d+)\.mp4$/
+
+function isQuickRendering(videoId: string, chapter: string): boolean {
+  return drafts.has(keyOf(videoId, chapter))
+}
+
+function draftFolder(folder: string): string {
+  return join(folder, '.work', 'review')
+}
+
+/** The newest quick render of the chapter, authorized for the player, and whether one is being made now. */
+export function chapterDraft(id: unknown, phaseId: unknown): ChapterDraft {
+  const { video, def } = loadPhase(id, phaseId)
+  const running = isQuickRendering(video.id, def.id)
+  const none: ChapterDraft = { file: null, bytes: null, madeAt: null, running }
+  if (!def.chapter) return none
+  let names: string[] = []
+  try { names = readdirSync(draftFolder(video.folder)) } catch { return none }
+  const newest = names.filter((name) => DRAFT.exec(name)?.[1] === def.chapter).sort((a, b) => Number(DRAFT.exec(b)![2]) - Number(DRAFT.exec(a)![2]))[0]
+  if (!newest) return none
+  const file = join(draftFolder(video.folder), newest)
+  try {
+    const info = statSync(file)
+    return { file: authorizeVideo(file, video.folder), bytes: info.size, madeAt: new Date(info.mtimeMs).toISOString(), running }
+  } catch {
+    return none
+  }
+}
+
+/**
+ * Quick render: a draft-quality render to watch the motion when live playback stutters. It goes to
+ * .work/review (a new file each time, so a draft still playing is never written over) and changes
+ * nothing about the chapter's phase. Refused while a Claude phase or another render runs.
+ */
+export async function quickRender(id: unknown, phaseId: unknown): Promise<ChapterDraft> {
+  const { video, chapter } = reviewableChapter(id, phaseId, 'make a quick render', false)
+  if (drafts.size > 0 || [...active.values()].some((run) => run.slot === 'claude')) {
+    throw new Error('A Claude phase or another render is running. Make the quick render when it has finished.')
+  }
+  const key = keyOf(video.id, chapter)
+  const abort = new AbortController()
+  drafts.set(key, abort)
+  changed()
+  try {
+    const folder = draftFolder(video.folder)
+    mkdirSync(folder, { recursive: true })
+    const output = join(folder, `${chapter}-draft-${Date.now()}.mp4`)
+    const result = await renderChapterVideo({
+      videoFolder: video.folder,
+      storageFolder: storageOf(video),
+      chapter,
+      quality: 'draft',
+      output,
+      workers: renderWorkers(video.folder, chapter),
+      signal: abort.signal
+    })
+    if (!result.ok) throw new Error(abort.signal.aborted ? 'Quick render stopped.' : `Quick render failed: ${result.detail}`)
+    // Older drafts of this chapter go; one still playing stays until next time.
+    for (const name of readdirSync(folder)) {
+      if (DRAFT.exec(name)?.[1] === chapter && join(folder, name) !== output) {
+        try { rmSync(join(folder, name), { force: true }) } catch { /* in use */ }
+      }
+    }
+    return chapterDraft(video.id, chapter)
+  } finally {
+    drafts.delete(key)
+    changed()
+    pump()
+  }
+}
+
+export function stopQuickRender(id: unknown, phaseId: unknown): void {
+  const { video, def } = loadPhase(id, phaseId)
+  drafts.get(keyOf(video.id, def.id))?.abort()
+}
+
 /** Keep this render requests scanning now, by video and chapter, so a second click doesn't start another. */
 const keeping = new Set<string>()
 
@@ -746,6 +1050,10 @@ export async function keepChapterRender(id: unknown, phaseId: unknown): Promise<
   const finished = phaseState(project, def.id).rendered === true || view.taskStatus === 'done'
   if (status.status !== 'blocked' || !view.render || !finished) {
     throw new Error('Keep this render is for a blocked chapter whose render exists and whose animate task finished it.')
+  }
+  const saved = phaseState(project, def.id)
+  if (saved.renderPending === true || saved.fixRun === true) {
+    throw new Error('The chapter’s sources changed after this render (review changes, or a render that didn’t finish). Render the chapter instead.')
   }
   const key = keyOf(video.id, def.id)
   if (keeping.has(key)) throw new Error('This render is already being scanned to keep it.')
@@ -895,7 +1203,7 @@ function savedQueue(): QueueEntry[] {
     && typeof entry.videoId === 'string' && known.has(entry.videoId)
     && typeof entry.phaseId === 'string' && PHASE_ID.test(entry.phaseId)
     && ['claude', 'agy', 'images', 'voice', 'none'].includes(entry.slot)
-    && (entry.mode === 'start' || entry.mode === 'continue')
+    && ['start', 'continue', 'fix', 'render'].includes(entry.mode)
     && ['user', 'chain', 'timer'].includes(entry.by))
 }
 
@@ -1003,6 +1311,8 @@ export function stopLongformForQuit(): void {
   for (const timer of timers.values()) clearTimeout(timer)
   timers.clear()
   for (const run of active.values()) run.abort.abort()
+  for (const abort of drafts.values()) abort.abort()
+  stopReviewForQuit()
   stopRescans()
   void stopTaskTools().catch(() => {})
 }

@@ -13,7 +13,10 @@ export function longformWindow(): BrowserWindow | null {
   return window && !window.isDestroyed() ? window : null
 }
 
-export function sendToWindow(channel: 'longform:videoChanged' | 'longform:runner' | 'longform:activity' | 'longform:voiceLab', data: unknown): void {
+export function sendToWindow(
+  channel: 'longform:videoChanged' | 'longform:runner' | 'longform:activity' | 'longform:voiceLab' | 'longform:reviewPointed' | 'longform:reviewEvent',
+  data: unknown
+): void {
   try {
     longformWindow()?.webContents.send(channel, data)
   } catch { /* the window is closing */ }

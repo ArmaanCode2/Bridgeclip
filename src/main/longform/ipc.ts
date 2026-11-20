@@ -10,9 +10,13 @@ import {
 import { checkSkills, openSkillFolder, openTaskFile, skillInfo } from './skill'
 import { openVideoFolder, styles } from './videos'
 import {
-  approve, continuePhase, createVideo, getVideo, keepChapterRender, listVideos, recheckScript, runnerSnapshot, setChapterNote, setPhaseChoice, setRunMode,
-  startPhase, stopPhase
+  applyReview, approve, chapterDraft, continuePhase, createVideo, getVideo, keepChapterRender, listVideos, quickRender, recheckScript, renderChapter,
+  runnerSnapshot, setChapterNote, setPhaseChoice, setRunMode, startPhase, stopPhase, stopQuickRender
 } from './runner'
+import {
+  clearPointMark, closeReview, openReview, registerReviewPlayer, reloadReview, reviewState, seekReview, setPointMode, setReviewBounds
+} from './review-preview'
+import { addReviewImage, addReviewLink, deleteReviewNote, reviewNotesView, saveReviewNote, updateReviewNote } from './review-notes'
 import { deletePreview, deleteVideo } from './delete-video'
 import { activityEntries } from './activity'
 import { attachReport, checkQuotes, chooseAngle, openVideoFile, removeReport, researchView } from './research'
@@ -129,6 +133,33 @@ export function registerLongformIpc(handle: typeof ipcMain.handle, getMainWindow
   handle('longform:rescanChapter', (_event, id: unknown, chapter: unknown) => rescanChapter(id, chapter))
   handle('longform:keepChapterRender', (_event, id: unknown, chapter: unknown) => keepChapterRender(id, chapter))
   handle('longform:setChapterNote', (_event, id: unknown, chapter: unknown, text: unknown) => setChapterNote(id, chapter, text))
+
+  // Director review (Next plan, Phase 2): the live player, pointing, notes, Apply changes and the app's own render.
+  // The player view's drawing layer talks to review-preview on its own channel, from that view only.
+  registerReviewPlayer()
+  handle('longform:reviewOpen', (_event, id: unknown, chapter: unknown) => openReview(id, chapter))
+  handle('longform:reviewClose', () => closeReview())
+  handle('longform:reviewBounds', (_event, bounds: unknown) => setReviewBounds(bounds))
+  handle('longform:reviewState', () => reviewState())
+  handle('longform:reviewSeek', (_event, time: unknown) => seekReview(time))
+  handle('longform:reviewReload', () => reloadReview())
+  handle('longform:reviewPoint', (_event, shape: unknown) => setPointMode(shape))
+  handle('longform:reviewClearMark', () => clearPointMark())
+  handle('longform:reviewNotes', (_event, id: unknown, chapter: unknown) => reviewNotesView(id, chapter))
+  handle('longform:saveReviewNote', (_event, id: unknown, chapter: unknown, note: unknown) => {
+    const view = saveReviewNote(id, chapter, note)
+    clearPointMark()
+    return view
+  })
+  handle('longform:updateReviewNote', (_event, id: unknown, chapter: unknown, noteId: unknown, change: unknown) => updateReviewNote(id, chapter, noteId, change))
+  handle('longform:deleteReviewNote', (_event, id: unknown, chapter: unknown, noteId: unknown) => deleteReviewNote(id, chapter, noteId))
+  handle('longform:addReviewImage', (_event, id: unknown, chapter: unknown, noteId: unknown) => addReviewImage(getMainWindow(), id, chapter, noteId))
+  handle('longform:addReviewLink', (_event, id: unknown, chapter: unknown, noteId: unknown, url: unknown) => addReviewLink(id, chapter, noteId, url))
+  handle('longform:applyReview', (_event, id: unknown, chapter: unknown) => applyReview(id, chapter))
+  handle('longform:renderChapter', (_event, id: unknown, chapter: unknown) => renderChapter(id, chapter))
+  handle('longform:quickRender', (_event, id: unknown, chapter: unknown) => quickRender(id, chapter))
+  handle('longform:stopQuickRender', (_event, id: unknown, chapter: unknown) => stopQuickRender(id, chapter))
+  handle('longform:chapterDraft', (_event, id: unknown, chapter: unknown) => chapterDraft(id, chapter))
   handle('longform:review', (_event, id: unknown) => reviewView(id))
 
   // The Library and YouTube files (Phase 8).

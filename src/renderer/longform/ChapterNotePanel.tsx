@@ -29,13 +29,13 @@ export function savedNoteOf(detail: VideoDetail, phaseId: string): string {
   return detail.phases.find((entry) => entry.id === phaseId)?.note ?? ''
 }
 
-/** True for a version such as "1.1.1" older than 1.2.0; false when it can't be read. */
-function readsNoNotes(version: string | null): boolean {
+/** True for a version such as "1.1.1" older than `minimum`; false when it can't be read. */
+export function skillOlderThan(version: string | null, minimum: readonly number[]): boolean {
   const parts = version?.trim().split('.').map(Number) ?? []
   if (parts.length === 0 || parts.some((part) => !Number.isInteger(part))) return false
-  for (let index = 0; index < NOTES_SKILL_VERSION.length; index++) {
+  for (let index = 0; index < minimum.length; index++) {
     const part = parts[index] ?? 0
-    if (part !== NOTES_SKILL_VERSION[index]) return part < NOTES_SKILL_VERSION[index]
+    if (part !== minimum[index]) return part < minimum[index]
   }
   return false
 }
@@ -65,7 +65,7 @@ export function ChapterNotePanel({ video, phase, live, history, draft, onDraft, 
   const skill = useLongformStore((s) => s.skill)
   // The model editor shows whether Claude Code is installed and signed in; the skill's version is checked below.
   useEffect(() => { void useLongformStore.getState().load() }, [])
-  const oldSkill = skill?.found === true && readsNoNotes(skill.version)
+  const oldSkill = skill?.found === true && skillOlderThan(skill.version, NOTES_SKILL_VERSION)
 
   const savedNote = phase.note ?? ''
   const dirty = draft.trim() !== savedNote

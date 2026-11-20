@@ -29,6 +29,8 @@ export interface TaskContext {
   phaseId: string
   task: SkillTask
   chapter: string | null
+  /** A chapter's fix run: the animate task applies `review/notes/<chapter>.json` and doesn't render. */
+  fix?: boolean
   choice: LongformTaskChoice
   /** Continue: the Claude session to resume. */
   resumeSession: string | null
@@ -76,13 +78,16 @@ export function isoOrNull(value: unknown): string | null {
 /**
  * The skill's task mode, exactly as the skill takes it. A chapter with a note gets
  * `note=notes/<chapter>.md`; a note that can't be read stops the task here, so it never runs without it.
+ * A fix run gets `fix=review/notes/<chapter>.json`.
  */
 export function taskPrompt(context: TaskContext, account: string | null): string {
   const skill = skillFolder()
   const parts = [`task=${context.task}`, `project=${context.videoFolder}`]
   if (context.chapter) parts.push(`chapter=${context.chapter}`)
-  const note = context.task === 'animate' && context.chapter && readChapterNote(context.videoFolder, context.chapter) ? `notes/${context.chapter}.md` : null
+  // A fix run follows the review notes only, so the chapter note stays out of it.
+  const note = context.task === 'animate' && context.chapter && !context.fix && readChapterNote(context.videoFolder, context.chapter) ? `notes/${context.chapter}.md` : null
   if (note) parts.push(`note=${note}`)
+  if (context.fix && context.task === 'animate' && context.chapter) parts.push(`fix=review/notes/${context.chapter}.json`)
   if (account) parts.push(`account=${account}`)
   let prompt = `Use the armaan-longform skill in task mode: ${parts.join(' ')}. Skill folder: ${skill}. Read ${join(skill, 'SKILL.md')} first.`
   if (context.resumeSession) prompt += ' You were stopped partway; continue from where the files show you got to.'
@@ -99,7 +104,7 @@ export function taskPrompt(context: TaskContext, account: string | null): string
  * cache shared in the storage folder, and the Qwen folder. Nothing else from BridgeClip's own
  * environment (cliEnvironment allowlists it, so no API keys).
  */
-export function taskEnvironment(pathValue: string, context: TaskContext, extra: Record<string, string> = {}): Record<string, string> {
+export function taskEnvironment(pathValue: string, context: Pick<TaskContext, 'videoFolder' | 'storageFolder'>, extra: Record<string, string> = {}): Record<string, string> {
   const settings = loadLongformSettings()
   const temp = join(context.videoFolder, '.work', 'tmp')
   const pycache = join(context.videoFolder, '.work', 'pycache')

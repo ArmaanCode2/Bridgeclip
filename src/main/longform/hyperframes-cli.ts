@@ -1,0 +1,157 @@
+import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync } from 'fs'
+import { delimiter, isAbsolute, join } from 'path'
+import { spawnCli, type CliRun, type ResolvedCli } from '../assistant/cli-process'
+import { isWithinDirectory } from '../security'
+import { readJson } from './json-file'
+import { longformDataFolder } from './settings'
+import { taskEnvironment } from './task-common'
+
+/**
+ * HyperFrames' own CLI for one chapter (docs/LONGFORM_NEXT_PLAN.md Phase 2): the live player Review
+ * shows, and the render BridgeClip runs itself. Always the version the chapter pins in its
+ * package.json, through npx and the storage folder's shared npm cache, as the animate task runs it.
+ */
+
+const CHAPTER_ID = /^ch\d{2}$/
+/** `npx --yes hyperframes@0.9.65 preview` in the chapter's package.json scripts. */
+const PINNED = /hyperframes@(\d{1,3}\.\d{1,3}\.\d{1,4})\b/
+const RENDER_TIMEOUT_MS = 90 * 60 * 1000
+const OUTPUT_LIMIT = 8 * 1024
+const MAX_WORKERS = 16
+/** Terminal colour codes in the CLI's output. */
+const ANSI = new RegExp(`${String.fromCharCode(27)}\\[[0-9;?]*[ -/]*[@-~]`, 'g')
+
+/** The chapter's HyperFrames project folder (`video/<chapter>`), when it has an index.html of its own. */
+export function chapterSource(videoFolder: string, chapter: string): string | null {
+  if (!CHAPTER_ID.test(chapter)) return null
+  const folder = join(videoFolder, 'video', chapter)
+  const index = join(folder, 'index.html')
+  try {
+    return lstatSync(index).isFile() && isWithinDirectory(index, videoFolder) ? folder : null
+  } catch {
+    return null
+  }
+}
+
+/** The HyperFrames version the chapter was built with, from its package.json scripts. */
+export function hyperframesVersion(folder: string): string | null {
+  try {
+    const raw = JSON.parse(readFileSync(join(folder, 'package.json'), 'utf8')) as { scripts?: Record<string, unknown> }
+    for (const script of Object.values(raw.scripts ?? {})) {
+      const match = typeof script === 'string' ? script.match(PINNED) : null
+      if (match) return match[1]
+    }
+  } catch { /* no package.json, or not JSON */ }
+  return null
+}
+
+/** npx. On Windows it is node.exe with npm's npx-cli.js: npx.cmd can't start without a shell. */
+export function resolveNpx(): ResolvedCli | null {
+  const entries = (process.env.PATH ?? '').split(delimiter).filter((entry) => entry && isAbsolute(entry))
+  if (process.platform === 'win32') {
+    const installs = [process.env.ProgramFiles, process.env['ProgramFiles(x86)']].filter((root): root is string => !!root).map((root) => join(root, 'nodejs'))
+    for (const dir of [...entries, ...installs]) {
+      const node = join(dir, 'node.exe')
+      const cli = join(dir, 'node_modules', 'npm', 'bin', 'npx-cli.js')
+      if (existsSync(node) && existsSync(cli)) return { command: node, prefixArgs: [cli], pathValue: [dir, ...entries].join(delimiter) }
+    }
+    return null
+  }
+  for (const dir of entries) {
+    const npx = join(dir, 'npx')
+    if (existsSync(npx)) return { command: npx, prefixArgs: [], pathValue: entries.join(delimiter) }
+  }
+  return null
+}
+
+/**
+ * Starts `npx --yes hyperframes@<pinned> <command> <chapter folder> <options>`. npx runs from BridgeClip's
+ * own folder, so an `.npmrc` or `node_modules` a task left in the chapter is never picked up. Throws a
+ * readable error when it can't start.
+ */
+export function startHyperframes(options: { videoFolder: string; storageFolder: string; chapter: string; args: string[] }): CliRun {
+  const folder = chapterSource(options.videoFolder, options.chapter)
+  if (!folder) throw new Error(`This chapter has no HyperFrames project yet (video/${options.chapter}/index.html). Run the chapter first.`)
+  const version = hyperframesVersion(folder)
+  if (!version) throw new Error(`video/${options.chapter}/package.json doesn’t say which HyperFrames version built this chapter.`)
+  const npx = resolveNpx()
+  if (!npx) throw new Error('Node.js (npx) was not found. HyperFrames needs it; install Node.js, then try again.')
+  const env = taskEnvironment(npx.pathValue, { videoFolder: options.videoFolder, storageFolder: options.storageFolder })
+  const cwd = join(longformDataFolder(), 'hyperframes')
+  mkdirSync(cwd, { recursive: true })
+  const [command, ...rest] = options.args
+  const run = spawnCli(npx, ['--yes', `hyperframes@${version}`, command, folder, ...rest], { cwd, env })
+  run.child.stdin?.on('error', () => {})
+  run.child.stdin?.end()
+  return run
+}
+
+/** The last lines a CLI printed, without colour codes: what to show when it fails. */
+export function outputTail(output: string, lines = 6): string {
+  return output.replace(ANSI, '').split(/\r?\n|\r/).map((line) => line.trim()).filter(Boolean).slice(-lines).join('\n')
+}
+
+/** `logs/animate.json` chapters.<chapter>.renderWorkers: the worker count the animate task found safe. */
+export function renderWorkers(videoFolder: string, chapter: string): number | null {
+  const log = readJson(join(videoFolder, 'logs', 'animate.json'), 4 * 1024 * 1024, videoFolder) as { chapters?: Record<string, { renderWorkers?: unknown }> } | null
+  const value = log?.chapters?.[chapter]?.renderWorkers
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= MAX_WORKERS ? value : null
+}
+
+/**
+ * The render arguments: the command tasks/animate.md documents, built here rather than read from a
+ * file, so nothing a task wrote is ever run as a command. Only a checked worker count is taken over.
+ */
+export function renderArgs(quality: 'delivery' | 'draft', output: string, workers: number | null): string[] {
+  if (!isAbsolute(output)) throw new Error('Invalid render output')
+  const args = ['render', '--fps', '30', '--quality', quality, '--output', output]
+  if (workers !== null && Number.isInteger(workers) && workers >= 1 && workers <= MAX_WORKERS) args.push('--workers', String(workers))
+  return args
+}
+
+export interface RenderResult {
+  ok: boolean
+  /** The CLI's last lines when it failed, or how it was stopped. */
+  detail: string
+}
+
+/** Renders the chapter to `output`. Never throws: a render that can't start, fails, is stopped or times out says why. */
+export async function renderChapterVideo(options: {
+  videoFolder: string
+  storageFolder: string
+  chapter: string
+  quality: 'delivery' | 'draft'
+  output: string
+  workers: number | null
+  signal: AbortSignal
+  onLine?: (line: string) => void
+}): Promise<RenderResult> {
+  let run: CliRun
+  try {
+    run = startHyperframes({ ...options, args: renderArgs(options.quality, options.output, options.workers) })
+  } catch (error) {
+    return { ok: false, detail: error instanceof Error ? error.message : 'The render could not start.' }
+  }
+  let output = ''
+  const collect = (chunk: Buffer): void => {
+    output = (output + chunk.toString('utf8')).slice(-OUTPUT_LIMIT)
+    const last = outputTail(chunk.toString('utf8'), 1)
+    if (last) options.onLine?.(last.slice(0, 200))
+  }
+  run.child.stdout?.on('data', collect)
+  run.child.stderr?.on('data', collect)
+  let timedOut = false
+  const stop = (): void => run.stop()
+  options.signal.addEventListener('abort', stop, { once: true })
+  if (options.signal.aborted) run.stop()
+  const timer = setTimeout(() => { timedOut = true; run.stop() }, RENDER_TIMEOUT_MS)
+  const { code } = await run.exited
+  clearTimeout(timer)
+  options.signal.removeEventListener('abort', stop)
+  if (code === 0 && !options.signal.aborted && !timedOut && existsSync(options.output)) return { ok: true, detail: '' }
+  // A render that didn't finish leaves no half-written file behind.
+  try { rmSync(options.output, { force: true }) } catch { /* in use: the next render replaces it */ }
+  if (options.signal.aborted) return { ok: false, detail: 'The render was stopped.' }
+  if (timedOut) return { ok: false, detail: 'The render took longer than 90 minutes and was stopped.' }
+  return { ok: false, detail: outputTail(output) || `HyperFrames exited with code ${code ?? 'unknown'} and printed nothing.` }
+}

@@ -58,7 +58,7 @@ function writeTextAtomic(path: string, text: string): void {
 const BREAKS = new Set([11, 12, 0x2028, 0x2029])
 
 /** Tabs and line breaks stay, soft breaks become \n, other control characters go, Windows line ends become \n. */
-function plainText(raw: string): string {
+export function plainText(raw: string): string {
   let text = ''
   for (const char of raw.replace(/\r\n?/g, '\n')) {
     const code = char.codePointAt(0) ?? 0

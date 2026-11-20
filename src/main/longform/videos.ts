@@ -125,6 +125,8 @@ function normalizedPhase(raw: unknown): PhaseState {
   phase.session = typeof value.session === 'string' && UUID.test(value.session) ? value.session : null
   phase.rounds = typeof value.rounds === 'number' && value.rounds >= 0 ? Math.floor(value.rounds) : 0
   if (typeof value.noteUpdatedAt !== 'string') delete phase.noteUpdatedAt
+  if (value.fixRun !== true) delete phase.fixRun
+  if (value.renderPending !== true) delete phase.renderPending
   const choices = record(value.choices)
   if (choices) {
     for (const key of Object.keys(choices)) {

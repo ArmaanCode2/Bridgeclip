@@ -12,7 +12,9 @@ import { Button } from '../components/ui/Button'
 import { Callout } from '../components/ui/Callout'
 import { ConfirmDialog, type ConfirmRequest } from '../components/ui/ConfirmDialog'
 import { Skeleton } from '../components/ui/Skeleton'
+import { Segmented } from '../components/ui/Segmented'
 import { ChapterNotePanel, RunChapterDialog, savedNoteOf } from './ChapterNotePanel'
+import { ReviewPanel } from './ReviewPanel'
 import { fileSize, phaseSignature } from './content-shared'
 import { Disclosure, Fact, SheetGrid, VideoPlayer, useVideoDetail } from './final-shared'
 import { clockWithDate, phaseName } from './format'
@@ -56,6 +58,22 @@ export function ChapterView({ videoId, chapter }: { videoId: string; chapter: st
   const closeConfirm = useCallback(() => setConfirm(null), [])
   const [running, setRunning] = useState<'start' | 'redo' | null>(null)
   const closeRun = useCallback(() => setRunning(null), [])
+  // Overview: the render and its scan. Review: the live player, pointing and review notes (Phase 2).
+  const [tab, setTab] = useState<'overview' | 'review'>('overview')
+  const [rendering, setRendering] = useState(false)
+  const [renderError, setRenderError] = useState<string | null>(null)
+
+  const renderNow = async (): Promise<void> => {
+    setRendering(true)
+    setRenderError(null)
+    try {
+      useVideosStore.getState().applyDetail(await getApi().longform.renderChapter(videoId, chapter))
+    } catch (err) {
+      setRenderError(errorMessage(err, 'Could not render this chapter.'))
+    } finally {
+      setRendering(false)
+    }
+  }
 
   // The Note box's text. While it is untouched it follows the saved note (saved here, on the row, or by hand).
   const savedNote = phase?.note ?? ''
@@ -178,18 +196,51 @@ export function ChapterView({ videoId, chapter }: { videoId: string; chapter: st
   const scan = scanBadge(view.appScan)
   // A blocked chapter with a render its animate task finished: in this run, or by its log (a task that
   // found the chapter built can end without writing its log). The person may keep it after watching.
-  const canKeep = phase?.status === 'blocked' && !!view.render && (phase.canKeep || view.taskStatus === 'done')
+  // Review changes are in the sources but not rendered: the render below is out of date, so it isn't kept.
+  const canKeep = phase?.status === 'blocked' && !!view.render && !phase.renderPending && !phase.fixRun && (phase.canKeep || view.taskStatus === 'done')
   const length = view.start !== null && view.end !== null ? Math.max(0, view.end - view.start) : null
   const notePanel = detail && phase && (
     <ChapterNotePanel video={detail} phase={phase} live={live} history={view.noteHistory} draft={draft} onDraft={setDraft} onSaved={() => void reload()} />
   )
+  const tabs = (
+    <Segmented<'overview' | 'review'>
+      label="Chapter view"
+      value={tab}
+      onChange={setTab}
+      options={[
+        { value: 'overview', label: 'Overview' },
+        { value: 'review', label: 'Review', disabled: view.hasSource ? undefined : 'This chapter has no HyperFrames project to review yet' }
+      ]}
+    />
+  )
+
+  if (tab === 'review' && detail && phase) {
+    return (
+      <Page width="wide">
+        {header}
+        <div className="mt-4 space-y-3">
+          {tabs}
+          {phase.renderPending && !phase.fixRun && phase.reason && <Callout tone="warning" title="Render pending">{phase.reason}</Callout>}
+          <ReviewPanel video={detail} phase={phase} view={view} />
+        </div>
+        {runDialog}
+      </Page>
+    )
+  }
 
   return (
     <Page width="default">
       {header}
 
       <div className="mt-4 space-y-3">
+        {tabs}
         {error && <Callout tone="warning" title="Could not refresh this chapter" action={<Button size="sm" onClick={() => void reload()}>Try again</Button>}>{error}</Callout>}
+        {phase?.renderPending && !phase.fixRun && phase.reason && (
+          <Callout tone="warning" title="Render pending" action={<Button size="sm" variant="primary" loading={rendering} disabled={live || rendering} onClick={() => void renderNow()}>Render chapter</Button>}>
+            {phase.reason}
+          </Callout>
+        )}
+        {renderError && <Callout tone="danger" title="Could not render this chapter" onDismiss={() => setRenderError(null)}>{renderError}</Callout>}
         {canKeep && phase?.reason && (
           <Callout tone="warning" title="This chapter is blocked">
             {phase.reason}{phase.reason.includes('Keep this render') ? '' : ' If the render below looks right, Keep this render; to make a new one, Redo the chapter.'}
