@@ -415,7 +415,8 @@ export async function addReviewLink(id: unknown, rawChapter: unknown, noteId: un
   return addRef(video, chapter, noteId, bytes, 'link', url)
 }
 
-async function downloadPicture(url: string): Promise<Buffer> {
+/** Also used for picture links on a style's reference board. */
+export async function downloadPicture(url: string): Promise<Buffer> {
   const signal = AbortSignal.timeout(LINK_TIMEOUT_MS)
   let blocked = false
   const agent: Agent = publicOnlyAgent(() => { blocked = true })

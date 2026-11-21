@@ -1,5 +1,5 @@
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'fs'
-import { basename, isAbsolute, join } from 'path'
+import { basename, isAbsolute, join, relative, sep } from 'path'
 import { randomUUID } from 'crypto'
 import { shell } from 'electron'
 import { readJson, writeJsonAtomic, writeJsonAtomicAsync } from './json-file'
@@ -9,6 +9,7 @@ import { sendToWindow } from './events'
 import { VOICE_NAME, setVideoVoiceFiles, usableVoice } from './voices'
 import { voiceChanging } from './qwen-turn'
 import { readChapterNote } from './chapter-notes'
+import { styleChatBusy } from './style-busy'
 import {
   chapterAssetsReady, chaptersFromJson, chaptersFromScript, currentPhase, phaseDefs, phaseViews, videoStatus,
   type Approval, type LivePhase, type PhaseDef, type PhaseInputs, type PhaseState, type ProjectFile, type SavedPhaseStatus
@@ -469,6 +470,16 @@ function projectFor(request: NewVideoRequest, slug: string, skillVersion: string
   }
 }
 
+/** Folders at a style's top that a video's copy of the style leaves out (Next plan, Phase 3). */
+const STYLE_APP_FOLDERS = new Set(['.chat', '.versions', '.work', 'runner'])
+
+/** True for what a video's style copy takes: everything but the Style workspace's own folders at the style's top. */
+export function styleCopyFilter(styleRoot: string, source: string): boolean {
+  const rel = relative(styleRoot, source)
+  if (!rel) return true
+  return !STYLE_APP_FOLDERS.has(rel.split(sep)[0])
+}
+
 /** Makes the video's folder, project.json and brief.md, and adds it to the registry. Starts nothing. */
 export async function createVideoFiles(raw: unknown): Promise<VideoEntry> {
   const request = checkedRequest(raw)
@@ -481,6 +492,7 @@ export async function createVideoFiles(raw: unknown): Promise<VideoEntry> {
   if (!request.newStyle && !styleExists) throw new Error('That style doesn’t exist yet. Tick New style to make it.')
   if (request.newStyle && styleExists) throw new Error('A style with that name already exists. Pick it from the list, or give the new style another name.')
   if (!request.newStyle && voiceChanging(`style:${request.style}`)) throw new Error('This style’s voice is being changed. Try again in a moment.')
+  if (styleChatBusy(request.style)) throw new Error('The Style workspace is changing this style right now. Start the video once its reply has finished.')
   // Checked before the folder is made: the voice must still be in the list, with its clip and words.
   const voiceTitle = request.voice ? usableVoice(request.voice).use.title : null
 
@@ -490,9 +502,10 @@ export async function createVideoFiles(raw: unknown): Promise<VideoEntry> {
   const claimed = claimFolder(projects, slugify(request.topic))
   try {
     for (const folder of VIDEO_FOLDERS) mkdirSync(join(claimed.folder, folder), { recursive: true })
-    // A real copy, never a link: changing the style later never changes this video.
+    // A real copy, never a link: changing the style later never changes this video. The Style
+    // workspace's chat and versions (and any scratch space) stay behind: a video needs only the look.
     if (!request.newStyle) {
-      cpSync(styleFolder, join(claimed.folder, 'style'), { recursive: true, dereference: true, force: true })
+      cpSync(styleFolder, join(claimed.folder, 'style'), { recursive: true, dereference: true, force: true, filter: (source) => styleCopyFilter(styleFolder, source) })
     }
     // A saved voice is copied too: deleting it from the list later never changes this video.
     if (request.voice) await setVideoVoiceFiles(claimed.folder, request.voice)

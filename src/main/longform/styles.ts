@@ -3,8 +3,9 @@ import { dirname, join } from 'path'
 import { shell } from 'electron'
 import { readJson } from './json-file'
 import { readTextFile } from './research'
+import { styleChatBusy } from './style-busy'
 import { isVideoBusy, runnerSnapshot } from './runner'
-import { loadLongformSettings } from './settings'
+import { loadLongformSettings, longformDataFolder } from './settings'
 import { STYLE_NAME, loadRegistry, styles, tryReadProject } from './videos'
 import { authorizeAudio, authorizeImage } from '../security'
 import type { StyleCharacter, StylePaletteColour, StyleSummary } from '../../shared/longform-look'
@@ -244,11 +245,24 @@ export function styleLibrary(): StyleSummary[] {
   if (!storage) return []
   const root = join(storage, 'styles')
   const usage = usageCounts()
-  return styles().slice(0, MAX_STYLES).map((name) => summaryOf(root, name, usage.get(name) ?? 0))
+  return [...styles(), ...brokenWorkspaceStyles(root)].sort().slice(0, MAX_STYLES).map((name) => summaryOf(root, name, usage.get(name) ?? 0))
 }
 
-/** The style's folder, or an error when the name is invalid or no such style is in the storage folder. */
-export function styleFolder(name: unknown): string {
+/**
+ * Styles whose style.json is gone but that have versions to go back to (the workspace chat removed it):
+ * listed on the Styles page as damaged, so the workspace can still open them. New videos never see them.
+ */
+function brokenWorkspaceStyles(root: string): string[] {
+  try {
+    return readdirSync(root, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && STYLE_NAME.test(entry.name) && !existsSync(join(root, entry.name, 'style.json')) && existsSync(join(root, entry.name, '.versions', 'index.json')))
+      .map((entry) => entry.name)
+  } catch {
+    return []
+  }
+}
+
+function checkedStyleFolder(name: unknown, holds: (folder: string) => boolean): string {
   if (typeof name !== 'string' || !STYLE_NAME.test(name)) throw new Error('Invalid style')
   const storage = loadLongformSettings().storageFolder
   if (!storage) throw new Error('Choose a storage folder in Long-form Settings first.')
@@ -256,12 +270,26 @@ export function styleFolder(name: unknown): string {
   const folder = join(root, name)
   try {
     const info = lstatSync(folder)
-    // A real folder (not a link) that really sits in the styles folder and holds a style.json.
-    if (!info.isDirectory() || info.isSymbolicLink() || realpathSync(dirname(folder)) !== realpathSync(root) || !statSync(join(folder, 'style.json')).isFile()) throw new Error('not a style')
+    // A real folder (not a link) that really sits in the styles folder.
+    if (!info.isDirectory() || info.isSymbolicLink() || realpathSync(dirname(folder)) !== realpathSync(root) || !holds(folder)) throw new Error('not a style')
   } catch {
     throw new Error('That style is no longer in the styles folder.')
   }
   return folder
+}
+
+const isPlainFile = (path: string): boolean => {
+  try { return statSync(path).isFile() } catch { return false }
+}
+
+/** The style's folder, or an error when the name is invalid or no such style (with a style.json) is in the storage folder. */
+export function styleFolder(name: unknown): string {
+  return checkedStyleFolder(name, (folder) => isPlainFile(join(folder, 'style.json')))
+}
+
+/** For the Style workspace: also a style whose style.json is gone but that has versions to go back to. */
+export function workspaceStyleFolder(name: unknown): string {
+  return checkedStyleFolder(name, (folder) => isPlainFile(join(folder, 'style.json')) || isPlainFile(join(folder, '.versions', 'index.json')))
 }
 
 /** Refuses while the style may be in use: a video using it runs, or a Style phase runs or waits. */
@@ -279,9 +307,12 @@ export function assertStyleIdle(name: string): void {
 
 /** Removes the style's folder from the storage folder. Videos made with it keep their own copies. Returns the new list. */
 export function deleteStyle(name: unknown): StyleSummary[] {
-  const folder = styleFolder(name)
+  const folder = workspaceStyleFolder(name)
+  if (styleChatBusy(name as string)) throw new Error('The Style workspace is changing this style right now. Wait for its reply to finish, or stop it.')
   assertStyleIdle(name as string)
   rmSync(folder, { recursive: true, maxRetries: 2 })
+  // The chat's image-run settings, logs and temp files for this style.
+  rmSync(join(longformDataFolder(), 'style-work', name as string), { recursive: true, force: true, maxRetries: 2 })
   return styleLibrary()
 }
 

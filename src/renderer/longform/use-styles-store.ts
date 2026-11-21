@@ -9,6 +9,8 @@ interface StylesState {
   loading: boolean
   /** The style whose detail the Styles page shows; null shows the grid. */
   openStyle: string | null
+  /** When the list was last read: pictures use it in their address, so a changed file shows again. */
+  loadedAt: number
 
   load: () => Promise<void>
   /** Takes the answer of any call that returns the library. */
@@ -23,13 +25,14 @@ export const useStylesStore = create<StylesState>((set) => ({
   error: null,
   loading: false,
   openStyle: null,
+  loadedAt: Date.now(),
 
   load: async () => {
     const mine = ++seq
     set({ loading: true })
     try {
       const styles = await getApi().longform.styleLibrary()
-      if (mine === seq) set({ styles, error: null })
+      if (mine === seq) set({ styles, error: null, loadedAt: Date.now() })
     } catch (err) {
       if (mine === seq) set({ error: errorMessage(err, 'Could not read your styles.') })
     } finally {
@@ -37,7 +40,7 @@ export const useStylesStore = create<StylesState>((set) => ({
     }
   },
 
-  applyStyles: (styles) => { seq++; set({ styles, error: null, loading: false }) },
+  applyStyles: (styles) => { seq++; set({ styles, error: null, loading: false, loadedAt: Date.now() }) },
 
   selectStyle: (name) => set({ openStyle: name })
 }))

@@ -259,6 +259,21 @@ Entry points: Styles page → **New style**, or open any style. `NewVideoPage`'s
 5. The chat continues after restarting the app.
 6. With `design-md` ticked, "make it feel like Stripe" uses it and `CHANGES.md` says so; a new video's `style/` has no `.chat/` or `.versions/`.
 
+**Status (2026-11-21): built, not committed.** Skill 1.4.0 (`tasks/style-chat.md`; 1.3.0 backed up).
+
+| Plan said | Built |
+|---|---|
+| `list_fonts` / `install_font` tools | Dropped: the chat uses armaan-motion's `scripts/fonts.py` through Bash, as `tasks/style.md` already does |
+| Versions: changed files per version, last 30 | One starting copy (`.versions/baseline/`) plus only the files each change wrote or removed; the state at n is the start with versions up to n over it. Changes made outside the chat are recorded as their own version before each message and before going back. Last 30 or 500 MB; older ones fold into the start. Going back refuses, before touching a file, when the saved versions are damaged (a missing file or starting copy) |
+| Safety: `assertStyleIdle` before a turn | While a reply is written, or a reference is added, or a version restored, the style is held (`style-busy.ts`): board changes, going back, the voice, Delete, a new video with the style and the video Style phase are refused, and a message is refused while a video using the style is busy. A reply keeps the style until the agy run or capture it started has finished, even after Stop |
+| `capture_site`, 20 s | 30 s over everything (loading, reading, picturing), dialogs off, at most 64 hosts per capture, public addresses checked for a minute at a time, WebRTC leaks closed. Chromium resolves names itself, so a name that turns private within that minute isn't caught (no local proxy) |
+| — | Image runs for a style keep their settings, logs and temp files in `<userData>/longform/style-work/<name>/`; images can't be saved into `.chat/`, `.versions/`, `.work/`, `runner/` or `refs/inputs/`. agy still runs with the style folder as its working folder (unverified whether it may move) |
+| — | A session that can't continue (said in a result or on stderr) starts again with the last 12 messages as a summary |
+| — | A style whose `style.json` the chat removed stays on the Styles page as damaged, and Stop, the chat and Go back keep working |
+| — | Style pictures carry `?v=<time>` (Long-form files only) so a changed picture shows again |
+
+Checks: `tests/main/longform-style.test.cjs` (10, a fake `claude`) and a click-through of the built app in a temp folder with a fake `claude`: New style, a real capture of example.com and a pasted picture on the board, a message that streams and becomes a version, the board and Delete refused meanwhile, going back, a new video's style copy without `.chat/` or `.versions/`, and the chat continuing after a restart (3, 5, and the copy half of 6). Not verified (the user chose to skip real Claude and agy runs): 1 and 2 with a real model, and 6's `design-md` use and `CHANGES.md` line. 4 uses the existing `assertStyleIdle` check (a message is refused while a video using the style is busy) but has no test of its own.
+
 ---
 
 ### Phase 4: 3D test shot

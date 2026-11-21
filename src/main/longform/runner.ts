@@ -20,6 +20,8 @@ import { chapterSource, renderChapterVideo, renderWorkers } from './hyperframes-
 import { backUpNotes, markFixRun, notesProblem, openNoteCount } from './review-notes'
 import { forgetReviewVideo, reviewChanged, stopReviewForQuit } from './review-preview'
 import { skillInfo } from './skill'
+import { styleChatBusy } from './style-busy'
+import { stopStyleChatsForQuit } from './style-chat'
 import type { ChapterDraft } from '../../shared/longform-review'
 import {
   MAX_REWRITE_ROUNDS, choiceFor, downstreamOf, markRedo, missingNeeds, nextTask, type LivePhase, type PhaseDef, type ProjectFile
@@ -405,6 +407,13 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
   if (sameModel) {
     await updateProject(video, (file) => { Object.assign(phaseState(file, def.id), { status: 'blocked', reason: sameModel }) }).catch(warnWrite)
     logActivity(video, def.id, 'blocked', { provider: providerOf(project, def, null), detail: sameModel })
+    return
+  }
+  // A Style phase makes the same style folder the Style workspace's chat may be changing right now.
+  if (def.id === 'style' && styleChatBusy(project.style)) {
+    const reason = 'The Style workspace is changing this style right now. Continue once its reply has finished.'
+    await updateProject(video, (file) => { Object.assign(phaseState(file, def.id), { status: 'blocked', reason }) }).catch(warnWrite)
+    logActivity(video, def.id, 'blocked', { provider: providerOf(project, def, null), detail: reason })
     return
   }
   if (entry.mode === 'render' && def.kind === 'chapter' && def.chapter) {
@@ -1313,6 +1322,7 @@ export function stopLongformForQuit(): void {
   for (const run of active.values()) run.abort.abort()
   for (const abort of drafts.values()) abort.abort()
   stopReviewForQuit()
+  stopStyleChatsForQuit()
   stopRescans()
   void stopTaskTools().catch(() => {})
 }

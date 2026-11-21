@@ -50,6 +50,8 @@ export interface ImageRequest {
 export interface ImagesContext {
   videoId: string
   videoFolder: string
+  /** Where the run's settings, log and temp files go; the folder itself when left out. A style keeps them out of its own folder. */
+  workFolder?: string
   onAgyRun: (run: AgyRunReport) => void
 }
 
@@ -370,11 +372,12 @@ export async function makeImages(context: ImagesContext, requests: ImageRequest[
   try {
     // 3. The settings file and 4. the prompt.
     const stampText = stamp()
-    const workFolder = join(videoFolder, '.work')
+    const workFolder = context.workFolder ? join(context.workFolder, '.work') : join(videoFolder, '.work')
+    const runnerFolder = context.workFolder ? join(context.workFolder, 'runner') : join(videoFolder, 'runner')
     const tempFolder = join(workFolder, 'tmp')
     mkdirSync(tempFolder, { recursive: true })
-    mkdirSync(join(videoFolder, 'runner'), { recursive: true })
-    const settingsFile = join(videoFolder, 'runner', `images-${stampText}.agy.json`)
+    mkdirSync(runnerFolder, { recursive: true })
+    const settingsFile = join(runnerFolder, `images-${stampText}.agy.json`)
     writeFileSync(settingsFile, JSON.stringify(settingsFor(videoFolder), null, 2), 'utf8')
     const logFile = join(workFolder, `agy-images-${stampText}.log`)
     const cli = await resolveCli('agy')

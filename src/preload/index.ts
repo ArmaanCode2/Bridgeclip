@@ -51,6 +51,9 @@ import type { ChapterRenderView, LibraryEntry, ReviewView, YouTubeView } from '.
 import type {
   ChapterDraft, NewReviewNote, ReviewEvent, ReviewNoteChange, ReviewNotesView, ReviewPlayerState, ReviewPointing, ReviewSession, ReviewShape
 } from '../shared/longform-review'
+import type {
+  StyleBoardView, StyleChatEvent, StyleChatSend, StyleChatView, StyleSkillsView, StyleVersionsView
+} from '../shared/longform-style-chat'
 import type { DesignVoiceRequest, SaveVoiceRequest, SavedVoice, TestVoiceRequest, VoiceLabState } from '../shared/longform-voices'
 import type { AiProvider, LocalWhisperMode, ModelPresetInput, ClaudePlanEffort, ClaudePlanModel, OpenaiCompatibleTimeout, ProviderTestResult, PublicModelPreset, TranscriptionSource } from '../shared/providers'
 import type { LocalWhisperDevice, LocalWhisperLanguage, LocalWhisperStatus, WhisperDeleteRequest, WhisperDeleteResult, WhisperListing, WhisperSetupProgress, WhisperSetupResult } from '../shared/whisper-models'
@@ -459,6 +462,25 @@ export interface BridgeClipAPI {
     quickRender: (id: string, chapter: string) => Promise<ChapterDraft>
     stopQuickRender: (id: string, chapter: string) => Promise<void>
     chapterDraft: (id: string, chapter: string) => Promise<ChapterDraft>
+    /** Style workspace: a new style folder with a starting style.json and an empty chat; returns its name. */
+    createStyle: (name: string, title: string) => Promise<string>
+    styleChat: (name: string) => Promise<StyleChatView>
+    /** Sends a message; the reply streams in through onStyleChat. */
+    sendStyleMessage: (name: string, message: StyleChatSend) => Promise<StyleChatView>
+    stopStyleMessage: (name: string) => Promise<void>
+    onStyleChat: (callback: (event: StyleChatEvent) => void) => () => void
+    styleSkills: (name: string) => Promise<StyleSkillsView>
+    setStyleSkills: (name: string, skills: string[]) => Promise<StyleSkillsView>
+    styleVersions: (name: string) => Promise<StyleVersionsView>
+    restoreStyleVersion: (name: string, version: number) => Promise<StyleVersionsView>
+    styleBoard: (name: string) => Promise<StyleBoardView>
+    /** Pictures through main's file picker; null when cancelled. */
+    addBoardPictures: (name: string) => Promise<StyleBoardView | null>
+    /** A pasted or dropped picture's bytes, checked in main. */
+    addBoardPictureBytes: (name: string, bytes: Uint8Array) => Promise<StyleBoardView>
+    addBoardLink: (name: string, url: string) => Promise<StyleBoardView>
+    starBoardRef: (name: string, id: string, starred: boolean) => Promise<StyleBoardView>
+    removeBoardRef: (name: string, id: string) => Promise<StyleBoardView>
     review: (id: string) => Promise<ReviewView>
     /** Every video with a final render, newest first. */
     library: () => Promise<LibraryEntry[]>
@@ -749,6 +771,21 @@ const api: BridgeClipAPI = {
     quickRender: (id, chapter) => ipcRenderer.invoke('longform:quickRender', id, chapter),
     stopQuickRender: (id, chapter) => ipcRenderer.invoke('longform:stopQuickRender', id, chapter),
     chapterDraft: (id, chapter) => ipcRenderer.invoke('longform:chapterDraft', id, chapter),
+    createStyle: (name, title) => ipcRenderer.invoke('longform:createStyle', name, title),
+    styleChat: (name) => ipcRenderer.invoke('longform:styleChat', name),
+    sendStyleMessage: (name, message) => ipcRenderer.invoke('longform:sendStyleMessage', name, message),
+    stopStyleMessage: (name) => ipcRenderer.invoke('longform:stopStyleMessage', name),
+    onStyleChat: (callback) => subscribe('longform:styleChat', callback),
+    styleSkills: (name) => ipcRenderer.invoke('longform:styleSkills', name),
+    setStyleSkills: (name, skills) => ipcRenderer.invoke('longform:setStyleSkills', name, skills),
+    styleVersions: (name) => ipcRenderer.invoke('longform:styleVersions', name),
+    restoreStyleVersion: (name, version) => ipcRenderer.invoke('longform:restoreStyleVersion', name, version),
+    styleBoard: (name) => ipcRenderer.invoke('longform:styleBoard', name),
+    addBoardPictures: (name) => ipcRenderer.invoke('longform:addBoardPictures', name),
+    addBoardPictureBytes: (name, bytes) => ipcRenderer.invoke('longform:addBoardPictureBytes', name, bytes),
+    addBoardLink: (name, url) => ipcRenderer.invoke('longform:addBoardLink', name, url),
+    starBoardRef: (name, id, starred) => ipcRenderer.invoke('longform:starBoardRef', name, id, starred),
+    removeBoardRef: (name, id) => ipcRenderer.invoke('longform:removeBoardRef', name, id),
     review: (id) => ipcRenderer.invoke('longform:review', id),
     library: () => ipcRenderer.invoke('longform:library'),
     youtube: (id) => ipcRenderer.invoke('longform:youtube', id),

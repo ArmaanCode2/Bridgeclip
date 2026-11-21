@@ -5,7 +5,8 @@ import { readJson, writeJsonAtomic } from './json-file'
 import { markRedo } from './phases'
 import { voiceChanging, whileVoiceChanges } from './qwen-turn'
 import { getVideo, isVideoBusy } from './runner'
-import { assertStyleIdle, styleFolder, styleLibrary } from './styles'
+import { assertStyleWritable } from './style-busy'
+import { styleFolder, styleLibrary } from './styles'
 import { findVideo, updateProject, videoPhases } from './videos'
 import { wavSeconds } from './voice/audio'
 import { VOICE_NAME, checkedTitle, createVoice, readWords, replaceFile, setVideoVoiceFiles, usableVoice, videoVoice } from './voices'
@@ -36,7 +37,8 @@ function isPlainFile(path: string): boolean {
  */
 export async function setStyleVoice(styleName: unknown, voiceName: unknown): Promise<StyleSummary[]> {
   const folder = styleFolder(styleName)
-  assertStyleIdle(styleName as string)
+  // Not while the Style workspace is changing the style either: its reply would lose this, or fold it into its version.
+  assertStyleWritable(styleName as string)
   const voice = usableVoice(voiceName)
   const styleFile = join(folder, 'style.json')
   const style = readJson(styleFile, MAX_STYLE_BYTES, folder)

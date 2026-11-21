@@ -224,10 +224,13 @@ app.whenReady().then(() => {
     try {
       if (request.method !== 'GET' && request.method !== 'HEAD') return new Response(null, { status: 405 })
       const url = new URL(request.url)
-      if (url.host !== 'media' || url.username || url.password || url.search || url.hash) {
+      // Long-form pictures may carry ?v=<number> so a changed file shows again; nothing else may have a query.
+      const versioned = /^\?v=\d{1,16}$/.test(url.search)
+      if (url.host !== 'media' || url.username || url.password || (url.search && !versioned) || url.hash) {
         return new Response('Media unavailable', { status: 403 })
       }
       const filePath = decodeURIComponent(url.pathname.slice(1))
+      if (versioned && !isLongformAuthorized(filePath)) return new Response('Media unavailable', { status: 403 })
       if (isAutomationMedia(filePath)) authorizeMedia(filePath)
       // Long-form audio and images have their own check; Clips' video and images are served exactly as before.
       media = isAudioPath(filePath) || isLongformAuthorized(filePath)

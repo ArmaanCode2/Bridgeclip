@@ -16,6 +16,7 @@ import { TextInput } from '../components/ui/Field'
 import { Select } from '../components/ui/Select'
 import { Skeleton } from '../components/ui/Skeleton'
 import { Checkerboard, MediaImage, Swatch, useExclusiveAudio } from './look-shared'
+import { StyleBoardPanel, StyleChatPanel, StyleVersionsPanel } from './StyleWorkspace'
 import { shortDate } from './format'
 import { useStylesStore } from './use-styles-store'
 import { useVoicesStore } from './use-voices-store'
@@ -24,12 +25,20 @@ import { useVoicesStore } from './use-voices-store'
 export function StyleDetailView({ name, onNewVideo }: { name: string; onNewVideo: (styleName: string) => void }): React.JSX.Element {
   const styles = useStylesStore((s) => s.styles)
   const loadError = useStylesStore((s) => s.error)
+  const loadedAt = useStylesStore((s) => s.loadedAt)
   const style = styles?.find((entry) => entry.name === name) ?? null
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [confirm, setConfirm] = useState<ConfirmRequest | null>(null)
   const rootRef = useRef<HTMLDivElement>(null)
   const closeConfirm = useCallback(() => setConfirm(null), [])
+  // The Style workspace (Next plan, Phase 3): a reply being written locks the board, versions and Delete.
+  const [chatRunning, setChatRunning] = useState(false)
+  const [refresh, setRefresh] = useState(0)
+  const styleChanged = useCallback(() => {
+    setRefresh((count) => count + 1)
+    void useStylesStore.getState().load()
+  }, [])
 
   useEffect(() => { void useStylesStore.getState().load() }, [name])
   useExclusiveAudio(rootRef, style !== null)
@@ -88,7 +97,7 @@ export function StyleDetailView({ name, onNewVideo }: { name: string; onNewVideo
   }
 
   return (
-    <Page width="default">
+    <Page width="wide">
       <PageHeader
         leading={back}
         eyebrow="Style"
@@ -96,14 +105,18 @@ export function StyleDetailView({ name, onNewVideo }: { name: string; onNewVideo
         description={style.direction || undefined}
         actions={
           <>
-            <Button variant="primary" disabled={busy !== null} onClick={() => onNewVideo(style.name)}>New video with this style</Button>
+            <Button variant="primary" disabled={busy !== null || chatRunning} onClick={() => onNewVideo(style.name)}>New video with this style</Button>
             <Button icon={<FolderOpen className="h-3.5 w-3.5" />} loading={busy === 'folder'} disabled={busy !== null} onClick={openFolder}>Open folder</Button>
-            <Button variant="danger" icon={<Trash2 className="h-3.5 w-3.5" />} loading={busy === 'delete'} disabled={busy !== null} onClick={askDelete}>Delete style</Button>
+            <Button variant="danger" icon={<Trash2 className="h-3.5 w-3.5" />} loading={busy === 'delete'} disabled={busy !== null || chatRunning}
+              tooltip={chatRunning ? 'Wait for the chat’s reply to finish' : undefined} onClick={askDelete}>
+              Delete style
+            </Button>
           </>
         }
       />
 
-      <div ref={rootRef} className="mt-4 space-y-3">
+      <div className="mt-4 grid gap-3 xl:grid-cols-[minmax(0,1.5fr)_minmax(360px,1fr)]">
+      <div ref={rootRef} className="min-w-0 space-y-3">
         {error && <Callout tone="danger" onDismiss={() => setError(null)}>{error}</Callout>}
         {!style.complete && (
           <Callout tone="warning" title="This style is not complete">
@@ -124,7 +137,7 @@ export function StyleDetailView({ name, onNewVideo }: { name: string; onNewVideo
             <PanelHeader title="Sample image" description="What this style looks like." />
             <div className="aspect-video overflow-hidden rounded-xl bg-black/30">
               {style.sample ? (
-                <MediaImage file={style.sample} alt={`Sample image for ${style.title}`} />
+                <MediaImage file={style.sample} version={loadedAt} alt={`Sample image for ${style.title}`} />
               ) : (
                 <div className="flex h-full flex-col items-center justify-center gap-1 text-ink-subtle">
                   <ImageOff className="h-5 w-5" aria-hidden />
@@ -154,7 +167,7 @@ export function StyleDetailView({ name, onNewVideo }: { name: string; onNewVideo
               )}
             </Panel>
 
-            <VoicePanel style={style} />
+            <VoicePanel style={style} locked={chatRunning} />
           </div>
         </div>
 
@@ -193,17 +206,25 @@ export function StyleDetailView({ name, onNewVideo }: { name: string; onNewVideo
             <p className="mt-3 text-xs text-ink-subtle">This style has no characters.</p>
           ) : (
             <div className="mt-3 space-y-4">
-              {style.characters.map((character) => <CharacterBlock key={character.id} character={character} />)}
+              {style.characters.map((character) => <CharacterBlock key={character.id} character={character} version={loadedAt} />)}
             </div>
           )}
         </Panel>
+
+        <StyleBoardPanel name={style.name} locked={chatRunning} refresh={refresh} onChanged={styleChanged} />
+        <StyleVersionsPanel name={style.name} locked={chatRunning} refresh={refresh} onChanged={styleChanged} />
+      </div>
+      <div className="min-w-0 xl:sticky xl:top-2 xl:self-start">
+        <StyleChatPanel name={style.name} onChanged={styleChanged} onRunning={setChatRunning} />
+      </div>
       </div>
       {confirm && <ConfirmDialog request={confirm} onClose={closeConfirm} />}
     </Page>
   )
 }
 
-function VoicePanel({ style }: { style: StyleSummary }): React.JSX.Element {
+/** `locked` while the chat is writing a reply: the voice is part of the style it is changing. */
+function VoicePanel({ style, locked }: { style: StyleSummary; locked: boolean }): React.JSX.Element {
   const { file, text, description, preset } = style.voice
   const voices = useVoicesStore((s) => s.voices)
   const [open, setOpen] = useState<'use' | 'save' | null>(null)
@@ -283,7 +304,7 @@ function VoicePanel({ style }: { style: StyleSummary }): React.JSX.Element {
             />
           )}
           <div className="flex flex-wrap gap-2">
-            <Button size="sm" variant="primary" loading={busy} disabled={!chosen} onClick={askUse}>Use this voice</Button>
+            <Button size="sm" variant="primary" loading={busy} disabled={!chosen || locked} onClick={askUse}>Use this voice</Button>
             <Button size="sm" variant="ghost" disabled={busy} onClick={() => setOpen(null)}>Cancel</Button>
           </div>
         </div>
@@ -297,7 +318,7 @@ function VoicePanel({ style }: { style: StyleSummary }): React.JSX.Element {
         </form>
       ) : (
         <div className="mt-3 flex flex-wrap gap-2">
-          <Button size="sm" icon={<Mic className="h-3.5 w-3.5" />} onClick={() => { setError(null); setSaved(null); setOpen('use') }}>Use a saved voice</Button>
+          <Button size="sm" icon={<Mic className="h-3.5 w-3.5" />} disabled={locked} tooltip={locked ? 'Wait for the chat’s reply to finish' : undefined} onClick={() => { setError(null); setSaved(null); setOpen('use') }}>Use a saved voice</Button>
           {file && text && <Button size="sm" variant="ghost" onClick={() => { setError(null); setSaved(null); setOpen('save') }}>Save to Voices</Button>}
         </div>
       )}
@@ -306,7 +327,7 @@ function VoicePanel({ style }: { style: StyleSummary }): React.JSX.Element {
   )
 }
 
-function CharacterBlock({ character }: { character: StyleCharacter }): React.JSX.Element {
+function CharacterBlock({ character, version }: { character: StyleCharacter; version: number }): React.JSX.Element {
   return (
     <section aria-label={character.name} className="glass-tile rounded-2xl p-3">
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
@@ -317,7 +338,7 @@ function CharacterBlock({ character }: { character: StyleCharacter }): React.JSX
       <div className="mt-2.5 grid gap-2" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))' }}>
         <figure className="space-y-1">
           <Checkerboard className="aspect-square rounded-xl">
-            {character.sheet ? <MediaImage file={character.sheet} alt={`Character sheet of ${character.name}`} /> : (
+            {character.sheet ? <MediaImage file={character.sheet} version={version} alt={`Character sheet of ${character.name}`} /> : (
               <div className="flex h-full items-center justify-center p-2 text-center text-2xs text-ink-subtle">No sheet</div>
             )}
           </Checkerboard>
@@ -326,7 +347,7 @@ function CharacterBlock({ character }: { character: StyleCharacter }): React.JSX
         {character.poses.map((pose) => (
           <figure key={pose.name} className="space-y-1">
             <Checkerboard className="aspect-square rounded-xl">
-              <MediaImage file={pose.file} alt={`${character.name}, ${pose.name} pose`} />
+              <MediaImage file={pose.file} version={version} alt={`${character.name}, ${pose.name} pose`} />
             </Checkerboard>
             <figcaption className="truncate px-1 text-2xs text-ink-subtle" title={pose.name}>{pose.name}</figcaption>
           </figure>

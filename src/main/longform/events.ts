@@ -14,7 +14,7 @@ export function longformWindow(): BrowserWindow | null {
 }
 
 export function sendToWindow(
-  channel: 'longform:videoChanged' | 'longform:runner' | 'longform:activity' | 'longform:voiceLab' | 'longform:reviewPointed' | 'longform:reviewEvent',
+  channel: 'longform:videoChanged' | 'longform:runner' | 'longform:activity' | 'longform:voiceLab' | 'longform:reviewPointed' | 'longform:reviewEvent' | 'longform:styleChat',
   data: unknown
 ): void {
   try {

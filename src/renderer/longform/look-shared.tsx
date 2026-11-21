@@ -45,15 +45,15 @@ export function Checkerboard({ className, children }: { className?: string; chil
 }
 
 /** A picture from disk, lazy, with a plain note when the file will not load. */
-export function MediaImage({ file, alt, className }: { file: string; alt: string; className?: string }): React.JSX.Element {
+export function MediaImage({ file, alt, className, version }: { file: string; alt: string; className?: string; version?: number }): React.JSX.Element {
   const [failed, setFailed] = useState(false)
-  useEffect(() => setFailed(false), [file])
+  useEffect(() => setFailed(false), [file, version])
   if (failed) {
     return <div className="flex h-full min-h-[72px] w-full items-center justify-center p-2 text-center text-2xs text-ink-subtle">Could not load this image</div>
   }
   return (
     <img
-      src={localFileUrl(file)}
+      src={localFileUrl(file, version)}
       alt={alt}
       loading="lazy"
       decoding="async"

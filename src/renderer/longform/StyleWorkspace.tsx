@@ -1,0 +1,360 @@
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { History, ImagePlus, Link2, RotateCcw, Send, Square, Star, Trash2 } from 'lucide-react'
+import {
+  CLAUDE_MODEL_ALIASES, CLAUDE_MODEL_LABELS, COSTLY_EFFORTS, LONGFORM_EFFORTS, LONGFORM_EFFORT_LABELS, type LongformEffort
+} from '../../shared/longform'
+import {
+  STYLE_MESSAGE_MAX, STYLE_SKILLS_MAX, STYLE_STARRED_MAX, type StyleBoardView, type StyleChatView, type StyleSkillsView, type StyleVersionsView
+} from '../../shared/longform-style-chat'
+import { getApi } from '../lib/ipc'
+import { cn, errorMessage, localFileUrl } from '../lib/utils'
+import { Badge } from '../components/ui/Badge'
+import { Button } from '../components/ui/Button'
+import { Callout } from '../components/ui/Callout'
+import { TextArea, TextInput } from '../components/ui/Field'
+import { Panel, PanelHeader } from '../components/ui/Panel'
+import { Select, type SelectOption } from '../components/ui/Select'
+import { Disclosure } from './final-shared'
+import { clockWithDate, tokenCount } from './format'
+import { Swatch } from './look-shared'
+
+/**
+ * The Style workspace (docs/LONGFORM_NEXT_PLAN.md Phase 3): a chat with Claude Code inside the style's
+ * folder, its reference board and its versions. `onChanged` runs after anything that changes the
+ * style's files, so the preview on the left reads them again.
+ */
+
+const MODEL_OPTIONS: SelectOption[] = CLAUDE_MODEL_ALIASES.map((alias) => ({ value: alias, label: CLAUDE_MODEL_LABELS[alias] }))
+
+function hostOf(url: string): string {
+  try { return new URL(url).hostname } catch { return url }
+}
+const EFFORT_OPTIONS: SelectOption[] = LONGFORM_EFFORTS.map((effort) => ({ value: effort, label: LONGFORM_EFFORT_LABELS[effort], detail: COSTLY_EFFORTS.includes(effort) ? 'costly' : undefined }))
+
+// ---- Chat --------------------------------------------------------------------------------------------
+
+export function StyleChatPanel({ name, onChanged, onRunning }: { name: string; onChanged: () => void; onRunning: (running: boolean) => void }): React.JSX.Element {
+  const api = getApi().longform
+  const [view, setView] = useState<StyleChatView | null>(null)
+  const [text, setText] = useState('')
+  const [model, setModel] = useState('sonnet')
+  const [effort, setEffort] = useState<LongformEffort>('medium')
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const list = useRef<HTMLOListElement>(null)
+  // Follows new text only while the person is at the bottom, so reading back isn't interrupted.
+  const atBottom = useRef(true)
+  // The saved model and effort fill the pickers once per style; later reloads keep what the person picked.
+  const pickedFor = useRef<string | null>(null)
+  const inputId = useId()
+
+  const load = useCallback((): void => {
+    api.styleChat(name).then((next) => {
+      setView(next)
+      if (pickedFor.current !== name) {
+        pickedFor.current = name
+        setModel(next.model)
+        setEffort(next.effort)
+      }
+    }, (err) => setError(errorMessage(err, 'Could not read the chat.')))
+  }, [api, name])
+
+  useEffect(load, [load])
+  useEffect(() => { onRunning(view?.running ?? false) }, [view?.running, onRunning])
+
+  useEffect(() => api.onStyleChat((event) => {
+    if (event.style !== name) return
+    if (event.type === 'done') {
+      load()
+      onChanged()
+      return
+    }
+    setView((current) => current && {
+      ...current,
+      messages: current.messages.map((message) => {
+        if (message.id !== event.messageId) return message
+        return event.type === 'delta'
+          ? { ...message, text: message.text + event.text }
+          : { ...message, activity: [...(message.activity ?? []), event.line] }
+      })
+    })
+  }), [api, name, load, onChanged])
+
+  // Follow the newest text.
+  useEffect(() => {
+    const element = list.current
+    if (element && atBottom.current) element.scrollTop = element.scrollHeight
+  }, [view?.messages])
+
+  const send = async (): Promise<void> => {
+    if (!text.trim() || busy || view?.running) return
+    atBottom.current = true
+    setBusy(true)
+    setError(null)
+    try {
+      setView(await api.sendStyleMessage(name, { text, model, effort }))
+      setText('')
+    } catch (err) {
+      setError(errorMessage(err, 'Could not send the message.'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const running = view?.running ?? false
+  const costly = COSTLY_EFFORTS.includes(effort)
+
+  return (
+    <Panel className="flex max-h-[calc(100vh-140px)] min-h-[520px] flex-col">
+      <PanelHeader title="Chat" description="Claude Code works inside this style’s folder. Every reply that changes files makes a new version." />
+      <ol ref={list} aria-label="Chat messages" className="mt-3 min-h-0 flex-1 space-y-3 overflow-y-auto pr-1"
+        onScroll={(event) => { const element = event.currentTarget; atBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 48 }}>
+        {view && view.messages.length === 0 && (
+          <li className="text-xs leading-relaxed text-ink-subtle">
+            Say what this style should look like. Add pictures and websites to the reference board first, and the chat can work from them.
+          </li>
+        )}
+        {view?.messages.map((message) => (
+          <li key={message.id} className={cn('rounded-xl px-3 py-2 text-sm', message.role === 'user' ? 'ml-6 bg-accent/15 text-ink' : 'glass-well mr-2 text-ink')}>
+            {message.role === 'assistant' && (
+              <p className="mb-1 flex flex-wrap items-center gap-x-2 text-2xs text-ink-subtle">
+                <span className="font-mono">{message.model}{message.effort ? ` · ${LONGFORM_EFFORT_LABELS[message.effort]}` : ''}</span>
+                {typeof message.tokens === 'number' && message.tokens > 0 && <span className="font-mono tabular">{tokenCount(message.tokens)} tokens</span>}
+                {typeof message.version === 'number' && <Badge tone="accent">v{message.version}</Badge>}
+                {message.running && <span className="text-accent">Writing…</span>}
+              </p>
+            )}
+            {message.activity && message.activity.length > 0 && (
+              <ul className="mb-1 space-y-0.5 text-2xs text-ink-subtle">{message.activity.map((line, index) => <li key={index}>· {line}</li>)}</ul>
+            )}
+            <p className="whitespace-pre-wrap break-words leading-relaxed" data-selectable>{message.text || (message.running ? '' : '…')}</p>
+            {message.error && <p className="mt-1 text-xs text-danger" data-selectable>{message.error}</p>}
+          </li>
+        ))}
+      </ol>
+
+      <div className="mt-3 space-y-2 border-t border-white/[0.07] pt-3">
+        <div className="grid grid-cols-2 gap-2">
+          <Select size="sm" aria-label="Model for the next message" value={(CLAUDE_MODEL_ALIASES as readonly string[]).includes(model) ? model : 'sonnet'} options={MODEL_OPTIONS} onChange={setModel} />
+          <Select size="sm" aria-label="Effort for the next message" value={effort} options={EFFORT_OPTIONS} onChange={(value) => setEffort(value as LongformEffort)} />
+        </div>
+        {costly && <p className="text-2xs text-warning">Extra high and Max use much more of your Claude plan.</p>}
+        <label htmlFor={inputId} className="sr-only">Message</label>
+        <TextArea
+          id={inputId}
+          rows={3}
+          maxLength={STYLE_MESSAGE_MAX}
+          value={text}
+          disabled={running}
+          placeholder={running ? 'Wait for the reply…' : 'For example: warmer colours, and a rounder mascot. Ctrl+Enter sends.'}
+          onChange={(event) => setText(event.target.value)}
+          onKeyDown={(event) => { if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); void send() } }}
+        />
+        <div className="flex items-center justify-end gap-2">
+          {running
+            ? <Button size="sm" icon={<Square className="h-3 w-3" />} onClick={() => void api.stopStyleMessage(name).catch(() => {})}>Stop</Button>
+            : <Button size="sm" variant="primary" icon={<Send className="h-3.5 w-3.5" />} loading={busy} disabled={busy || !text.trim()} onClick={() => void send()}>Send</Button>}
+        </div>
+        {error && <p role="alert" className="text-xs text-danger" data-selectable>{error}</p>}
+        <SkillsPicker name={name} disabled={running} />
+      </div>
+    </Panel>
+  )
+}
+
+function SkillsPicker({ name, disabled }: { name: string; disabled: boolean }): React.JSX.Element {
+  const api = getApi().longform
+  const [view, setView] = useState<StyleSkillsView | null>(null)
+  const [chosen, setChosen] = useState<string[]>([])
+  const [filter, setFilter] = useState('')
+  const [error, setError] = useState<string | null>(null)
+  // One scan of the installed skills, the first time the picker is reached; after a failure, only Try again scans.
+  const started = useRef(false)
+
+  const open = (): void => {
+    if (started.current) return
+    started.current = true
+    setError(null)
+    api.styleSkills(name).then((next) => { setView(next); setChosen(next.ticked) }, (err) => setError(errorMessage(err, 'Could not list the skills.')))
+  }
+  const retry = (): void => {
+    started.current = false
+    open()
+  }
+  const save = (): void => {
+    setError(null)
+    api.setStyleSkills(name, chosen).then((next) => { setView(next); setChosen(next.ticked) }, (err) => setError(errorMessage(err, 'Could not save the skills.')))
+  }
+  const shown = (view?.available ?? []).filter((skill) => !filter || `${skill.name} ${skill.description}`.toLowerCase().includes(filter.toLowerCase())).slice(0, 80)
+  const changed = view !== null && (chosen.length !== view.ticked.length || chosen.some((skill) => !view.ticked.includes(skill)))
+
+  return (
+    <div onFocusCapture={open} onPointerEnter={open}>
+      <Disclosure title="Skills for this style" meta={view ? `${view.ticked.length} ticked` : undefined}>
+        {view === null ? (error ? <Button size="sm" onClick={retry}>Try again</Button> : <p className="text-xs text-ink-subtle">Loading…</p>) : (
+          <div className="space-y-2">
+            <p className="text-2xs text-ink-subtle">The chat loads ticked skills when a message calls for them, below the style rules. Each one adds tokens. At most {STYLE_SKILLS_MAX}.</p>
+            {view.missing.length > 0 && <p className="text-2xs text-warning">Not installed any more: {view.missing.join(', ')}</p>}
+            <TextInput inputSize="sm" aria-label="Find a skill" placeholder="Find a skill" value={filter} onChange={(event) => setFilter(event.target.value)} />
+            <ul className="max-h-56 space-y-1 overflow-y-auto pr-1">
+              {shown.map((skill) => (
+                <li key={skill.name}>
+                  <label className="flex cursor-pointer items-start gap-2 text-xs">
+                    <input type="checkbox" className="mt-0.5" disabled={disabled} checked={chosen.includes(skill.name)}
+                      onChange={(event) => setChosen((list) => event.target.checked ? [...list, skill.name].slice(0, STYLE_SKILLS_MAX) : list.filter((entry) => entry !== skill.name))} />
+                    <span className="min-w-0">
+                      <span className="font-mono text-ink">{skill.name}</span>
+                      <span className="text-ink-subtle"> · {Math.max(1, Math.round(skill.bytes / 1024))} KB</span>
+                      {skill.description && <span className="block truncate text-2xs text-ink-subtle" title={skill.description}>{skill.description}</span>}
+                    </span>
+                  </label>
+                </li>
+              ))}
+            </ul>
+            <div className="flex justify-end"><Button size="sm" variant="primary" disabled={!changed || disabled} onClick={save}>Save skills</Button></div>
+          </div>
+        )}
+        {error && <p role="alert" className="mt-1 text-xs text-danger">{error}</p>}
+      </Disclosure>
+    </div>
+  )
+}
+
+// ---- Reference board ---------------------------------------------------------------------------------------
+
+export function StyleBoardPanel({ name, locked, refresh, onChanged }: { name: string; locked: boolean; refresh: number; onChanged: () => void }): React.JSX.Element {
+  const api = getApi().longform
+  const [view, setView] = useState<StyleBoardView | null>(null)
+  const [link, setLink] = useState('')
+  const [busy, setBusy] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => { api.styleBoard(name).then(setView, (err) => setError(errorMessage(err, 'Could not read the board.'))) }, [api, name, refresh])
+
+  const act = async (label: string, call: () => Promise<StyleBoardView | null>): Promise<void> => {
+    setBusy(label)
+    setError(null)
+    try {
+      const next = await call()
+      if (next) { setView(next); onChanged() }
+    } catch (err) {
+      setError(errorMessage(err, 'That did not work.'))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const addFiles = (files: FileList | null): void => {
+    const pictures = Array.from(files ?? []).filter((file) => /^image\/(png|jpeg|webp)$/.test(file.type)).slice(0, 6)
+    if (!pictures.length || locked) return
+    void act('drop', async () => {
+      let last: StyleBoardView | null = null
+      for (const file of pictures) last = await api.addBoardPictureBytes(name, new Uint8Array(await file.arrayBuffer()))
+      return last
+    })
+  }
+
+  const starred = view?.refs.filter((ref) => ref.starred).length ?? 0
+
+  return (
+    <Panel tabIndex={-1} className="outline-none" onPaste={(event) => addFiles(event.clipboardData.files)} onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); addFiles(event.dataTransfer.files) }}>
+      <PanelHeader
+        title="Reference board"
+        description={`Pictures and websites the chat works from. Click the board and paste, or drop pictures here. Star up to ${STYLE_STARRED_MAX} for the image maker.`}
+        action={<Button size="sm" icon={<ImagePlus className="h-3.5 w-3.5" />} loading={busy === 'browse'} disabled={busy !== null || locked} onClick={() => void act('browse', () => api.addBoardPictures(name))}>Add pictures</Button>}
+      />
+      <form className="mt-3 flex gap-2" onSubmit={(event) => { event.preventDefault(); if (link.trim()) void act('link', async () => { const next = await api.addBoardLink(name, link); setLink(''); return next }) }}>
+        <TextInput inputSize="sm" className="flex-1" aria-label="Website or picture address" placeholder="https://… a website (captured) or a picture link" value={link} maxLength={2000} disabled={locked} onChange={(event) => setLink(event.target.value)} />
+        <Button type="submit" size="sm" icon={<Link2 className="h-3.5 w-3.5" />} loading={busy === 'link'} disabled={busy !== null || locked || !link.trim()}>Add</Button>
+      </form>
+      {busy === 'link' && <p className="mt-1.5 text-2xs text-ink-subtle">Capturing the page (up to 30 seconds)…</p>}
+      {locked && <p className="mt-1.5 text-2xs text-ink-subtle">The chat is changing this style; the board can change once its reply has finished.</p>}
+      {view?.problem && <Callout className="mt-3" tone="danger">{view.problem}</Callout>}
+      {error && <p role="alert" className="mt-2 text-xs text-danger" data-selectable>{error}</p>}
+      {view && view.refs.length === 0 && !view.problem && <p className="mt-3 text-xs text-ink-subtle">No references yet.</p>}
+      {view && view.refs.length > 0 && (
+        <ul className="mt-3 grid gap-2" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(170px, 1fr))' }} aria-label="References">
+          {view.refs.map((ref) => (
+            <li key={ref.id} className={cn('glass-tile rounded-xl p-1.5', ref.starred && 'ring-1 ring-accent/60')}>
+              <div className="aspect-video overflow-hidden rounded-lg bg-black/30">
+                {ref.file && <img src={localFileUrl(ref.file)} alt={ref.title ?? ref.source ?? 'Reference picture'} className="h-full w-full object-cover" />}
+              </div>
+              <p className="mt-1 truncate px-1 text-2xs text-ink-muted" title={ref.source ?? ref.name}>{ref.kind === 'site' ? (ref.title ?? ref.source) : ref.source ? hostOf(ref.source) : 'Picture'}</p>
+              {ref.colours.length > 0 && (
+                <div className="mt-1 flex flex-wrap gap-1 px-1">{ref.colours.slice(0, 8).map((colour) => <Swatch key={colour.hex} hex={colour.hex} label={colour.role ?? colour.hex} />)}</div>
+              )}
+              {ref.fonts.length > 0 && <p className="mt-1 truncate px-1 text-2xs text-ink-subtle" title={ref.fonts.join(', ')}>{ref.fonts.join(' · ')}</p>}
+              <div className="mt-1 flex justify-between gap-1">
+                <Button size="sm" variant="ghost" iconOnly aria-pressed={ref.starred} aria-label={ref.starred ? 'Unstar' : 'Star for the image maker'}
+                  icon={<Star className={cn('h-3.5 w-3.5', ref.starred && 'fill-current text-accent')} />} disabled={busy !== null || locked || (!ref.starred && starred >= STYLE_STARRED_MAX)}
+                  onClick={() => void act(`star:${ref.id}`, () => api.starBoardRef(name, ref.id, !ref.starred))} />
+                <Button size="sm" variant="ghost" iconOnly aria-label="Remove from the board" icon={<Trash2 className="h-3.5 w-3.5" />} disabled={busy !== null || locked}
+                  onClick={() => void act(`remove:${ref.id}`, () => api.removeBoardRef(name, ref.id))} />
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Panel>
+  )
+}
+
+// ---- Versions -----------------------------------------------------------------------------------------------
+
+export function StyleVersionsPanel({ name, locked, refresh, onChanged }: { name: string; locked: boolean; refresh: number; onChanged: () => void }): React.JSX.Element {
+  const api = getApi().longform
+  const [view, setView] = useState<StyleVersionsView | null>(null)
+  const [confirm, setConfirm] = useState<number | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => { api.styleVersions(name).then(setView, (err) => setError(errorMessage(err, 'Could not read the versions.'))) }, [api, name, refresh])
+
+  const restore = async (n: number): Promise<void> => {
+    setBusy(true)
+    setError(null)
+    try {
+      setView(await api.restoreStyleVersion(name, n))
+      setConfirm(null)
+      onChanged()
+    } catch (err) {
+      setError(errorMessage(err, 'Could not go back to that version.'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Panel>
+      <PanelHeader title="Versions" description="Each chat reply that changed files, newest first. Going back makes a new version, so it can be undone too." />
+      {error && <p role="alert" className="mt-2 text-xs text-danger" data-selectable>{error}</p>}
+      {view && view.versions.length <= 1 && <p className="mt-3 text-xs text-ink-subtle">No changes yet.</p>}
+      {view && view.versions.length > 1 && (
+        <ol className="mt-3 space-y-1.5" aria-label="Versions">
+          {[...view.versions].reverse().map((version) => (
+            <li key={version.n} className="glass-tile flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2">
+              <span className="min-w-0 flex-1">
+                <span className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="font-mono text-ink">{version.n === 0 ? 'Start' : `v${version.n}`}</span>
+                  {version.n === view.current && <Badge tone="success">Now</Badge>}
+                  <span className="text-ink-subtle">{clockWithDate(version.at)}</span>
+                </span>
+                <span className="mt-0.5 block truncate text-xs text-ink-muted" title={version.message} data-selectable>{version.message}</span>
+                {version.files.length > 0 && (
+                  <span className="block truncate font-mono text-2xs text-ink-subtle" title={version.files.join('\n')}>{version.files.length} {version.files.length === 1 ? 'file' : 'files'}: {version.files.slice(0, 3).join(', ')}{version.files.length > 3 ? '…' : ''}</span>
+                )}
+              </span>
+              {version.n !== view.current && (
+                <Button size="sm" variant={confirm === version.n ? 'primary' : 'ghost'} icon={confirm === version.n ? <RotateCcw className="h-3.5 w-3.5" /> : <History className="h-3.5 w-3.5" />}
+                  loading={busy && confirm === version.n} disabled={busy || locked} onBlur={() => setConfirm(null)}
+                  onClick={() => { if (confirm !== version.n) { setConfirm(version.n); return } void restore(version.n) }}>
+                  {confirm === version.n ? 'Go back to this?' : 'Go back to this version'}
+                </Button>
+              )}
+            </li>
+          ))}
+        </ol>
+      )}
+    </Panel>
+  )
+}

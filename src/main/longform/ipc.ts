@@ -17,6 +17,10 @@ import {
   clearPointMark, closeReview, openReview, registerReviewPlayer, reloadReview, reviewState, seekReview, setPointMode, setReviewBounds
 } from './review-preview'
 import { addReviewImage, addReviewLink, deleteReviewNote, reviewNotesView, saveReviewNote, updateReviewNote } from './review-notes'
+import {
+  createStyle, restoreStyleVersion, sendStyleMessage, setStyleSkills, stopStyleMessage, styleChatView, styleSkills, styleVersionsView
+} from './style-chat'
+import { addBoardLink, addBoardPictureBytes, addBoardPictures, removeBoardRef, starBoardRef, styleBoard } from './style-refs'
 import { deletePreview, deleteVideo } from './delete-video'
 import { activityEntries } from './activity'
 import { attachReport, checkQuotes, chooseAngle, openVideoFile, removeReport, researchView } from './research'
@@ -160,6 +164,22 @@ export function registerLongformIpc(handle: typeof ipcMain.handle, getMainWindow
   handle('longform:quickRender', (_event, id: unknown, chapter: unknown) => quickRender(id, chapter))
   handle('longform:stopQuickRender', (_event, id: unknown, chapter: unknown) => stopQuickRender(id, chapter))
   handle('longform:chapterDraft', (_event, id: unknown, chapter: unknown) => chapterDraft(id, chapter))
+
+  // The Style workspace (Next plan, Phase 3): a chat per style, its versions, references and skills.
+  handle('longform:createStyle', (_event, name: unknown, title: unknown) => createStyle(name, title))
+  handle('longform:styleChat', (_event, name: unknown) => styleChatView(name))
+  handle('longform:sendStyleMessage', (_event, name: unknown, message: unknown) => sendStyleMessage(name, message))
+  handle('longform:stopStyleMessage', (_event, name: unknown) => stopStyleMessage(name))
+  handle('longform:styleSkills', (_event, name: unknown) => styleSkills(name))
+  handle('longform:setStyleSkills', (_event, name: unknown, skills: unknown) => setStyleSkills(name, skills))
+  handle('longform:styleVersions', (_event, name: unknown) => styleVersionsView(name))
+  handle('longform:restoreStyleVersion', (_event, name: unknown, version: unknown) => restoreStyleVersion(name, version))
+  handle('longform:styleBoard', (_event, name: unknown) => styleBoard(name))
+  handle('longform:addBoardPictures', (_event, name: unknown) => addBoardPictures(getMainWindow(), name))
+  handle('longform:addBoardPictureBytes', (_event, name: unknown, bytes: unknown) => addBoardPictureBytes(name, bytes))
+  handle('longform:addBoardLink', (_event, name: unknown, url: unknown) => addBoardLink(name, url))
+  handle('longform:starBoardRef', (_event, name: unknown, id: unknown, starred: unknown) => starBoardRef(name, id, starred))
+  handle('longform:removeBoardRef', (_event, name: unknown, id: unknown) => removeBoardRef(name, id))
   handle('longform:review', (_event, id: unknown) => reviewView(id))
 
   // The Library and YouTube files (Phase 8).
