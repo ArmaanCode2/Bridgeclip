@@ -30,7 +30,7 @@ Written 2026-11-19, after the user approved the phases below. Updated the same d
 | Long-form storage | `E:\antigravity\longform\` → `projects\`, `styles\`, `library\`, `.cache\` (npm cache); `voices\` appears when a voice is first saved; `skills\` appears when a skill is first imported (Phase 8) |
 | App settings | `%APPDATA%\BridgeClip\settings.json`, Long-form settings and `longform\activity.json` in `%APPDATA%\BridgeClip\longform\` |
 | Earlier design docs | `docs/LONGFORM_PLAN.md` (the original plan, decisions and phases 0–9), `docs/LONGFORM_PHASE2.md` |
-| Skill | `C:\Users\armaa\.claude\skills\armaan-longform\` version **1.3.0** (`VERSION`; 1.2.0 chapter notes, 1.3.0 fix runs from Director review), copies in `~\.gemini\skills\armaan-longform\` and `~\.gemini\antigravity\skills\armaan-longform\`, backups in `E:\antigravity\bridgeclip\skill-backups\` (latest: `armaan-longform-1.2.0`) |
+| Skill | `C:\Users\armaa\.claude\skills\armaan-longform\` version **1.5.0** (`VERSION`; 1.2.0 chapter notes, 1.3.0 fix runs from Director review, 1.4.0 the Style workspace chat, 1.5.0 the motion kit), copies in `~\.gemini\skills\armaan-longform\` and `~\.gemini\antigravity\skills\armaan-longform\`, backups in `E:\antigravity\bridgeclip\skill-backups\` (latest: `armaan-longform-1.4.0`) |
 | HyperFrames skills | `~\.claude\plugins\cache\claude-plugins-official\hyperframes\0.8.61\skills\` (Three.js adapter: `hyperframes-animation/adapters/three.md`; preview, selection, render: `hyperframes-cli/references/preview-render.md`) |
 
 ---
@@ -302,6 +302,18 @@ Checks: `tests/main/longform-style.test.cjs` (10, a fake `claude`) and a click-t
 | Consistency | One chapter runs at a time (existing rule), so kit writes never clash; each kit change saves a style version (Phase 3) |
 | App | The Style workspace shows the kit catalog with previews |
 | Done when | A new chapter reuses kit pieces, and its token count is lower than ch00–ch05's |
+
+**Status (2026-11-21): built, not committed.** Skill 1.5.0 (`tasks/animate.md` "Motion kit"; 1.4.0 backed up).
+
+| Plan said | Built |
+|---|---|
+| `kit.js` modules | One `kit/kit.js`, the same `window.KIT` file chapters already grow, plus `kit/kit.md` (one `## K.<name>` section: Use, Settings, Added in, Preview) and `kit/previews/` |
+| The animate task adds pieces to the style kit and the video's `style/kit/` | **Changed with the user:** the task writes only the video's `style/kit/` (copying any `K.<NAME>` constant a piece reads, a catalog section for every piece when it starts the kit, and the kit step on a resumed run too). When a chapter finishes, BridgeClip copies the video's kit into the style (`style-kit.ts`, from `finishPhase`), but only when the style's kit is still the one the video knows (a fingerprint in `<project>/runner/style-kit.json`, written when the video's style copy is made) and the copy keeps every piece the style has. Otherwise nothing is overwritten and the Style workspace shows why, which pieces using that video's kit would drop, and **Use this video's kit** (two clicks; it refuses to drop pieces unless asked). The catalog is merged, so a short one never wipes entries |
+| First fill: a one-time task | A button, **Fill kit from this video**: the newest chapter kit of a video that uses the style, and a catalog from the comments above each piece (with the chapter that first had it). No tokens. On the insulin video's ch06: 44 pieces, 42 described |
+| Each kit change saves a style version | Yes, when the style has versions ("Kit from “<video>” chNN", "Kit filled from …") |
+| The workspace shows the catalog with previews | The **Motion kit** panel: pieces with previews, use, settings and origin, a filter, and waiting kits |
+
+Checks: `tests/main/longform-kit.test.cjs` (4) and a click-through of the built app on copies of the insulin video's seven chapter kits and its style.json: the fill and catalog, a new video's style copy with the kit and its fingerprint, and a waiting kit copied with the button. Not verified (the user chose to skip real Claude runs): that a real chapter reuses pieces and costs fewer tokens; the per-chapter `kit.used` / `kit.added` lines in `logs/animate.json` will show it. The user's real style `first` has no kit yet: **Fill kit from this video** on it is the user's step.
 
 ---
 

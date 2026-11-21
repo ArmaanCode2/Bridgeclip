@@ -21,6 +21,7 @@ import {
   createStyle, restoreStyleVersion, sendStyleMessage, setStyleSkills, stopStyleMessage, styleChatView, styleSkills, styleVersionsView
 } from './style-chat'
 import { addBoardLink, addBoardPictureBytes, addBoardPictures, removeBoardRef, starBoardRef, styleBoard } from './style-refs'
+import { addVideoKitToStyle, fillStyleKit, styleKit } from './style-kit'
 import { deletePreview, deleteVideo } from './delete-video'
 import { activityEntries } from './activity'
 import { attachReport, checkQuotes, chooseAngle, openVideoFile, removeReport, researchView } from './research'
@@ -180,6 +181,9 @@ export function registerLongformIpc(handle: typeof ipcMain.handle, getMainWindow
   handle('longform:addBoardLink', (_event, name: unknown, url: unknown) => addBoardLink(name, url))
   handle('longform:starBoardRef', (_event, name: unknown, id: unknown, starred: unknown) => starBoardRef(name, id, starred))
   handle('longform:removeBoardRef', (_event, name: unknown, id: unknown) => removeBoardRef(name, id))
+  handle('longform:styleKit', (_event, name: unknown) => styleKit(name))
+  handle('longform:fillStyleKit', (_event, name: unknown, videoId: unknown, replace: unknown) => fillStyleKit(name, videoId, replace))
+  handle('longform:addVideoKit', (_event, name: unknown, videoId: unknown, allowDrop: unknown) => addVideoKitToStyle(name, videoId, allowDrop))
   handle('longform:review', (_event, id: unknown) => reviewView(id))
 
   // The Library and YouTube files (Phase 8).

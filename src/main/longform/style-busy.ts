@@ -8,7 +8,9 @@ import { assertStyleIdle } from './styles'
  * a Style phase on them.
  */
 
-type StyleWork = 'chat' | 'board' | 'restore'
+type StyleWork = 'chat' | 'board' | 'restore' | 'kit'
+
+const WORK_LABEL: Record<Exclude<StyleWork, 'chat'>, string> = { board: 'a reference', restore: 'going back to a version', kit: 'its motion kit' }
 
 const holders = new Map<string, StyleWork>()
 
@@ -25,9 +27,26 @@ export function markStyleChatting(name: string, on: boolean): void {
 export function assertStyleWritable(name: string): void {
   const work = holders.get(name)
   if (work === 'chat') throw new Error('The chat is changing this style right now. Wait for its reply to finish, or stop it.')
-  if (work) throw new Error(`BridgeClip is changing this style right now (${work === 'board' ? 'a reference' : 'going back to a version'}). Wait a moment, then try again.`)
+  if (work) throw new Error(`BridgeClip is changing this style right now (${WORK_LABEL[work]}). Wait a moment, then try again.`)
   if (voiceChanging(`style:${name}`)) throw new Error('This style’s voice is being changed. Wait a moment, then try again.')
   assertStyleIdle(name)
+}
+
+/**
+ * For a video copying its kit into the style when a chapter finishes (Next plan, Phase 5). The video is
+ * busy itself, so only the workspace's own hold is checked: the chat, the board and going back are
+ * refused while any video using the style runs, so nothing else of the workspace can be on it. Null
+ * when the workspace holds the style; the caller leaves the copy for later.
+ */
+export async function holdStyleForVideo<T>(name: string, run: () => Promise<T>): Promise<T | null> {
+  // A voice being written halfway would go into the version recorded around the copy.
+  if (holders.has(name) || voiceChanging(`style:${name}`)) return null
+  holders.set(name, 'kit')
+  try {
+    return await run()
+  } finally {
+    if (holders.get(name) === 'kit') holders.delete(name)
+  }
 }
 
 /** Holds the style for one change made by hand, start to finish, so nothing lands halfway through it. */

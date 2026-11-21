@@ -105,6 +105,51 @@ export interface StyleBoardView {
   problem: string | null
 }
 
+/** One piece of a style's motion kit (`kit/kit.js`), with its catalog entry from `kit/kit.md`. */
+export interface StyleKitPiece {
+  /** The function's name in the kit, without `K.`. */
+  name: string
+  use: string
+  /** The function's arguments, as written. */
+  settings: string
+  /** Where it was first made, for example "ch05 of …". */
+  addedIn: string | null
+  /** A preview picture, authorized for viewing. */
+  preview: string | null
+}
+
+/** A video that uses the style and has chapter kits to fill the style's kit from. */
+export interface StyleKitVideo {
+  videoId: string
+  title: string
+  chapters: number
+}
+
+/** A video whose kit gained pieces BridgeClip didn't copy into the style by itself. */
+export interface StyleKitPending {
+  videoId: string
+  title: string
+  /**
+   * changed: the style's kit changed since the video started; unknown: the video doesn't know which kit
+   * it started from; busy: the Style workspace was changing the style; missing: the video's kit lacks
+   * pieces the style has.
+   */
+  reason: 'changed' | 'unknown' | 'busy' | 'missing'
+  chapter: string | null
+  at: string
+  /** The style's pieces the video's kit doesn't have: what using it would drop. */
+  drops: string[]
+}
+
+export interface StyleKitView {
+  hasKit: boolean
+  pieces: StyleKitPiece[]
+  /** kit.js is there but can't be read. */
+  problem: string | null
+  candidates: StyleKitVideo[]
+  pending: StyleKitPending[]
+}
+
 export type StyleChatEvent =
   | { type: 'delta'; style: string; messageId: string; text: string }
   | { type: 'activity'; style: string; messageId: string; line: string }

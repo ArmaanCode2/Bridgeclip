@@ -52,7 +52,7 @@ import type {
   ChapterDraft, NewReviewNote, ReviewEvent, ReviewNoteChange, ReviewNotesView, ReviewPlayerState, ReviewPointing, ReviewSession, ReviewShape
 } from '../shared/longform-review'
 import type {
-  StyleBoardView, StyleChatEvent, StyleChatSend, StyleChatView, StyleSkillsView, StyleVersionsView
+  StyleBoardView, StyleChatEvent, StyleChatSend, StyleChatView, StyleKitView, StyleSkillsView, StyleVersionsView
 } from '../shared/longform-style-chat'
 import type { DesignVoiceRequest, SaveVoiceRequest, SavedVoice, TestVoiceRequest, VoiceLabState } from '../shared/longform-voices'
 import type { AiProvider, LocalWhisperMode, ModelPresetInput, ClaudePlanEffort, ClaudePlanModel, OpenaiCompatibleTimeout, ProviderTestResult, PublicModelPreset, TranscriptionSource } from '../shared/providers'
@@ -481,6 +481,11 @@ export interface BridgeClipAPI {
     addBoardLink: (name: string, url: string) => Promise<StyleBoardView>
     starBoardRef: (name: string, id: string, starred: boolean) => Promise<StyleBoardView>
     removeBoardRef: (name: string, id: string) => Promise<StyleBoardView>
+    /** The style's motion kit, the videos it can be filled from, and videos whose kit waits to be added. */
+    styleKit: (name: string) => Promise<StyleKitView>
+    fillStyleKit: (name: string, videoId: string, replace: boolean) => Promise<StyleKitView>
+    /** Replaces the style's kit with the video's; llowDrop once the person agreed to lose the pieces it lacks. */
+    addVideoKit: (name: string, videoId: string, allowDrop: boolean) => Promise<StyleKitView>
     review: (id: string) => Promise<ReviewView>
     /** Every video with a final render, newest first. */
     library: () => Promise<LibraryEntry[]>
@@ -786,6 +791,9 @@ const api: BridgeClipAPI = {
     addBoardLink: (name, url) => ipcRenderer.invoke('longform:addBoardLink', name, url),
     starBoardRef: (name, id, starred) => ipcRenderer.invoke('longform:starBoardRef', name, id, starred),
     removeBoardRef: (name, id) => ipcRenderer.invoke('longform:removeBoardRef', name, id),
+    styleKit: (name) => ipcRenderer.invoke('longform:styleKit', name),
+    fillStyleKit: (name, videoId, replace) => ipcRenderer.invoke('longform:fillStyleKit', name, videoId, replace),
+    addVideoKit: (name, videoId, allowDrop) => ipcRenderer.invoke('longform:addVideoKit', name, videoId, allowDrop),
     review: (id) => ipcRenderer.invoke('longform:review', id),
     library: () => ipcRenderer.invoke('longform:library'),
     youtube: (id) => ipcRenderer.invoke('longform:youtube', id),

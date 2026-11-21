@@ -10,6 +10,8 @@ import { VOICE_NAME, setVideoVoiceFiles, usableVoice } from './voices'
 import { voiceChanging } from './qwen-turn'
 import { readChapterNote } from './chapter-notes'
 import { styleChatBusy } from './style-busy'
+import { recordKitBase } from './style-kit'
+import { logger, errorSummary } from '../logger'
 import {
   chapterAssetsReady, chaptersFromJson, chaptersFromScript, currentPhase, phaseDefs, phaseViews, videoStatus,
   type Approval, type LivePhase, type PhaseDef, type PhaseInputs, type PhaseState, type ProjectFile, type SavedPhaseStatus
@@ -492,7 +494,7 @@ export async function createVideoFiles(raw: unknown): Promise<VideoEntry> {
   if (!request.newStyle && !styleExists) throw new Error('That style doesn’t exist yet. Tick New style to make it.')
   if (request.newStyle && styleExists) throw new Error('A style with that name already exists. Pick it from the list, or give the new style another name.')
   if (!request.newStyle && voiceChanging(`style:${request.style}`)) throw new Error('This style’s voice is being changed. Try again in a moment.')
-  if (styleChatBusy(request.style)) throw new Error('The Style workspace is changing this style right now. Start the video once its reply has finished.')
+  if (styleChatBusy(request.style)) throw new Error('The Style workspace is changing this style right now. Start the video once it has finished.')
   // Checked before the folder is made: the voice must still be in the list, with its clip and words.
   const voiceTitle = request.voice ? usableVoice(request.voice).use.title : null
 
@@ -506,6 +508,9 @@ export async function createVideoFiles(raw: unknown): Promise<VideoEntry> {
     // workspace's chat and versions (and any scratch space) stay behind: a video needs only the look.
     if (!request.newStyle) {
       cpSync(styleFolder, join(claimed.folder, 'style'), { recursive: true, dereference: true, force: true, filter: (source) => styleCopyFilter(styleFolder, source) })
+      // Which motion kit the copy starts from, so pieces the chapters add can later go back into the style
+      // safely. Without the record a later copy only waits for the person, so a failure here isn't fatal.
+      try { recordKitBase(claimed.folder) } catch (error) { logger.warn('longform.style_kit.base_not_recorded', errorSummary(error)) }
     }
     // A saved voice is copied too: deleting it from the list later never changes this video.
     if (request.voice) await setVideoVoiceFiles(claimed.folder, request.voice)

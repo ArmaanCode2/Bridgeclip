@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
-import { History, ImagePlus, Link2, RotateCcw, Send, Square, Star, Trash2 } from 'lucide-react'
+import { Boxes, History, ImagePlus, Link2, RotateCcw, Send, Square, Star, Trash2 } from 'lucide-react'
 import {
   CLAUDE_MODEL_ALIASES, CLAUDE_MODEL_LABELS, COSTLY_EFFORTS, LONGFORM_EFFORTS, LONGFORM_EFFORT_LABELS, type LongformEffort
 } from '../../shared/longform'
 import {
-  STYLE_MESSAGE_MAX, STYLE_SKILLS_MAX, STYLE_STARRED_MAX, type StyleBoardView, type StyleChatView, type StyleSkillsView, type StyleVersionsView
+  STYLE_MESSAGE_MAX, STYLE_SKILLS_MAX, STYLE_STARRED_MAX, type StyleBoardView, type StyleChatView, type StyleKitPending, type StyleKitView, type StyleSkillsView, type StyleVersionsView
 } from '../../shared/longform-style-chat'
 import { getApi } from '../lib/ipc'
 import { cn, errorMessage, localFileUrl } from '../lib/utils'
@@ -294,6 +294,119 @@ export function StyleBoardPanel({ name, locked, refresh, onChanged }: { name: st
             </li>
           ))}
         </ul>
+      )}
+    </Panel>
+  )
+}
+
+// ---- Motion kit -------------------------------------------------------------------------------------------
+
+const PENDING_REASON: Record<StyleKitPending['reason'], string> = {
+  changed: 'the style’s kit changed after this video started, so BridgeClip didn’t overwrite it',
+  unknown: 'BridgeClip doesn’t know which kit this video started from, so it didn’t overwrite the style’s',
+  busy: 'the Style workspace was changing the style at that moment',
+  missing: 'its kit doesn’t have every piece the style has, so BridgeClip didn’t overwrite it'
+}
+
+export function StyleKitPanel({ name, locked, refresh, onChanged }: { name: string; locked: boolean; refresh: number; onChanged: () => void }): React.JSX.Element {
+  const api = getApi().longform
+  const [view, setView] = useState<StyleKitView | null>(null)
+  const [video, setVideo] = useState('')
+  const [confirm, setConfirm] = useState<string | null>(null)
+  const [busy, setBusy] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [filter, setFilter] = useState('')
+
+  useEffect(() => {
+    api.styleKit(name).then((next) => {
+      setView(next)
+      setVideo((current) => (next.candidates.some((entry) => entry.videoId === current) ? current : next.candidates[0]?.videoId ?? ''))
+    }, (err) => setError(errorMessage(err, 'Could not read the motion kit.')))
+  }, [api, name, refresh])
+
+  const act = async (label: string, call: () => Promise<StyleKitView>): Promise<void> => {
+    setBusy(label)
+    setError(null)
+    try {
+      setView(await call())
+      setConfirm(null)
+      onChanged()
+    } catch (err) {
+      setError(errorMessage(err, 'That did not work.'))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  // Replacing a kit the style already has takes a second click, like going back to a version.
+  const fill = (): void => {
+    if (!view || !video) return
+    if (view.hasKit && confirm !== 'fill') { setConfirm('fill'); return }
+    void act('fill', () => api.fillStyleKit(name, video, view.hasKit))
+  }
+  const addVideo = (entry: StyleKitPending): void => {
+    if (confirm !== `add:${entry.videoId}`) { setConfirm(`add:${entry.videoId}`); return }
+    // The second click agrees to lose the pieces the callout names.
+    void act(`add:${entry.videoId}`, () => api.addVideoKit(name, entry.videoId, entry.drops.length > 0))
+  }
+
+  const query = filter.trim().toLowerCase()
+  const shown = (view?.pieces ?? []).filter((piece) => !query || `${piece.name} ${piece.use}`.toLowerCase().includes(query))
+  const options: SelectOption[] = (view?.candidates ?? []).map((entry) => ({ value: entry.videoId, label: entry.title, detail: `${entry.chapters} ${entry.chapters === 1 ? 'chapter' : 'chapters'}` }))
+
+  return (
+    <Panel>
+      <PanelHeader title="Motion kit" description="Animated pieces the chapters share (kit/kit.js). A new chapter starts from it, and pieces it adds come back here." />
+      {error && <p role="alert" className="mt-2 text-xs text-danger" data-selectable>{error}</p>}
+      {view?.problem && <Callout className="mt-3" tone="danger">{view.problem}</Callout>}
+      {view?.pending.map((entry) => (
+        <Callout key={entry.videoId} className="mt-3" tone="warning"
+          action={<Button size="sm" variant={confirm === `add:${entry.videoId}` ? (entry.drops.length ? 'danger' : 'primary') : 'secondary'} loading={busy === `add:${entry.videoId}`} disabled={busy !== null || locked} onBlur={() => setConfirm(null)} onClick={() => addVideo(entry)}>
+            {confirm !== `add:${entry.videoId}` ? 'Use this video’s kit' : entry.drops.length ? `Replace and drop ${entry.drops.length} ${entry.drops.length === 1 ? 'piece' : 'pieces'}?` : 'Replace the style’s kit?'}
+          </Button>}>
+          {entry.title}{entry.chapter ? ` (${entry.chapter})` : ''} added kit pieces, but {PENDING_REASON[entry.reason]}.
+          {entry.drops.length > 0 && (
+            <span className="mt-1 block" data-selectable>
+              Using it would drop {entry.drops.length} of the style’s pieces: <span className="font-mono">{entry.drops.slice(0, 12).map((piece) => `K.${piece}`).join(', ')}{entry.drops.length > 12 ? ', …' : ''}</span>. You can go back to the earlier version afterwards.
+            </span>
+          )}
+        </Callout>
+      ))}
+
+      {view && (
+        options.length > 0 ? (
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <div className="min-w-[220px] flex-1">
+              <Select size="sm" aria-label="Video to fill the kit from" value={video} options={options} onChange={(value) => { setVideo(value); setConfirm(null) }} />
+            </div>
+            <Button size="sm" variant={confirm === 'fill' ? 'primary' : 'secondary'} icon={<Boxes className="h-3.5 w-3.5" />} loading={busy === 'fill'} disabled={busy !== null || locked || !video} onBlur={() => setConfirm(null)} onClick={fill}>
+              {confirm === 'fill' ? 'Replace the style’s kit?' : view.hasKit ? 'Fill again from this video' : 'Fill kit from this video'}
+            </Button>
+          </div>
+        ) : !view.hasKit && <p className="mt-3 text-xs text-ink-subtle">No video using this style has a chapter kit yet. The first chapters of a video with this style make one.</p>
+      )}
+      {locked && <p className="mt-1.5 text-2xs text-ink-subtle">The chat is changing this style; the kit can change once its reply has finished.</p>}
+
+      {view?.hasKit && !view.problem && (
+        <>
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs text-ink-muted"><span className="font-mono tabular">{view.pieces.length}</span> {view.pieces.length === 1 ? 'piece' : 'pieces'}</p>
+            {view.pieces.length > 8 && <TextInput inputSize="sm" className="w-48" aria-label="Find a kit piece" placeholder="Find a piece" value={filter} onChange={(event) => setFilter(event.target.value)} />}
+          </div>
+          <ul className="mt-2 grid gap-2" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))' }} aria-label="Kit pieces">
+            {shown.map((piece) => (
+              <li key={piece.name} className="glass-tile flex gap-2 rounded-xl p-2">
+                {piece.preview && <img src={localFileUrl(piece.preview)} alt={`Preview of ${piece.name}`} className="h-12 w-16 shrink-0 rounded-md bg-black/30 object-contain" />}
+                <span className="min-w-0">
+                  <span className="block truncate font-mono text-xs text-ink">K.{piece.name}</span>
+                  <span className="line-clamp-3 text-2xs leading-snug text-ink-muted" title={piece.use || undefined} data-selectable>{piece.use || 'Not described yet'}</span>
+                  {piece.settings && <span className="mt-0.5 block truncate font-mono text-2xs text-ink-subtle" title={piece.settings}>({piece.settings})</span>}
+                  {piece.addedIn && <span className="block truncate text-2xs text-ink-faint" title={piece.addedIn}>{piece.addedIn}</span>}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </>
       )}
     </Panel>
   )

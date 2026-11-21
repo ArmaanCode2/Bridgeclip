@@ -1,0 +1,282 @@
+'use strict'
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
+const { randomUUID } = require('node:crypto')
+const { loadMain, tempDir, fakeElectron } = require('../zernio/support/load-main.cjs')
+
+// Long-form motion kit (docs/LONGFORM_NEXT_PLAN.md Phase 5): the first fill from a video's chapter kits,
+// the catalog, and copying a video's kit back into the style only when nothing would be overwritten.
+
+const KIT_CH00 = `window.KIT = (function () {
+  var K = {};
+
+  // ---- seeded random (mulberry32) ----
+  K.rng = function (seed) { return function () { return 0.5; }; };
+
+  // ---- idle bob (finite yoyo) ----
+  K.bob = function (tl, el, t0, dur, amp, period, y0) {
+    return tl;
+  };
+
+  // =====================================================================================
+  // Chapter drawings go below this line: characters, props, silhouettes. They are the chapter's own and are not templates.
+  // =====================================================================================
+
+  return K;
+})();
+`
+
+const KIT_CH01 = KIT_CH00.replace('  return K;', `  // ---- ch01 drawings ----
+
+  K.door = function (mount, id, x, y, w, h) {
+    return mount;
+  };
+  K.run = function (tl, sel, pts, t0, speed) { return tl; };
+
+  // ---- characters: all poses stacked; cx = feet centre ----
+  K.CHR = { pip: 1 };
+  K.char = function (mount, id, who) { return K.CHR[who]; };
+
+  // ---- purple fog: three soft bands ----
+  K.FOG = [
+    { x: -300, y: 620 },
+    { x: 250, y: 780 }
+  ];
+  K.fog = function (tl, mount, id, dur, off) { return K.FOG; };
+
+  // ---- ch01 drawings: a sliding door ----
+  K.slide = function (mount) { return mount; };
+
+  return K;`)
+
+function workspace() {
+  const { dir, cleanup } = tempDir('bridgeclip-kit-')
+  const storage = path.join(dir, 'storage')
+  fs.mkdirSync(path.join(storage, 'styles'), { recursive: true })
+  const before = process.env.ARMAAN_LONGFORM_ROOT
+  process.env.ARMAAN_LONGFORM_ROOT = storage
+  const { electron } = fakeElectron(dir)
+  electron.app.getVersion = () => '0.1.19'
+  const app = loadMain(`
+    export * as kit from './src/main/longform/style-kit'
+    export * as chat from './src/main/longform/style-chat'
+    export * as versions from './src/main/longform/style-versions'
+    export * as busy from './src/main/longform/style-busy'
+    export { longformDataFolder } from './src/main/longform/settings'
+  `, { electron })
+  const videos = []
+  /** A video in BridgeClip's list that uses `style`, with chapter kits and, optionally, a style copy. */
+  const addVideo = (style, title, chapters = {}) => {
+    const folder = path.join(storage, 'projects', title.toLowerCase().replace(/\W+/g, '-'))
+    fs.mkdirSync(folder, { recursive: true })
+    fs.writeFileSync(path.join(folder, 'project.json'), JSON.stringify({ topic: title, style, phases: {} }))
+    for (const [chapter, js] of Object.entries(chapters)) {
+      fs.mkdirSync(path.join(folder, 'video', chapter, 'assets', 'js'), { recursive: true })
+      fs.writeFileSync(path.join(folder, 'video', chapter, 'assets', 'js', 'kit.js'), js)
+    }
+    const entry = { id: randomUUID(), folder, title, createdAt: new Date().toISOString() }
+    videos.push(entry)
+    fs.writeFileSync(path.join(app.longformDataFolder(), 'videos.json'), JSON.stringify(videos))
+    return entry
+  }
+  /** What a new video's style copy does: copy the style (kit included) and record which kit it starts from. */
+  const copyStyleInto = (style, video) => {
+    fs.cpSync(path.join(storage, 'styles', style), path.join(video.folder, 'style'), { recursive: true, filter: (source) => !/[\\/]\.(chat|versions)([\\/]|$)/.test(source) })
+    app.kit.recordKitBase(video.folder)
+  }
+  return {
+    app, storage, addVideo, copyStyleInto,
+    cleanup: () => {
+      if (before === undefined) delete process.env.ARMAAN_LONGFORM_ROOT
+      else process.env.ARMAAN_LONGFORM_ROOT = before
+      cleanup()
+    }
+  }
+}
+
+const read = (file) => fs.readFileSync(file, 'utf8')
+const marker = (video) => JSON.parse(read(path.join(video.folder, 'runner', 'style-kit.json')))
+
+/** A piece added to a video's kit by a chapter, with its catalog entry and a preview. */
+function addPiece(video, name) {
+  const kit = path.join(video.folder, 'style', 'kit')
+  const js = read(path.join(kit, 'kit.js')).replace('  // =====', `  // ---- a ${name} card; settings: mount, id ----\n  K.${name} = function (mount, id) { return mount; };\n\n  // =====`)
+  fs.writeFileSync(path.join(kit, 'kit.js'), js)
+  fs.appendFileSync(path.join(kit, 'kit.md'), `\n## K.${name}\n- Use: a ${name} card\n- Settings: mount, id\n- Added in: ch02 of ${video.title}\n- Preview: previews/${name}.png\n`)
+  fs.mkdirSync(path.join(kit, 'previews'), { recursive: true })
+  fs.writeFileSync(path.join(kit, 'previews', `${name}.png`), Buffer.from('89504e470d0a1a0a', 'hex'))
+}
+
+test('the first fill copies the newest chapter kit and writes the catalog from its comments', async () => {
+  const { app, storage, addVideo, cleanup } = workspace()
+  try {
+    app.chat.createStyle('warm', 'Warm')
+    const video = addVideo('warm', 'Insulin', { ch00: KIT_CH00, ch01: KIT_CH01 })
+    const other = addVideo('other', 'Other style', { ch00: KIT_CH00 })
+    let view = app.kit.styleKit('warm')
+    assert.equal(view.hasKit, false)
+    assert.deepEqual(view.candidates.map((entry) => [entry.title, entry.chapters]), [['Insulin', 2]])
+
+    const folder = path.join(storage, 'styles', 'warm')
+    await app.versions.ensureBaseline(folder)
+    view = await app.kit.fillStyleKit('warm', video.id, false)
+    assert.equal(read(path.join(folder, 'kit', 'kit.js')), KIT_CH01)
+    assert.deepEqual(view.pieces.map((piece) => piece.name), ['rng', 'bob', 'door', 'run', 'char', 'fog', 'slide'])
+    const byName = Object.fromEntries(view.pieces.map((piece) => [piece.name, piece]))
+    assert.equal(byName.rng.use, 'seeded random (mulberry32)')
+    assert.equal(byName.bob.settings, 'tl, el, t0, dur, amp, period, y0')
+    // A section heading describes no piece, and a piece without its own comment gets none.
+    assert.equal(byName.door.use, '')
+    assert.equal(byName.run.use, '')
+    // A constant between a heading and its function keeps the heading; a section heading with a colon keeps its description.
+    assert.equal(byName.char.use, 'characters: all poses stacked; cx = feet centre')
+    assert.equal(byName.slide.use, 'a sliding door')
+    assert.equal(byName.fog.use, 'purple fog: three soft bands')
+    assert.equal(byName.rng.addedIn, 'ch00 of Insulin')
+    assert.equal(byName.door.addedIn, 'ch01 of Insulin')
+    assert.match(read(path.join(folder, 'kit', 'kit.md')), /^## K\.door\n- Use: \(not described yet\)\n- Settings: mount, id, x, y, w, h\n- Added in: ch01 of Insulin$/m)
+    assert.match(app.versions.styleVersions(folder).versions.at(-1).message, /^Kit filled from “Insulin” \(7 pieces\)$/)
+
+    // A kit the style already has is replaced only when confirmed.
+    await assert.rejects(app.kit.fillStyleKit('warm', video.id, false), /already has a motion kit/)
+    await app.kit.fillStyleKit('warm', video.id, true)
+    // A video that uses another style can't fill this one.
+    await assert.rejects(app.kit.fillStyleKit('warm', other.id, true), /doesn’t use this style/)
+  } finally {
+    cleanup()
+  }
+})
+
+test('after a chapter, the video’s new pieces go into the style when its kit is still the one the video started from', async () => {
+  const { app, storage, addVideo, copyStyleInto, cleanup } = workspace()
+  try {
+    app.chat.createStyle('warm', 'Warm')
+    const source = addVideo('warm', 'Insulin', { ch00: KIT_CH00, ch01: KIT_CH01 })
+    await app.kit.fillStyleKit('warm', source.id, false)
+    const folder = path.join(storage, 'styles', 'warm')
+    await app.versions.ensureBaseline(folder)
+    const video = addVideo('warm', 'Sleep')
+    copyStyleInto('warm', video)
+    assert.match(marker(video).base, /^[0-9a-f]{64}$/)
+
+    // Nothing new: nothing copied, no version.
+    const versionsBefore = app.versions.styleVersions(folder).versions.length
+    await app.kit.syncKitAfterChapter(video, 'ch00')
+    assert.equal(app.versions.styleVersions(folder).versions.length, versionsBefore)
+
+    // The task wrote a catalog with only its new piece: the style keeps the other pieces' sections.
+    fs.writeFileSync(path.join(video.folder, 'style', 'kit', 'kit.md'), '# Motion kit\n')
+    addPiece(video, 'badge')
+    await app.kit.syncKitAfterChapter(video, 'ch02')
+    assert.equal(read(path.join(folder, 'kit', 'kit.js')), read(path.join(video.folder, 'style', 'kit', 'kit.js')))
+    const catalog = read(path.join(folder, 'kit', 'kit.md'))
+    assert.match(catalog, /^## K\.rng\n- Use: seeded random/m)
+    assert.match(catalog, /^## K\.badge\n- Use: a badge card/m)
+    assert.ok(fs.existsSync(path.join(folder, 'kit', 'previews', 'badge.png')))
+    assert.equal(app.versions.styleVersions(folder).versions.at(-1).message, 'Kit from “Sleep” ch02')
+    // The record holds what the style holds now, and what the video's kit was when copied.
+    assert.equal(marker(video).base, app.kit.kitHash(path.join(folder, 'kit')))
+    assert.equal(marker(video).copied, app.kit.kitHash(path.join(video.folder, 'style', 'kit')))
+    const afterCopy = app.versions.styleVersions(folder).versions.length
+    await app.kit.syncKitAfterChapter(video, 'ch03')
+    assert.equal(app.versions.styleVersions(folder).versions.length, afterCopy)
+    assert.equal(marker(video).pending, null)
+
+    // A later chapter whose kit lacks one of the style's pieces waits instead of dropping it.
+    const videoJs = path.join(video.folder, 'style', 'kit', 'kit.js')
+    fs.writeFileSync(videoJs, read(videoJs).replace(/  K\.slide = function[^\n]*\n/, ''))
+    await app.kit.syncKitAfterChapter(video, 'ch04')
+    assert.match(read(path.join(folder, 'kit', 'kit.js')), /K\.slide/)
+    assert.equal(marker(video).pending.reason, 'missing')
+    assert.deepEqual(app.kit.styleKit('warm').pending[0].drops, ['slide'])
+    const badge = app.kit.styleKit('warm').pieces.find((piece) => piece.name === 'badge')
+    assert.equal(badge.use, 'a badge card')
+    assert.equal(badge.addedIn, 'ch02 of Sleep')
+    assert.ok(badge.preview, 'the preview is shown')
+  } finally {
+    cleanup()
+  }
+})
+
+test('a style kit changed since the video started is never overwritten: the copy waits for the person', async () => {
+  const { app, storage, addVideo, copyStyleInto, cleanup } = workspace()
+  try {
+    app.chat.createStyle('warm', 'Warm')
+    const source = addVideo('warm', 'Insulin', { ch00: KIT_CH00, ch01: KIT_CH01 })
+    await app.kit.fillStyleKit('warm', source.id, false)
+    const folder = path.join(storage, 'styles', 'warm')
+    const first = addVideo('warm', 'Sleep')
+    const second = addVideo('warm', 'Hearts')
+    copyStyleInto('warm', first)
+    copyStyleInto('warm', second)
+
+    addPiece(first, 'badge')
+    await app.kit.syncKitAfterChapter(first, 'ch01')
+    const afterFirst = read(path.join(folder, 'kit', 'kit.js'))
+    assert.match(afterFirst, /K\.badge/)
+
+    // The second video started from the older kit: its piece doesn't replace the first video's.
+    addPiece(second, 'heart')
+    await app.kit.syncKitAfterChapter(second, 'ch03')
+    assert.equal(read(path.join(folder, 'kit', 'kit.js')), afterFirst)
+    assert.deepEqual(marker(second).pending && [marker(second).pending.reason, marker(second).pending.chapter], ['changed', 'ch03'])
+    const view = app.kit.styleKit('warm')
+    assert.deepEqual(view.pending.map((entry) => [entry.title, entry.reason]), [['Hearts', 'changed']])
+
+    // Using it would drop the first video's piece: refused until the person agrees to that.
+    assert.deepEqual(view.pending[0].drops, ['badge'])
+    await assert.rejects(app.kit.addVideoKitToStyle('warm', second.id, false), /doesn’t have 1 of the style’s pieces \(K\.badge\)/)
+    assert.equal(read(path.join(folder, 'kit', 'kit.js')), afterFirst)
+    // The person chooses: the second video's kit becomes the style's, and the wait ends.
+    await app.kit.addVideoKitToStyle('warm', second.id, true)
+    assert.match(read(path.join(folder, 'kit', 'kit.js')), /K\.heart/)
+    assert.equal(marker(second).pending, null)
+    assert.deepEqual(app.kit.styleKit('warm').pending, [])
+  } finally {
+    cleanup()
+  }
+})
+
+test('the copy waits while the Style workspace holds the style, and a video with no record copies only into a style with no kit', async () => {
+  const { app, storage, addVideo, copyStyleInto, cleanup } = workspace()
+  try {
+    app.chat.createStyle('warm', 'Warm')
+    const source = addVideo('warm', 'Insulin', { ch00: KIT_CH00, ch01: KIT_CH01 })
+    await app.kit.fillStyleKit('warm', source.id, false)
+    const folder = path.join(storage, 'styles', 'warm')
+    const video = addVideo('warm', 'Sleep')
+    copyStyleInto('warm', video)
+    addPiece(video, 'badge')
+    app.busy.markStyleChatting('warm', true)
+    await app.kit.syncKitAfterChapter(video, 'ch01')
+    app.busy.markStyleChatting('warm', false)
+    assert.doesNotMatch(read(path.join(folder, 'kit', 'kit.js')), /K\.badge/)
+    assert.equal(marker(video).pending.reason, 'busy')
+    // The next chapter tries again.
+    await app.kit.syncKitAfterChapter(video, 'ch02')
+    assert.match(read(path.join(folder, 'kit', 'kit.js')), /K\.badge/)
+    assert.equal(marker(video).pending, null)
+
+    // No record of the starting kit (a video made before Phase 5, or a new style's video).
+    const old = addVideo('warm', 'Old')
+    copyStyleInto('warm', old)
+    fs.rmSync(path.join(old.folder, 'runner', 'style-kit.json'))
+    addPiece(old, 'clock')
+    await app.kit.syncKitAfterChapter(old, 'ch01')
+    assert.doesNotMatch(read(path.join(folder, 'kit', 'kit.js')), /K\.clock/)
+    assert.equal(marker(old).pending.reason, 'unknown')
+
+    app.chat.createStyle('fresh', 'Fresh')
+    const made = addVideo('fresh', 'New style video')
+    copyStyleInto('fresh', made)
+    fs.rmSync(path.join(made.folder, 'runner', 'style-kit.json'))
+    fs.mkdirSync(path.join(made.folder, 'style', 'kit'), { recursive: true })
+    fs.writeFileSync(path.join(made.folder, 'style', 'kit', 'kit.js'), KIT_CH00)
+    await app.kit.syncKitAfterChapter(made, 'ch00')
+    assert.equal(read(path.join(storage, 'styles', 'fresh', 'kit', 'kit.js')), KIT_CH00)
+  } finally {
+    cleanup()
+  }
+})

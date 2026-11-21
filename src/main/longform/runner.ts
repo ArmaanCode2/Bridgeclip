@@ -21,6 +21,7 @@ import { backUpNotes, markFixRun, notesProblem, openNoteCount } from './review-n
 import { forgetReviewVideo, reviewChanged, stopReviewForQuit } from './review-preview'
 import { skillInfo } from './skill'
 import { styleChatBusy } from './style-busy'
+import { syncKitAfterChapter } from './style-kit'
 import { stopStyleChatsForQuit } from './style-chat'
 import type { ChapterDraft } from '../../shared/longform-review'
 import {
@@ -735,6 +736,8 @@ async function finishPhase(video: VideoEntry, def: PhaseDef, startedAt: number, 
     tokens: project.phases[def.id]?.tokens ?? null,
     detail: detail ?? (def.tasks.length === 0 ? 'Nothing to run: YouTube files are off.' : null)
   })
+  // Pieces the chapter added to the video's motion kit go into the style (Next plan, Phase 5). It never throws.
+  if (def.chapter) await syncKitAfterChapter(video, def.chapter)
   // A phase waiting for approval stops the chain until the user approves, and so does a Stop
   // pressed while its last agy run was finishing.
   const waiting = def.approval !== null && project.approvals[def.approval] === null
