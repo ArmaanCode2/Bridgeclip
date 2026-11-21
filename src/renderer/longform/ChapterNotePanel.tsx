@@ -19,6 +19,8 @@ const NOTE_PLACEHOLDER = 'For example: make the insulin chart bigger and hold it
 
 /** The first armaan-longform version whose animate task reads chapter notes. */
 const NOTES_SKILL_VERSION = [1, 2, 0]
+/** Flat 3D shots (Next plan, Phase 6) need this skill version: an older one builds them in 2D. */
+const THREE_D_SKILL_VERSION = [1, 6, 0]
 
 function characters(count: number): string {
   return `${count.toLocaleString('en-US')} / ${CHAPTER_NOTE_MAX.toLocaleString('en-US')}`
@@ -67,6 +69,19 @@ export function ChapterNotePanel({ video, phase, live, history, draft, onDraft, 
   useEffect(() => { void useLongformStore.getState().load() }, [])
   const oldSkill = skill?.found === true && skillOlderThan(skill.version, NOTES_SKILL_VERSION)
 
+  // The chapter's flat 3D shots from the storyboard (Next plan, Phase 6), when it has any.
+  const [threeD, setThreeD] = useState<{ ids: string[]; seconds: number } | null>(null)
+  useEffect(() => {
+    let current = true
+    setThreeD(null)
+    if (!phase.chapter) return
+    getApi().longform.storyboard(video.id).then((view) => {
+      const shots = view.chapters.find((chapter) => chapter.id === phase.chapter)?.shots.filter((shot) => shot.threeD) ?? []
+      if (current && shots.length) setThreeD({ ids: shots.map((shot) => shot.id), seconds: shots.reduce((sum, shot) => sum + (shot.approxSeconds ?? 0), 0) })
+    }, () => {})
+    return () => { current = false }
+  }, [video.id, phase.chapter])
+
   const savedNote = phase.note ?? ''
   const dirty = draft.trim() !== savedNote
   const effort = phase.choices.animate?.effort
@@ -109,6 +124,12 @@ export function ChapterNotePanel({ video, phase, live, history, draft, onDraft, 
       {costly && (
         <p className="mt-2 text-2xs text-warning">
           Extra high and Max use much more of your Claude plan. In the sample run, one chapter at Extra high used 0.3–0.5 M tokens.
+        </p>
+      )}
+      {threeD && (
+        <p className="mt-2 text-2xs text-ink-muted">
+          {threeD.ids.length} flat 3D {threeD.ids.length === 1 ? 'shot' : 'shots'} in this chapter: <span className="font-mono">{threeD.ids.join(', ')}</span>{threeD.seconds > 0 ? ` (about ${Math.round(threeD.seconds)} s)` : ''}, when the video’s style has a 3D look. The animate task renders a chapter with 3D on two workers, and so does BridgeClip’s Render chapter: in one test on this laptop, HyperFrames’ own choice of one worker took about 1.8 times as long.
+          {skill?.found === true && skillOlderThan(skill.version, THREE_D_SKILL_VERSION) && <span className="text-warning"> Your armaan-longform skill is version {skill.version}: 3D shots need 1.6.0, so an older skill builds them in 2D.</span>}
         </p>
       )}
 

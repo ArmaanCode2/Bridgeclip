@@ -486,6 +486,10 @@ export interface BridgeClipAPI {
     fillStyleKit: (name: string, videoId: string, replace: boolean) => Promise<StyleKitView>
     /** Replaces the style's kit with the video's; llowDrop once the person agreed to lose the pieces it lacks. */
     addVideoKit: (name: string, videoId: string, allowDrop: boolean) => Promise<StyleKitView>
+    /** A starting 3D look from the style's palette (style.json look3d). */
+    addStyleLook3d: (name: string) => Promise<StyleSummary[]>
+    /** A picture of a 3D test scene in the style's 3D look, saved as refs/3d-test.png. */
+    makeStyleTest3d: (name: string) => Promise<StyleSummary[]>
     review: (id: string) => Promise<ReviewView>
     /** Every video with a final render, newest first. */
     library: () => Promise<LibraryEntry[]>
@@ -794,6 +798,8 @@ const api: BridgeClipAPI = {
     styleKit: (name) => ipcRenderer.invoke('longform:styleKit', name),
     fillStyleKit: (name, videoId, replace) => ipcRenderer.invoke('longform:fillStyleKit', name, videoId, replace),
     addVideoKit: (name, videoId, allowDrop) => ipcRenderer.invoke('longform:addVideoKit', name, videoId, allowDrop),
+    addStyleLook3d: (name) => ipcRenderer.invoke('longform:addStyleLook3d', name),
+    makeStyleTest3d: (name) => ipcRenderer.invoke('longform:makeStyleTest3d', name),
     review: (id) => ipcRenderer.invoke('longform:review', id),
     library: () => ipcRenderer.invoke('longform:library'),
     youtube: (id) => ipcRenderer.invoke('longform:youtube', id),

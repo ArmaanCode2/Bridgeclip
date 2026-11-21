@@ -30,7 +30,7 @@ Written 2026-11-19, after the user approved the phases below. Updated the same d
 | Long-form storage | `E:\antigravity\longform\` → `projects\`, `styles\`, `library\`, `.cache\` (npm cache); `voices\` appears when a voice is first saved; `skills\` appears when a skill is first imported (Phase 8) |
 | App settings | `%APPDATA%\BridgeClip\settings.json`, Long-form settings and `longform\activity.json` in `%APPDATA%\BridgeClip\longform\` |
 | Earlier design docs | `docs/LONGFORM_PLAN.md` (the original plan, decisions and phases 0–9), `docs/LONGFORM_PHASE2.md` |
-| Skill | `C:\Users\armaa\.claude\skills\armaan-longform\` version **1.5.0** (`VERSION`; 1.2.0 chapter notes, 1.3.0 fix runs from Director review, 1.4.0 the Style workspace chat, 1.5.0 the motion kit), copies in `~\.gemini\skills\armaan-longform\` and `~\.gemini\antigravity\skills\armaan-longform\`, backups in `E:\antigravity\bridgeclip\skill-backups\` (latest: `armaan-longform-1.4.0`) |
+| Skill | `C:\Users\armaa\.claude\skills\armaan-longform\` version **1.6.0** (`VERSION`; 1.2.0 chapter notes, 1.3.0 fix runs from Director review, 1.4.0 the Style workspace chat, 1.5.0 the motion kit, 1.6.0 flat 3D shots), copies in `~\.gemini\skills\armaan-longform\` and `~\.gemini\antigravity\skills\armaan-longform\`, backups in `E:\antigravity\bridgeclip\skill-backups\` (latest: `armaan-longform-1.5.0`) |
 | HyperFrames skills | `~\.claude\plugins\cache\claude-plugins-official\hyperframes\0.8.61\skills\` (Three.js adapter: `hyperframes-animation/adapters/three.md`; preview, selection, render: `hyperframes-cli/references/preview-render.md`) |
 
 ---
@@ -326,6 +326,18 @@ Checks: `tests/main/longform-kit.test.cjs` (4) and a click-through of the built 
 | App | A "3D" tag on storyboard shots; a longer render estimate; chapter notes can ask for 3D |
 | Not 3D | Mascots stay 2D |
 
+**Status (2026-11-21): built, not committed.** Skill 1.6.0 (1.5.0 backed up). The whole-chapter test came first; its numbers are in `docs/LONGFORM_3D_RECIPE.md`.
+
+| Plan said | Built |
+|---|---|
+| A "3D look" block in `style.json`, previewed in the workspace | `look3d` (contract § 6): shade steps, outline (a palette role and width), light, roles (background, body, accent, particles, warm), limits. Checked tolerantly in `src/shared/longform-look3d.ts`. The Style workspace's **3D look** panel: **Add a 3D look** (starting values mapped to the style's own palette, one version) and **Make a 3D test** (a HyperFrames snapshot of a test scene with the skill's `three-kit.js`; 28 s in the click-through, stopped after 4 minutes; no tokens; saved as `refs/3d-test.png`; the style is held meanwhile) |
+| The skill allows flat 3D; storyboard `3d: true`; the recipe and a `three-kit.js` for the animate task | `visual-language.md` "Flat 3D" (toon steps, ink outlines, palette only; no textures, gloss, shadows or post-processing; never characters), `storyboard.md` (`"3d": true` within `look3d.limits`), `animate.md` "3D shots", `templates/chapter/three-kit.js` (shot time from the host, redraw only on change, render hold, palette materials, outlines, `orbit`, seeded `beads`), `style.md` (a look3d block only when 3D is asked for) and `style-chat.md`, chapter notes may ask for 3D, `SKILL.md` rule 9 names the pinned GSAP and Three.js scripts |
+| Models from code; optional CC0 model files | Code only. **Changed with the user:** model files are left for later (they need Three.js' loader add-on and a licence check) |
+| A "3D" tag on storyboard shots; a longer render estimate | The **3D** tag on storyboard shots. **Before you run** lists a chapter's 3D shots and says it renders on two workers: the whole-chapter test showed one worker (HyperFrames' own choice with WebGL) took 1.8× as long and two took the 2D time, so the fix replaced the estimate. Render chapter uses two workers for a chapter with `three-kit.js` when its log names none |
+| Mascots stay 2D | In `visual-language.md` and `storyboard.md` |
+
+Checks: `tests/main/longform-3d.test.cjs` (6), the whole-chapter renders (2D, 3D on one worker, 3D on two, all scanned; the test shots used three-kit's default look), a render with a wrong Three.js address (it fails with the network message), and a click-through of the built app on copies: Add a 3D look, a real Make a 3D test, the storyboard's 3D tags and the Before you run line. Not verified: a real Claude storyboard or chapter run using 3D (the user chose to skip it), rendering on the RTX 3050 (needs a Windows graphics setting), GPU memory.
+
 ---
 
 ### Phase 7: Planned flash frames and wasted-run guard
@@ -399,7 +411,7 @@ Checks: `tests/main/longform-kit.test.cjs` (4) and a click-through of the built 
 | A Claude session continues when the model changes mid-chat | New session with a summary | Phase 3, first |
 | The HyperFrames player can be inspected inside the app's view | Studio selection (`preview --context`) | Phase 2, first: **holds** (open shadow root, same-origin frame) |
 | Live playback is smooth enough on the 4 GB GPU | Draft render to watch, live view to point | Phase 2 |
-| 3D renders at an acceptable speed | Fewer and shorter 3D shots, or render the 3D layer separately | Phase 4, on one 8.6 s shot: **holds against 2D.** Per extra video second, light 3D 3.6 s, a busy 2D shot 6.2 s, a heavy 3D scene 8.6 s (HyperFrames 0.9.70, most likely on the AMD integrated GPU); deterministic on this machine and driver. A whole 2D chapter costs about 18 s per video second, so Phase 6 must render one whole chapter with 3D shots before the limits are final, and measure which GPU is used and its memory (not measured). Provisional limits: up to 3 shots of up to 12 s per chapter (chosen), about 10 outlined bodies and 300 small pieces (tested once) (`docs/LONGFORM_3D_RECIPE.md`) |
+| 3D renders at an acceptable speed | Fewer and shorter 3D shots, or render the 3D layer separately | Phase 4, on one 8.6 s shot: **holds against 2D.** Per extra video second, light 3D 3.6 s, a busy 2D shot 6.2 s, a heavy 3D scene 8.6 s (HyperFrames 0.9.70, most likely on the AMD integrated GPU); deterministic on this machine and driver. A whole 2D chapter costs about 18 s per video second, so Phase 6 must render one whole chapter with 3D shots before the limits are final, and measure which GPU is used and its memory (not measured). Phase 6, a whole chapter (ch05 with 3 shots in 3D): **holds on two workers** (16 min 2 s against 16 min 26 s in 2D); HyperFrames' own choice of one worker took 28 min 58 s. It draws on the AMD integrated GPU; the RTX and GPU memory are still untested. Provisional limits: up to 3 shots of up to 12 s per chapter (chosen), about 10 outlined bodies and 300 small pieces (tested once) (`docs/LONGFORM_3D_RECIPE.md`) |
 | The animate task follows notes reliably | The per-point report shows misses; Redo with a sharper note | Phase 1 |
 | The image model copies reference styles closely | The app checks images against the starred references; "use my image as the style sample" (Phase 8) | Phase 3 |
 | A ticked skill helps and doesn't fight `style-chat.md`'s rules | Untick it; `CHANGES.md` shows what it changed; go back to a version | Phase 3 |

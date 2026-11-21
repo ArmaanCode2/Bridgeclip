@@ -16,7 +16,7 @@ import { TextInput } from '../components/ui/Field'
 import { Select } from '../components/ui/Select'
 import { Skeleton } from '../components/ui/Skeleton'
 import { Checkerboard, MediaImage, Swatch, useExclusiveAudio } from './look-shared'
-import { StyleBoardPanel, StyleChatPanel, StyleKitPanel, StyleVersionsPanel } from './StyleWorkspace'
+import { Style3dPanel, StyleBoardPanel, StyleChatPanel, StyleKitPanel, StyleVersionsPanel } from './StyleWorkspace'
 import { shortDate } from './format'
 import { useStylesStore } from './use-styles-store'
 import { useVoicesStore } from './use-voices-store'
@@ -213,6 +213,7 @@ export function StyleDetailView({ name, onNewVideo }: { name: string; onNewVideo
 
         <StyleBoardPanel name={style.name} locked={chatRunning} refresh={refresh} onChanged={styleChanged} />
         <StyleKitPanel name={style.name} locked={chatRunning} refresh={refresh} onChanged={styleChanged} />
+        <Style3dPanel style={style} version={loadedAt} locked={chatRunning} onChanged={styleChanged} />
         <StyleVersionsPanel name={style.name} locked={chatRunning} refresh={refresh} onChanged={styleChanged} />
       </div>
       <div className="min-w-0 xl:sticky xl:top-2 xl:self-start">

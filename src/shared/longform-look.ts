@@ -4,6 +4,7 @@
  * the skill's references/project-contract.md § 5–7. Every `file` here is an absolute path main has
  * authorized for viewing or playback through `local-file://media/…`, or null.
  */
+import type { StyleLook3d } from './longform-look3d'
 import type { AgyPacingState } from './longform-videos'
 import type { VoiceUse } from './longform-voices'
 
@@ -49,6 +50,11 @@ export interface StyleSummary {
   /** Has everything contract § 6 lists (style.json, frame.md, the sample, a voice). */
   complete: boolean
   problems: string[]
+  /** style.json `look3d` (Next plan, Phase 6): null when the style has no 3D look, so its videos have no 3D shots. */
+  look3d: StyleLook3d | null
+  look3dProblems: string[]
+  /** refs/3d-test.png, made with Make a 3D test. */
+  test3d: string | null
 }
 
 // ---- Storyboard (Phase 5) ----------------------------------------------------------------------------
@@ -69,6 +75,8 @@ export interface StoryboardShot {
   transitionIn: string | null
   sfx: { what: string; word: string | null }[]
   claims: string[]
+  /** A flat cartoon 3D shot (storyboard `"3d": true`, Next plan Phase 6). */
+  threeD: boolean
 }
 
 export interface StoryboardChapter {

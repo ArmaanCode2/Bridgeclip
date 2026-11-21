@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync } from 'fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync } from 'fs'
 import { delimiter, isAbsolute, join } from 'path'
 import { spawnCli, type CliRun, type ResolvedCli } from '../assistant/cli-process'
 import { isWithinDirectory } from '../security'
@@ -91,11 +91,36 @@ export function outputTail(output: string, lines = 6): string {
   return output.replace(ANSI, '').split(/\r?\n|\r/).map((line) => line.trim()).filter(Boolean).slice(-lines).join('\n')
 }
 
-/** `logs/animate.json` chapters.<chapter>.renderWorkers: the worker count the animate task found safe. */
+/**
+ * Workers for a chapter with flat 3D shots (Next plan, Phase 6): with a WebGL canvas on the page
+ * HyperFrames picks one worker by itself, and a 3D chapter took 1.8× as long; two rendered it in the
+ * 2D chapter's time, the frames the same to the eye.
+ */
+const THREE_D_WORKERS = 2
+
+/** True when a shot of the chapter imports the skill's three-kit.js (a file left by a redo that dropped its 3D shot doesn't count). */
+function hasThreeDShot(folder: string): boolean {
+  if (!existsSync(join(folder, 'assets', 'js', 'three-kit.js'))) return false
+  try {
+    return readdirSync(join(folder, 'compositions')).filter((name) => name.endsWith('.html')).slice(0, 200).some((name) => {
+      const file = join(folder, 'compositions', name)
+      return lstatSync(file).isFile() && lstatSync(file).size < 1024 * 1024 && readFileSync(file, 'utf8').includes('three-kit.js')
+    })
+  } catch {
+    return false
+  }
+}
+
+/**
+ * `logs/animate.json` chapters.<chapter>.renderWorkers: the worker count the animate task chose.
+ * Without one, a chapter with 3D shots renders with two.
+ */
 export function renderWorkers(videoFolder: string, chapter: string): number | null {
   const log = readJson(join(videoFolder, 'logs', 'animate.json'), 4 * 1024 * 1024, videoFolder) as { chapters?: Record<string, { renderWorkers?: unknown }> } | null
   const value = log?.chapters?.[chapter]?.renderWorkers
-  return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= MAX_WORKERS ? value : null
+  if (typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= MAX_WORKERS) return value
+  const folder = chapterSource(videoFolder, chapter)
+  return folder && hasThreeDShot(folder) ? THREE_D_WORKERS : null
 }
 
 /**

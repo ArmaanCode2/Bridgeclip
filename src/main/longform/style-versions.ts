@@ -310,6 +310,17 @@ export function styleVersions(folder: string): StyleVersionsView {
   return { versions, current: kept.length ? kept[kept.length - 1].n : 0 }
 }
 
+/**
+ * A change BridgeClip makes to a style by itself, as one version: any change made outside the chat is
+ * recorded first. Nothing is recorded for a style that was never opened in the workspace.
+ */
+export async function asVersion(folder: string, message: string, write: () => void | Promise<void>): Promise<void> {
+  const versioned = hasVersions(folder)
+  if (versioned) await recordVersion(folder, 'Changed outside the chat')
+  await write()
+  if (versioned) await recordVersion(folder, message)
+}
+
 /** True once the style has a starting copy (it was opened in the workspace). */
 export function hasVersions(folder: string): boolean {
   return existsSync(indexPath(folder))

@@ -9,6 +9,7 @@ import { loadLongformSettings, longformDataFolder } from './settings'
 import { STYLE_NAME, loadRegistry, styles, tryReadProject } from './videos'
 import { authorizeAudio, authorizeImage } from '../security'
 import type { StyleCharacter, StylePaletteColour, StyleSummary } from '../../shared/longform-look'
+import { checkedLook3d } from '../../shared/longform-look3d'
 
 /**
  * Channel styles (docs/LONGFORM_PLAN.md § 3 Phase 5): read-only views of `<storage>/styles/<name>`
@@ -221,6 +222,8 @@ function summaryOf(root: string, name: string, usedBy: number): StyleSummary {
 
   const characters = charactersOf(folder, style?.characters, problems)
   const voice = voiceOf(folder, style?.voice, problems)
+  // Optional: its problems don't make the style incomplete, they only show in its 3D look panel.
+  const look3d = checkedLook3d(style?.look3d, palette.map((colour) => ({ key: colour.key, shadow: colour.shadow !== null })))
   return {
     name,
     title: cleanText(style?.title, 200) || name,
@@ -233,7 +236,10 @@ function summaryOf(root: string, name: string, usedBy: number): StyleSummary {
     voice,
     usedBy,
     complete: problems.length === 0,
-    problems: problems.slice(0, 30)
+    problems: problems.slice(0, 30),
+    look3d: look3d.look,
+    look3dProblems: look3d.problems.slice(0, 20),
+    test3d: authorizedFile(folder, 'refs/3d-test.png', 'image')
   }
 }
 

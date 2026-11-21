@@ -22,6 +22,7 @@ import {
 } from './style-chat'
 import { addBoardLink, addBoardPictureBytes, addBoardPictures, removeBoardRef, starBoardRef, styleBoard } from './style-refs'
 import { addVideoKitToStyle, fillStyleKit, styleKit } from './style-kit'
+import { addStyleLook3d, makeStyleTest3d } from './style-3d'
 import { deletePreview, deleteVideo } from './delete-video'
 import { activityEntries } from './activity'
 import { attachReport, checkQuotes, chooseAngle, openVideoFile, removeReport, researchView } from './research'
@@ -184,6 +185,8 @@ export function registerLongformIpc(handle: typeof ipcMain.handle, getMainWindow
   handle('longform:styleKit', (_event, name: unknown) => styleKit(name))
   handle('longform:fillStyleKit', (_event, name: unknown, videoId: unknown, replace: unknown) => fillStyleKit(name, videoId, replace))
   handle('longform:addVideoKit', (_event, name: unknown, videoId: unknown, allowDrop: unknown) => addVideoKitToStyle(name, videoId, allowDrop))
+  handle('longform:addStyleLook3d', (_event, name: unknown) => addStyleLook3d(name))
+  handle('longform:makeStyleTest3d', (_event, name: unknown) => makeStyleTest3d(name))
   handle('longform:review', (_event, id: unknown) => reviewView(id))
 
   // The Library and YouTube files (Phase 8).

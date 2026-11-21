@@ -8,9 +8,9 @@ import { assertStyleIdle } from './styles'
  * a Style phase on them.
  */
 
-type StyleWork = 'chat' | 'board' | 'restore' | 'kit'
+type StyleWork = 'chat' | 'board' | 'restore' | 'kit' | '3d'
 
-const WORK_LABEL: Record<Exclude<StyleWork, 'chat'>, string> = { board: 'a reference', restore: 'going back to a version', kit: 'its motion kit' }
+const WORK_LABEL: Record<Exclude<StyleWork, 'chat'>, string> = { board: 'a reference', restore: 'going back to a version', kit: 'its motion kit', '3d': 'its 3D look' }
 
 const holders = new Map<string, StyleWork>()
 

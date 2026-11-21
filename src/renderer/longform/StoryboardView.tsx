@@ -219,6 +219,7 @@ function ShotCard({ videoId, shot }: { videoId: string; shot: StoryboardShot }):
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <span className="font-mono text-xs font-medium text-ink">{shot.id}</span>
         {shot.approxSeconds !== null && <span className="font-mono text-2xs tabular text-ink-subtle">~{shot.approxSeconds} s</span>}
+        {shot.threeD && <Badge tone="accent">3D</Badge>}
         {shot.place && <Badge>{shot.place}</Badge>}
         {shot.paragraph && <span className="font-mono text-2xs text-ink-subtle">{shot.paragraph}</span>}
       </div>

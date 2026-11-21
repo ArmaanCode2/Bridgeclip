@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
-import { Boxes, History, ImagePlus, Link2, RotateCcw, Send, Square, Star, Trash2 } from 'lucide-react'
+import { Box, Boxes, History, ImagePlus, Link2, RotateCcw, Send, Square, Star, Trash2 } from 'lucide-react'
 import {
   CLAUDE_MODEL_ALIASES, CLAUDE_MODEL_LABELS, COSTLY_EFFORTS, LONGFORM_EFFORTS, LONGFORM_EFFORT_LABELS, type LongformEffort
 } from '../../shared/longform'
 import {
   STYLE_MESSAGE_MAX, STYLE_SKILLS_MAX, STYLE_STARRED_MAX, type StyleBoardView, type StyleChatView, type StyleKitPending, type StyleKitView, type StyleSkillsView, type StyleVersionsView
 } from '../../shared/longform-style-chat'
+import type { StyleSummary } from '../../shared/longform-look'
 import { getApi } from '../lib/ipc'
 import { cn, errorMessage, localFileUrl } from '../lib/utils'
 import { Badge } from '../components/ui/Badge'
@@ -16,7 +17,8 @@ import { Panel, PanelHeader } from '../components/ui/Panel'
 import { Select, type SelectOption } from '../components/ui/Select'
 import { Disclosure } from './final-shared'
 import { clockWithDate, tokenCount } from './format'
-import { Swatch } from './look-shared'
+import { MediaImage, Swatch } from './look-shared'
+import { useStylesStore } from './use-styles-store'
 
 /**
  * The Style workspace (docs/LONGFORM_NEXT_PLAN.md Phase 3): a chat with Claude Code inside the style's
@@ -407,6 +409,96 @@ export function StyleKitPanel({ name, locked, refresh, onChanged }: { name: stri
             ))}
           </ul>
         </>
+      )}
+    </Panel>
+  )
+}
+
+// ---- 3D look ------------------------------------------------------------------------------------------------
+
+/** A palette role ("primary", or "deep.shadow" for its shadow colour) as its colour, when the palette has it. */
+function roleHex(style: StyleSummary, ref: string): string | null {
+  const [key, part] = ref.split('.')
+  const colour = style.palette.find((entry) => entry.key === key)
+  return colour ? (part === 'shadow' ? colour.shadow : colour.hex) : null
+}
+
+export function Style3dPanel({ style, version, locked, onChanged }: { style: StyleSummary; version: number; locked: boolean; onChanged: () => void }): React.JSX.Element {
+  const api = getApi().longform
+  const [busy, setBusy] = useState<'add' | 'test' | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const look = style.look3d
+
+  const act = async (label: 'add' | 'test', call: () => Promise<StyleSummary[]>): Promise<void> => {
+    setBusy(label)
+    setError(null)
+    try {
+      useStylesStore.getState().applyStyles(await call())
+      // Adding a look is a version: the Versions panel reads them again.
+      onChanged()
+    } catch (err) {
+      setError(errorMessage(err, 'That did not work.'))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  return (
+    <Panel>
+      <PanelHeader
+        title="3D look"
+        description="Whether videos with this style may use a few flat cartoon 3D shots, and how they look."
+        action={look
+          ? <Button size="sm" icon={<Box className="h-3.5 w-3.5" />} loading={busy === 'test'} disabled={busy !== null || locked} onClick={() => void act('test', () => api.makeStyleTest3d(style.name))}>Make a 3D test</Button>
+          : <Button size="sm" variant="primary" icon={<Box className="h-3.5 w-3.5" />} loading={busy === 'add'} disabled={busy !== null || locked || !style.palette.length} onClick={() => void act('add', () => api.addStyleLook3d(style.name))}>Add a 3D look</Button>}
+      />
+      {error && <p role="alert" className="mt-2 whitespace-pre-wrap text-xs text-danger" data-selectable>{error}</p>}
+      {busy === 'test' && <p className="mt-2 text-2xs text-ink-subtle">Rendering a test scene with HyperFrames (usually under a minute; it needs the internet for Three.js)…</p>}
+      {!look ? (
+        <p className="mt-3 text-xs text-ink-subtle">No 3D look: videos made with this style have no 3D shots. Adding one uses the style’s own palette; change it later by asking the chat.</p>
+      ) : (
+        <div className="mt-3 grid gap-3 md:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
+          <dl className="space-y-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <dt className="w-20 shrink-0 text-ink-subtle">Shading</dt>
+              <dd className="flex gap-1" aria-label={`${look.shadeSteps.length} flat light steps`}>
+                {look.shadeSteps.map((step, index) => <span key={index} className="h-4 w-6 rounded" style={{ background: `rgb(${step},${step},${step})` }} title={String(step)} />)}
+              </dd>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <dt className="w-20 shrink-0 text-ink-subtle">Outline</dt>
+              <dd className="flex items-center gap-2">
+                {roleHex(style, look.outline.color) && <Swatch hex={roleHex(style, look.outline.color)!} label={look.outline.color} />}
+                <span className="font-mono text-ink-muted">{look.outline.color} · {look.outline.width}</span>
+              </dd>
+            </div>
+            {Object.entries(look.roles).filter(([, ref]) => ref).map(([part, ref]) => (
+              <div key={part} className="flex flex-wrap items-center gap-2">
+                <dt className="w-20 shrink-0 capitalize text-ink-subtle">{part}</dt>
+                <dd className="flex items-center gap-2">
+                  {roleHex(style, ref) && <Swatch hex={roleHex(style, ref)!} label={ref} />}
+                  <span className="font-mono text-ink-muted">{ref}</span>
+                </dd>
+              </div>
+            ))}
+            <div className="flex flex-wrap gap-2">
+              <dt className="w-20 shrink-0 text-ink-subtle">Limits</dt>
+              <dd className="text-ink-muted">Up to {look.limits.shotsPerChapter} {look.limits.shotsPerChapter === 1 ? 'shot' : 'shots'} per chapter, {look.limits.maxSeconds} s each, {look.limits.maxBodies} bodies and {look.limits.maxPieces} small pieces</dd>
+            </div>
+          </dl>
+          <div>
+            <div className="aspect-video overflow-hidden rounded-xl bg-black/30">
+              {style.test3d
+                ? <MediaImage file={style.test3d} version={version} alt={`3D test of ${style.title}`} />
+                : <div className="flex h-full items-center justify-center p-3 text-center text-xs text-ink-subtle">No 3D test yet. Make one to see the look.</div>}
+            </div>
+          </div>
+        </div>
+      )}
+      {style.look3dProblems.length > 0 && (
+        <Callout className="mt-3" tone="warning" title="The 3D look has problems">
+          <ul className="list-disc space-y-0.5 pl-4">{style.look3dProblems.map((problem) => <li key={problem}>{problem}</li>)}</ul>
+        </Callout>
       )}
     </Panel>
   )

@@ -125,7 +125,8 @@ function shotOf(raw: unknown): StoryboardShot | null {
     camera: textOrNull(value.camera, 500),
     transitionIn: textOrNull(value.transitionIn, 500),
     sfx: sfxOf(value.sfx),
-    claims: textList(value.claims, 40)
+    claims: textList(value.claims, 40),
+    threeD: value['3d'] === true
   }
 }
 

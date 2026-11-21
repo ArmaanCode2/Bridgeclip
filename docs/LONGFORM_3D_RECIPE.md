@@ -1,6 +1,24 @@
-# Long-form: flat cartoon 3D shots (draft recipe)
+# Long-form: flat cartoon 3D shots (recipe and measurements)
 
-Draft from Phase 4 of `docs/LONGFORM_NEXT_PLAN.md` (2026-11-21). Phase 6 moves it into the armaan-longform skill (the animate task and a `three-kit.js`). Until then no task uses 3D.
+Written in Phase 4 of `docs/LONGFORM_NEXT_PLAN.md` (2026-11-21). Phase 6 moved the recipe into the armaan-longform skill 1.6.0: `tasks/animate.md` "3D shots" and `templates/chapter/three-kit.js`. This file keeps the measurements behind it.
+
+## Phase 6: a whole chapter
+
+The whole of ch05 (50.3 s, 1510 frames) of a copy, rendered with HyperFrames 0.9.70: as it is, and with three shots rebuilt in 3D with `three-kit.js` (s01 a cell with doors, s05 the cell with insulin beads, s08 a glucose molecule; 23.3 s of 3D).
+
+| Render | Workers | Time | Frame scan |
+|---|---|---|---|
+| 2D | 2 (chosen by HyperFrames) | 16 min 26 s | flags frame 822, the known one-frame high-five star |
+| 3D | 1 (chosen by HyperFrames: "webgl-context detected", so it falls back to screenshot capture) | 28 min 58 s | clean |
+| 3D | 2 (`--workers 2`) | 16 min 2 s | clean |
+
+- **A chapter with 3D shots renders with two workers** (the skill says so and records `renderWorkers: 2`; BridgeClip's Render chapter uses two for a chapter with `three-kit.js`). With two, it took the 2D chapter's time.
+- The one-worker and two-worker 3D renders look the same: SSIM 0.997, PSNR 52 dB, lowest single frame 0.992 (`compare-1v2.txt` and `ssim-1v2.txt` next to the renders). 1435 of 1510 frames differ in their bytes, most likely because the two runs split the encode differently (not checked further).
+- The test shots passed no `look`, so they used three-kit's defaults (the same values as `LOOK3D_DEFAULTS`); a style's own `look3d` was exercised by Make a 3D test.
+- **When Three.js can't load:** the render hold rejects after 30 seconds and the render fails with "Three.js or the 3D scene did not load within 30 seconds (is the network up?)" (tested with a wrong Three.js address: it failed after 44 s). Without the rejection, HyperFrames gives up by itself after about 55 s with only "buildReady never resolved".
+- **The GPU:** HyperFrames' probe in this render reports hardware WebGL through ANGLE on the **AMD Radeon integrated GPU**. Putting its browser on the RTX 3050 needs a Windows graphics setting that wasn't changed. `--gpu` (NVENC encoding) had no effect with two workers: the file was still encoded by x264 (HyperFrames needs the software encoder for fixed-length segments). Forced hardware WebGL (`--browser-gpu`) is what it picks anyway.
+- **Timing on this laptop varies a lot:** the same 12-second render took 1 min 54 s once and 5 min 13 s later, with byte-identical output. The numbers above are single runs; the one-worker slowdown matches the halved parallelism, but its exact size isn't firm.
+- The limits stay as proposed (up to 3 shots of up to 12 s, about 10 bodies and 300 pieces): the test chapter had 3 shots and 23 s of 3D.
 
 ## What was tested
 

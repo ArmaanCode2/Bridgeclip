@@ -6,7 +6,7 @@ import { authorizeImage, isWithinDirectory } from '../security'
 import { sendToWindow } from './events'
 import { readJson, writeJsonAtomic } from './json-file'
 import { holdStyle, holdStyleForVideo } from './style-busy'
-import { hasVersions, recordVersion } from './style-versions'
+import { asVersion } from './style-versions'
 import { styleFolder, workspaceStyleFolder } from './styles'
 import { findVideo, loadRegistry, tryReadProject, type VideoEntry } from './videos'
 import type { StyleKitPending, StyleKitPiece, StyleKitVideo, StyleKitView } from '../../shared/longform-style-chat'
@@ -320,14 +320,6 @@ function copyKit(from: string, fromRoot: string, to: string, toRoot: string): vo
   }
 }
 
-/** Writes into the style as one version, with any change made outside the chat recorded first. */
-async function intoStyle(folder: string, message: string, write: () => void): Promise<void> {
-  const versioned = hasVersions(folder)
-  if (versioned) await recordVersion(folder, 'Changed outside the chat')
-  write()
-  if (versioned) await recordVersion(folder, message)
-}
-
 /** An open Style workspace reads the style again. */
 function announce(style: string): void {
   sendToWindow('longform:styleChat', { type: 'done', style })
@@ -363,7 +355,7 @@ export async function syncKitAfterChapter(video: VideoEntry, chapter: string): P
     }
     if (styleHash !== null && !(known && styleHash === marker.base)) return wait(known ? 'changed' : 'unknown')
     if (styleHash !== null && droppedPieces(styleKitFolder, videoKit).length) return wait('missing')
-    const copied = await holdStyleForVideo(project.style, () => intoStyle(folder, `Kit from “${video.title.slice(0, 80)}” ${chapter}`, () => copyKit(videoKit, video.folder, styleKitFolder, folder)))
+    const copied = await holdStyleForVideo(project.style, () => asVersion(folder, `Kit from “${video.title.slice(0, 80)}” ${chapter}`, () => copyKit(videoKit, video.folder, styleKitFolder, folder)))
     if (copied === null) return wait('busy')
     writeMarker(video.folder, { base: kitHash(styleKitFolder), copied: videoHash, pending: null })
     announce(project.style)
@@ -386,7 +378,7 @@ export async function addVideoKitToStyle(name: unknown, videoId: unknown, allowD
   if (!videoKit || !videoHash) throw new Error('That video has no motion kit in its style copy.')
   const dropped = droppedPieces(kitFolder(folder), videoKit)
   if (dropped.length && allowDrop !== true) throw new Error(`That video’s kit doesn’t have ${dropped.length} of the style’s pieces (${dropped.slice(0, 8).map((piece) => `K.${piece}`).join(', ')}${dropped.length > 8 ? ', …' : ''}). Confirm to replace the style’s kit anyway.`)
-  await holdStyle(name as string, 'kit', () => intoStyle(folder, `Kit from “${video.title.slice(0, 80)}”`, () => copyKit(videoKit, video.folder, kitFolder(folder), folder)))
+  await holdStyle(name as string, 'kit', () => asVersion(folder, `Kit from “${video.title.slice(0, 80)}”`, () => copyKit(videoKit, video.folder, kitFolder(folder), folder)))
   writeMarker(video.folder, { base: kitHash(kitFolder(folder)), copied: videoHash, pending: null })
   return styleKit(name)
 }
@@ -418,7 +410,7 @@ export async function fillStyleKit(name: unknown, videoId: unknown, replace: unk
     const style = readJson(join(folder, 'style.json'), 5 * 1024 * 1024, folder) as { title?: unknown } | null
     return typeof style?.title === 'string' && style.title.trim() ? style.title.trim().slice(0, 80) : (name as string)
   })()
-  await holdStyle(name as string, 'kit', () => intoStyle(folder, `Kit filled from “${video.title.slice(0, 80)}” (${pieces.length} pieces)`, () => {
+  await holdStyle(name as string, 'kit', () => asVersion(folder, `Kit filled from “${video.title.slice(0, 80)}” (${pieces.length} pieces)`, () => {
     mkdirSync(kit, { recursive: true })
     for (const target of [join(kit, 'kit.js'), join(kit, 'kit.md')]) {
       if (existsSync(target) && !plainFile(target, Number.MAX_SAFE_INTEGER)) throw new Error('The style’s kit files aren’t plain files.')
