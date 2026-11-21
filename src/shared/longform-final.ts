@@ -20,6 +20,11 @@ export interface ChapterScan {
   scannedAt: string
   /** The person watched the flagged frames and kept the render (Keep this render). */
   kept?: boolean
+  /**
+   * The scan flagged only one-frame changes the animate task planned (logs/animate.json
+   * chapters.<chapter>.flashes, within ±1 frame), so it counts as clean (Next plan, Phase 7): the frames.
+   */
+  plannedFlashes?: number[]
   /** The scan did not run: the render is older than the run, so the animate task did not make it. Not saved. */
   stale?: boolean
 }

@@ -30,7 +30,7 @@ Written 2026-11-19, after the user approved the phases below. Updated the same d
 | Long-form storage | `E:\antigravity\longform\` → `projects\`, `styles\`, `library\`, `.cache\` (npm cache); `voices\` appears when a voice is first saved; `skills\` appears when a skill is first imported (Phase 8) |
 | App settings | `%APPDATA%\BridgeClip\settings.json`, Long-form settings and `longform\activity.json` in `%APPDATA%\BridgeClip\longform\` |
 | Earlier design docs | `docs/LONGFORM_PLAN.md` (the original plan, decisions and phases 0–9), `docs/LONGFORM_PHASE2.md` |
-| Skill | `C:\Users\armaa\.claude\skills\armaan-longform\` version **1.6.0** (`VERSION`; 1.2.0 chapter notes, 1.3.0 fix runs from Director review, 1.4.0 the Style workspace chat, 1.5.0 the motion kit, 1.6.0 flat 3D shots), copies in `~\.gemini\skills\armaan-longform\` and `~\.gemini\antigravity\skills\armaan-longform\`, backups in `E:\antigravity\bridgeclip\skill-backups\` (latest: `armaan-longform-1.5.0`) |
+| Skill | `C:\Users\armaa\.claude\skills\armaan-longform\` version **1.7.0** (`VERSION`; 1.2.0 chapter notes, 1.3.0 fix runs from Director review, 1.4.0 the Style workspace chat, 1.5.0 the motion kit, 1.6.0 flat 3D shots, 1.7.0 planned flashes), copies in `~\.gemini\skills\armaan-longform\` and `~\.gemini\antigravity\skills\armaan-longform\`, backups in `E:\antigravity\bridgeclip\skill-backups\` (latest: `armaan-longform-1.6.0`) |
 | HyperFrames skills | `~\.claude\plugins\cache\claude-plugins-official\hyperframes\0.8.61\skills\` (Three.js adapter: `hyperframes-animation/adapters/three.md`; preview, selection, render: `hyperframes-cli/references/preview-render.md`) |
 
 ---
@@ -346,6 +346,15 @@ Checks: `tests/main/longform-3d.test.cjs` (6), the whole-chapter renders (2D, 3D
 |---|---|
 | Planned flashes | The animate task lists frames it means to "pop" in `logs/animate.json` → `chapters.<ch>.flashes: [frame…]`. In `scanChapterRender()`, single-frame flags within ±1 of a listed frame count as expected (badge "Clean (planned flash)"). Periodic glitches, dark frames and frame-count mismatches are never auto-accepted. |
 | Wasted-run guard | The runner compares the render (size and modified time) before and after each chapter run; `phases.<ch>.noRenderRuns` counts runs in a row without a new render. At 2 it blocks with "2 runs made no new render. Open the chapter: Keep it, or Redo with a note.", with no automatic retry or chaining. The count resets on a new render. |
+
+**Status (2026-11-21): built, not committed.** Skill 1.7.0 (1.6.0 backed up).
+
+| Plan said | Built |
+|---|---|
+| Planned flashes in `logs/animate.json`, accepted within ±1 | `tasks/animate.md` "Planned flashes": the task lists them as `chapters.chNN.flashes` (at most 20) and scans its own render with `--ignore` for those frames. `scanChapterRender` counts a GLITCH verdict as clean only when every single-frame flag is within ±1 of a listed flash, the scan lists every flag (it prints at most 40), and no flagged frame is also very dark (a lost image); a frame-count mismatch or a periodic pattern is never accepted. The scan keeps the frames (`plannedFlashes`); the chapter view shows **Clean (planned flash)**, names them and says the scan's own verdict still reads GLITCH |
+| The wasted-run guard | Counted only for animate runs the task reported done (not runs it blocked, paused or stopped runs, fix runs, scan-only Continue or Render chapter). A render made since the run began counts as new (a stopped run that had rendered, continued). Reset by a new render, Render chapter or a finished chapter (Keep included). **Added:** when the guard trips and a Redo had moved the render to `.work/previous`, BridgeClip puts it back so Keep works, and Continue then scans it as it is (no Claude run); with no earlier render the message says to Redo with a note |
+
+Checks: `tests/main/longform-guard.test.cjs` (a real one-frame flash made with ffmpeg through the real `frame_scan.py`: unplanned, planned one frame off, planned elsewhere, a dark lost frame, a wrong frame count; and fake-`claude` chapter runs through the runner: no render, no render again with the block and the earlier render back, Continue scanning it with no Claude run, a continued run that had already rendered, then a new render resetting the count) and a click-through of the chapter view on a copy. Not verified: a real animate run listing its flashes (no real Claude run).
 
 ---
 

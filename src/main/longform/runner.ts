@@ -1,5 +1,5 @@
 import { app, dialog, type MessageBoxOptions } from 'electron'
-import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from 'fs'
+import { existsSync, lstatSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from 'fs'
 import { basename, dirname, join } from 'path'
 import { logger, errorSummary } from '../logger'
 import { authorizeVideo } from '../security'
@@ -447,6 +447,7 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
       // A new render needs a new scan: the last one says nothing about it. A fix run changes the
       // sources, so the render it leaves in place is out of date too.
       delete phase.scan
+      delete phase.restoredRender
       phase.rendered = false
       // From the first edit on, the render no longer matches the sources, however the fix run ends.
       if (fixing) Object.assign(phase, { fixRun: true, renderPending: true })
@@ -506,6 +507,9 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
         note?.hasNote ? 'With your chapter note' : null
       ].filter(Boolean).join(' · ') || null
     })
+    // The render before an animate run (not a fix run, which never renders), to tell whether it made a new one.
+    const guarded = current === 'animate' && def.chapter !== null && !fixing
+    const before = guarded && def.chapter ? renderSignature(video.folder, def.chapter) : null
     // Voice runs on this PC (Qwen3-TTS), the others on Claude Code or agy.
     const result = current === 'voice'
       ? await runVoiceTask(context, (value) => setProgress(video.id, def.id, value))
@@ -513,6 +517,13 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
     if (result.status !== 'done') {
       await endPhase(video, defs, def, current, result, startedAt)
       return
+    }
+    if (guarded && def.chapter) {
+      const wasted = await checkNewRender(video, def, def.chapter, before, runStartedAt ?? null)
+      if (wasted) {
+        await endPhase(video, defs, def, current, outcome('blocked', wasted), startedAt)
+        return
+      }
     }
     const next = nextTask(def, current, rounds, readFactcheck(video.folder))
     await updateProject(video, (file) => {
@@ -555,8 +566,10 @@ async function scanAndFinish(video: VideoEntry, def: PhaseDef, chapter: string, 
     })
     setProgress(video.id, def.id, { done: 0, total: 1, label: 'Scanning every frame of the render for glitches' })
     logActivity(video, def.id, 'waiting', { provider: 'app', detail: 'Scanning every frame of the render' })
-    // The render must be from this run: an old file passing the scan says nothing about this one.
-    const notBefore = Date.parse(phaseState(project, def.id).startedAt ?? '')
+    // The render must be from this run: an old file passing the scan says nothing about this one. The
+    // earlier render the wasted-run guard put back is older on purpose: it is scanned as it is.
+    const state = phaseState(project, def.id)
+    const notBefore = state.restoredRender ? NaN : Date.parse(state.startedAt ?? '')
     const scan = await scanChapterRender(video.folder, chapter, run.abort.signal, Number.isFinite(notBefore) ? notBefore : undefined)
     if (run.abort.signal.aborted) {
       await endScan(video, def, outcome('interrupted', quitting ? 'BridgeClip closed during the frame scan.' : 'Stopped during the frame scan. Continue scans again.'), startedAt)
@@ -668,7 +681,79 @@ async function runRender(video: VideoEntry, run: ActiveRun, def: PhaseDef, defs:
     await endScan(video, def, outcome('blocked', `The render finished but couldn’t be moved into renders/chapters: ${error instanceof Error ? error.message : 'unknown error'}. It is in .work/app-render-${chapter}.mp4.`), startedAt)
     return
   }
+  // A new render: the count of runs that made none starts again.
+  await updateProject(video, (file) => {
+    const phase = phaseState(file, def.id)
+    delete phase.noRenderRuns
+    delete phase.restoredRender
+  }).catch(warnWrite)
   await scanAndFinish(video, def, chapter, run, startedAt)
+}
+
+// ---- The wasted-run guard (Next plan, Phase 7) -------------------------------------------------------
+
+/** Animate runs in a row that said they finished without a new render, before the chapter blocks. */
+const NO_RENDER_LIMIT = 2
+/** Slack for coarse file times, as the frame scan allows (chapter-render.ts). */
+const RENDER_SLACK_MS = 5000
+
+/** The chapter render's size and modified time, or null when there is none. */
+function renderSignature(folder: string, chapter: string): { size: number; modified: number } | null {
+  try {
+    const info = lstatSync(join(folder, 'renders', 'chapters', `${chapter}.mp4`))
+    return info.isFile() ? { size: info.size, modified: info.mtimeMs } : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * After a Redo moved the render to .work/previous and no run made a new one: the earlier render goes
+ * back, so the person can watch it and Keep it. True when the chapter has a render now.
+ */
+function restoreEarlierRender(folder: string, chapter: string): boolean {
+  const render = join(folder, 'renders', 'chapters', `${chapter}.mp4`)
+  if (renderSignature(folder, chapter)) return true
+  const earlier = join(folder, '.work', 'previous', `${chapter}.mp4`)
+  try {
+    if (!lstatSync(earlier).isFile()) return false
+    mkdirSync(dirname(render), { recursive: true })
+    renameSync(earlier, render)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * The animate task said it finished: did it leave a new render? Counts the runs in a row that didn't
+ * and returns why the chapter blocks once there are two; null lets the run go on to the frame scan.
+ * No retry and no chaining: the person decides.
+ */
+async function checkNewRender(video: VideoEntry, def: PhaseDef, chapter: string, before: { size: number; modified: number } | null, runStartedAt: string | null): Promise<string | null> {
+  const after = renderSignature(video.folder, chapter)
+  // New: a different file than before this task started, or one made since the run began (a stopped
+  // run that had rendered, continued: the task rightly skips rendering again). The scan's own floor.
+  const since = Date.parse(runStartedAt ?? '')
+  const fresh = after !== null && (before === null || after.size !== before.size || after.modified !== before.modified
+    || (Number.isFinite(since) && after.modified >= since - RENDER_SLACK_MS))
+  let runs = 0
+  await updateProject(video, (file) => {
+    const phase = phaseState(file, def.id)
+    if (fresh) {
+      delete phase.noRenderRuns
+      return
+    }
+    runs = (phase.noRenderRuns ?? 0) + 1
+    phase.noRenderRuns = runs
+  })
+  if (fresh || runs < NO_RENDER_LIMIT) return null
+  const counted = runs === NO_RENDER_LIMIT ? `${runs} runs made no new render.` : `${runs} runs in a row made no new render.`
+  if (!restoreEarlierRender(video.folder, chapter)) return `${counted} There is no earlier render to keep: Redo the chapter with a note that says what to change.`
+  // Continue now only scans the render that is there (as it is: it is older than this run), so no
+  // further Claude run starts by itself.
+  await updateProject(video, (file) => { Object.assign(phaseState(file, def.id), { rendered: true, restoredRender: true }) })
+  return `${counted} Open the chapter: Keep it, or Redo with a note.`
 }
 
 /** Whether the chapter has a note for its animate task, or why its note can't be read. */
@@ -727,6 +812,9 @@ async function finishPhase(video: VideoEntry, def: PhaseDef, startedAt: number, 
   const now = new Date().toISOString()
   const project = await updateProject(video, (file) => {
     Object.assign(phaseState(file, def.id), { status: 'done', finishedAt: now, outOfDate: false, reason: null, resumeAfter: null, task: null, session: null })
+    // A finished chapter (a new render, or one the person kept) starts the wasted-run count again.
+    delete phaseState(file, def.id).noRenderRuns
+    delete phaseState(file, def.id).restoredRender
     if (def.approval && file.autonomous && !file.approvals[def.approval]) file.approvals[def.approval] = { at: now, by: 'autonomous', note: '' }
   })
   logActivity(video, def.id, 'finished', {

@@ -46,6 +46,10 @@ export interface PhaseState {
   fixRun?: boolean
   /** The chapter's sources changed since its render (a fix run, or a render that didn't finish): Render chapter is next. */
   renderPending?: boolean
+  /** Animate runs in a row that said they finished but left no new render (Next plan, Phase 7). Two block the chapter. */
+  noRenderRuns?: number
+  /** The wasted-run guard put the earlier render back: its scan can't ask for a render made by this run. */
+  restoredRender?: boolean
 }
 
 export interface TaskState {

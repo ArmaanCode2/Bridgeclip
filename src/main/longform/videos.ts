@@ -130,6 +130,8 @@ function normalizedPhase(raw: unknown): PhaseState {
   if (typeof value.noteUpdatedAt !== 'string') delete phase.noteUpdatedAt
   if (value.fixRun !== true) delete phase.fixRun
   if (value.renderPending !== true) delete phase.renderPending
+  if (typeof value.noRenderRuns !== 'number' || !Number.isInteger(value.noRenderRuns) || value.noRenderRuns < 1) delete phase.noRenderRuns
+  if (value.restoredRender !== true) delete phase.restoredRender
   const choices = record(value.choices)
   if (choices) {
     for (const key of Object.keys(choices)) {

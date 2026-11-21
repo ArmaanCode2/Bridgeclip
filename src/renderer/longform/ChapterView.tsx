@@ -30,6 +30,7 @@ function scanBadge(scan: ChapterScan | null): { label: string; tone: Tone } {
   if (scan.glitch && scan.kept) return { label: 'Kept with a flag', tone: 'warning' }
   if (scan.glitch) return { label: 'Glitch', tone: 'danger' }
   if (!scan.ok) return { label: 'Couldn’t scan', tone: 'warning' }
+  if (scan.plannedFlashes?.length) return { label: 'Clean (planned flash)', tone: 'success' }
   return { label: 'Clean', tone: 'success' }
 }
 
@@ -301,6 +302,11 @@ export function ChapterView({ videoId, chapter }: { videoId: string; chapter: st
                   {view.appScan.frames !== null ? `${view.appScan.frames.toLocaleString('en-US')} frames · ` : ''}
                   scanned {clockWithDate(view.appScan.scannedAt)}
                   {view.appScan.exitCode !== null ? ` · exit ${view.appScan.exitCode}` : ''}
+                </p>
+              )}
+              {view.appScan?.plannedFlashes && view.appScan.plannedFlashes.length > 0 && (
+                <p className="mt-1.5 text-xs text-ink-muted">
+                  The scan flagged {view.appScan.plannedFlashes.length === 1 ? 'frame' : 'frames'} <span className="font-mono tabular">{view.appScan.plannedFlashes.join(', ')}</span>, within one frame of a one-frame flash the animate task planned (logs/animate.json), so BridgeClip counts the render as clean. The scan’s own verdict below still says GLITCH.
                 </p>
               )}
               {view.appScan && view.appScan.detail.trim() !== '' && (

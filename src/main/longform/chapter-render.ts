@@ -83,6 +83,51 @@ const GLITCH_VERDICT = /^verdict:\s*GLITCH\b/im
 const FLAGGED_FRAME = /^\s*frame (\d+)\s+diff to previous/gm
 /** The skill renders chapters at 30 fps (references/project-contract.md). */
 const CHAPTER_FPS = 30
+/** frame_scan.py's count line ("single-frame glitches: 3"); it lists at most 40 of them. */
+const GLITCH_COUNT = /^single-frame glitches:\s*(\d+)/im
+/** frame_scan.py's dark-frame line: "very dark frames (mean < 8): 291-292, 548" or "none". */
+const DARK_FRAMES = /^very dark frames \(mean < [\d.]+\):\s*(.*)$/im
+/** A chapter plans a few one-frame pops; a long list would excuse too much. */
+const MAX_FLASHES = 20
+
+/** The frames in frame_scan.py's "very dark frames" line. */
+function darkFrames(output: string): Set<number> {
+  const listed = output.match(DARK_FRAMES)?.[1]?.trim() ?? 'none'
+  const frames = new Set<number>()
+  if (listed === 'none') return frames
+  for (const part of listed.split(',').slice(0, 2000)) {
+    const [from, to] = part.trim().split('-').map(Number)
+    if (!Number.isInteger(from)) continue
+    for (let frame = from; frame <= (Number.isInteger(to) ? Math.min(to, from + 10_000) : from); frame++) frames.add(frame)
+  }
+  return frames
+}
+
+/**
+ * logs/animate.json chapters.<chapter>.flashes: the frames the animate task means to "pop" for one
+ * frame (an impact, a star), chapter-local. Whole numbers only; anything else is left out.
+ */
+function plannedFlashes(videoFolder: string, chapter: string): number[] {
+  const log = record(readJson(join(videoFolder, 'logs', 'animate.json'), 4 * 1024 * 1024, videoFolder))
+  const entry = record(record(log?.chapters)?.[chapter])
+  if (!Array.isArray(entry?.flashes)) return []
+  return entry.flashes.filter((frame): frame is number => typeof frame === 'number' && Number.isInteger(frame) && frame >= 0 && frame < 10_000_000).slice(0, MAX_FLASHES)
+}
+
+/**
+ * The flagged frames, when the scan's only complaint is one-frame changes that each sit within ±1
+ * frame of a planned flash. Null otherwise: a frame count mismatch, a repeating pattern, a flag the
+ * output doesn't list, a flagged frame that is very dark, or one that wasn't planned is never accepted.
+ */
+function acceptedFlashes(output: string, planned: number[]): number[] | null {
+  if (!planned.length || /^FRAME COUNT:/im.test(output) || /PERIODIC GLITCH/.test(output)) return null
+  const count = Number(output.match(GLITCH_COUNT)?.[1])
+  const flagged = [...output.matchAll(FLAGGED_FRAME)].map((match) => Number(match[1]))
+  if (!Number.isInteger(count) || count === 0 || count !== flagged.length) return null
+  // A planned pop is bright; a lost image is dark. A flagged frame that is also very dark is never excused.
+  const dark = darkFrames(output)
+  return flagged.every((frame) => !dark.has(frame) && planned.some((flash) => Math.abs(flash - frame) <= 1)) ? flagged : null
+}
 
 /** Where a scan's glitch is, in plain words: "frame 822 (about 0:27)", or a count and the first one. */
 export function glitchWhere(scan: ChapterScan): string {
@@ -166,7 +211,11 @@ export async function scanChapterRender(videoFolder: string, chapter: string, si
   // A clean scan's stderr can hold ffmpeg or numpy warnings; it is only the explanation when something went wrong.
   const detail = code === 0 ? stdout : [stdout.trim(), stderr.trim()].filter(Boolean).join('\n')
   const glitch = code === 1 && GLITCH_VERDICT.test(stdout)
-  return { ok: code === 0, glitch, exitCode: code, frames: framesSeen, detail: trimmed(detail || `frame_scan.py exited with code ${code} and printed nothing.`), scannedAt: new Date().toISOString() }
+  const scannedAt = new Date().toISOString()
+  // A flash the animate task planned (a one-frame star or impact) renders the same every time: it is not a glitch.
+  const accepted = glitch ? acceptedFlashes(stdout, plannedFlashes(videoFolder, id)) : null
+  if (accepted) return { ok: true, glitch: false, exitCode: code, frames: framesSeen, detail: trimmed(detail), scannedAt, plannedFlashes: accepted }
+  return { ok: code === 0, glitch, exitCode: code, frames: framesSeen, detail: trimmed(detail || `frame_scan.py exited with code ${code} and printed nothing.`), scannedAt }
 }
 
 // ---- The view -------------------------------------------------------------------------------------
@@ -203,7 +252,10 @@ function savedScan(raw: unknown): ChapterScan | null {
     frames: frames !== null && Number.isInteger(frames) && frames >= 0 ? frames : null,
     detail: value.detail.slice(0, DETAIL_LIMIT),
     scannedAt: typeof value.scannedAt === 'string' ? value.scannedAt : '',
-    ...(value.kept === true ? { kept: true } : {})
+    ...(value.kept === true ? { kept: true } : {}),
+    ...(Array.isArray(value.plannedFlashes) && value.ok === true
+      ? { plannedFlashes: value.plannedFlashes.filter((frame): frame is number => typeof frame === 'number' && Number.isInteger(frame) && frame >= 0).slice(0, MAX_FLASHES) }
+      : {})
   }
 }
 
