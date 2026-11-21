@@ -286,6 +286,8 @@ Checks: `tests/main/longform-style.test.cjs` (10, a fake `claude`) and a click-t
 | Measure | Render time per second of video against a 2D shot; GPU memory on the 4 GB card; render twice and compare (ffmpeg ssim must be 1.0); frame scan result |
 | Result | Numbers and a working recipe (written into this file's § 7 and as a draft for the skill). They set Phase 6's limits: shots per chapter, maximum length, size. |
 
+**Status (2026-11-21): done, not committed.** No app or skill change: the numbers are in § 7 and the recipe and proposed limits in `docs/LONGFORM_3D_RECIPE.md` (a draft for Phase 6). On a copy of ch05, shot s05 (8.6 s) was rebuilt as a flat cartoon 3D cell. Per extra video second (HyperFrames' own times, after a 19–21 s start-up per render): light 3D about 3.6 s, the original 2D shot about 6.2 s, a heavy 3D stress test (8 cells, 300 beads) about 8.6 s. Six renders were byte-identical; the 3D frame scan was clean. Not settled: the browser most likely drew on the AMD integrated GPU, not the RTX 3050 (an earlier probe on this laptop says so), and GPU memory could not be measured. Found on the way: the three adapter sends the chapter's time to every shot (a shot subtracts its host's start and skips drawing when its time doesn't change), a module script inside a shot's template runs, and a `buildReady` hold keeps the render from starting before Three.js has loaded.
+
 ---
 
 ### Phase 5: Shared motion kit
@@ -385,7 +387,7 @@ Checks: `tests/main/longform-style.test.cjs` (10, a fake `claude`) and a click-t
 | A Claude session continues when the model changes mid-chat | New session with a summary | Phase 3, first |
 | The HyperFrames player can be inspected inside the app's view | Studio selection (`preview --context`) | Phase 2, first: **holds** (open shadow root, same-origin frame) |
 | Live playback is smooth enough on the 4 GB GPU | Draft render to watch, live view to point | Phase 2 |
-| 3D renders at an acceptable speed | Fewer and shorter 3D shots, or render the 3D layer separately | Phase 4 (fill in the numbers here) |
+| 3D renders at an acceptable speed | Fewer and shorter 3D shots, or render the 3D layer separately | Phase 4, on one 8.6 s shot: **holds against 2D.** Per extra video second, light 3D 3.6 s, a busy 2D shot 6.2 s, a heavy 3D scene 8.6 s (HyperFrames 0.9.70, most likely on the AMD integrated GPU); deterministic on this machine and driver. A whole 2D chapter costs about 18 s per video second, so Phase 6 must render one whole chapter with 3D shots before the limits are final, and measure which GPU is used and its memory (not measured). Provisional limits: up to 3 shots of up to 12 s per chapter (chosen), about 10 outlined bodies and 300 small pieces (tested once) (`docs/LONGFORM_3D_RECIPE.md`) |
 | The animate task follows notes reliably | The per-point report shows misses; Redo with a sharper note | Phase 1 |
 | The image model copies reference styles closely | The app checks images against the starred references; "use my image as the style sample" (Phase 8) | Phase 3 |
 | A ticked skill helps and doesn't fight `style-chat.md`'s rules | Untick it; `CHANGES.md` shows what it changed; go back to a version | Phase 3 |
