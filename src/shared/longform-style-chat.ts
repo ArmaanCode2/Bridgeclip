@@ -1,4 +1,5 @@
 import type { LongformEffort } from './longform'
+import type { StylePaletteColour, StyleSummary } from './longform-look'
 
 /**
  * The Style workspace (docs/LONGFORM_NEXT_PLAN.md Phase 3): a chat with Claude Code inside one style's
@@ -47,9 +48,30 @@ export interface StyleSkill {
   /** As the Skill tool takes it: `design-md`, `ui-ux-pro-max:ui-ux-pro-max`. */
   name: string
   description: string
-  source: 'user' | 'plugin'
+  /** imported: added from a zip in the Style workspace (Next plan, Phase 8), kept in <storage>/skills/. */
+  source: 'user' | 'plugin' | 'imported'
   /** The size of its SKILL.md: roughly what it adds to a message when used. */
   bytes: number
+  /** Imported skills only: the chat may run its scripts. Off until the person turns it on. */
+  allowScripts?: boolean
+}
+
+/** A skill zip checked and unpacked into staging, for the person to review before Install (Next plan, Phase 8). */
+export interface SkillImportReview {
+  /** Null when the zip was refused: `problems` says why. */
+  stagingId: string | null
+  zipName: string
+  name: string | null
+  description: string
+  /** SKILL.md as plain text (at most 256 KB). */
+  skillMd: string
+  files: { path: string; size: number }[]
+  licence: string | null
+  /** Files Claude could run (.py, .js, .sh, .ps1 …). */
+  scripts: string[]
+  /** claude: an installed Claude Code skill has the name (refused); imported: an imported skill has it (Replace asks). */
+  conflict: 'claude' | 'imported' | null
+  problems: string[]
 }
 
 export interface StyleSkillsView {
@@ -148,6 +170,20 @@ export interface StyleKitView {
   problem: string | null
   candidates: StyleKitVideo[]
   pending: StyleKitPending[]
+}
+
+/** One version's look for Compare versions (Next plan, Phase 8). */
+export interface StyleVersionLook {
+  n: number
+  message: string
+  at: string | null
+  title: string
+  palette: StylePaletteColour[]
+  fonts: StyleSummary['fonts']
+  /** The sample picture as it was then, authorized for viewing. */
+  sample: string | null
+  /** The version had a style.json (a reply may have removed it). */
+  hasStyleJson: boolean
 }
 
 export type StyleChatEvent =

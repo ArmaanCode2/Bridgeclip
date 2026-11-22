@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { FolderOpen, ImageOff, Mic, Play, Trash2 } from 'lucide-react'
+import { FolderOpen, ImageOff, ImagePlus, MessageSquarePlus, Mic, Play, Trash2 } from 'lucide-react'
 import type { StyleCharacter, StyleSummary } from '../../shared/longform-look'
 import { VOICE_LIMITS } from '../../shared/longform-voices'
 import { getApi } from '../lib/ipc'
@@ -16,7 +16,7 @@ import { TextInput } from '../components/ui/Field'
 import { Select } from '../components/ui/Select'
 import { Skeleton } from '../components/ui/Skeleton'
 import { Checkerboard, MediaImage, Swatch, useExclusiveAudio } from './look-shared'
-import { Style3dPanel, StyleBoardPanel, StyleChatPanel, StyleKitPanel, StyleVersionsPanel } from './StyleWorkspace'
+import { Style3dPanel, StyleBoardPanel, StyleChatPanel, StyleKitPanel, StyleVersionsPanel, type ChatDraft } from './StyleWorkspace'
 import { shortDate } from './format'
 import { useStylesStore } from './use-styles-store'
 import { useVoicesStore } from './use-voices-store'
@@ -39,6 +39,9 @@ export function StyleDetailView({ name, onNewVideo }: { name: string; onNewVideo
     setRefresh((count) => count + 1)
     void useStylesStore.getState().load()
   }, [])
+  // Redo just this (Next plan, Phase 8): a starting message in the chat box, edited and sent by the person.
+  const [chatDraft, setChatDraft] = useState<ChatDraft | null>(null)
+  const askChat = useCallback((text: string) => setChatDraft({ text, key: Date.now() }), [])
 
   useEffect(() => { void useStylesStore.getState().load() }, [name])
   useExclusiveAudio(rootRef, style !== null)
@@ -73,6 +76,15 @@ export function StyleDetailView({ name, onNewVideo }: { name: string; onNewVideo
     getApi().longform.openStyleFolder(style.name).then(
       (ok) => { if (!ok) setError('The style folder could not be opened. It may have been moved.') },
       (err) => setError(errorMessage(err, 'Could not open the style folder.'))
+    ).finally(() => setBusy(null))
+  }
+
+  const pickSamplePicture = (): void => {
+    setBusy('picture')
+    setError(null)
+    getApi().longform.setSamplePicture(style.name).then(
+      (list) => { if (list) { useStylesStore.getState().applyStyles(list); styleChanged() } },
+      (err) => setError(errorMessage(err, 'Could not use that picture.'))
     ).finally(() => setBusy(null))
   }
 
@@ -134,7 +146,12 @@ export function StyleDetailView({ name, onNewVideo }: { name: string; onNewVideo
 
         <div className="grid gap-3 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
           <Panel className="space-y-3">
-            <PanelHeader title="Sample image" description="What this style looks like." />
+            <PanelHeader title="Sample image" description="What this style looks like." action={
+              <div className="flex flex-wrap gap-1">
+                <Button size="sm" variant="ghost" icon={<ImagePlus className="h-3.5 w-3.5" />} loading={busy === 'picture'} disabled={busy !== null || chatRunning} tooltip="A 16:9 picture of yours becomes the sample, with no AI cost" onClick={pickSamplePicture}>Use my picture</Button>
+                <RedoButton what="the sample" disabled={chatRunning} onClick={() => askChat('Redo the style sample (refs/style-sample.png): ')} />
+              </div>
+            } />
             <div className="aspect-video overflow-hidden rounded-xl bg-black/30">
               {style.sample ? (
                 <MediaImage file={style.sample} version={loadedAt} alt={`Sample image for ${style.title}`} />
@@ -149,7 +166,7 @@ export function StyleDetailView({ name, onNewVideo }: { name: string; onNewVideo
 
           <div className="space-y-3">
             <Panel>
-              <PanelHeader title="Fonts" />
+              <PanelHeader title="Fonts" action={<RedoButton what="the fonts" disabled={chatRunning} onClick={() => askChat('Change the fonts: ')} />} />
               {style.fonts.length === 0 ? (
                 <p className="mt-3 text-xs text-ink-subtle">No fonts are listed.</p>
               ) : (
@@ -172,7 +189,7 @@ export function StyleDetailView({ name, onNewVideo }: { name: string; onNewVideo
         </div>
 
         <Panel>
-          <PanelHeader title="Palette" description="Each colour, what it is for, and its shadow." />
+          <PanelHeader title="Palette" description="Each colour, what it is for, and its shadow." action={<RedoButton what="the palette" disabled={chatRunning} onClick={() => askChat('Change the palette: ')} />} />
           {style.palette.length === 0 ? (
             <p className="mt-3 text-xs text-ink-subtle">No palette is listed.</p>
           ) : (
@@ -206,7 +223,7 @@ export function StyleDetailView({ name, onNewVideo }: { name: string; onNewVideo
             <p className="mt-3 text-xs text-ink-subtle">This style has no characters.</p>
           ) : (
             <div className="mt-3 space-y-4">
-              {style.characters.map((character) => <CharacterBlock key={character.id} character={character} version={loadedAt} />)}
+              {style.characters.map((character) => <CharacterBlock key={character.id} character={character} version={loadedAt} chatRunning={chatRunning} onRedo={() => askChat(`Redo the character ${character.name} (${character.id}): `)} />)}
             </div>
           )}
         </Panel>
@@ -217,7 +234,7 @@ export function StyleDetailView({ name, onNewVideo }: { name: string; onNewVideo
         <StyleVersionsPanel name={style.name} locked={chatRunning} refresh={refresh} onChanged={styleChanged} />
       </div>
       <div className="min-w-0 xl:sticky xl:top-2 xl:self-start">
-        <StyleChatPanel name={style.name} onChanged={styleChanged} onRunning={setChatRunning} />
+        <StyleChatPanel name={style.name} onChanged={styleChanged} onRunning={setChatRunning} draft={chatDraft} />
       </div>
       </div>
       {confirm && <ConfirmDialog request={confirm} onClose={closeConfirm} />}
@@ -329,13 +346,24 @@ function VoicePanel({ style, locked }: { style: StyleSummary; locked: boolean })
   )
 }
 
-function CharacterBlock({ character, version }: { character: StyleCharacter; version: number }): React.JSX.Element {
+/** Redo just this: puts a starting message in the chat box; nothing is sent until the person sends it. */
+function RedoButton({ what, disabled, onClick }: { what: string; disabled: boolean; onClick: () => void }): React.JSX.Element {
+  return (
+    <Button size="sm" variant="ghost" icon={<MessageSquarePlus className="h-3.5 w-3.5" />} aria-label={`Redo ${what} with the chat`} disabled={disabled}
+      tooltip={disabled ? 'Wait for the chat’s reply to finish' : `Starts a chat message about ${what}`} onClick={onClick}>
+      Redo
+    </Button>
+  )
+}
+
+function CharacterBlock({ character, version, chatRunning, onRedo }: { character: StyleCharacter; version: number; chatRunning: boolean; onRedo: () => void }): React.JSX.Element {
   return (
     <section aria-label={character.name} className="glass-tile rounded-2xl p-3">
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
         <h3 className="text-sm font-semibold text-ink">{character.name}</h3>
         <span className="font-mono text-2xs text-ink-subtle">{character.id}</span>
         {character.role && <span className="text-xs text-ink-muted">{character.role}</span>}
+        <span className="ml-auto"><RedoButton what={character.name} disabled={chatRunning} onClick={onRedo} /></span>
       </div>
       <div className="mt-2.5 grid gap-2" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))' }}>
         <figure className="space-y-1">

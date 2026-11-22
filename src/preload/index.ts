@@ -52,7 +52,7 @@ import type {
   ChapterDraft, NewReviewNote, ReviewEvent, ReviewNoteChange, ReviewNotesView, ReviewPlayerState, ReviewPointing, ReviewSession, ReviewShape
 } from '../shared/longform-review'
 import type {
-  StyleBoardView, StyleChatEvent, StyleChatSend, StyleChatView, StyleKitView, StyleSkillsView, StyleVersionsView
+  SkillImportReview, StyleBoardView, StyleChatEvent, StyleChatSend, StyleChatView, StyleKitView, StyleSkill, StyleSkillsView, StyleVersionLook, StyleVersionsView
 } from '../shared/longform-style-chat'
 import type { DesignVoiceRequest, SaveVoiceRequest, SavedVoice, TestVoiceRequest, VoiceLabState } from '../shared/longform-voices'
 import type { AiProvider, LocalWhisperMode, ModelPresetInput, ClaudePlanEffort, ClaudePlanModel, OpenaiCompatibleTimeout, ProviderTestResult, PublicModelPreset, TranscriptionSource } from '../shared/providers'
@@ -490,6 +490,16 @@ export interface BridgeClipAPI {
     addStyleLook3d: (name: string) => Promise<StyleSummary[]>
     /** A picture of a 3D test scene in the style's 3D look, saved as refs/3d-test.png. */
     makeStyleTest3d: (name: string) => Promise<StyleSummary[]>
+    /** A 16:9 picture picked in main's file picker becomes refs/style-sample.png; null when cancelled. */
+    setSamplePicture: (name: string) => Promise<StyleSummary[] | null>
+    /** One version's title, palette, fonts and sample (Compare versions). */
+    styleVersionLook: (name: string, version: number) => Promise<StyleVersionLook>
+    /** Add skill from zip: main's file picker, then the check; null when cancelled. Nothing in the zip runs. */
+    pickSkillZip: () => Promise<SkillImportReview | null>
+    installSkillImport: (stagingId: string, replace: boolean) => Promise<StyleSkill[]>
+    cancelSkillImport: (stagingId: string) => Promise<void>
+    removeImportedSkill: (name: string) => Promise<StyleSkill[]>
+    setImportedSkillScripts: (name: string, allow: boolean) => Promise<StyleSkill[]>
     review: (id: string) => Promise<ReviewView>
     /** Every video with a final render, newest first. */
     library: () => Promise<LibraryEntry[]>
@@ -800,6 +810,13 @@ const api: BridgeClipAPI = {
     addVideoKit: (name, videoId, allowDrop) => ipcRenderer.invoke('longform:addVideoKit', name, videoId, allowDrop),
     addStyleLook3d: (name) => ipcRenderer.invoke('longform:addStyleLook3d', name),
     makeStyleTest3d: (name) => ipcRenderer.invoke('longform:makeStyleTest3d', name),
+    setSamplePicture: (name) => ipcRenderer.invoke('longform:setSamplePicture', name),
+    styleVersionLook: (name, version) => ipcRenderer.invoke('longform:styleVersionLook', name, version),
+    pickSkillZip: () => ipcRenderer.invoke('longform:pickSkillZip'),
+    installSkillImport: (stagingId, replace) => ipcRenderer.invoke('longform:installSkillImport', stagingId, replace),
+    cancelSkillImport: (stagingId) => ipcRenderer.invoke('longform:cancelSkillImport', stagingId),
+    removeImportedSkill: (name) => ipcRenderer.invoke('longform:removeImportedSkill', name),
+    setImportedSkillScripts: (name, allow) => ipcRenderer.invoke('longform:setImportedSkillScripts', name, allow),
     review: (id) => ipcRenderer.invoke('longform:review', id),
     library: () => ipcRenderer.invoke('longform:library'),
     youtube: (id) => ipcRenderer.invoke('longform:youtube', id),

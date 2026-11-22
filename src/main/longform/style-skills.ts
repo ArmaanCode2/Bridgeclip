@@ -20,16 +20,28 @@ function claudeFolder(): string {
   return process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude')
 }
 
-/** name and description from a SKILL.md's front matter (single-line values). */
-function frontMatter(file: string): { name: string | null; description: string; bytes: number } | null {
+/**
+ * name and description from a SKILL.md's front matter. A YAML block value (`description: >-` and the
+ * indented lines under it) is joined into one line. Also read for skills imported from a zip (Phase 8).
+ */
+export function skillFrontMatter(file: string, maxBytes = MAX_SKILL_BYTES): { name: string | null; description: string; bytes: number } | null {
   try {
     const info = lstatSync(file)
-    if (!info.isFile() || info.size > MAX_SKILL_BYTES) return null
-    const text = readFileSync(file, 'utf8')
-    const block = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1] ?? ''
+    if (!info.isFile() || info.size > maxBytes) return null
+    // \s also matches a byte-order mark, so a SKILL.md saved with one still reads.
+    const text = readFileSync(file, 'utf8').replace(/^\s+/, '')
+    const lines = (/^---\r?\n([\s\S]*?)\r?\n---/.exec(text)?.[1] ?? '').split(/\r?\n/)
     const field = (key: string): string | null => {
-      const match = new RegExp(`^${key}:\\s*(.+)$`, 'm').exec(block)
-      return match ? match[1].trim().replace(/^["']|["']$/g, '') : null
+      const at = lines.findIndex((line) => line.startsWith(`${key}:`))
+      if (at < 0) return null
+      const value = lines[at].slice(key.length + 1).trim()
+      if (!/^[>|][-+]?$/.test(value)) return value ? value.replace(/^["']|["']$/g, '') : null
+      const block: string[] = []
+      for (const line of lines.slice(at + 1)) {
+        if (line.trim() && !/^\s/.test(line)) break
+        if (line.trim()) block.push(line.trim())
+      }
+      return block.join(' ') || null
     }
     return { name: field('name'), description: (field('description') ?? '').slice(0, 400), bytes: info.size }
   } catch {
@@ -38,23 +50,42 @@ function frontMatter(file: string): { name: string | null; description: string; 
 }
 
 /** Each `<folder>/<skill>/SKILL.md`, as [folder name, front matter]. */
-function skillsIn(folder: string): { dir: string; meta: NonNullable<ReturnType<typeof frontMatter>> }[] {
+function skillsIn(folder: string, limit: number): { dir: string; meta: NonNullable<ReturnType<typeof skillFrontMatter>> }[] {
   let names: string[] = []
   // A linked skill folder counts too (skills shared from another tool are often installed as links).
   const isFolder = (name: string): boolean => {
     try { return statSync(join(folder, name)).isDirectory() } catch { return false }
   }
   try { names = readdirSync(folder, { withFileTypes: true }).filter((entry) => entry.isDirectory() || (entry.isSymbolicLink() && isFolder(entry.name))).map((entry) => entry.name) } catch { return [] }
-  return names.slice(0, MAX_SKILLS).flatMap((dir) => {
-    const meta = frontMatter(join(folder, dir, 'SKILL.md'))
+  return names.slice(0, limit).flatMap((dir) => {
+    const meta = skillFrontMatter(join(folder, dir, 'SKILL.md'))
     return meta ? [{ dir, meta }] : []
   })
 }
 
 export function installedSkills(): StyleSkill[] {
+  return claudeSkills(MAX_SKILLS).slice(0, MAX_SKILLS)
+}
+
+/**
+ * Every name Claude Code's Skill tool may answer to, lowercased and without the list's cap: its own
+ * skills (folder and name), armaan-longform, and each plugin skill as `plugin:name` and bare. A skill
+ * imported from a zip may not take one (Phase 8).
+ */
+export function claudeSkillNames(): Set<string> {
+  const names = new Set<string>([OWN])
+  for (const skill of claudeSkills(Infinity)) {
+    names.add(skill.name.toLowerCase())
+    if (skill.source === 'plugin') names.add(skill.name.slice(skill.name.indexOf(':') + 1).toLowerCase())
+  }
+  for (const { dir } of skillsIn(join(claudeFolder(), 'skills'), Infinity)) names.add(dir.toLowerCase())
+  return names
+}
+
+function claudeSkills(limit: number): StyleSkill[] {
   const root = claudeFolder()
   const skills: StyleSkill[] = []
-  for (const { dir, meta } of skillsIn(join(root, 'skills'))) {
+  for (const { dir, meta } of skillsIn(join(root, 'skills'), limit)) {
     const name = meta.name ?? dir
     if (name === OWN || !SKILL_NAME.test(name)) continue
     skills.push({ name, description: meta.description, source: 'user', bytes: meta.bytes })
@@ -68,12 +99,12 @@ export function installedSkills(): StyleSkill[] {
     const record = Array.isArray(records) ? records[0] as { installPath?: unknown } | undefined : undefined
     if (!record || typeof record.installPath !== 'string') continue
     const plugin = id.split('@')[0]
-    for (const { dir, meta } of skillsIn(join(record.installPath, 'skills'))) {
+    for (const { dir, meta } of skillsIn(join(record.installPath, 'skills'), limit)) {
       const name = `${plugin}:${meta.name ?? dir}`
       if (SKILL_NAME.test(name) && !skills.some((skill) => skill.name === name)) skills.push({ name, description: meta.description, source: 'plugin', bytes: meta.bytes })
     }
   }
-  return skills.sort((a, b) => a.name.localeCompare(b.name)).slice(0, MAX_SKILLS)
+  return skills.sort((a, b) => a.name.localeCompare(b.name))
 }
 
 export function isSkillName(value: unknown): value is string {

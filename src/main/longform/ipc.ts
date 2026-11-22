@@ -23,6 +23,8 @@ import {
 import { addBoardLink, addBoardPictureBytes, addBoardPictures, removeBoardRef, starBoardRef, styleBoard } from './style-refs'
 import { addVideoKitToStyle, fillStyleKit, styleKit } from './style-kit'
 import { addStyleLook3d, makeStyleTest3d } from './style-3d'
+import { setSamplePicture, styleVersionLook } from './style-extras'
+import { cancelSkillImport, clearSkillImportStaging, installSkillImport, pickSkillZip, removeImportedSkill, setImportedSkillScripts } from './skill-import'
 import { deletePreview, deleteVideo } from './delete-video'
 import { activityEntries } from './activity'
 import { attachReport, checkQuotes, chooseAngle, openVideoFile, removeReport, researchView } from './research'
@@ -187,6 +189,15 @@ export function registerLongformIpc(handle: typeof ipcMain.handle, getMainWindow
   handle('longform:addVideoKit', (_event, name: unknown, videoId: unknown, allowDrop: unknown) => addVideoKitToStyle(name, videoId, allowDrop))
   handle('longform:addStyleLook3d', (_event, name: unknown) => addStyleLook3d(name))
   handle('longform:makeStyleTest3d', (_event, name: unknown) => makeStyleTest3d(name))
+  handle('longform:setSamplePicture', (_event, name: unknown) => setSamplePicture(getMainWindow(), name))
+  handle('longform:styleVersionLook', (_event, name: unknown, version: unknown) => styleVersionLook(name, version))
+  // A skill zip left waiting for review when BridgeClip last closed.
+  clearSkillImportStaging()
+  handle('longform:pickSkillZip', () => pickSkillZip(getMainWindow()))
+  handle('longform:installSkillImport', (_event, stagingId: unknown, replace: unknown) => installSkillImport(stagingId, replace))
+  handle('longform:cancelSkillImport', (_event, stagingId: unknown) => cancelSkillImport(stagingId))
+  handle('longform:removeImportedSkill', (_event, name: unknown) => removeImportedSkill(name))
+  handle('longform:setImportedSkillScripts', (_event, name: unknown, allow: unknown) => setImportedSkillScripts(name, allow))
   handle('longform:review', (_event, id: unknown) => reviewView(id))
 
   // The Library and YouTube files (Phase 8).

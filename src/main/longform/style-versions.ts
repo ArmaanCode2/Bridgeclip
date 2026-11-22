@@ -1,6 +1,7 @@
 import { existsSync, lstatSync, readdirSync, statSync } from 'fs'
 import { copyFile, mkdir, readFile, rm } from 'fs/promises'
 import { dirname, join, sep } from 'path'
+import { logger, errorSummary } from '../logger'
 import { isWithinDirectory } from '../security'
 import { readJson, writeJsonAtomic } from './json-file'
 import type { StyleVersion, StyleVersionsView } from '../../shared/longform-style-chat'
@@ -311,14 +312,35 @@ export function styleVersions(folder: string): StyleVersionsView {
 }
 
 /**
- * A change BridgeClip makes to a style by itself, as one version: any change made outside the chat is
- * recorded first. Nothing is recorded for a style that was never opened in the workspace.
+ * A change BridgeClip makes to a style (a picture, a kit, a 3D look), as one version that can be undone:
+ * the starting copy is made first when the style has none, and any change made outside the chat is
+ * recorded before it. When versions can't be recorded (a style over the file limit, a damaged copy) the
+ * change still happens, without a version, and the reason is logged.
  */
 export async function asVersion(folder: string, message: string, write: () => void | Promise<void>): Promise<void> {
-  const versioned = hasVersions(folder)
-  if (versioned) await recordVersion(folder, 'Changed outside the chat')
+  const record = async (what: string): Promise<boolean> => {
+    try {
+      await recordVersion(folder, what)
+      return true
+    } catch (error) {
+      logger.warn('longform.style_versions.not_recorded', errorSummary(error))
+      return false
+    }
+  }
+  const versioned = await record('Changed outside the chat')
   await write()
-  if (versioned) await recordVersion(folder, message)
+  if (versioned) await record(message)
+}
+
+/**
+ * The saved copy of one file as it was at version n (0 is the starting point), inside `.versions`, or
+ * null when the style had no such file then. Throws when the version isn't kept or the store is damaged.
+ */
+export function fileAtVersion(folder: string, n: number, path: string): string | null {
+  if (!Number.isInteger(n) || n < 0) throw new Error('Invalid version')
+  if (n !== 0 && !manifests(folder).some((manifest) => manifest.n === n)) throw new Error('That version is no longer kept.')
+  assertIntact(folder)
+  return stateAt(folder, n).get(path) ?? null
 }
 
 /** True once the style has a starting copy (it was opened in the workspace). */

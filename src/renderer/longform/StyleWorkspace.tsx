@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
-import { Box, Boxes, History, ImagePlus, Link2, RotateCcw, Send, Square, Star, Trash2 } from 'lucide-react'
+import { Box, Boxes, Columns2, FileArchive, History, ImagePlus, Link2, RotateCcw, Send, Square, Star, Trash2 } from 'lucide-react'
 import {
   CLAUDE_MODEL_ALIASES, CLAUDE_MODEL_LABELS, COSTLY_EFFORTS, LONGFORM_EFFORTS, LONGFORM_EFFORT_LABELS, type LongformEffort
 } from '../../shared/longform'
 import {
-  STYLE_MESSAGE_MAX, STYLE_SKILLS_MAX, STYLE_STARRED_MAX, type StyleBoardView, type StyleChatView, type StyleKitPending, type StyleKitView, type StyleSkillsView, type StyleVersionsView
+  STYLE_MESSAGE_MAX, STYLE_SKILLS_MAX, STYLE_STARRED_MAX, type StyleBoardView, type StyleChatView, type SkillImportReview, type StyleKitPending, type StyleKitView, type StyleSkillsView, type StyleVersionLook, type StyleVersionsView
 } from '../../shared/longform-style-chat'
 import type { StyleSummary } from '../../shared/longform-look'
 import { getApi } from '../lib/ipc'
@@ -15,7 +15,8 @@ import { Callout } from '../components/ui/Callout'
 import { TextArea, TextInput } from '../components/ui/Field'
 import { Panel, PanelHeader } from '../components/ui/Panel'
 import { Select, type SelectOption } from '../components/ui/Select'
-import { Disclosure } from './final-shared'
+import { Dialog, DialogFooter } from '../components/ui/Dialog'
+import { Disclosure, useDialogKeys } from './final-shared'
 import { clockWithDate, tokenCount } from './format'
 import { MediaImage, Swatch } from './look-shared'
 import { useStylesStore } from './use-styles-store'
@@ -35,7 +36,10 @@ const EFFORT_OPTIONS: SelectOption[] = LONGFORM_EFFORTS.map((effort) => ({ value
 
 // ---- Chat --------------------------------------------------------------------------------------------
 
-export function StyleChatPanel({ name, onChanged, onRunning }: { name: string; onChanged: () => void; onRunning: (running: boolean) => void }): React.JSX.Element {
+/** A starting message another panel put in the chat box (Redo just this); key changes for each one. */
+export interface ChatDraft { text: string; key: number }
+
+export function StyleChatPanel({ name, onChanged, onRunning, draft }: { name: string; onChanged: () => void; onRunning: (running: boolean) => void; draft?: ChatDraft | null }): React.JSX.Element {
   const api = getApi().longform
   const [view, setView] = useState<StyleChatView | null>(null)
   const [text, setText] = useState('')
@@ -49,6 +53,18 @@ export function StyleChatPanel({ name, onChanged, onRunning }: { name: string; o
   // The saved model and effort fill the pickers once per style; later reloads keep what the person picked.
   const pickedFor = useRef<string | null>(null)
   const inputId = useId()
+  // Redo just this: the message goes into the box to be edited, never sent by itself.
+  useEffect(() => {
+    if (!draft) return
+    // Text already typed stays; the starting message goes on a new line after it (once).
+    setText((current) => !current.trim() ? draft.text : current.trimEnd().endsWith(draft.text.trim()) ? current : `${current.trimEnd()}\n${draft.text}`)
+    const frame = requestAnimationFrame(() => {
+      const box = document.getElementById(inputId) as HTMLTextAreaElement | null
+      box?.focus()
+      box?.setSelectionRange(box.value.length, box.value.length)
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [draft, inputId])
 
   const load = useCallback((): void => {
     api.styleChat(name).then((next) => {
@@ -190,6 +206,30 @@ function SkillsPicker({ name, disabled }: { name: string; disabled: boolean }): 
   const shown = (view?.available ?? []).filter((skill) => !filter || `${skill.name} ${skill.description}`.toLowerCase().includes(filter.toLowerCase())).slice(0, 80)
   const changed = view !== null && (chosen.length !== view.ticked.length || chosen.some((skill) => !view.ticked.includes(skill)))
 
+  // Add a skill from a zip (Next plan, Phase 8): checked in main, reviewed here, installed for every style.
+  const [review, setReview] = useState<SkillImportReview | null>(null)
+  const [skillBusy, setSkillBusy] = useState<string | null>(null)
+  const [removing, setRemoving] = useState<string | null>(null)
+  const reload = (): void => { api.styleSkills(name).then((next) => { setView(next); setChosen((list) => list.filter((skill) => next.available.some((entry) => entry.name === skill))) }, () => {}) }
+  const skillAction = async (label: string, call: () => Promise<unknown>): Promise<void> => {
+    setSkillBusy(label)
+    setError(null)
+    try {
+      await call()
+      reload()
+    } catch (err) {
+      setError(errorMessage(err, 'That did not work.'))
+    } finally {
+      setSkillBusy(null)
+      setRemoving(null)
+    }
+  }
+  const addZip = (): void => {
+    setSkillBusy('zip')
+    setError(null)
+    api.pickSkillZip().then((next) => { if (next) setReview(next) }, (err) => setError(errorMessage(err, 'Could not read that zip.'))).finally(() => setSkillBusy(null))
+  }
+
   return (
     <div onFocusCapture={open} onPointerEnter={open}>
       <Disclosure title="Skills for this style" meta={view ? `${view.ticked.length} ticked` : undefined}>
@@ -207,18 +247,121 @@ function SkillsPicker({ name, disabled }: { name: string; disabled: boolean }): 
                     <span className="min-w-0">
                       <span className="font-mono text-ink">{skill.name}</span>
                       <span className="text-ink-subtle"> · {Math.max(1, Math.round(skill.bytes / 1024))} KB</span>
+                      {skill.source === 'imported' && <Badge tone="accent" className="ml-1.5">Imported</Badge>}
                       {skill.description && <span className="block truncate text-2xs text-ink-subtle" title={skill.description}>{skill.description}</span>}
                     </span>
                   </label>
+                  {skill.source === 'imported' && (
+                    <div className="ml-5 mt-0.5 flex flex-wrap items-center gap-2 text-2xs">
+                      <label className="flex cursor-pointer items-center gap-1 text-ink-muted">
+                        <input type="checkbox" checked={skill.allowScripts === true} disabled={skillBusy !== null || disabled}
+                          onChange={(event) => void skillAction(`scripts:${skill.name}`, () => api.setImportedSkillScripts(skill.name, event.target.checked))} />
+                        Allow scripts
+                      </label>
+                      <Button size="sm" variant={removing === skill.name ? 'danger' : 'ghost'} disabled={skillBusy !== null || disabled} onBlur={() => setRemoving(null)}
+                        onClick={() => { if (removing !== skill.name) { setRemoving(skill.name); return } void skillAction(`remove:${skill.name}`, () => api.removeImportedSkill(skill.name)) }}>
+                        {removing === skill.name ? 'Remove for every style?' : 'Remove skill'}
+                      </Button>
+                    </div>
+                  )}
                 </li>
               ))}
             </ul>
-            <div className="flex justify-end"><Button size="sm" variant="primary" disabled={!changed || disabled} onClick={save}>Save skills</Button></div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Button size="sm" variant="ghost" icon={<FileArchive className="h-3.5 w-3.5" />} loading={skillBusy === 'zip'} disabled={skillBusy !== null || disabled} onClick={addZip}>Add skill from zip…</Button>
+              <Button size="sm" variant="primary" disabled={!changed || disabled} onClick={save}>Save skills</Button>
+            </div>
+            <p className="text-2xs text-ink-subtle">Imported skills live in the storage folder’s skills/ and show in every style. Import only zips you trust: “Allow scripts” is a rule the chat follows, not a lock.</p>
           </div>
         )}
         {error && <p role="alert" className="mt-1 text-xs text-danger">{error}</p>}
       </Disclosure>
+      {review && <SkillImportDialog review={review} onClose={() => setReview(null)} onInstalled={reload} />}
     </div>
+  )
+}
+
+/** The review before Install: SKILL.md as plain text, every file, a licence, and a warning on scripts. Nothing runs. */
+function SkillImportDialog({ review, onClose, onInstalled }: { review: SkillImportReview; onClose: () => void; onInstalled: () => void }): React.JSX.Element {
+  const api = getApi().longform
+  const panelRef = useRef<HTMLDivElement>(null)
+  const closeRef = useRef<HTMLButtonElement>(null)
+  const titleId = useId()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [confirmReplace, setConfirmReplace] = useState(false)
+  // However the dialog goes (Cancel, Escape, the backdrop, leaving the page), an import not installed is
+  // cleared. One tick later, so StrictMode's trial unmount and remount doesn't clear it while it's open.
+  const installed = useRef(false)
+  const pendingCancel = useRef<number | null>(null)
+  useEffect(() => {
+    if (pendingCancel.current !== null) window.clearTimeout(pendingCancel.current)
+    pendingCancel.current = null
+    const stagingId = review.stagingId
+    return () => {
+      if (stagingId && !installed.current) pendingCancel.current = window.setTimeout(() => void api.cancelSkillImport(stagingId), 0)
+    }
+  }, [api, review.stagingId])
+  const cancel = useCallback(() => onClose(), [onClose])
+  useDialogKeys(panelRef, closeRef, cancel)
+
+  const install = async (): Promise<void> => {
+    if (!review.stagingId) return
+    if (review.conflict === 'imported' && !confirmReplace) { setConfirmReplace(true); return }
+    setBusy(true)
+    setError(null)
+    try {
+      await api.installSkillImport(review.stagingId, review.conflict === 'imported')
+      installed.current = true
+      onInstalled()
+      onClose()
+    } catch (err) {
+      setError(errorMessage(err, 'Could not install the skill.'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Dialog ref={panelRef} aria-labelledby={titleId} onBackdropMouseDown={cancel} panelClassName="max-w-[720px]">
+      <div className="max-h-[78vh] space-y-3 overflow-y-auto px-5 pb-5 pt-5">
+        <h2 id={titleId} className="text-base font-semibold text-ink">{review.stagingId ? `Add the skill ${review.name}?` : 'This zip can’t be added'}</h2>
+        <p className="font-mono text-2xs text-ink-subtle">{review.zipName}</p>
+        {review.problems.length > 0 ? (
+          <ul className="list-disc space-y-1 pl-4 text-sm text-danger" aria-label="Problems">{review.problems.map((problem) => <li key={problem} data-selectable>{problem}</li>)}</ul>
+        ) : (
+          <>
+            {review.description && <p className="text-sm text-ink-muted" data-selectable>{review.description}</p>}
+            {review.conflict === 'claude' && <Callout tone="danger">Claude Code already has a skill named {review.name}. Rename the skill in its SKILL.md, zip it again and add it.</Callout>}
+            {review.conflict === 'imported' && <Callout tone="warning">A skill named {review.name} is already imported. Installing replaces it in every style.</Callout>}
+            {review.scripts.length > 0 && (
+              <Callout tone="warning" title="Claude can run these">
+                <span className="font-mono text-xs" data-selectable>{review.scripts.slice(0, 20).join(', ')}{review.scripts.length > 20 ? ', …' : ''}</span>
+                <span className="mt-1 block">Scripts stay off until you tick Allow scripts for this skill.</span>
+              </Callout>
+            )}
+            <p className="text-xs text-ink-muted">{review.licence ? <>Licence file: <span className="font-mono">{review.licence}</span></> : 'No licence file.'}</p>
+            <Disclosure title={`SKILL.md`} defaultOpen>
+              <pre className="glass-well max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-xl p-3 font-mono text-xs leading-relaxed text-ink-muted" data-selectable>{review.skillMd}</pre>
+            </Disclosure>
+            <Disclosure title={`${review.files.length} ${review.files.length === 1 ? 'file' : 'files'}`}>
+              <ul className="max-h-56 space-y-0.5 overflow-y-auto font-mono text-2xs text-ink-muted" aria-label="Files">
+                {review.files.map((file) => <li key={file.path} className="flex justify-between gap-3"><span className="truncate" data-selectable>{file.path}</span><span className="tabular">{file.size.toLocaleString('en-US')} B</span></li>)}
+              </ul>
+            </Disclosure>
+          </>
+        )}
+        {error && <p role="alert" className="text-xs text-danger" data-selectable>{error}</p>}
+      </div>
+      <DialogFooter>
+        <Button ref={closeRef} disabled={busy} onClick={cancel}>{review.stagingId ? 'Cancel' : 'Close'}</Button>
+        {review.stagingId && (
+          <Button variant={confirmReplace ? 'danger' : 'primary'} loading={busy} disabled={review.conflict === 'claude'} onClick={() => void install()}>
+            {review.conflict === 'imported' ? (confirmReplace ? 'Replace it?' : 'Replace the imported skill') : 'Install'}
+          </Button>
+        )}
+      </DialogFooter>
+    </Dialog>
   )
 }
 
@@ -515,6 +658,23 @@ export function StyleVersionsPanel({ name, locked, refresh, onChanged }: { name:
 
   useEffect(() => { api.styleVersions(name).then(setView, (err) => setError(errorMessage(err, 'Could not read the versions.'))) }, [api, name, refresh])
 
+  // Compare versions (Next plan, Phase 8): two versions' look side by side.
+  const [pair, setPair] = useState<[number, number] | null>(null)
+  const [looks, setLooks] = useState<StyleVersionLook[] | null>(null)
+  useEffect(() => {
+    let current = true
+    setLooks(null)
+    if (!pair) return
+    Promise.all(pair.map((n) => api.styleVersionLook(name, n))).then((next) => { if (current) setLooks(next) }, (err) => { if (current) setError(errorMessage(err, 'Could not read those versions.')) })
+    return () => { current = false }
+  }, [api, name, pair, refresh])
+  const versionOptions: SelectOption[] = (view?.versions ?? []).slice().reverse().map((version) => ({ value: String(version.n), label: version.n === 0 ? 'Start' : `v${version.n}`, detail: version.message.slice(0, 60) }))
+  const startCompare = (): void => {
+    if (!view || view.versions.length < 2) return
+    const newest = view.versions[view.versions.length - 1].n
+    setPair([view.versions[view.versions.length - 2].n, newest])
+  }
+
   const restore = async (n: number): Promise<void> => {
     setBusy(true)
     setError(null)
@@ -531,8 +691,32 @@ export function StyleVersionsPanel({ name, locked, refresh, onChanged }: { name:
 
   return (
     <Panel>
-      <PanelHeader title="Versions" description="Each chat reply that changed files, newest first. Going back makes a new version, so it can be undone too." />
+      <PanelHeader title="Versions" description="Each chat reply that changed files, newest first. Going back makes a new version, so it can be undone too."
+        action={view && view.versions.length > 1 ? <Button size="sm" variant="ghost" icon={<Columns2 className="h-3.5 w-3.5" />} onClick={() => (pair ? setPair(null) : startCompare())}>{pair ? 'Close compare' : 'Compare two'}</Button> : undefined} />
       {error && <p role="alert" className="mt-2 text-xs text-danger" data-selectable>{error}</p>}
+      {pair && (
+        <div className="mt-3 space-y-3" role="group" aria-label="Compare versions">
+          <div className="grid grid-cols-2 gap-2">
+            <Select size="sm" aria-label="First version" value={String(pair[0])} options={versionOptions} onChange={(value) => setPair([Number(value), pair[1]])} />
+            <Select size="sm" aria-label="Second version" value={String(pair[1])} options={versionOptions} onChange={(value) => setPair([pair[0], Number(value)])} />
+          </div>
+          {!looks ? <p className="text-xs text-ink-subtle">Reading both versions…</p> : (
+            <div className="grid grid-cols-2 gap-3">
+              {looks.map((look, index) => (
+                <section key={index} aria-label={look.n === 0 ? 'Start' : `Version ${look.n}`} className="glass-tile min-w-0 space-y-2 rounded-xl p-2">
+                  <p className="truncate text-xs"><span className="font-mono text-ink">{look.n === 0 ? 'Start' : `v${look.n}`}</span> <span className="text-ink-subtle">{look.message}</span></p>
+                  <div className="aspect-video overflow-hidden rounded-lg bg-black/30">
+                    {look.sample ? <MediaImage file={look.sample} alt={`Sample at ${look.n === 0 ? 'the start' : `v${look.n}`}`} /> : <div className="flex h-full items-center justify-center text-2xs text-ink-subtle">No sample</div>}
+                  </div>
+                  {!look.hasStyleJson && <p className="text-2xs text-warning">No style.json at this version.</p>}
+                  <div className="flex flex-wrap gap-1" aria-label="Palette">{look.palette.map((colour) => <Swatch key={colour.key} hex={colour.hex} label={` ${colour.hex}`} />)}</div>
+                  <ul className="space-y-0.5 text-2xs text-ink-muted" aria-label="Fonts">{look.fonts.map((font, index) => <li key={`${index}-${font.role}-${font.family}`} className="truncate"><span className="text-ink">{font.family}</span> · {font.role}</li>)}</ul>
+                </section>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
       {view && view.versions.length <= 1 && <p className="mt-3 text-xs text-ink-subtle">No changes yet.</p>}
       {view && view.versions.length > 1 && (
         <ol className="mt-3 space-y-1.5" aria-label="Versions">

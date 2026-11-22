@@ -245,6 +245,12 @@ function summaryOf(root: string, name: string, usedBy: number): StyleSummary {
 
 // ---- Public -------------------------------------------------------------------------------------------------
 
+/** A style.json's palette and fonts, read as the Styles page reads them (Compare versions, Next plan Phase 8). */
+export function styleLookOf(raw: unknown): { title: string; palette: StylePaletteColour[]; fonts: StyleSummary['fonts'] } {
+  const style = record(raw)
+  return { title: cleanText(style?.title, 200), palette: paletteOf(style?.palette, []), fonts: fontsOf(style?.fonts) }
+}
+
 /** Every style in the storage folder (an empty list when none is set), with its images and voice authorized for viewing. */
 export function styleLibrary(): StyleSummary[] {
   const storage = loadLongformSettings().storageFolder

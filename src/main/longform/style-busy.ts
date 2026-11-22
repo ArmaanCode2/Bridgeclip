@@ -8,14 +8,19 @@ import { assertStyleIdle } from './styles'
  * a Style phase on them.
  */
 
-type StyleWork = 'chat' | 'board' | 'restore' | 'kit' | '3d'
+type StyleWork = 'chat' | 'board' | 'restore' | 'kit' | '3d' | 'sample'
 
-const WORK_LABEL: Record<Exclude<StyleWork, 'chat'>, string> = { board: 'a reference', restore: 'going back to a version', kit: 'its motion kit', '3d': 'its 3D look' }
+const WORK_LABEL: Record<Exclude<StyleWork, 'chat'>, string> = { board: 'a reference', restore: 'going back to a version', kit: 'its motion kit', '3d': 'its 3D look', sample: 'its sample picture' }
 
 const holders = new Map<string, StyleWork>()
 
 export function styleChatBusy(name: string): boolean {
   return holders.has(name)
+}
+
+/** A chat reply is being written for some style (imported skills aren't installed or removed meanwhile). */
+export function anyStyleChatRunning(): boolean {
+  return [...holders.values()].includes('chat')
 }
 
 export function markStyleChatting(name: string, on: boolean): void {

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, statSync } from 'fs'
+import { cpSync, existsSync, lstatSync, mkdirSync, rmSync, statSync } from 'fs'
 import { createInterface } from 'readline'
 import { join } from 'path'
 import { randomUUID } from 'crypto'
@@ -13,6 +13,7 @@ import { openStyleTools } from './mcp-tools'
 import { loadLongformSettings, longformDataFolder } from './settings'
 import { skillFolder } from './skill'
 import { assertStyleWritable, holdStyle, markStyleChatting } from './style-busy'
+import { importedSkillFolder, importedSkills } from './skill-import'
 import { installedSkills, isSkillName } from './style-skills'
 import { ensureBaseline, recordVersion, restoreVersion, styleVersions } from './style-versions'
 import { workspaceStyleFolder } from './styles'
@@ -21,7 +22,7 @@ import {
   CLAUDE_MODEL_ALIASES, DEFAULT_CLAUDE_MODEL, DEFAULT_LONGFORM_EFFORT, LONGFORM_EFFORTS, MODEL_NAME, type LongformEffort
 } from '../../shared/longform'
 import {
-  STYLE_MESSAGE_MAX, STYLE_SKILLS_MAX, type StyleChatMessage, type StyleChatView, type StyleSkillsView, type StyleVersionsView
+  STYLE_MESSAGE_MAX, STYLE_SKILLS_MAX, type StyleChatMessage, type StyleChatView, type StyleSkill, type StyleSkillsView, type StyleVersionsView
 } from '../../shared/longform-style-chat'
 
 /**
@@ -202,9 +203,18 @@ export function createStyle(rawName: unknown, rawTitle: unknown): string {
 
 // ---- Skills ------------------------------------------------------------------------------------------
 
+/**
+ * Every skill a style may tick: imported ones first (Next plan, Phase 8: the person added them on
+ * purpose, and the list shows only the first 80), then Claude Code's own. A name both have is Claude Code's.
+ */
+function availableSkills(): StyleSkill[] {
+  const own = installedSkills()
+  return [...importedSkills().filter((skill) => !own.some((entry) => entry.name === skill.name)), ...own]
+}
+
 export function styleSkills(name: unknown): StyleSkillsView {
   const folder = workspaceStyleFolder(name)
-  const available = installedSkills()
+  const available = availableSkills()
   const ticked = loadConversation(folder).skills
   return { available, ticked, missing: ticked.filter((skill) => !available.some((entry) => entry.name === skill)) }
 }
@@ -213,7 +223,7 @@ export function setStyleSkills(name: unknown, raw: unknown): StyleSkillsView {
   const folder = workspaceStyleFolder(name)
   if (turns.has(name as string)) throw new Error('Change the skills once the reply has finished.')
   if (!Array.isArray(raw) || raw.length > STYLE_SKILLS_MAX) throw new Error(`Tick at most ${STYLE_SKILLS_MAX} skills.`)
-  const available = installedSkills()
+  const available = availableSkills()
   const chosen = [...new Set(raw)]
   if (chosen.some((skill) => !isSkillName(skill) || !available.some((entry) => entry.name === skill))) throw new Error('That skill isn’t installed.')
   const conversation = loadConversation(folder)
@@ -238,12 +248,49 @@ export async function restoreStyleVersion(name: unknown, rawVersion: unknown): P
 
 // ---- A message ------------------------------------------------------------------------------------------
 
-function skillsLine(conversation: Conversation): string | null {
+/**
+ * What the chat is told about the ticked skills, and a key per skill: when the keys change (a skill
+ * ticked or unticked, an imported skill's scripts allowed or not) the next message says it again.
+ * Imported skills are read from the copy in .chat/skills/, made before each message. A ticked skill that
+ * isn't installed any more is left out (the Skills list shows it as missing).
+ */
+function skillNotes(conversation: Conversation): { keys: string[]; text: string | null } {
+  const imported = new Map(importedSkills().map((skill) => [skill.name, skill]))
+  const known = new Set(availableSkills().map((skill) => skill.name))
+  const ticked = conversation.skills.filter((name) => known.has(name))
+  const keys = ticked.map((name) => {
+    const skill = imported.get(name)
+    return skill ? `${name}:imported-${skill.allowScripts ? 'scripts' : 'noscripts'}` : name
+  })
+  if (!ticked.length) return { keys, text: null }
+  const parts: string[] = []
+  const own = ticked.filter((name) => !imported.has(name))
+  if (own.length) parts.push(`Skills ticked for this style: ${own.join(', ')}. Load each one with the Skill tool when the message calls for it.`)
+  for (const name of ticked.filter((entry) => imported.has(entry))) {
+    parts.push(`Imported skill ${name}: read .chat/skills/${name}/SKILL.md (BridgeClip copies it there before each message; never edit it). ${imported.get(name)?.allowScripts ? 'You may run its scripts.' : 'Don’t run its scripts.'}`)
+  }
+  parts.push(`tasks/style-chat.md's rules come first.`)
+  return { keys, text: parts.join(' ') }
+}
+
+type SkillNotes = ReturnType<typeof skillNotes>
+
+function skillsLine(conversation: Conversation, notes: SkillNotes): string | null {
   const sent = conversation.skillsSent
-  const now = conversation.skills
-  if (sent && sent.length === now.length && sent.every((skill) => now.includes(skill))) return null
-  if (!now.length) return sent && sent.length ? 'No skills are ticked for this style any more.' : null
-  return `Skills ticked for this style: ${now.join(', ')}. Load each one with the Skill tool when the message calls for it; tasks/style-chat.md's rules come first.`
+  if (sent && sent.length === notes.keys.length && sent.every((key) => notes.keys.includes(key))) return null
+  if (!notes.text) return sent && sent.length ? 'No skills are ticked for this style any more.' : null
+  return notes.text
+}
+
+/** A fresh copy of each ticked imported skill in .chat/skills/, so edits the chat makes never stick. */
+function syncChatSkills(folder: string, ticked: string[]): void {
+  const target = join(folder, '.chat', 'skills')
+  rmSync(target, { recursive: true, force: true })
+  for (const name of ticked) {
+    let source: string
+    try { source = importedSkillFolder(name) } catch { continue }
+    cpSync(source, join(target, name), { recursive: true, filter: (path) => !lstatSync(path).isSymbolicLink() })
+  }
 }
 
 /** The chat so far, short, for a new session that can't continue the old one. */
@@ -253,14 +300,14 @@ function summary(conversation: Conversation, upTo: number): string {
     .join('\n')
 }
 
-function promptFor(folder: string, conversation: Conversation, text: string, fresh: boolean, history: string): string {
+function promptFor(folder: string, conversation: Conversation, notes: SkillNotes, text: string, fresh: boolean, history: string): string {
   const skill = skillFolder()
   const parts: string[] = []
   if (fresh) {
     parts.push(`Use the armaan-longform skill in task mode: task=style-chat style=${folder}. Skill folder: ${skill}. Read ${join(skill, 'SKILL.md')} first, then ${join(skill, 'tasks', 'style-chat.md')}.`)
     if (history) parts.push(`This chat continues an earlier session. What was said so far:\n${history}`)
   }
-  const skills = fresh ? (conversation.skills.length ? `Skills ticked for this style: ${conversation.skills.join(', ')}. Load each one with the Skill tool when the message calls for it; tasks/style-chat.md's rules come first.` : null) : skillsLine(conversation)
+  const skills = fresh ? notes.text : skillsLine(conversation, notes)
   if (skills) parts.push(skills)
   parts.push(fresh ? `The person says:\n${text}` : text)
   return parts.join('\n\n')
@@ -405,15 +452,19 @@ async function runTurn(name: string, folder: string, conversation: Conversation,
     // Changes made outside the chat become their own version first, so this reply's version holds only its own.
     await ensureBaseline(folder)
     await recordVersion(folder, 'Changed outside the chat')
+    // Imported skills the style ticked: a fresh copy where the chat can read them (.chat is the app's own).
+    try { syncChatSkills(folder, conversation.skills) } catch (error) { logger.warn('longform.style_chat.skills_not_copied', errorSummary(error)) }
+    // What this message says about the skills, read once: a change made during the reply is told next time.
+    const notes = skillNotes(conversation)
     const upTo = conversation.messages.length - 2
-    let attempt = await runClaude(name, folder, conversation, reply, promptFor(folder, conversation, text, !conversation.sessionId, ''), conversation.sessionId, turn.abort.signal)
+    let attempt = await runClaude(name, folder, conversation, reply, promptFor(folder, conversation, notes, text, !conversation.sessionId, ''), conversation.sessionId, turn.abort.signal)
     if (attempt.staleResume && !turn.abort.signal.aborted) {
       // The session can't continue (removed, or not resumable on this model): a new one, told what was said.
       conversation.sessionId = null
       conversation.skillsSent = null
-      attempt = await runClaude(name, folder, conversation, reply, promptFor(folder, conversation, text, true, summary(conversation, upTo)), null, turn.abort.signal)
+      attempt = await runClaude(name, folder, conversation, reply, promptFor(folder, conversation, notes, text, true, summary(conversation, upTo)), null, turn.abort.signal)
     }
-    if (!attempt.error || reply.text) conversation.skillsSent = [...conversation.skills]
+    if (!attempt.error || reply.text) conversation.skillsSent = notes.keys
     if (attempt.error) reply.error = attempt.error
     reply.version = await recordVersion(folder, text)
   } catch (error) {
