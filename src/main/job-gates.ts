@@ -13,6 +13,9 @@ export interface JobGateSettings {
   transcriptionSource: TranscriptionSource
   localWhisperMode: LocalWhisperMode
   localWhisperUrl: string
+  /** Your endpoint (Speech to text). Optional so older test fixtures without it still read as not set. */
+  transcriptionEndpointUrl?: string
+  transcriptionEndpointModel?: string
 }
 
 export { claudePlanBlock } from '../shared/providers'
@@ -38,7 +41,9 @@ export function setupInputFromSettings(settings: JobGateSettings): ProviderSetup
     openaiCompatibleModel: settings.openaiCompatibleModel,
     transcriptionSource: settings.transcriptionSource,
     localWhisperMode: settings.localWhisperMode,
-    localWhisperUrl: settings.localWhisperUrl
+    localWhisperUrl: settings.localWhisperUrl,
+    transcriptionEndpointUrl: settings.transcriptionEndpointUrl ?? '',
+    transcriptionEndpointModel: settings.transcriptionEndpointModel ?? ''
   }
 }
 

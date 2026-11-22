@@ -29,7 +29,7 @@ from botocore.config import Config as BotocoreConfig
 from clip_engine.config import get_settings
 from clip_engine.error_policy import is_disk_full
 from clip_engine.network_policy import guarded_public_connections, resolve_public_destination
-from clip_engine.services.media_process import (guarded_ytdlp_children, run_media,
+from clip_engine.services.media_process import (display_dimensions, guarded_ytdlp_children, run_media,
                                                 validate_video_dimensions, MediaProcessError)
 
 logger = logging.getLogger(__name__)
@@ -868,8 +868,8 @@ class VideoDownloaderService:
             if not video_stream:
                 raise VideoDownloadError("Source has no video stream")
             duration = float(format_info.get("duration", 0))
-            width = int(video_stream.get("width", 0))
-            height = int(video_stream.get("height", 0))
+            # As shown: a rotated phone video's stored width and height are swapped (FFmpeg turns its frames).
+            width, height = display_dimensions(video_stream)
             if not math.isfinite(duration) or duration <= 0 or width <= 0 or height <= 0:
                 raise VideoDownloadError("Invalid video metadata")
 

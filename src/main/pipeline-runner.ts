@@ -8,6 +8,7 @@ import { promisify } from 'util'
 const execFileAsync = promisify(execFile)
 import { createInterface } from 'readline'
 import { Transform } from 'stream'
+import { performance } from 'perf_hooks'
 import { loadSettings, getSettingsForBridge, vocabularyTerms } from './settings-store'
 import { claudePlanEnvironment } from './claude-plan/runner'
 import { gateJobStart } from './job-gates'
@@ -412,7 +413,8 @@ export function startClipJob(
   // A job can wait in the queue while the provider choices change. The start-time check ran against
   // the choices of that moment, so run it again against today's: a job whose provider was switched or
   // whose key was removed stops with a plain reason instead of failing inside the engine.
-  const gate = gateJobStart(settings, queuedConfig, { transcribes: !queuedConfig.resumeTranscript })
+  // A run continuing from a partial transcript (one that stopped mid-transcription) still transcribes the rest.
+  const gate = gateJobStart(settings, queuedConfig, { transcribes: !queuedConfig.resumeTranscript || queuedConfig.resumeTranscript.endsWith('transcript.partial.json') })
   const config: ClipJobConfig = gate.ok
     ? { ...queuedConfig, clippingMode: gate.clippingMode, ...(gate.layoutVision !== undefined ? { layoutVision: gate.layoutVision } : {}) }
     : queuedConfig
@@ -576,7 +578,12 @@ export function startClipJob(
   const startedAt = Date.now()
 
   const MAX_BRIDGE_LINE_BYTES = 1024 * 1024
-  const MAX_BRIDGE_TOTAL_BYTES = 32 * 1024 * 1024
+  // A flood guard per minute, not a budget for the job's whole life: a long job's ordinary progress
+  // (a full line every second, more while rendering) grows with its length, about 0.5 MiB a minute.
+  const BRIDGE_WINDOW_MS = 60_000
+  const MAX_BRIDGE_WINDOW_BYTES = 16 * 1024 * 1024
+  // A steady clock: a system clock set back must not stall the window and kill a healthy job.
+  let bridgeWindowStart = performance.now()
   let bridgeBytes = 0
   let lineBytes = 0
   let progressWindowStart = Date.now()
@@ -590,6 +597,8 @@ export function startClipJob(
   }
   const boundedStdout = new Transform({
     transform(chunk: Buffer, _encoding, callback) {
+      const now = performance.now()
+      if (now - bridgeWindowStart >= BRIDGE_WINDOW_MS) { bridgeWindowStart = now; bridgeBytes = 0 }
       bridgeBytes += chunk.length
       let segmentStart = 0
       for (let lineEnd = chunk.indexOf(10, segmentStart); lineEnd !== -1; lineEnd = chunk.indexOf(10, segmentStart)) {
@@ -599,7 +608,7 @@ export function startClipJob(
         segmentStart = lineEnd + 1
       }
       lineBytes += chunk.length - segmentStart
-      if (bridgeBytes > MAX_BRIDGE_TOTAL_BYTES || lineBytes > MAX_BRIDGE_LINE_BYTES) {
+      if (bridgeBytes > MAX_BRIDGE_WINDOW_BYTES || lineBytes > MAX_BRIDGE_LINE_BYTES) {
         failBridgeLimit()
         callback()
         return

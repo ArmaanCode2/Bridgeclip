@@ -123,6 +123,9 @@ def init_allowed_endpoints_from_env() -> None:
     urls = []
     if os.environ.get("TRANSCRIPTION_SOURCE") == "local" and os.environ.get("LOCAL_WHISPER_MODE") == "server":
         urls.append(os.environ.get("LOCAL_WHISPER_URL", ""))
+    # Your endpoint (Speech to text) may be a server on this computer or the person's own network.
+    if os.environ.get("TRANSCRIPTION_SOURCE") == "endpoint":
+        urls.append(os.environ.get("TRANSCRIPTION_ENDPOINT_URL", ""))
     if os.environ.get("AI_PROVIDER") == "openai-compatible":
         urls.append(os.environ.get("OPENAI_COMPATIBLE_URL", ""))
     for url in urls:

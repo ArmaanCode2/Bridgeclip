@@ -74,8 +74,8 @@ export function buildJobRequest(
     videoUrl: normalizeVideoSource(draft.source),
     workflow: draft.workflow,
     clippingMode,
-    // Local Whisper does the transcribing, so there is no cloud transcription model to send.
-    ...(clippingMode === 'advanced' ? { plannerModel: draft.plannerModel, ...(transcriptionSource === 'local' ? {} : { transcriptionModel: draft.transcriptionModel }) } : {}),
+    // Local Whisper or Your endpoint does the transcribing, so there is no OpenRouter transcription model to send.
+    ...(clippingMode === 'advanced' ? { plannerModel: draft.plannerModel, ...(transcriptionSource !== 'cloud' ? {} : { transcriptionModel: draft.transcriptionModel }) } : {}),
     ...(draft.clipRequest?.trim() ? { clipRequest: draft.clipRequest.trim() } : {}),
     ...(draft.chatPath ? { chatPath: draft.chatPath } : {}),
     maxClips: draft.autoClipCount ? null : draft.maxClips,
@@ -132,7 +132,7 @@ export function JobForm({ onSubmit, onViewJob, blockedReason, submitting, classN
   const modelsValid =
     aiProvider !== 'openrouter' ||
     draft.clippingMode !== 'advanced' ||
-    (isModelId(draft.plannerModel) && (transcriptionSource === 'local' || isModelId(draft.transcriptionModel)))
+    (isModelId(draft.plannerModel) && (transcriptionSource !== 'cloud' || isModelId(draft.transcriptionModel)))
   const stepValid = videoValid && (step !== 'clips' || modelsValid)
   const canSubmit = videoValid && modelsValid && !blockedReason && !submitting && !draft.started
 
@@ -656,13 +656,13 @@ function ReviewStep({ draft, trim, onEdit }: {
   if (draft.workflow !== 'review') rows.push({ step: 'captions', label: 'Title', value: draft.includeTitle ? 'Shown at the top' : 'Off' })
   if (provider.aiProvider === 'openrouter' && draft.clippingMode === 'advanced') {
     rows.splice(5, 0,
-      // With local Whisper there is no cloud transcription model to show or to choose.
-      provider.transcriptionSource === 'local'
+      // With local Whisper or Your endpoint there is no OpenRouter transcription model to show or to choose.
+      provider.transcriptionSource !== 'cloud'
         ? { step: 'clips', label: 'Transcribe', value: provider.transcriptionLabel }
         : { step: 'clips', label: 'Transcribe', value: draft.transcriptionModel || 'Choose a model' },
       { step: 'clips', label: 'Plan', value: draft.plannerModel || 'Choose a model' }
     )
-  } else if (provider.aiProvider !== 'openrouter' || provider.transcriptionSource === 'local') {
+  } else if (provider.aiProvider !== 'openrouter' || provider.transcriptionSource !== 'cloud') {
     rows.splice(5, 0,
       { step: 'clips', label: 'Transcribe', value: provider.transcriptionLabel },
       { step: 'clips', label: 'Plan', value: provider.aiProvider === 'openrouter' ? 'OpenRouter' : provider.plannerModel }
@@ -817,12 +817,13 @@ function useProviderView(): {
   const plannerModel = aiProvider === 'gemini' ? geminiModel : aiProvider === 'openai-compatible' ? (openaiCompatibleModel || 'No model set')
     : aiProvider === 'claude-plan' ? `${CLAUDE_PLAN_MODEL_LABELS[claudePlanModel]} · ${CLAUDE_PLAN_EFFORT_LABELS[claudePlanEffort]} effort` : ''
   const canSeeFrames = providerReadsImages({ aiProvider, openaiCompatibleVision, claudePlanVision })
+  const transcriptionEndpointModel = useSettingsStore((s) => s.transcriptionEndpointModel)
   const transcriptionLabel = transcriptionSource === 'local'
     ? (localWhisperMode === 'server' ? 'Local Whisper server' : `Local Whisper · ${localWhisperModel}`)
-    : 'Cloud transcription'
+    : transcriptionSource === 'endpoint' ? `Your endpoint · ${transcriptionEndpointModel || 'no model set'}` : 'Cloud transcription'
   const transcriptionNote = transcriptionSource === 'local'
     ? 'Transcription runs on this computer at no cost.'
-    : 'Transcription uses your OpenRouter account.'
+    : transcriptionSource === 'endpoint' ? 'Transcription uses your own endpoint.' : 'Transcription uses your OpenRouter account.'
   const visionHint = aiProvider === 'openrouter'
     ? 'Checks uncertain shots. May add OpenRouter charges.'
     : aiProvider === 'gemini'

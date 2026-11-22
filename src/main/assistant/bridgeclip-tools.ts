@@ -257,7 +257,8 @@ export function createBridgeClipTools(host: ToolHost): AssistantToolSpec[] {
         const gaps = setupGaps(setupInputFromSettings(settings))
         return {
           aiProvider: AI_PROVIDER_LABELS[settings.aiProvider],
-          transcription: settings.transcriptionSource === 'local' ? `Local Whisper (${settings.localWhisperMode === 'server' ? 'server' : settings.localWhisperModel})` : 'Cloud (OpenRouter)',
+          transcription: settings.transcriptionSource === 'local' ? `Local Whisper (${settings.localWhisperMode === 'server' ? 'server' : settings.localWhisperModel})`
+            : settings.transcriptionSource === 'endpoint' ? `Your endpoint (${settings.transcriptionEndpointModel || 'no model set'})` : 'Cloud (OpenRouter)',
           readyToMakeClips: gaps.length === 0,
           stillNeeded: gaps.map((gap) => gap.message),
           openrouterKeySaved: Boolean(settings.openrouterApiKey),
@@ -382,9 +383,10 @@ export function createBridgeClipTools(host: ToolHost): AssistantToolSpec[] {
         })
         const preset = CAPTION_PRESETS.find((item) => item.id === (input.captionStyle ?? DEFAULT_CAPTION_PRESET))
         const chosen = loadSettings()
+        const transcriptionUse = chosen.transcriptionSource === 'endpoint' ? 'Transcription uses your own endpoint.' : 'Transcription runs on this computer.'
         const usage = chosen.aiProvider === 'openrouter'
-          ? (chosen.transcriptionSource === 'cloud' ? 'Uses your OpenRouter credit for transcription and planning.' : 'Uses your OpenRouter credit for planning. Transcription runs on this computer.')
-          : `Uses your ${chosen.aiProvider === 'claude-plan' ? 'Claude plan' : `${AI_PROVIDER_LABELS[chosen.aiProvider]} account`} for planning. ${chosen.transcriptionSource === 'cloud' ? 'Transcription uses your OpenRouter credit.' : 'Transcription runs on this computer.'}`
+          ? (chosen.transcriptionSource === 'cloud' ? 'Uses your OpenRouter credit for transcription and planning.' : `Uses your OpenRouter credit for planning. ${transcriptionUse}`)
+          : `Uses your ${chosen.aiProvider === 'claude-plan' ? 'Claude plan' : `${AI_PROVIDER_LABELS[chosen.aiProvider]} account`} for planning. ${chosen.transcriptionSource === 'cloud' ? 'Transcription uses your OpenRouter credit.' : transcriptionUse}`
         return [
           `Video: ${label}`,
           `${input.workflow === 'review' ? 'Review & edit' : 'Automatic'} · ${input.mode === 'economy' ? 'Economy' : 'Quality'} · ${input.aspectRatio ?? '9:16'}${input.speed && input.speed !== 1 ? ` · ${input.speed}×` : ''}`,
@@ -1101,6 +1103,7 @@ export function createBridgeClipTools(host: ToolHost): AssistantToolSpec[] {
           aiProvider: settings.aiProvider,
           transcriptionSource: settings.transcriptionSource,
           ...(settings.transcriptionSource === 'local' ? { localWhisperMode: settings.localWhisperMode, localWhisperModel: settings.localWhisperModel } : {}),
+          ...(settings.transcriptionSource === 'endpoint' ? { transcriptionEndpointModel: settings.transcriptionEndpointModel } : {}),
           ...(settings.aiProvider === 'gemini' ? { geminiModel: settings.geminiModel } : {}),
           ...(settings.aiProvider === 'openai-compatible' ? { openaiCompatibleModel: settings.openaiCompatibleModel } : {}),
           ...(settings.aiProvider === 'claude-plan' ? { claudePlanModel: settings.claudePlanModel, claudePlanEffort: settings.claudePlanEffort } : {}),

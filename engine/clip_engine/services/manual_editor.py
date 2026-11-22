@@ -20,7 +20,7 @@ from clip_engine.services.layout_analyzer import ClipLayoutPlan, ShotLayout, Lay
 from clip_engine.services.layout_renderer import fills_screen, shot_views
 from clip_engine.services.rendering_service import RenderRequest, RenderingService
 from clip_engine.services.transcription_service import TranscriptSegment, TranscriptWord
-from clip_engine.services.media_process import MEDIA_INPUT_OPTIONS, PROBE_TIMEOUT_SECONDS, run_media, validate_video_dimensions
+from clip_engine.services.media_process import MEDIA_INPUT_OPTIONS, PROBE_TIMEOUT_SECONDS, display_dimensions, run_media, validate_video_dimensions
 
 
 # Fixed failure codes; the only failure detail that crosses the bridge.
@@ -76,7 +76,8 @@ def source_info(path):
                             '-of', 'json', str(path)], timeout=PROBE_TIMEOUT_SECONDS, check=True)
         data = json.loads(result.stdout)
         video = next(s for s in data['streams'] if s['codec_type'] == 'video')
-        width, height = int(video['width']), int(video['height'])
+        # As shown: a rotated phone video's stored width and height are swapped (FFmpeg turns its frames).
+        width, height = display_dimensions(video)
         validate_video_dimensions(width, height)
         if min(width, height) < 2:
             raise ValueError('Invalid editor dimensions')

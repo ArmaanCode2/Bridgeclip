@@ -517,7 +517,9 @@ function JobCancelled({ job, leading, onRetry, onContinue, busy }: {
       <h1 className="text-xl font-semibold tracking-[-0.02em] text-ink">Job cancelled</h1>
       <p className="mt-1 truncate text-sm text-ink-muted" title={job.request.videoUrl}>{sourceLabel(job.request.videoUrl)}</p>
       {job.transcriptSaved && <p className="mt-3 text-sm leading-relaxed text-ink-muted">
-        The transcript from this run is saved. Change the AI provider, endpoint, key or model in Settings if you need to, then continue without transcribing again.
+        {job.transcriptPartial
+          ? 'This run stopped during transcription, and the part it finished is saved. Continue transcribes only the rest.'
+          : 'The transcript from this run is saved. Change the AI provider, endpoint, key or model in Settings if you need to, then continue without transcribing again.'}
       </p>}
       <div className="mt-4 flex flex-wrap items-center gap-2">
         <RetryActions job={job} onRetry={onRetry} onContinue={onContinue} busy={busy} iconClass="h-3.5 w-3.5" />

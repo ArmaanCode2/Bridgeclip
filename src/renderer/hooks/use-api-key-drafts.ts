@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSettingsStore } from '../store/use-settings-store'
 import { errorMessage } from '../lib/utils'
 
-type KeyName = 'openrouterApiKey' | 'zernioApiKey' | 'geminiApiKey' | 'openaiCompatibleApiKey'
+type KeyName = 'openrouterApiKey' | 'zernioApiKey' | 'geminiApiKey' | 'openaiCompatibleApiKey' | 'transcriptionEndpointApiKey'
 type Drafts = Record<KeyName, string>
 
 /** Keep edited fields local until saved; never persist untouched stale keys. */
@@ -19,7 +19,8 @@ export function useApiKeyDrafts(): {
     openrouterApiKey: '',
     zernioApiKey: '',
     geminiApiKey: '',
-    openaiCompatibleApiKey: ''
+    openaiCompatibleApiKey: '',
+    transcriptionEndpointApiKey: ''
   })
   const [savedAt, setSavedAt] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)

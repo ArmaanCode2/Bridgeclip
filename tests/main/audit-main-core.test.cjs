@@ -44,6 +44,7 @@ function ipcWithLibrary(library) {
     './job-manager': { initJobManager() {} },
     './job-start': {},
     './provider-checks': {},
+    './transcription-endpoint': {},
     './assistant/providers': {},
     './whisper-models': {},
     './whisper-setup': {},

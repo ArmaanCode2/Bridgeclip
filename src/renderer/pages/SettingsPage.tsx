@@ -38,7 +38,8 @@ export function SettingsPage({ showUpdates = 0 }: { showUpdates?: number }): Rea
   const {
     outputDirectory, pythonPath, customVocabulary, openrouterConfigured, zernioConfigured,
     geminiConfigured, aiProvider, openaiCompatibleUrl, openaiCompatibleModel,
-    transcriptionSource, localWhisperMode, localWhisperUrl, webcamPosition, webcamLocation, screenFraming, videoEncoder, clipJudge,
+    transcriptionSource, localWhisperMode, localWhisperUrl, transcriptionEndpointUrl, transcriptionEndpointModel,
+    webcamPosition, webcamLocation, screenFraming, videoEncoder, clipJudge,
     saving, save, toolStatus, toolError, checkTools, checkingTools
   } = useSettingsStore()
   const keys = useApiKeyDrafts()
@@ -78,7 +79,10 @@ export function SettingsPage({ showUpdates = 0 }: { showUpdates?: number }): Rea
   const tools = toolRows(toolStatus)
   const toolsChecked = tools.every((row) => row.ok != null)
   const toolsMissing = tools.filter((row) => !row.optional && row.ok === false).length
-  const setupInput = { aiProvider, openrouterConfigured, geminiConfigured, openaiCompatibleUrl, openaiCompatibleModel, transcriptionSource, localWhisperMode, localWhisperUrl }
+  const setupInput = {
+    aiProvider, openrouterConfigured, geminiConfigured, openaiCompatibleUrl, openaiCompatibleModel, transcriptionSource, localWhisperMode, localWhisperUrl,
+    transcriptionEndpointUrl, transcriptionEndpointModel
+  }
   const activeAiConfigured = aiReady(setupInput)
   const transcriptionConfigured = transcriptionReady(setupInput)
   const keysMissing = Number(!activeAiConfigured || !transcriptionConfigured)
@@ -119,11 +123,11 @@ export function SettingsPage({ showUpdates = 0 }: { showUpdates?: number }): Rea
       section: 'keys'
     },
     {
-      label: transcriptionSource === 'local' ? 'Local Whisper' : 'Cloud transcription',
+      label: transcriptionSource === 'local' ? 'Local Whisper' : transcriptionSource === 'endpoint' ? 'Your transcription endpoint' : 'Cloud transcription',
       ok: transcriptionConfigured,
       detail: transcriptionConfigured
         ? transcriptionSource === 'local' ? (localWhisperMode === 'server' ? 'Server set' : 'Built-in') : 'Ready'
-        : transcriptionSource === 'local' ? 'Needs a server URL' : 'Needs an OpenRouter key',
+        : transcriptionSource === 'local' ? 'Needs a server URL' : transcriptionSource === 'endpoint' ? 'Needs a URL and model' : 'Needs an OpenRouter key',
       section: 'keys'
     },
     { label: 'Tools', ok: toolsChecked ? toolsMissing === 0 : null, detail: !toolsChecked ? (checkingTools ? 'Checking…' : 'Not checked') : toolsMissing ? `${toolsMissing} missing` : 'All installed', section: 'system', tone: 'danger' },
@@ -170,7 +174,7 @@ export function SettingsPage({ showUpdates = 0 }: { showUpdates?: number }): Rea
                   <p className="mt-0.5 text-xs text-ink-muted">
                     {APP_NAME} runs on this computer. {aiProvider === 'openrouter' && transcriptionSource === 'cloud'
                       ? 'One OpenRouter key covers transcription and clip selection.'
-                      : `${AI_PROVIDER_LABELS[aiProvider]} picks the clips. ${transcriptionSource === 'local' ? 'Whisper on this computer does the transcription.' : 'OpenRouter does the transcription.'}`}
+                      : `${AI_PROVIDER_LABELS[aiProvider]} picks the clips. ${transcriptionSource === 'local' ? 'Whisper on this computer does the transcription.' : transcriptionSource === 'endpoint' ? 'Your own endpoint does the transcription.' : 'OpenRouter does the transcription.'}`}
                   </p>
                 </div>
               </div>

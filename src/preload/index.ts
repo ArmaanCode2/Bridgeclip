@@ -55,14 +55,14 @@ import type {
   ApplyStyleChoice, ApplyStylePreview, SkillImportReview, StyleBoardView, StyleChatEvent, StyleChatSend, StyleChatView, StyleKitView, StyleSkill, StyleSkillsView, StyleVersionLook, StyleVersionsView
 } from '../shared/longform-style-chat'
 import type { DesignVoiceRequest, SaveVoiceRequest, SavedVoice, TestVoiceRequest, VoiceLabState } from '../shared/longform-voices'
-import type { AiProvider, LocalWhisperMode, ModelPresetInput, ClaudePlanEffort, ClaudePlanModel, OpenaiCompatibleTimeout, ProviderTestResult, PublicModelPreset, TranscriptionSource } from '../shared/providers'
+import type { AiProvider, LocalWhisperMode, ModelPresetInput, ClaudePlanEffort, ClaudePlanModel, OpenaiCompatibleTimeout, ProviderTestResult, PublicModelPreset, TranscriptionTestResult, TranscriptionSource } from '../shared/providers'
 import type { LocalWhisperDevice, LocalWhisperLanguage, LocalWhisperStatus, WhisperDeleteRequest, WhisperDeleteResult, WhisperListing, WhisperSetupProgress, WhisperSetupResult } from '../shared/whisper-models'
 import type { ScreenFraming, WebcamLocation, WebcamPosition } from '../shared/framing'
 import type { VideoEncoder } from '../shared/video-encoder'
 export type { ScreenFraming, VideoEncoder, WebcamLocation, WebcamPosition }
 export type { AiProvider, ClaudePlanEffort, ClaudePlanModel, LocalWhisperDevice, LocalWhisperLanguage, LocalWhisperMode, LocalWhisperStatus, TranscriptionSource, WhisperDeleteRequest, WhisperDeleteResult, WhisperListing, WhisperSetupProgress, WhisperSetupResult }
 
-export type { ModelPresetInput, ProviderCheck, ProviderTestResult, PublicModelPreset } from '../shared/providers'
+export type { ModelPresetInput, ProviderCheck, ProviderTestResult, PublicModelPreset, TranscriptionTestResult } from '../shared/providers'
 
 export interface ClipSettings extends JevThresholdSettings {
   openrouterConfigured: boolean
@@ -85,6 +85,10 @@ export interface ClipSettings extends JevThresholdSettings {
   /** 'on' when the Claude plan is sent video frames. */
   claudePlanVision: string
   transcriptionSource: TranscriptionSource
+  /** Your endpoint under Speech to text; the key never leaves main (transcriptionEndpointConfigured says one is saved). */
+  transcriptionEndpointUrl: string
+  transcriptionEndpointModel: string
+  transcriptionEndpointConfigured: boolean
   localWhisperMode: LocalWhisperMode
   localWhisperUrl: string
   localWhisperModel: string
@@ -216,7 +220,7 @@ export interface BridgeClipAPI {
     /** Pass true to count again instead of reusing a result from the last few seconds. */
     storageUsage: (fresh?: boolean) => Promise<OutputStorageUsage>
     save: (settings: ClipSettings) => Promise<ClipSettings>
-    replaceApiKey: (key: 'openrouterApiKey' | 'zernioApiKey' | 'geminiApiKey' | 'openaiCompatibleApiKey', value: string) => Promise<ClipSettings>
+    replaceApiKey: (key: 'openrouterApiKey' | 'zernioApiKey' | 'geminiApiKey' | 'openaiCompatibleApiKey' | 'transcriptionEndpointApiKey', value: string) => Promise<ClipSettings>
     /** Creates (no id) or edits a saved model card. Its key goes to main and never comes back. */
     saveModelPreset: (input: ModelPresetInput) => Promise<ClipSettings>
     deleteModelPreset: (id: string) => Promise<ClipSettings>
@@ -228,6 +232,8 @@ export interface BridgeClipAPI {
     testAiProvider: (provider: AiProvider, presetId?: string) => Promise<ProviderTestResult>
     /** Whether the saved Whisper choice can run: built-in Whisper importable, or a server that answers. */
     checkLocalWhisper: () => Promise<LocalWhisperStatus>
+    /** Sends the 6-second speech clip to the saved transcription endpoint and checks every word comes back timed. */
+    testTranscriptionEndpoint: () => Promise<TranscriptionTestResult>
   }
   whisper: {
     /** Which Whisper models are on disk, plus the detected engine, RAM and GPU. Reads caches only when called. */
@@ -618,7 +624,8 @@ const api: BridgeClipAPI = {
     deleteModelPreset: (id) => ipcRenderer.invoke('settings:deleteModelPreset', id),
     selectOutputDir: () => ipcRenderer.invoke('settings:selectOutputDir'),
     testAiProvider: (provider, presetId) => ipcRenderer.invoke('settings:testAiProvider', provider, presetId),
-    checkLocalWhisper: () => ipcRenderer.invoke('settings:checkLocalWhisper')
+    checkLocalWhisper: () => ipcRenderer.invoke('settings:checkLocalWhisper'),
+    testTranscriptionEndpoint: () => ipcRenderer.invoke('settings:testTranscriptionEndpoint')
   },
   whisper: {
     listModels: () => ipcRenderer.invoke('whisper:listModels'),

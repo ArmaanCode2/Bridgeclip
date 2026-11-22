@@ -173,8 +173,12 @@ class TranscriptionTests(unittest.TestCase):
                 return response
 
         class HTTPError(Exception): pass
+        # The connection-level errors a dropped connection raises (retried on the same model).
+        class ConnectError(HTTPError): pass
         httpx = types.SimpleNamespace(AsyncClient=Client, Timeout=lambda *a, **k: 90,
-                                      TimeoutException=HTTPError, NetworkError=HTTPError, HTTPError=HTTPError)
+                                      TimeoutException=HTTPError, NetworkError=HTTPError, HTTPError=HTTPError,
+                                      ConnectError=ConnectError, ConnectTimeout=ConnectError, WriteError=ConnectError,
+                                      WriteTimeout=ConnectError, ReadError=ConnectError)
         with tempfile.TemporaryDirectory() as work, patch.dict(sys.modules, {"httpx": httpx}):
             audio = Path(work) / "audio.wav"
             audio.write_bytes(b"test audio")

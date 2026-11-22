@@ -6,7 +6,8 @@ import { cliEnvironment, resolveCli, spawnCli } from '../assistant/cli-process'
 import { MCP_SERVER_NAME, MCP_TOKEN_ENV } from '../assistant/providers'
 import { createClaudeStreamParser, describeCliFailure } from '../assistant/stream-parsers'
 import { logger, errorSummary } from '../logger'
-import { CLAUDE_TASK_TOOLS } from './claude-task'
+import { claudeTaskTools } from './claude-task'
+import { countUntrackedAgyRuns } from './agy-gate'
 import { sendToWindow } from './events'
 import { readJson, writeJsonAtomic, writeJsonAtomicAsync } from './json-file'
 import { openStyleTools } from './mcp-tools'
@@ -353,7 +354,8 @@ async function runClaude(name: string, folder: string, conversation: Conversatio
       '--verbose',
       '--include-partial-messages',
       '--permission-mode', 'acceptEdits',
-      '--allowedTools', CLAUDE_TASK_TOOLS.join(','),
+      // The style task's tools: no web search or fetch (capture_site and fetch_image are BridgeClip's own).
+      '--allowedTools', claudeTaskTools('style').join(','),
       '--disallowedTools', 'Bash(agy:*)', 'Bash(agy.exe:*)',
       '--setting-sources', 'user',
       '--strict-mcp-config',
@@ -367,6 +369,7 @@ async function runClaude(name: string, folder: string, conversation: Conversatio
       PYTHONIOENCODING: 'utf-8',
       ARMAAN_LONGFORM_ROOT: loadLongformSettings().storageFolder
     })
+    const turnStartedAt = Date.now()
     const run = spawnCli(cli, args, { cwd: folder, env })
     const stop = (): void => run.stop()
     signal.addEventListener('abort', stop, { once: true })
@@ -426,6 +429,9 @@ async function runClaude(name: string, folder: string, conversation: Conversatio
       }
     })
     const exit = await run.exited
+    // agy run past the Bash(agy:*) rule (BUG-019): counted against the pacing limits and said in the chat.
+    const outside = countUntrackedAgyRuns(turnStartedAt, null).length
+    if (outside) note(`agy ran ${outside} time${outside === 1 ? '' : 's'} outside BridgeClip’s pacing while this reply ran; counted against your agy limits`)
     await new Promise<void>((resolve) => {
       if (!lines) return resolve()
       lines.once('close', () => resolve())

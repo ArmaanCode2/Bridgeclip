@@ -21,6 +21,21 @@ LOCAL_WHISPER_ERRORS = {
     "local_whisper_gpu": "Local Whisper could not use the GPU",
 }
 
+# Failures of the person's own transcription endpoint (Speech to text → Your endpoint), by reason.
+TRANSCRIPTION_ENDPOINT_ERRORS = {
+    "auth": "Transcription endpoint rejected the API key",
+    "quota": "Transcription endpoint refused for credit or quota",
+    "rate_limit": "Transcription endpoint is rate limiting",
+    "network": "Transcription endpoint could not be reached",
+    "unavailable": "Transcription endpoint could not be reached",
+    "bad_request": "Transcription endpoint rejected the request",
+    "rejected": "Transcription endpoint rejected the request",
+    "too_large": "Transcription endpoint refused the audio as too large",
+    "invalid_response": "Transcription endpoint returned an unusable response",
+    "response_too_large": "Transcription endpoint returned an unusable response",
+    "missing_word_timestamps": "Transcription endpoint returned no word timestamps",
+}
+
 # Planning failures from Gemini or an OpenAI-compatible endpoint, by the
 # AiClientError reason. These fixed strings are all the UI ever shows.
 AI_PROVIDER_ERRORS = {
@@ -112,6 +127,8 @@ def safe_processing_error(error: Exception) -> str:
         return AI_PROVIDER_ERRORS[reason]
     if type(error).__name__ == "VideoDownloadError":
         return TWITCH_ERRORS.get(getattr(error, "reason", None), "Video download failed")
+    if getattr(error, "endpoint", False) and getattr(error, "reason", None) in TRANSCRIPTION_ENDPOINT_ERRORS:
+        return TRANSCRIPTION_ENDPOINT_ERRORS[error.reason]
     if type(error).__name__ == "TranscriptionProviderError":
         return {
             "auth": "Transcription authentication failed",
@@ -123,6 +140,7 @@ def safe_processing_error(error: Exception) -> str:
             "rejected": "Transcription request rejected by provider",
             "invalid_response": "Transcription response was invalid",
             "response_too_large": "Transcription response was too large",
+            "too_large": "Transcription request rejected by provider",
         }.get(getattr(error, "reason", None), "Transcription failed")
     if type(error).__name__ in ("TranscriptionError", "SavedTranscriptError"):
         return {
@@ -132,6 +150,7 @@ def safe_processing_error(error: Exception) -> str:
             "audio_chunk_failed": "Transcription audio preparation failed",
             "audio_chunk_too_large": "Transcription audio chunk exceeded the size limit",
             "missing_word_timestamps": "Transcription response lacked word timestamps",
+            "endpoint_missing": "Transcription endpoint is not set up",
             "saved_transcript_unusable": SAVED_TRANSCRIPT_ERROR,
             **LOCAL_WHISPER_ERRORS,
         }.get(getattr(error, "reason", None), "Transcription failed")
@@ -163,7 +182,7 @@ def safe_failure_code(error: Exception) -> str:
             "response_too_large", "source_missing", "audio_extraction_failed",
             "audio_extraction_empty", "audio_missing", "translation_unsupported",
             "audio_duration_unknown", "audio_chunk_failed", "audio_chunk_too_large",
-            "missing_word_timestamps", "saved_transcript_unusable", *LOCAL_WHISPER_ERRORS,
+            "missing_word_timestamps", "saved_transcript_unusable", "endpoint_missing", "too_large", *LOCAL_WHISPER_ERRORS,
         }:
             return f"transcription.{reason}"
         return "transcription.unknown"

@@ -319,7 +319,7 @@ async function executeEditor(path: unknown, revision: unknown, candidateId: unkn
     }
     // The review runs on the chosen provider: Jev on OpenRouter, that provider's model otherwise.
     // The editor transcribes nothing, so it is never handed a local Whisper server.
-    const env: Record<string, string | undefined> = { ...runtimeEnvironment(), ...getSettingsForBridge({ ...settings, jevEnabled: 'on' }), ...claudePlanEnvironment(settings.aiProvider, { runFolder: run }), LOCAL_WHISPER_URL: '', PYTHONPATH: engine, PYTHONUNBUFFERED: '1', PYTHONDONTWRITEBYTECODE: '1' }
+    const env: Record<string, string | undefined> = { ...runtimeEnvironment(), ...getSettingsForBridge({ ...settings, jevEnabled: 'on' }), ...claudePlanEnvironment(settings.aiProvider, { runFolder: run }), LOCAL_WHISPER_URL: '', TRANSCRIPTION_ENDPOINT_URL: '', TRANSCRIPTION_ENDPOINT_API_KEY: '', TRANSCRIPTION_ENDPOINT_MODEL: '', PYTHONPATH: engine, PYTHONUNBUFFERED: '1', PYTHONDONTWRITEBYTECODE: '1' }
     const ffmpeg = resolveBinary('ffmpeg')
     if (ffmpeg !== 'ffmpeg' && (ffmpeg.includes('/') || ffmpeg.includes('\\'))) {
       const binDir = dirname(ffmpeg)

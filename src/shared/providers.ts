@@ -44,7 +44,8 @@ export function claudePlanBlock(status: Pick<AssistantProviderStatus, 'state' | 
   return null
 }
 
-export const TRANSCRIPTION_SOURCES = ['cloud', 'local'] as const
+/** OpenRouter's cloud, the person's own OpenAI-compatible endpoint, or Whisper on this computer. */
+export const TRANSCRIPTION_SOURCES = ['cloud', 'endpoint', 'local'] as const
 export type TranscriptionSource = (typeof TRANSCRIPTION_SOURCES)[number]
 
 export const LOCAL_WHISPER_MODES = ['builtin', 'server'] as const
@@ -57,8 +58,8 @@ export const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash'
 export const GEMINI_MODEL_SUGGESTIONS: readonly string[] = ['gemini-3.8-flash', 'gemini-3.1-pro-preview', 'gemini-3.5-flash-lite']
 export const DEFAULT_LOCAL_WHISPER_MODEL = 'small'
 
-/** One line of a Test connection result. */
-export type ProviderCheckId = 'server' | 'key' | 'model' | 'json' | 'images'
+/** One line of a Test connection result. `words` and `heard` belong to the transcription endpoint's test. */
+export type ProviderCheckId = 'server' | 'key' | 'model' | 'json' | 'images' | 'words' | 'heard'
 export type ProviderCheckState = 'ok' | 'failed' | 'warning' | 'skipped'
 export interface ProviderCheck {
   id: ProviderCheckId
@@ -72,7 +73,37 @@ export const PROVIDER_CHECK_LABELS: Record<ProviderCheckId, string> = {
   key: 'Key',
   model: 'Model',
   json: 'JSON answers',
-  images: 'Images'
+  images: 'Images',
+  words: 'Word timings',
+  heard: 'Words heard'
+}
+
+/**
+ * What testing the transcription endpoint tells the Settings page. Never contains a key. Messages are fixed
+ * sentences; words is the endpoint's own transcript of the test clip, cut down to letters, digits and simple punctuation.
+ */
+export interface TranscriptionTestResult {
+  ok: boolean
+  message: string
+  checks: ProviderCheck[]
+  /** The words the endpoint sent back for the test clip, with their times in seconds. At most 40. */
+  words: { word: string; start: number; end: number }[]
+  /** What was tested (transcriptionTestSubject), so a result is not shown for settings changed since. */
+  subject: string
+}
+
+/** Which endpoint and model a transcription test result is about. */
+export function transcriptionTestSubject(settings: { transcriptionEndpointUrl: string; transcriptionEndpointModel: string }): string {
+  const checked = checkEndpointUrl(settings.transcriptionEndpointUrl)
+  return `endpoint|${checked.ok ? checked.url : ''}|${settings.transcriptionEndpointModel.trim()}`
+}
+
+/** The OpenAI-style transcription URL for an endpoint base such as https://api.openai.com/v1, as the engine builds it. */
+export function transcriptionEndpointUrl(base: string): string {
+  const raw = base.trim().replace(/\/+$/, '')
+  if (!raw) return ''
+  if (raw.endsWith('/audio/transcriptions')) return raw
+  return raw.endsWith('/v1') ? `${raw}/audio/transcriptions` : `${raw}/v1/audio/transcriptions`
 }
 
 /** What "Test connection" tells the Settings page. Never contains a key or a provider reply. */
@@ -337,7 +368,7 @@ export function checkEndpointUrl(value: string): EndpointCheck {
 }
 
 export const LOCAL_WHISPER_URL_MESSAGE =
-  'Local Whisper must run on this computer or your private network. For a cloud service use Cloud transcription.'
+  'Local Whisper must run on this computer or your private network. For a cloud service, choose Your endpoint under Speech to text.'
 
 /**
  * Validates the URL of a Whisper server chosen under "Local Whisper". The privacy promise of that
@@ -380,9 +411,11 @@ export interface ProviderSetupInput {
   transcriptionSource: TranscriptionSource
   localWhisperMode: LocalWhisperMode
   localWhisperUrl: string
+  transcriptionEndpointUrl: string
+  transcriptionEndpointModel: string
 }
 
-export type SetupGapId = 'openrouter-key' | 'gemini-key' | 'openai-model' | 'whisper-url'
+export type SetupGapId = 'openrouter-key' | 'gemini-key' | 'openai-model' | 'whisper-url' | 'transcription-endpoint'
 
 export interface SetupGap {
   id: SetupGapId
@@ -406,6 +439,8 @@ export function aiReady(input: ProviderSetupInput): boolean {
 /** Whether the chosen way of turning speech into text has what it needs. */
 export function transcriptionReady(input: ProviderSetupInput): boolean {
   if (input.transcriptionSource === 'cloud') return input.openrouterConfigured
+  // The key is optional: a self-hosted service may need none.
+  if (input.transcriptionSource === 'endpoint') return Boolean(input.transcriptionEndpointUrl.trim() && input.transcriptionEndpointModel.trim())
   return input.localWhisperMode === 'builtin' || Boolean(input.localWhisperUrl.trim())
 }
 
@@ -437,6 +472,10 @@ export function setupGaps(input: ProviderSetupInput): SetupGap[] {
         message: 'Cloud transcription uses OpenRouter. Add an OpenRouter key, or switch transcription to Local Whisper.'
       })
     }
+  } else if (input.transcriptionSource === 'endpoint') {
+    if (!transcriptionReady(input)) {
+      gaps.push({ id: 'transcription-endpoint', label: 'a transcription endpoint', message: 'Enter your transcription endpoint’s URL and model name, or pick another Speech to text.' })
+    }
   } else if (input.localWhisperMode === 'server' && !input.localWhisperUrl.trim()) {
     gaps.push({ id: 'whisper-url', label: 'Whisper server URL', message: 'Enter your Whisper server URL, or use the built-in Whisper.' })
   }
@@ -445,7 +484,7 @@ export function setupGaps(input: ProviderSetupInput): SetupGap[] {
 
 /**
  * Why titles and captions cannot be written with the saved choices, or null. Writing needs the
- * chosen AI provider, and a way to transcribe the clip: OpenRouter's cloud, or Local Whisper.
+ * chosen AI provider, and a way to transcribe the clip: OpenRouter's cloud, the person's endpoint, or Local Whisper.
  */
 export function metadataWriterGap(input: ProviderSetupInput): string | null {
   if (!aiReady(input)) {
@@ -453,6 +492,9 @@ export function metadataWriterGap(input: ProviderSetupInput): string | null {
   }
   if (input.transcriptionSource === 'cloud' && !input.openrouterConfigured) {
     return 'Clips are transcribed with OpenRouter’s cloud for titles and captions. Add an OpenRouter key, or switch Speech to text to Local Whisper in Settings.'
+  }
+  if (input.transcriptionSource === 'endpoint' && !transcriptionReady(input)) {
+    return 'Enter your transcription endpoint’s URL and model name in Settings to transcribe clips for titles and captions.'
   }
   if (input.transcriptionSource === 'local' && input.localWhisperMode === 'server' && !input.localWhisperUrl.trim()) {
     return 'Enter your Whisper server URL in Settings, or use the built-in Whisper, to transcribe clips for titles and captions.'

@@ -49,7 +49,8 @@ function setup(settingsPatch = {}, resumable = {}, claude = { state: 'connected'
         calls.enqueued.push({ config, request })
         return { id: jobId, status: 'pending' }
       },
-      resumableJob: (jobId) => resumable[jobId] ?? null
+      resumableJob: (jobId) => resumable[jobId] ?? null,
+      isPartialTranscript: (file) => file.endsWith('transcript.partial.json')
     },
     './logger': { logger: { info() {}, warn() {}, error() {} } },
     './security': { assertMediaPath: () => {}, isWebUrl: () => false },
@@ -83,6 +84,19 @@ test('continuing skips the transcription checks but keeps the submitted options 
     assert.equal(config.resumeTranscript, '/clips/earlier/transcript.json')
     assert.equal(request.resumeTranscript, undefined, 'Run again on the new job transcribes again')
   }
+})
+
+test('continuing from a partial transcript still checks and keeps what transcription needs (BUG-029)', async () => {
+  // A run that stopped mid-transcription transcribes the rest, so a missing OpenRouter key still blocks it.
+  const blocked = setup()
+  assert.match((await blocked.mod.startClipJobRequest(REQUEST, { resumeTranscript: '/clips/earlier/transcript.partial.json' })).error, /Cloud transcription uses OpenRouter/)
+  // Advanced on OpenRouter keeps its transcription model for the rest.
+  const advanced = { ...REQUEST, clippingMode: 'advanced', plannerModel: 'vendor/planner', transcriptionModel: 'openai/whisper-large-v3' }
+  const { mod, calls } = setup({ aiProvider: 'openrouter', openrouterApiKey: 'sk-or' })
+  // It transcribes, so like a fresh start it waits for Enable GPU, which this setup always has running.
+  assert.match((await mod.startClipJobRequest(advanced, { resumeTranscript: '/clips/earlier/transcript.partial.json' })).error, /Enable GPU/)
+  assert.deepEqual(calls.advanced.map((call) => [...call]), [['vendor/planner', 'openai/whisper-large-v3']])
+  assert.equal(calls.validated[0].transcriptionOptional, false)
 })
 
 test('the planner still has to be ready when continuing', async () => {

@@ -75,6 +75,8 @@ export interface JobSnapshot {
   output: JobOutput | null
   /** A failed or cancelled run that saved its transcript, so it can continue from it without transcribing again. */
   transcriptSaved?: boolean
+  /** The saved transcript is only the part done before the run stopped mid-transcription: Continue transcribes the rest. */
+  transcriptPartial?: boolean
   /** The run folder inside the output directory. */
   outputDir: string
   queuedAt: string

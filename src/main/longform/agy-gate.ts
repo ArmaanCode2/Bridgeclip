@@ -2,6 +2,7 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import { randomUUID } from 'crypto'
 import { logger } from '../logger'
+import { agyConversationsSince } from './agy-transcript'
 import { loadLongformSettings, longformDataFolder } from './settings'
 import type { AgyLimits, AgyPacingState } from '../../shared/longform-videos'
 
@@ -143,6 +144,51 @@ function changed(): void {
  */
 export function holdAgyGateForQuit(ms = 20_000): void {
   closedUntil = Date.now() + ms
+}
+
+/** Before a run's recorded start and after its end, a conversation still counts as that run's (clock and folder timing). */
+const RUN_SLACK_MS = 5000
+
+/**
+ * agy conversations started at or after `sinceMs` that no run through this gate started. The gate
+ * lets one run through at a time, so a conversation started while a run was going (or its
+ * sub-agents) belongs to that run; any other was started outside BridgeClip's pacing (BUG-019).
+ */
+export function untrackedAgyConversations(sinceMs: number, now = Date.now()): { id: string; startedAt: number }[] {
+  const file = readGate()
+  const known = new Set(file.runs.map((run) => run.conversationId).filter((id): id is string => !!id))
+  // A run still going owns everything up to now, with the same slack (folder times carry fractions of a millisecond).
+  const windows = file.runs.map((run) => [Date.parse(run.startedAt) - RUN_SLACK_MS, (run.endedAt ? Date.parse(run.endedAt) : now) + RUN_SLACK_MS])
+  return agyConversationsSince(sinceMs).filter((conversation) =>
+    !known.has(conversation.id) && !windows.some(([from, to]) => conversation.startedAt >= from && conversation.startedAt <= to))
+}
+
+/** Counts agy runs BridgeClip didn't start against the hourly and daily run limits, as runs that already ended. */
+export function recordUntrackedAgyRuns(found: { id: string; startedAt: number }[], videoId: string | null): void {
+  const file = readGate()
+  for (const conversation of found) {
+    if (file.runs.some((run) => run.conversationId === conversation.id)) continue
+    const at = new Date(conversation.startedAt).toISOString()
+    file.runs.push({ id: randomUUID(), startedAt: at, endedAt: at, images: 0, videoId, conversationId: conversation.id, result: 'ok' })
+  }
+  file.runs.sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt))
+  writeGate(file)
+  changed()
+}
+
+/** agy runs no gate run started since `sinceMs`, counted against the limits; returns them. Never throws. */
+export function countUntrackedAgyRuns(sinceMs: number, videoId: string | null): { id: string; startedAt: number }[] {
+  try {
+    const found = untrackedAgyConversations(sinceMs)
+    if (found.length) {
+      recordUntrackedAgyRuns(found, videoId)
+      logger.warn('longform.agy_gate.untracked_runs', { runs: found.length })
+    }
+    return found
+  } catch (error) {
+    logger.warn('longform.agy_gate.untracked_check_failed', { message: error instanceof Error ? error.message : 'unknown' })
+    return []
+  }
 }
 
 /** True while an agy run started through the gate has not finished. */

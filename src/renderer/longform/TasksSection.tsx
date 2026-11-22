@@ -27,7 +27,7 @@ export function TasksSection(): React.JSX.Element {
       <PanelHeader
         icon={<IconTile><ListTodo /></IconTile>}
         title="Tasks"
-        description="Effort defaults to medium. Claude's short names always use the newest model of that family; Other… takes any full model id. agy's list is read from agy."
+        description="Effort defaults to medium. Claude's short names always use the newest model of that family; Other… takes any full model id. agy's list is read from agy. A Claude task can run any command on this computer as you (Bash can't be kept to the video folder), and only research and fact-check can search the web."
         action={
           <Button
             size="sm"

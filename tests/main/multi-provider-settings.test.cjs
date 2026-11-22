@@ -175,7 +175,7 @@ const REJECTED_URLS = [
   `https://example.com/${'a'.repeat(520)}`
 ]
 
-const WHISPER_PRIVACY_MESSAGE = /Local Whisper must run on this computer or your private network\. For a cloud service use Cloud transcription\./
+const WHISPER_PRIVACY_MESSAGE = /Local Whisper must run on this computer or your private network\. For a cloud service, choose Your endpoint under Speech to text\./
 const isPublicOnly = (input) => /api\.openai\.com|example\.com/.test(input)
 
 test('endpoint URLs: accepted forms are normalised, unsafe ones are refused and change nothing', () => {

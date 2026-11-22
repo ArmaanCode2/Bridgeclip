@@ -190,6 +190,7 @@ test('the native picker authorizes media and shell opening rejects aliased appli
       './job-manager': { initJobManager() {} },
       './job-start': {},
       './provider-checks': {},
+      './transcription-endpoint': {},
       './assistant/providers': {},
       './whisper-models': {},
       './whisper-setup': {},

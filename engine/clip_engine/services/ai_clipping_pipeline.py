@@ -20,7 +20,7 @@ import shutil
 import tempfile
 import time
 import uuid
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from enum import Enum
 from typing import Any, Callable, Optional
 
@@ -76,9 +76,14 @@ from clip_engine.services.s3_upload_service import (
     UploadResult,
 )
 from clip_engine.services.transcription_service import (
+    PARTIAL_TRANSCRIPT_NAME,
+    TRANSCRIPTION_CHUNK_SECONDS,
     NoAudioTrackError,
     TranscriptionResult,
     TranscriptionService,
+    is_partial_transcript,
+    join_after,
+    load_partial_transcript,
     load_saved_transcript,
 )
 from clip_engine.services.visual_clip_sampling import has_visual_change, sample_frames_at, sample_visual_planning_frames
@@ -357,18 +362,52 @@ class AIClippingPipeline:
                 job_id, JobStatus.TRANSCRIBING, 15 + 10 * done / total, f'Transcribing audio, part {done + 1} of {total}…',
                 stage_id='transcription', stage_percent=100 * done / total, completed=done, total=total, unit='chunks')
             try:
-                if request.resume_transcript_path:
+                if request.resume_transcript_path and not is_partial_transcript(request.resume_transcript_path):
                     # An earlier run of this video already transcribed it; only the later steps run again.
                     transcription_result, transcription_status, transcript_range = await asyncio.to_thread(
                         load_saved_transcript, request.resume_transcript_path, transcript_range, video_duration)
                 else:
-                    transcription_result = await self.transcription_service.transcribe(
-                        video_path=download_result.video_path,
-                        work_dir=work_dir,
-                        keyterms=transcription_terms(request.keyterms, source_context) if source_context else request.keyterms,
-                        start_seconds=transcript_range[0],
-                        end_seconds=transcript_range[1],
-                    )
+                    # A run that stopped part-way through transcription saved the words up to there:
+                    # only the rest is transcribed (BUG-029).
+                    prefix, prefix_language, start_at = [], None, transcript_range[0]
+                    resumed = bool(request.resume_transcript_path)
+                    if resumed:
+                        prefix, prefix_language, start_at = await asyncio.to_thread(
+                            load_partial_transcript, request.resume_transcript_path, transcript_range, video_duration)
+
+                    def joined(segments):
+                        # The continuation's audio starts a little before the stop: words already saved are dropped.
+                        return join_after(prefix, segments, start_at) if resumed else segments
+
+                    if self.local_mode:
+                        # After each chunk, what is transcribed so far, so a run that stops can continue from it.
+                        self.transcription_service.chunk_callback = lambda segments, language, until: self._save_partial_transcript(
+                            job_id, joined(segments), prefix_language or language, transcript_range, until, video_duration)
+                    end_at = video_duration if transcript_range[1] is None else transcript_range[1]
+                    if prefix and end_at - start_at <= 0.5:
+                        transcription_result = TranscriptionResult(
+                            segments=prefix, full_text=" ".join(s.text for s in prefix), language=prefix_language,
+                            provider="saved", model="saved")
+                    else:
+                        continuing = {
+                            # Local Whisper keeps the language the stopped run settled on.
+                            "language": prefix_language if self.settings.transcription_source == "local" else None,
+                            # Speaker labels of the continued chunks don't reuse the saved chunks' numbers.
+                            "chunk_offset": round((start_at - (transcript_range[0] or 0)) / TRANSCRIPTION_CHUNK_SECONDS),
+                        } if resumed else {}
+                        transcription_result = await self.transcription_service.transcribe(
+                            video_path=download_result.video_path,
+                            work_dir=work_dir,
+                            keyterms=transcription_terms(request.keyterms, source_context) if source_context else request.keyterms,
+                            start_seconds=start_at,
+                            end_seconds=transcript_range[1],
+                            **continuing,
+                        )
+                        if resumed:
+                            segments = joined(transcription_result.segments)
+                            transcription_result = replace(
+                                transcription_result, segments=segments, full_text=" ".join(s.text for s in segments),
+                                language=prefix_language or transcription_result.language)
             except NoAudioTrackError:
                 logger.info("Source has no audio track; trying visual-only planning")
                 transcription_result = TranscriptionResult(segments=[], full_text="", provider="no_audio")
@@ -379,6 +418,7 @@ class AIClippingPipeline:
             finally:
                 self.transcription_service.progress_callback = previous_transcription_progress
                 self.transcription_service.detail_callback = None
+                self.transcription_service.chunk_callback = None
             stage_timings["transcription"] = time.perf_counter() - stage_start
             logger.info(f"Transcription complete: {len(transcription_result.segments)} segments")
 
@@ -410,6 +450,13 @@ class AIClippingPipeline:
 
             if self.local_mode:
                 transcript_url = self._save_local_json(job_id, "transcript", transcript_data)
+                # The whole transcript is saved: the one saved chunk by chunk is no longer needed.
+                try:
+                    os.remove(os.path.join(self._get_local_output_dir(job_id), PARTIAL_TRANSCRIPT_NAME))
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    logger.warning("Could not remove the partial transcript", exc_info=True)
                 transcript_upload = UploadResult(
                     s3_url=transcript_url, bucket="local", key=transcript_url,
                     file_size_bytes=0, content_type="application/json",
@@ -1082,7 +1129,7 @@ class AIClippingPipeline:
                     "planner_model": self.settings.planner_model if uses_openrouter(self.settings) else active_model(self.settings),
                     # A continued run transcribed nothing; Advanced mode then has no transcription model.
                     "transcription_model": (
-                        "saved transcript" if request.resume_transcript_path
+                        "saved transcript" if request.resume_transcript_path and not is_partial_transcript(request.resume_transcript_path)
                         else self.settings.local_whisper_model if self.settings.transcription_source == "local"
                         else self.settings.transcription_model),
                     "aspect_ratio": request.aspect_ratio,
@@ -1494,6 +1541,20 @@ class AIClippingPipeline:
         output_dir = os.path.join(self.settings.local_output_dir, job_id)
         os.makedirs(output_dir, exist_ok=True)
         return output_dir
+
+    def _save_partial_transcript(self, job_id: str, segments: list, language: Optional[str],
+                                 transcript_range: tuple, until: float, duration: float) -> None:
+        """The words transcribed so far, so a run that stops can continue after them (BUG-029)."""
+        self._save_local_json(job_id, "transcript.partial", {
+            "segments": [asdict(segment) for segment in segments],
+            "full_text": " ".join(segment.text for segment in segments),
+            "language": language,
+            "status": "available",
+            "captions_available": bool(segments),
+            "source_range": [transcript_range[0], until],
+            "partial_until_seconds": until,
+            "source_duration_seconds": duration,
+        }, compact=True)
 
     def _save_local_json(self, job_id: str, name: str, data: dict, compact: bool = False) -> str:
         """Save a JSON artifact to the local output directory."""

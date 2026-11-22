@@ -7,7 +7,7 @@ import { ensureOutputDir } from './file-manager'
 import { getBridgeRunnerPath, getEnginePath, preflightCheck, resolvePythonPath, runtimeEnvironment, validatePython, type ClipJobConfig } from './pipeline-runner'
 import { checkLocalWhisper } from './provider-checks'
 import { createRunRecord, finishRunRecord } from './run-history'
-import { enqueueJob, resumableJob } from './job-manager'
+import { enqueueJob, isPartialTranscript, resumableJob } from './job-manager'
 import { logger } from './logger'
 import { assertChatFile, assertMediaPath, isWebUrl } from './security'
 import { assertPublicWebUrl } from './network-policy'
@@ -33,10 +33,12 @@ export type StartJobResult = { jobId: string; queued: boolean; job: JobSnapshot 
 export async function startClipJobRequest(request: unknown, options: { resumeTranscript?: string } = {}): Promise<StartJobResult> {
   let config: ClipJobConfig
   const settings = loadSettings()
-  // Continuing from a saved transcript skips transcription, so nothing it needs is checked.
-  const transcribes = !options.resumeTranscript
+  // Continuing from a whole saved transcript skips transcription, so nothing it needs is checked. A partial
+  // one, saved chunk by chunk by a run that stopped mid-transcription, still transcribes the rest.
+  const transcribes = !options.resumeTranscript || isPartialTranscript(options.resumeTranscript)
   try {
-    config = validateJobConfig(request, { transcriptionOptional: !transcribes || settings.transcriptionSource === 'local' })
+    // Local Whisper and Your endpoint use their own model, so no OpenRouter transcription model is required.
+    config = validateJobConfig(request, { transcriptionOptional: !transcribes || settings.transcriptionSource !== 'cloud' })
   } catch (error) { return { error: error instanceof Error ? error.message : 'Invalid job options' } }
   // Kept as submitted: Run again and Continue check it against the Settings of their own moment.
   const submitted: ClipJobConfig = { ...config }
@@ -69,8 +71,8 @@ export async function startClipJobRequest(request: unknown, options: { resumeTra
 
   try {
     if (config.clippingMode === 'advanced') {
-      // Local Whisper or a saved transcript: any cloud transcription model is ignored rather than validated.
-      if (settings.transcriptionSource === 'local' || !transcribes) delete config.transcriptionModel
+      // Local Whisper, Your endpoint or a saved transcript: any OpenRouter transcription model is ignored rather than validated.
+      if (settings.transcriptionSource !== 'cloud' || !transcribes) delete config.transcriptionModel
       config.plannerCapabilities = await resolveAdvancedModels(config.plannerModel!, config.transcriptionModel)
     }
     if (isWebUrl(config.videoUrl)) await assertPublicWebUrl(config.videoUrl)

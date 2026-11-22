@@ -1,4 +1,4 @@
-import { closeSync, existsSync, fstatSync, openSync, readSync, readdirSync } from 'fs'
+import { closeSync, existsSync, fstatSync, openSync, readSync, readdirSync, statSync } from 'fs'
 import { homedir } from 'os'
 import { join } from 'path'
 
@@ -125,6 +125,22 @@ export function readAgyLimit(conversationId: string): AgyLimitFound {
     } catch { /* an unreadable transcript is not a limit */ }
   }
   return found
+}
+
+/** agy conversations whose folder was made at or after `sinceMs`, oldest first, with that time. */
+export function agyConversationsSince(sinceMs: number): { id: string; startedAt: number }[] {
+  const brain = join(agyDataFolder(), 'brain')
+  let names: string[] = []
+  try { names = readdirSync(brain) } catch { return [] }
+  return names.filter((name) => CONVERSATION_ID.test(name)).flatMap((id) => {
+    try {
+      const info = statSync(join(brain, id))
+      const startedAt = info.birthtimeMs || info.ctimeMs
+      return info.isDirectory() && startedAt >= sinceMs ? [{ id, startedAt }] : []
+    } catch {
+      return []
+    }
+  }).sort((a, b) => a.startedAt - b.startedAt)
 }
 
 /** Conversations agy handed work to (for example its image sub-agent), from `.system_generated/subagents/<id>.json`. */

@@ -19,7 +19,7 @@ interface SettingsState extends ClipSettings {
    * change that depends on current values (like moving to a model that fits) is never based on a stale read.
    */
   save: (settings: SettingsPatch) => Promise<void>
-  replaceApiKey: (key: 'openrouterApiKey' | 'zernioApiKey' | 'geminiApiKey' | 'openaiCompatibleApiKey', value: string) => Promise<void>
+  replaceApiKey: (key: 'openrouterApiKey' | 'zernioApiKey' | 'geminiApiKey' | 'openaiCompatibleApiKey' | 'transcriptionEndpointApiKey', value: string) => Promise<void>
   /** Creates or edits a saved model card, in the save queue. Rejects with main's reason. */
   saveModelPreset: (input: ModelPresetInput) => Promise<void>
   deleteModelPreset: (id: string) => Promise<void>
@@ -50,6 +50,9 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   claudePlanEffort: DEFAULT_CLAUDE_PLAN_EFFORT,
   claudePlanVision: 'off',
   transcriptionSource: 'cloud',
+  transcriptionEndpointUrl: '',
+  transcriptionEndpointModel: '',
+  transcriptionEndpointConfigured: false,
   localWhisperMode: 'builtin',
   localWhisperUrl: '',
   localWhisperModel: DEFAULT_LOCAL_WHISPER_MODEL,
@@ -158,6 +161,9 @@ function pickSettings(s: ClipSettings): ClipSettings {
     claudePlanEffort: s.claudePlanEffort ?? DEFAULT_CLAUDE_PLAN_EFFORT,
     claudePlanVision: s.claudePlanVision ?? 'off',
     transcriptionSource: s.transcriptionSource ?? 'cloud',
+    transcriptionEndpointUrl: s.transcriptionEndpointUrl ?? '',
+    transcriptionEndpointModel: s.transcriptionEndpointModel ?? '',
+    transcriptionEndpointConfigured: s.transcriptionEndpointConfigured ?? false,
     localWhisperMode: s.localWhisperMode ?? 'builtin',
     localWhisperUrl: s.localWhisperUrl ?? '',
     localWhisperModel: s.localWhisperModel ?? DEFAULT_LOCAL_WHISPER_MODEL,
@@ -199,13 +205,15 @@ export function useSetupState(): SetupState {
   const transcriptionSource = useSettingsStore((s) => s.transcriptionSource)
   const localWhisperMode = useSettingsStore((s) => s.localWhisperMode)
   const localWhisperUrl = useSettingsStore((s) => s.localWhisperUrl)
+  const transcriptionEndpointUrl = useSettingsStore((s) => s.transcriptionEndpointUrl)
+  const transcriptionEndpointModel = useSettingsStore((s) => s.transcriptionEndpointModel)
   const tools = useSettingsStore((s) => s.toolStatus)
   const toolError = useSettingsStore((s) => s.toolError)
   const checkingTools = useSettingsStore((s) => s.checkingTools)
 
   const gaps = setupGaps({
     aiProvider, openrouterConfigured, geminiConfigured, openaiCompatibleUrl, openaiCompatibleModel,
-    transcriptionSource, localWhisperMode, localWhisperUrl
+    transcriptionSource, localWhisperMode, localWhisperUrl, transcriptionEndpointUrl, transcriptionEndpointModel
   })
   const toolsOk = toolError ? false : tools
     ? tools.python && tools.pythonDeps && tools.ffmpeg && tools.ffprobe && tools.ytdlp && tools.engine && tools.bridgeRunner
@@ -224,7 +232,8 @@ export function useMetadataWriterGap(): string | null {
   return useSettingsStore((s) => metadataWriterGap({
     aiProvider: s.aiProvider, openrouterConfigured: s.openrouterConfigured, geminiConfigured: s.geminiConfigured,
     openaiCompatibleUrl: s.openaiCompatibleUrl, openaiCompatibleModel: s.openaiCompatibleModel,
-    transcriptionSource: s.transcriptionSource, localWhisperMode: s.localWhisperMode, localWhisperUrl: s.localWhisperUrl
+    transcriptionSource: s.transcriptionSource, localWhisperMode: s.localWhisperMode, localWhisperUrl: s.localWhisperUrl,
+    transcriptionEndpointUrl: s.transcriptionEndpointUrl, transcriptionEndpointModel: s.transcriptionEndpointModel
   }))
 }
 

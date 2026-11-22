@@ -334,6 +334,22 @@ class AdvancedModeWithLocalWhisperTests(unittest.TestCase):
         with patch.dict(os.environ, {"TRANSCRIPTION_SOURCE": "local"}), self.assertRaises(ValueError):
             bridge.validate_config(self.config(planner_model=""))
 
+    def test_your_endpoint_needs_no_openrouter_transcription_model(self):
+        with patch.dict(os.environ, {"TRANSCRIPTION_SOURCE": "endpoint"}):
+            self.assertEqual(bridge.validate_config(self.config())["planner_model"], "vendor/planner")
+
+    def test_a_partial_transcript_still_transcribes_so_cloud_needs_its_model(self):
+        # BUG-029: Continue from transcript.partial.json transcribes the rest.
+        partial = os.path.abspath(os.path.join("run", "transcript.partial.json"))
+        with patch.dict(os.environ, {"TRANSCRIPTION_SOURCE": "cloud"}):
+            with self.assertRaises(ValueError):
+                bridge.validate_config(self.config(resume_transcript=partial))
+            whole = os.path.abspath(os.path.join("run", "transcript.json"))
+            self.assertEqual(bridge.validate_config(self.config(resume_transcript=whole))["resume_transcript"], whole)
+            self.assertEqual(bridge.validate_config(self.config(resume_transcript=partial, transcription_model="vendor/speech"))["resume_transcript"], partial)
+        with self.assertRaises(ValueError):
+            bridge.validate_config(self.config(resume_transcript=os.path.abspath("notes.json")))
+
 
 class ProviderConfigurationTests(unittest.TestCase):
     """Which settings each AI provider and transcription source needs."""
@@ -368,6 +384,11 @@ class ProviderConfigurationTests(unittest.TestCase):
             (dict(ai_provider="claude-plan", transcription_source="local"), ["CLAUDE_PLAN_RUNNER"]),
             # Cloud transcription still runs on OpenRouter.
             (dict(ai_provider="claude-plan", claude_plan_runner='{"command": ["claude"]}'), ["OPENROUTER_API_KEY"]),
+            # Your endpoint needs its URL and model, never an OpenRouter key; its own key is optional.
+            (dict(ai_provider="gemini", gemini_api_key="g", transcription_source="endpoint"),
+             ["TRANSCRIPTION_ENDPOINT_URL", "TRANSCRIPTION_ENDPOINT_MODEL"]),
+            (dict(ai_provider="gemini", gemini_api_key="g", transcription_source="endpoint",
+                  transcription_endpoint_url="https://api.example.com/v1", transcription_endpoint_model="whisper-1"), []),
         ]
         for values, expected in cases:
             with self.subTest(values=values):

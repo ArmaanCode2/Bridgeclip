@@ -235,8 +235,9 @@ function OpusClipCard({ headline, comparison, basis }: { headline: string; compa
  */
 function costNotTracked(costs: ApiCosts | null): boolean {
   if (!costs?.cost_incomplete) return false
+  // Your transcription endpoint has no price BridgeClip knows, like a Gemini key or a custom AI endpoint.
   return [costs.planning?.provider, costs.layout_vision?.provider, costs.transcription?.provider]
-    .some((provider) => provider === 'gemini' || provider === 'openai-compatible')
+    .some((provider) => provider === 'gemini' || provider === 'openai-compatible' || provider === 'endpoint')
 }
 
 /** "Transcribe $0.02 · plan $0.11", from the parts the run recorded. */

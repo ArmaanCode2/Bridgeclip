@@ -31,6 +31,8 @@ _protocol = None
 
 # Mirrors DURATION_OPTIONS in src/shared/job-contract.ts.
 DURATION_RANGE_IDS = ("xshort", "short", "medium", "long", "xlong", "extended", "feature")
+# What a run saves after each transcribed chunk; Continue transcribes only the rest (BUG-029).
+PARTIAL_TRANSCRIPT = "transcript.partial.json"
 
 # Known failure classes -> (message, hint). Raw engine errors can contain
 # request URLs, proxy credentials and local paths, so only these fixed strings
@@ -137,6 +139,34 @@ FAILURES = (
     (("not enough disk space to save clips",),
      "There is not enough free disk space to finish this video.",
      "Free space on your startup disk and the output drive, then retry. Source videos can use several GB while clipping."),
+    # Speech to text → Your endpoint. Before the OpenRouter entries, so its failures never name OpenRouter.
+    (("transcription endpoint is not set up",),
+     "Your transcription endpoint is not set up.",
+     "Enter its URL and model name in Settings → AI & transcription, then use Test transcription."),
+    (("transcription endpoint rejected the api key",),
+     "Your transcription endpoint rejected the API key.",
+     "Check the key in Settings → AI & transcription → Your endpoint, then use Test transcription."),
+    (("transcription endpoint refused for credit or quota",),
+     "Your transcription endpoint refused the request for credit or quota.",
+     "Check that service's account and limits, then run again."),
+    (("transcription endpoint is rate limiting",),
+     "Your transcription endpoint is limiting requests after automatic retries.",
+     "Wait a few minutes, then run again."),
+    (("transcription endpoint could not be reached",),
+     "Your transcription endpoint could not be reached.",
+     "Check that the service is running and its URL in Settings. Test transcription shows what fails."),
+    (("transcription endpoint refused the audio as too large",),
+     "Your transcription endpoint refused the audio as too large.",
+     "Each part sent is about 10 MB of WAV audio. Raise the server's upload limit (for example nginx client_max_body_size), or use another service."),
+    (("transcription endpoint rejected the request",),
+     "Your transcription endpoint rejected the transcription request.",
+     "The model may not exist there or may not give word timestamps (verbose_json). Run Test transcription in Settings."),
+    (("transcription endpoint returned no word timestamps",),
+     "Your transcription endpoint returned a transcript without word timestamps.",
+     "Use a model that gives word timestamps, such as whisper-1. Test transcription checks this."),
+    (("transcription endpoint returned an unusable response",),
+     "Your transcription endpoint returned an unusable response.",
+     "Run Test transcription in Settings. If it passes, retry the run."),
     (("transcription authentication failed",),
      "OpenRouter rejected the transcription request.",
      "Check the OpenRouter API key in Settings."),
@@ -253,9 +283,16 @@ def missing_configuration(settings, transcribes: bool = True) -> list[str]:
         missing.append("OPENROUTER_API_KEY")
     if not transcribes:
         return missing
-    if getattr(settings, "transcription_source", "cloud") == "local":
+    source = getattr(settings, "transcription_source", "cloud")
+    if source == "local":
         if getattr(settings, "local_whisper_mode", "builtin") == "server" and not getattr(settings, "local_whisper_url", None):
             missing.append("LOCAL_WHISPER_URL")
+    elif source == "endpoint":
+        # The person's own transcription service; its key is optional.
+        if not getattr(settings, "transcription_endpoint_url", None):
+            missing.append("TRANSCRIPTION_ENDPOINT_URL")
+        if not getattr(settings, "transcription_endpoint_model", None):
+            missing.append("TRANSCRIPTION_ENDPOINT_MODEL")
     elif not settings.openrouter_api_key and "OPENROUTER_API_KEY" not in missing:
         missing.append("OPENROUTER_API_KEY")
     return missing
@@ -357,7 +394,9 @@ async def run(config: dict) -> bool:
 
     settings = get_settings()
 
-    missing = missing_configuration(settings, transcribes=not config.get("resume_transcript"))
+    # A whole saved transcript skips transcription; a partial one (a run that stopped part-way) transcribes the rest.
+    resume = config.get("resume_transcript")
+    missing = missing_configuration(settings, transcribes=not resume or os.path.basename(str(resume)) == PARTIAL_TRANSCRIPT)
     if missing:
         prefix = "API keys" if all(m.endswith("_KEY") for m in missing) else "configuration"
         emit({"type": "error", "message": f"Missing required {prefix}: {', '.join(missing)}"})
@@ -491,9 +530,10 @@ def validate_config(config: object) -> dict:
     resume = config.get("resume_transcript")
     if resume is not None and (
         not isinstance(resume, str) or len(resume) > 4096 or "\0" in resume
-        or not os.path.isabs(resume) or os.path.basename(resume) != "transcript.json"
+        or not os.path.isabs(resume) or os.path.basename(resume) not in ("transcript.json", PARTIAL_TRANSCRIPT)
     ):
         raise ValueError("Invalid saved transcript")
+    partial = resume is not None and os.path.basename(resume) == PARTIAL_TRANSCRIPT
     # Main copies the chosen chat file into the run folder under one of these names.
     chat = config.get("chat_file")
     if chat is not None and (
@@ -501,8 +541,8 @@ def validate_config(config: object) -> dict:
         or not os.path.isabs(chat) or os.path.basename(chat) not in ("chat.json", "chat.json.gz")
     ):
         raise ValueError("Invalid chat file")
-    # Local Whisper, or a saved transcript, means no cloud transcription model is used.
-    local_transcription = os.environ.get("TRANSCRIPTION_SOURCE") == "local" or resume is not None
+    # Local Whisper, the person's own endpoint, or a whole saved transcript means no OpenRouter transcription model is used.
+    local_transcription = os.environ.get("TRANSCRIPTION_SOURCE") in ("local", "endpoint") or (resume is not None and not partial)
     for field in ("planner_model", "transcription_model"):
         if config.get("clipping_mode") == "advanced":
             value = config.get(field)

@@ -51,8 +51,12 @@ export interface AppSettings extends JevThresholdSettings {
   claudePlanEffort: ClaudePlanEffort
   /** 'on' sends video frames to the Claude plan. */
   claudePlanVision: string
-  /** Speech-to-text source: Cloud (OpenRouter) or Local Whisper. */
+  /** Speech-to-text source: Cloud (OpenRouter), the person's own endpoint, or Local Whisper. */
   transcriptionSource: TranscriptionSource
+  /** Your endpoint: an OpenAI-compatible /audio/transcriptions service. The key may be empty (a self-hosted one may need none). */
+  transcriptionEndpointUrl: string
+  transcriptionEndpointApiKey: string
+  transcriptionEndpointModel: string
   /** Built-in runs Whisper inside the engine's Python; server calls an OpenAI-compatible /audio/transcriptions URL. */
   localWhisperMode: LocalWhisperMode
   /** Only used in server mode. Empty means not configured. */
@@ -89,18 +93,19 @@ export interface StoredModelPreset extends ModelPreset {
   apiKey: string
 }
 
-export type ApiKeyName = 'openrouterApiKey' | 'zernioApiKey' | 'geminiApiKey' | 'openaiCompatibleApiKey'
-export type PublicSettings = Pick<AppSettings, 'outputDirectory' | 'pythonPath' | 'customVocabulary' | 'jevEnabled' | 'jevVisualContext' | 'sourceContextWebResearch' | 'aiProvider' | 'claudePlanModel' | 'claudePlanEffort' | 'claudePlanVision' | 'geminiModel' | 'openaiCompatibleUrl' | 'openaiCompatibleModel' | 'openaiCompatibleVision' | 'openaiCompatibleTimeout' | 'transcriptionSource' | 'localWhisperMode' | 'localWhisperUrl' | 'localWhisperModel' | 'localWhisperDevice' | 'localWhisperLanguage' | 'webcamPosition' | 'webcamLocation' | 'screenFraming' | 'videoEncoder' | 'clipJudge' | keyof JevThresholdSettings> & {
+export type ApiKeyName = 'openrouterApiKey' | 'zernioApiKey' | 'geminiApiKey' | 'openaiCompatibleApiKey' | 'transcriptionEndpointApiKey'
+export type PublicSettings = Pick<AppSettings, 'outputDirectory' | 'pythonPath' | 'customVocabulary' | 'jevEnabled' | 'jevVisualContext' | 'sourceContextWebResearch' | 'aiProvider' | 'claudePlanModel' | 'claudePlanEffort' | 'claudePlanVision' | 'geminiModel' | 'openaiCompatibleUrl' | 'openaiCompatibleModel' | 'openaiCompatibleVision' | 'openaiCompatibleTimeout' | 'transcriptionSource' | 'transcriptionEndpointUrl' | 'transcriptionEndpointModel' | 'localWhisperMode' | 'localWhisperUrl' | 'localWhisperModel' | 'localWhisperDevice' | 'localWhisperLanguage' | 'webcamPosition' | 'webcamLocation' | 'screenFraming' | 'videoEncoder' | 'clipJudge' | keyof JevThresholdSettings> & {
   openrouterConfigured: boolean
   zernioConfigured: boolean
   geminiConfigured: boolean
   openaiCompatibleConfigured: boolean
+  transcriptionEndpointConfigured: boolean
   /** Saved models without their keys. */
   modelPresets: PublicModelPreset[]
   activeModelPreset: string
 }
 
-const SECRET_KEYS = ['openrouterApiKey', 'zernioApiKey', 'geminiApiKey', 'openaiCompatibleApiKey'] as const
+const SECRET_KEYS = ['openrouterApiKey', 'zernioApiKey', 'geminiApiKey', 'openaiCompatibleApiKey', 'transcriptionEndpointApiKey'] as const
 type SecretKey = (typeof SECRET_KEYS)[number]
 
 const DEFAULT_SETTINGS: AppSettings = {
@@ -122,6 +127,9 @@ const DEFAULT_SETTINGS: AppSettings = {
   claudePlanEffort: DEFAULT_CLAUDE_PLAN_EFFORT,
   claudePlanVision: 'off',
   transcriptionSource: 'cloud',
+  transcriptionEndpointUrl: '',
+  transcriptionEndpointApiKey: '',
+  transcriptionEndpointModel: '',
   localWhisperMode: 'builtin',
   localWhisperUrl: '',
   localWhisperModel: DEFAULT_LOCAL_WHISPER_MODEL,
@@ -172,6 +180,9 @@ interface PersistedSettings extends JevThresholdSettings {
   claudePlanVision?: string
   openaiCompatibleTimeout?: string
   transcriptionSource?: string
+  transcriptionEndpointUrl?: string
+  transcriptionEndpointApiKey?: PersistedSecret
+  transcriptionEndpointModel?: string
   localWhisperMode?: string
   localWhisperUrl?: string
   localWhisperModel?: string
@@ -212,6 +223,13 @@ function oneOf<T extends string>(value: string | undefined, allowed: readonly T[
 function whisperServerUrl(value: string | undefined): string {
   const checked = checkLocalWhisperUrl(value ?? '')
   if (!checked.ok) throw new Error(`Whisper server URL: ${checked.error}`)
+  return checked.url
+}
+
+/** A provider URL (https outside this computer and your own network); empty means not configured. */
+function endpointUrl(value: string | undefined, label: string): string {
+  const checked = checkEndpointUrl(value ?? '')
+  if (!checked.ok) throw new Error(`${label}: ${checked.error}`)
   return checked.url
 }
 
@@ -308,6 +326,9 @@ function normalizeSettings(settings: Partial<AppSettings>): AppSettings {
     claudePlanEffort: oneOf(settings.claudePlanEffort, CLAUDE_PLAN_EFFORTS, DEFAULT_SETTINGS.claudePlanEffort, 'Claude plan effort'),
     claudePlanVision: settings.claudePlanVision ?? DEFAULT_SETTINGS.claudePlanVision,
     transcriptionSource: oneOf(settings.transcriptionSource, TRANSCRIPTION_SOURCES, DEFAULT_SETTINGS.transcriptionSource, 'transcription source'),
+    transcriptionEndpointUrl: endpointUrl(settings.transcriptionEndpointUrl, 'Transcription endpoint URL'),
+    transcriptionEndpointApiKey: (settings.transcriptionEndpointApiKey ?? DEFAULT_SETTINGS.transcriptionEndpointApiKey).trim(),
+    transcriptionEndpointModel: modelName(settings.transcriptionEndpointModel, '', 'Transcription model'),
     localWhisperMode,
     localWhisperUrl: whisperServerUrl(settings.localWhisperUrl),
     localWhisperModel: whisperModel(settings.localWhisperModel, localWhisperMode),
@@ -380,7 +401,8 @@ function savedJevSettings(raw: Record<string, unknown>): Pick<AppSettings, keyof
 function savedProviderSettings(raw: Record<string, unknown>): Pick<AppSettings,
   'aiProvider' | 'geminiModel' | 'openaiCompatibleUrl' | 'openaiCompatibleModel' | 'openaiCompatibleVision' | 'openaiCompatibleTimeout' |
   'claudePlanModel' | 'claudePlanEffort' | 'claudePlanVision' |
-  'transcriptionSource' | 'localWhisperMode' | 'localWhisperUrl' | 'localWhisperModel' | 'localWhisperDevice' | 'localWhisperLanguage'> {
+  'transcriptionSource' | 'transcriptionEndpointUrl' | 'transcriptionEndpointModel' |
+  'localWhisperMode' | 'localWhisperUrl' | 'localWhisperModel' | 'localWhisperDevice' | 'localWhisperLanguage'> {
   const legacy = !Object.hasOwn(raw, 'localWhisperMode')
   const text = (value: unknown): string => typeof value === 'string' ? value.trim() : ''
   const pick = <T extends string>(value: unknown, allowed: readonly T[], fallback: T): T =>
@@ -428,6 +450,8 @@ function savedProviderSettings(raw: Record<string, unknown>): Pick<AppSettings,
     claudePlanEffort: pick(raw.claudePlanEffort, CLAUDE_PLAN_EFFORTS, DEFAULT_SETTINGS.claudePlanEffort),
     claudePlanVision: pick(raw.claudePlanVision, SWITCHES, DEFAULT_SETTINGS.claudePlanVision),
     transcriptionSource,
+    transcriptionEndpointUrl: urlOrEmpty(text(raw.transcriptionEndpointUrl)),
+    transcriptionEndpointModel: modelOrEmpty(text(raw.transcriptionEndpointModel)),
     localWhisperMode,
     localWhisperUrl: whisperUrlOrEmpty(localWhisperUrl),
     localWhisperModel: localModel,
@@ -613,6 +637,9 @@ function writeSettings(settings: AppSettings): void {
     claudePlanEffort: settings.claudePlanEffort,
     claudePlanVision: settings.claudePlanVision,
     transcriptionSource: settings.transcriptionSource,
+    transcriptionEndpointUrl: settings.transcriptionEndpointUrl,
+    transcriptionEndpointApiKey: encodeSecret(settings.transcriptionEndpointApiKey),
+    transcriptionEndpointModel: settings.transcriptionEndpointModel,
     localWhisperMode: settings.localWhisperMode,
     localWhisperUrl: settings.localWhisperUrl,
     localWhisperModel: settings.localWhisperModel,
@@ -668,6 +695,7 @@ export function publicSettings(settings: AppSettings): PublicSettings {
     zernioConfigured: Boolean(settings.zernioApiKey),
     geminiConfigured: Boolean(settings.geminiApiKey),
     openaiCompatibleConfigured: Boolean(settings.openaiCompatibleApiKey),
+    transcriptionEndpointConfigured: Boolean(settings.transcriptionEndpointApiKey),
     modelPresets: settings.modelPresets.map(({ apiKey, ...preset }) => ({ ...preset, keySaved: Boolean(apiKey) })),
     activeModelPreset: settings.activeModelPreset,
     aiProvider: settings.aiProvider,
@@ -680,6 +708,8 @@ export function publicSettings(settings: AppSettings): PublicSettings {
     claudePlanEffort: settings.claudePlanEffort,
     claudePlanVision: settings.claudePlanVision,
     transcriptionSource: settings.transcriptionSource,
+    transcriptionEndpointUrl: settings.transcriptionEndpointUrl,
+    transcriptionEndpointModel: settings.transcriptionEndpointModel,
     localWhisperMode: settings.localWhisperMode,
     localWhisperUrl: settings.localWhisperUrl,
     localWhisperModel: settings.localWhisperModel,
@@ -729,6 +759,8 @@ export function savePublicSettings(update: Partial<PublicSettings>): PublicSetti
     claudePlanEffort: update.claudePlanEffort ?? current.claudePlanEffort,
     claudePlanVision: update.claudePlanVision ?? current.claudePlanVision,
     transcriptionSource: update.transcriptionSource ?? current.transcriptionSource,
+    ...endpointUpdate(current, update.transcriptionEndpointUrl),
+    transcriptionEndpointModel: update.transcriptionEndpointModel ?? current.transcriptionEndpointModel,
     localWhisperMode: update.localWhisperMode ?? current.localWhisperMode,
     localWhisperUrl: update.localWhisperUrl ?? current.localWhisperUrl,
     localWhisperModel: update.localWhisperModel ?? current.localWhisperModel,
@@ -743,6 +775,22 @@ export function savePublicSettings(update: Partial<PublicSettings>): PublicSetti
     jevVisualContext: update.jevVisualContext ?? current.jevVisualContext,
     sourceContextWebResearch: update.sourceContextWebResearch ?? current.sourceContextWebResearch
   }))
+}
+
+/**
+ * A new transcription endpoint URL. A key belongs to a server: moving the URL to another one drops the
+ * saved key, so it is never sent somewhere the person did not give it to.
+ */
+function endpointUpdate(current: AppSettings, url: string | undefined): Pick<AppSettings, 'transcriptionEndpointUrl' | 'transcriptionEndpointApiKey'> {
+  const unchanged = { transcriptionEndpointUrl: current.transcriptionEndpointUrl, transcriptionEndpointApiKey: current.transcriptionEndpointApiKey }
+  if (url === undefined) return unchanged
+  const next = endpointUrl(url, 'Transcription endpoint URL')
+  // Every save carries the URL: the same one changes nothing, and a key entered before the first URL stays.
+  if (next === current.transcriptionEndpointUrl) return unchanged
+  if (!current.transcriptionEndpointUrl) return { ...unchanged, transcriptionEndpointUrl: next }
+  const origin = (value: string): string => { try { return new URL(value).origin } catch { return '' } }
+  const sameServer = Boolean(next) && origin(next) === origin(current.transcriptionEndpointUrl)
+  return { transcriptionEndpointUrl: next, transcriptionEndpointApiKey: sameServer ? current.transcriptionEndpointApiKey : '' }
 }
 
 /**
@@ -820,7 +868,8 @@ export function saveModelPreset(input: unknown): PublicSettings {
   const usable = aiReady({
     aiProvider: current.aiProvider, openrouterConfigured: Boolean(current.openrouterApiKey), geminiConfigured: Boolean(current.geminiApiKey),
     openaiCompatibleUrl: current.openaiCompatibleUrl, openaiCompatibleModel: current.openaiCompatibleModel,
-    transcriptionSource: current.transcriptionSource, localWhisperMode: current.localWhisperMode, localWhisperUrl: current.localWhisperUrl
+    transcriptionSource: current.transcriptionSource, localWhisperMode: current.localWhisperMode, localWhisperUrl: current.localWhisperUrl,
+    transcriptionEndpointUrl: current.transcriptionEndpointUrl, transcriptionEndpointModel: current.transcriptionEndpointModel
   })
   const choose = !existing && !usable
     ? { activeModelPreset: preset.id, ...aiProviderChange('openai-compatible', { openrouterConfigured: Boolean(current.openrouterApiKey), transcriptionSource: current.transcriptionSource }) }
@@ -873,6 +922,10 @@ export function getSettingsForBridge(settings: AppSettings): Record<string, stri
     CLAUDE_PLAN_EFFORT: settings.claudePlanEffort,
     CLAUDE_PLAN_VISION: settings.claudePlanVision === 'on' ? 'true' : 'false',
     TRANSCRIPTION_SOURCE: settings.transcriptionSource,
+    // Your endpoint: sent only when it does the transcribing.
+    TRANSCRIPTION_ENDPOINT_URL: settings.transcriptionSource === 'endpoint' ? settings.transcriptionEndpointUrl : '',
+    TRANSCRIPTION_ENDPOINT_API_KEY: settings.transcriptionSource === 'endpoint' ? settings.transcriptionEndpointApiKey : '',
+    TRANSCRIPTION_ENDPOINT_MODEL: settings.transcriptionSource === 'endpoint' ? settings.transcriptionEndpointModel : '',
     LOCAL_WHISPER_MODE: settings.localWhisperMode,
     LOCAL_WHISPER_URL: settings.transcriptionSource === 'local' && settings.localWhisperMode === 'server' ? settings.localWhisperUrl : '',
     LOCAL_WHISPER_MODEL: settings.localWhisperModel,

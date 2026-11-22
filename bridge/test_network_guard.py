@@ -197,6 +197,13 @@ with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
                         LOCAL_WHISPER_URL="http://127.0.0.1:8000/v1")
         self.assertFalse(self.reachable("127.0.0.1", 8000))
 
+    def test_your_transcription_endpoint_on_your_network_is_allowed_only_when_chosen(self):
+        self.configured(TRANSCRIPTION_SOURCE="endpoint", TRANSCRIPTION_ENDPOINT_URL="http://192.168.1.60:8000/v1")
+        self.assertTrue(self.reachable("192.168.1.60", 8000))
+        self.assertFalse(self.reachable("192.168.1.60", 22))
+        self.configured(TRANSCRIPTION_SOURCE="cloud", TRANSCRIPTION_ENDPOINT_URL="http://192.168.1.60:8000/v1")
+        self.assertFalse(self.reachable("192.168.1.60", 8000))
+
     def test_openai_compatible_endpoint_is_allowed_only_for_that_provider(self):
         self.configured(AI_PROVIDER="openai-compatible", OPENAI_COMPATIBLE_URL="http://192.168.1.50:11434/v1")
         self.assertTrue(self.reachable("192.168.1.50", 11434))

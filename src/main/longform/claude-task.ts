@@ -4,6 +4,8 @@ import { resolveCli, spawnCli } from '../assistant/cli-process'
 import { MCP_SERVER_NAME, MCP_TOKEN_ENV } from '../assistant/providers'
 import { describeCliFailure } from '../assistant/stream-parsers'
 import { checkAgy, lastAgyStatus } from './agy'
+import { countUntrackedAgyRuns } from './agy-gate'
+import { logger, errorSummary } from '../logger'
 import { IMAGE_TASKS, openTaskTools } from './mcp-tools'
 import { accountLabel } from './settings'
 import { NO_LOG, clip, interruptedOutcome, outcome, readTaskLog, taskEnvironment, taskPrompt, type TaskContext, type TaskOutcome } from './task-common'
@@ -11,8 +13,11 @@ import type { SkillTask } from '../../shared/longform-videos'
 
 /**
  * Runs one skill task in Claude Code (docs/LONGFORM_PHASE2.md § Running a task). Write and Edit
- * reach only the video folder and the storage folder; the task can't run agy and asks for images
- * and sounds through BridgeClip's own MCP tools. Bash itself can't be fenced to a folder.
+ * reach only the video folder and the storage folder, and the task asks for images and sounds
+ * through BridgeClip's own MCP tools. Bash can't be fenced: a task can run any command as the
+ * person, and `Bash(agy:*)` only stops a command that starts with agy. So only the tasks that need
+ * the web get WebSearch and WebFetch, and after each task any agy conversation BridgeClip didn't
+ * start is counted against the agy pacing limits and shown in Activity (BUG-019).
  */
 
 /** A tool call (an image run waiting on the agy gate) may take this long. */
@@ -23,7 +28,15 @@ const USAGE_LIMIT = /rate limit|usage limit|session limit|you've hit your limit|
 
 export const CLAUDE_TASK_TOOLS = ['Bash', 'Read', 'Glob', 'Grep', 'Skill', 'WebSearch', 'WebFetch', 'TodoWrite', 'Agent', `mcp__${MCP_SERVER_NAME}`]
 
-export function claudeTaskArgs(options: { prompt: string; model: string; effort: string; storageFolder: string; mcpUrl: string; resumeSession: string | null }): string[] {
+/** The tasks whose skill steps search and read the web (tasks/research.md, tasks/factcheck.md). */
+export const WEB_TASKS: readonly SkillTask[] = ['research', 'factcheck']
+
+/** A task's allowed tools: every task's, plus web search and fetch only where the task needs them. */
+export function claudeTaskTools(task: SkillTask): string[] {
+  return CLAUDE_TASK_TOOLS.filter((tool) => WEB_TASKS.includes(task) || (tool !== 'WebSearch' && tool !== 'WebFetch'))
+}
+
+export function claudeTaskArgs(options: { task: SkillTask; prompt: string; model: string; effort: string; storageFolder: string; mcpUrl: string; resumeSession: string | null }): string[] {
   // The token stays out of argv: Claude Code reads it from the child's environment.
   const mcpConfig = JSON.stringify({
     mcpServers: {
@@ -38,7 +51,8 @@ export function claudeTaskArgs(options: { prompt: string; model: string; effort:
     '--verbose',
     '--permission-mode', 'acceptEdits',
     '--add-dir', options.storageFolder,
-    '--allowedTools', CLAUDE_TASK_TOOLS.join(','),
+    '--allowedTools', claudeTaskTools(options.task).join(','),
+    // A prefix rule: it stops `agy …`, not a full path, a shell or a script. runClaudeTask counts those afterwards.
     '--disallowedTools', 'Bash(agy:*)', 'Bash(agy.exe:*)',
     '--setting-sources', 'user',
     '--strict-mcp-config',
@@ -67,6 +81,28 @@ function resultTokens(event: Record<string, unknown>): number {
   return count('input_tokens') + count('output_tokens') + count('cache_creation_input_tokens')
 }
 
+/**
+ * agy the task ran itself (a full path, a shell, a script), past the `Bash(agy:*)` rule: each agy
+ * conversation that no gate run started while the task ran is counted against the pacing limits and
+ * shown in Activity. It might be the person's own agy use, so it is not filed under the video.
+ */
+function countUntrackedAgy(context: TaskContext, startedAt: number): void {
+  try {
+    const found = countUntrackedAgyRuns(startedAt, context.videoId)
+    for (const conversation of found) {
+      const at = new Date(conversation.startedAt).toISOString()
+      // No conversation id: it may be the person's own agy use elsewhere, so it is never filed under the
+      // video (Delete video removes the video's conversations); it is only counted and shown.
+      context.onAgyRun({
+        conversationId: null, images: 0, result: 'ok', account: null, startedAt: at, endedAt: at,
+        detail: 'agy ran outside BridgeClip’s pacing while this task ran (by the task, or elsewhere on this computer). Counted against your agy limits.'
+      }, 'images')
+    }
+  } catch (error) {
+    logger.warn('longform.claude_task.untracked_agy_check_failed', errorSummary(error))
+  }
+}
+
 export async function runClaudeTask(context: TaskContext): Promise<TaskOutcome> {
   const cli = await resolveCli('claude')
   if (!cli) return outcome('blocked', 'Claude Code is not installed. Install it, sign in once in a terminal, then start the phase again.')
@@ -81,6 +117,7 @@ export async function runClaudeTask(context: TaskContext): Promise<TaskOutcome> 
   })
   try {
     const args = claudeTaskArgs({
+      task: context.task,
       prompt: taskPrompt(context, account),
       model: context.choice.model,
       effort: context.choice.effort,
@@ -127,6 +164,7 @@ export async function runClaudeTask(context: TaskContext): Promise<TaskOutcome> 
     // The last line may still be in the reader; a spawn failure may never close it.
     await Promise.race([linesDone, new Promise((resolve) => setTimeout(resolve, 2000))])
     context.signal.removeEventListener('abort', stop)
+    countUntrackedAgy(context, startedAt)
 
     if (context.signal.aborted) return interruptedOutcome(context)
     if (usageLimited || (!resultError && code !== 0 && USAGE_LIMIT.test(stderr))) {

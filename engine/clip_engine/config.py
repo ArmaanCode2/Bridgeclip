@@ -618,9 +618,14 @@ class Settings(BaseSettings):
     claude_plan_vision: bool = False
     # JSON from the main process: the command, environment and folder for a run.
     claude_plan_runner: Optional[str] = None
-    # Where speech is transcribed. "local" runs Whisper on this computer, either
-    # inside the engine ("builtin") or on an OpenAI-compatible server.
-    transcription_source: Literal["cloud", "local"] = "cloud"
+    # Where speech is transcribed. "cloud" is OpenRouter; "endpoint" is the person's
+    # own OpenAI-compatible /audio/transcriptions service; "local" runs Whisper on
+    # this computer, either inside the engine ("builtin") or on a local server.
+    transcription_source: Literal["cloud", "endpoint", "local"] = "cloud"
+    # "endpoint" only. The key may be empty for a service that needs none.
+    transcription_endpoint_url: str = ""
+    transcription_endpoint_api_key: Optional[str] = None
+    transcription_endpoint_model: str = ""
     local_whisper_mode: Literal["builtin", "server"] = "builtin"
     local_whisper_url: str = ""
     local_whisper_model: str = "small"
@@ -922,13 +927,18 @@ class Settings(BaseSettings):
     def max_download_duration_seconds(self) -> int:
         return 21600  # 6 hours max (credit-guarded in API)
 
-    # Transcription uses OpenRouter or Whisper running on this computer.
+    # Transcription uses OpenRouter, the person's own endpoint, or Whisper running on this computer.
     @property
     def transcription_provider(self) -> str:
-        return "local" if self.transcription_source == "local" else "openrouter"
+        return {"local": "local", "endpoint": "endpoint"}.get(self.transcription_source, "openrouter")
 
     @property
     def transcription_model(self) -> str:
+        # The person's endpoint takes the model they named, in every clipping mode.
+        if self.transcription_source == "endpoint":
+            if not self.transcription_endpoint_model:
+                raise ValueError("Enter the model name for your transcription endpoint in Settings")
+            return self.transcription_endpoint_model
         if self.clipping_mode == "advanced":
             if not self.advanced_transcription_model:
                 raise ValueError("Choose a transcription model in Advanced mode")
