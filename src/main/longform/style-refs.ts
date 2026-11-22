@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'fs'
 import { rm } from 'fs/promises'
 import { dirname, extname, join } from 'path'
 import { randomUUID } from 'crypto'
@@ -8,8 +8,10 @@ import { getEnginePath, resolvePythonPath, runtimeEnvironment } from '../pipelin
 import { authorizeImage, isWithinDirectory } from '../security'
 import { loadSettings } from '../settings-store'
 import { logger, errorSummary } from '../logger'
+import { videoFrames, frameTitle, videoLinkKind, type FileDownloader, type ToolRunner } from './board-video'
 import { readJson, writeJsonAtomicAsync } from './json-file'
 import { downloadPicture, imageType } from './review-notes'
+import { longformDataFolder } from './settings'
 import { captureSite, type SiteCapture } from './site-capture'
 import { assertStyleWritable, holdStyle } from './style-busy'
 import { workspaceStyleFolder } from './styles'
@@ -170,8 +172,11 @@ function newId(refs: Entry[]): string {
   }
 }
 
-/** Adds a checked picture (bytes) to the board. No busy check: callers check, the chat's own tools don't need to. */
-export async function addPictureToBoard(folder: string, bytes: Buffer, kind: 'image' | 'link', source: string | null, title: string | null): Promise<StyleRef> {
+/**
+ * Adds a checked picture (bytes) to the board. No busy check: callers check, the chat's own tools don't
+ * need to. `redraw` false leaves board.png for the caller (several pictures at once).
+ */
+export async function addPictureToBoard(folder: string, bytes: Buffer, kind: 'image' | 'link', source: string | null, title: string | null, redraw = true): Promise<StyleRef> {
   if (bytes.length > MAX_IMAGE_BYTES) throw new Error('Pictures can be up to 15 MB.')
   const type = imageType(bytes)
   if (!type) throw new Error('Only PNG, JPG and WebP pictures can be added.')
@@ -185,7 +190,7 @@ export async function addPictureToBoard(folder: string, bytes: Buffer, kind: 'im
   const entry: Entry = { id, kind, name, source, title, colours: await findColours(file), fonts: [], starred: false, addedAt: new Date().toISOString() }
   const next = [...loadBoard(folder).refs, entry]
   await saveBoard(folder, next)
-  await redrawBoard(folder, next)
+  if (redraw) await redrawBoard(folder, next)
   return viewOf(folder, [entry], null).refs[0]
 }
 
@@ -260,8 +265,54 @@ export async function addBoardPictureBytes(name: unknown, raw: unknown): Promise
 export async function addBoardLink(name: unknown, rawUrl: unknown): Promise<StyleBoardView> {
   const folder = workspaceStyleFolder(name)
   if (typeof rawUrl !== 'string' || rawUrl.length > 2000) throw new Error('Paste a web address.')
-  await holdStyle(name as string, 'board', () => addLinkToBoard(folder, rawUrl.trim()))
+  const url = rawUrl.trim()
+  if (videoLinkKind(url)) return addBoardVideo(name, url)
+  await holdStyle(name as string, 'board', () => addLinkToBoard(folder, url))
   return styleBoard(name)
+}
+
+// ---- Video links (Next plan, Phase 9) -------------------------------------------------------------------
+
+const VIDEO_FRAMES = 6
+const videoRuns = new Map<string, AbortController>()
+
+/**
+ * A YouTube or video-file link: the video is downloaded into the app's own style-work folder (never the
+ * style), 6 frames spread over it go on the board as pictures with the link and their time, and the
+ * download is deleted. The style is held only while the frames are added.
+ */
+export async function addBoardVideo(name: unknown, url: string, run?: ToolRunner, download?: FileDownloader): Promise<StyleBoardView> {
+  const folder = workspaceStyleFolder(name)
+  const style = name as string
+  assertStyleWritable(style)
+  const { refs, problem } = loadBoard(folder)
+  if (problem) throw new Error(problem)
+  if (refs.length + VIDEO_FRAMES > MAX_REFS) throw new Error(`A video adds ${VIDEO_FRAMES} pictures and the board has room for ${MAX_REFS - refs.length}. Remove some first.`)
+  if (videoRuns.has(style)) throw new Error('A video link is already being read for this style.')
+  const controller = new AbortController()
+  videoRuns.set(style, controller)
+  const work = join(longformDataFolder(), 'style-work', style, `video-${randomUUID().replace(/-/g, '').slice(0, 12)}`)
+  try {
+    mkdirSync(work, { recursive: true })
+    const found = await videoFrames(url, work, VIDEO_FRAMES, controller.signal, run, download)
+    await holdStyle(style, 'board', async () => {
+      for (const frame of found.frames) await addPictureToBoard(folder, frame.bytes, 'link', found.source, frameTitle(frame.at, found.title), false)
+      await redrawBoard(folder, loadBoard(folder).refs)
+    })
+  } finally {
+    videoRuns.delete(style)
+    rmSync(work, { recursive: true, force: true })
+  }
+  return styleBoard(name)
+}
+
+/** Stop on the page: the download or frame-taking for this style's video link stops. */
+export function stopBoardVideo(name: unknown): void {
+  if (typeof name === 'string') videoRuns.get(name)?.abort()
+}
+
+export function stopBoardVideosForQuit(): void {
+  for (const controller of videoRuns.values()) controller.abort()
 }
 
 export async function starBoardRef(name: unknown, id: unknown, starred: unknown): Promise<StyleBoardView> {

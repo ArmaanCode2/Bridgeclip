@@ -52,7 +52,7 @@ import type {
   ChapterDraft, NewReviewNote, ReviewEvent, ReviewNoteChange, ReviewNotesView, ReviewPlayerState, ReviewPointing, ReviewSession, ReviewShape
 } from '../shared/longform-review'
 import type {
-  SkillImportReview, StyleBoardView, StyleChatEvent, StyleChatSend, StyleChatView, StyleKitView, StyleSkill, StyleSkillsView, StyleVersionLook, StyleVersionsView
+  ApplyStyleChoice, ApplyStylePreview, SkillImportReview, StyleBoardView, StyleChatEvent, StyleChatSend, StyleChatView, StyleKitView, StyleSkill, StyleSkillsView, StyleVersionLook, StyleVersionsView
 } from '../shared/longform-style-chat'
 import type { DesignVoiceRequest, SaveVoiceRequest, SavedVoice, TestVoiceRequest, VoiceLabState } from '../shared/longform-voices'
 import type { AiProvider, LocalWhisperMode, ModelPresetInput, ClaudePlanEffort, ClaudePlanModel, OpenaiCompatibleTimeout, ProviderTestResult, PublicModelPreset, TranscriptionSource } from '../shared/providers'
@@ -479,6 +479,12 @@ export interface BridgeClipAPI {
     /** A pasted or dropped picture's bytes, checked in main. */
     addBoardPictureBytes: (name: string, bytes: Uint8Array) => Promise<StyleBoardView>
     addBoardLink: (name: string, url: string) => Promise<StyleBoardView>
+    /** A YouTube or video-file link being read for the board stops. */
+    stopBoardVideo: (name: string) => Promise<void>
+    /** Apply this style to a video (Next plan, Phase 9): the videos, what it would do, and doing it. */
+    applyStyleChoices: (name: string) => Promise<ApplyStyleChoice[]>
+    applyStylePreview: (name: string, videoId: string) => Promise<ApplyStylePreview>
+    applyStyleToVideo: (name: string, videoId: string) => Promise<ApplyStylePreview>
     starBoardRef: (name: string, id: string, starred: boolean) => Promise<StyleBoardView>
     removeBoardRef: (name: string, id: string) => Promise<StyleBoardView>
     /** The style's motion kit, the videos it can be filled from, and videos whose kit waits to be added. */
@@ -803,6 +809,10 @@ const api: BridgeClipAPI = {
     addBoardPictures: (name) => ipcRenderer.invoke('longform:addBoardPictures', name),
     addBoardPictureBytes: (name, bytes) => ipcRenderer.invoke('longform:addBoardPictureBytes', name, bytes),
     addBoardLink: (name, url) => ipcRenderer.invoke('longform:addBoardLink', name, url),
+    stopBoardVideo: (name) => ipcRenderer.invoke('longform:stopBoardVideo', name),
+    applyStyleChoices: (name) => ipcRenderer.invoke('longform:applyStyleChoices', name),
+    applyStylePreview: (name, videoId) => ipcRenderer.invoke('longform:applyStylePreview', name, videoId),
+    applyStyleToVideo: (name, videoId) => ipcRenderer.invoke('longform:applyStyleToVideo', name, videoId),
     starBoardRef: (name, id, starred) => ipcRenderer.invoke('longform:starBoardRef', name, id, starred),
     removeBoardRef: (name, id) => ipcRenderer.invoke('longform:removeBoardRef', name, id),
     styleKit: (name) => ipcRenderer.invoke('longform:styleKit', name),

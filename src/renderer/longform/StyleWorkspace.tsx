@@ -4,7 +4,7 @@ import {
   CLAUDE_MODEL_ALIASES, CLAUDE_MODEL_LABELS, COSTLY_EFFORTS, LONGFORM_EFFORTS, LONGFORM_EFFORT_LABELS, type LongformEffort
 } from '../../shared/longform'
 import {
-  STYLE_MESSAGE_MAX, STYLE_SKILLS_MAX, STYLE_STARRED_MAX, type StyleBoardView, type StyleChatView, type SkillImportReview, type StyleKitPending, type StyleKitView, type StyleSkillsView, type StyleVersionLook, type StyleVersionsView
+  STYLE_MESSAGE_MAX, STYLE_SKILLS_MAX, STYLE_STARRED_MAX, type ApplyStyleChoice, type ApplyStylePreview, type StyleBoardView, type StyleChatView, type SkillImportReview, type StyleKitPending, type StyleKitView, type StyleSkillsView, type StyleVersionLook, type StyleVersionsView
 } from '../../shared/longform-style-chat'
 import type { StyleSummary } from '../../shared/longform-look'
 import { getApi } from '../lib/ipc'
@@ -367,6 +367,9 @@ function SkillImportDialog({ review, onClose, onInstalled }: { review: SkillImpo
 
 // ---- Reference board ---------------------------------------------------------------------------------------
 
+/** For the page's hint and Stop only: main decides what a link is (a YouTube link, or a video file). */
+const VIDEO_LINK = /^https?:\/\/(((www|m|music)\.)?youtube\.com\/(watch|shorts|embed|live)|youtu\.be\/)|^https?:\/\/[^?#]+\.(mp4|m4v|webm|mov)([?#]|$)/i
+
 export function StyleBoardPanel({ name, locked, refresh, onChanged }: { name: string; locked: boolean; refresh: number; onChanged: () => void }): React.JSX.Element {
   const api = getApi().longform
   const [view, setView] = useState<StyleBoardView | null>(null)
@@ -409,10 +412,15 @@ export function StyleBoardPanel({ name, locked, refresh, onChanged }: { name: st
         action={<Button size="sm" icon={<ImagePlus className="h-3.5 w-3.5" />} loading={busy === 'browse'} disabled={busy !== null || locked} onClick={() => void act('browse', () => api.addBoardPictures(name))}>Add pictures</Button>}
       />
       <form className="mt-3 flex gap-2" onSubmit={(event) => { event.preventDefault(); if (link.trim()) void act('link', async () => { const next = await api.addBoardLink(name, link); setLink(''); return next }) }}>
-        <TextInput inputSize="sm" className="flex-1" aria-label="Website or picture address" placeholder="https://… a website (captured) or a picture link" value={link} maxLength={2000} disabled={locked} onChange={(event) => setLink(event.target.value)} />
+        <TextInput inputSize="sm" className="flex-1" aria-label="Website, picture or video address" placeholder="https://… a website, a picture, or a YouTube or video link" value={link} maxLength={2000} disabled={locked || busy === 'link'} onChange={(event) => setLink(event.target.value)} />
         <Button type="submit" size="sm" icon={<Link2 className="h-3.5 w-3.5" />} loading={busy === 'link'} disabled={busy !== null || locked || !link.trim()}>Add</Button>
       </form>
-      {busy === 'link' && <p className="mt-1.5 text-2xs text-ink-subtle">Capturing the page (up to 30 seconds)…</p>}
+      {busy === 'link' && (VIDEO_LINK.test(link.trim()) ? (
+        <p className="mt-1.5 flex flex-wrap items-center gap-2 text-2xs text-ink-subtle">
+          Downloading the video (up to 60 minutes long, 300 MB) and taking 6 frames…
+          <Button size="sm" variant="ghost" icon={<Square className="h-3 w-3" />} onClick={() => void api.stopBoardVideo(name)}>Stop</Button>
+        </p>
+      ) : <p className="mt-1.5 text-2xs text-ink-subtle">Capturing the page (up to 30 seconds)…</p>)}
       {locked && <p className="mt-1.5 text-2xs text-ink-subtle">The chat is changing this style; the board can change once its reply has finished.</p>}
       {view?.problem && <Callout className="mt-3" tone="danger">{view.problem}</Callout>}
       {error && <p role="alert" className="mt-2 text-xs text-danger" data-selectable>{error}</p>}
@@ -424,7 +432,7 @@ export function StyleBoardPanel({ name, locked, refresh, onChanged }: { name: st
               <div className="aspect-video overflow-hidden rounded-lg bg-black/30">
                 {ref.file && <img src={localFileUrl(ref.file)} alt={ref.title ?? ref.source ?? 'Reference picture'} className="h-full w-full object-cover" />}
               </div>
-              <p className="mt-1 truncate px-1 text-2xs text-ink-muted" title={ref.source ?? ref.name}>{ref.kind === 'site' ? (ref.title ?? ref.source) : ref.source ? hostOf(ref.source) : 'Picture'}</p>
+              <p className="mt-1 truncate px-1 text-2xs text-ink-muted" title={[ref.title, ref.source].filter(Boolean).join('\n') || ref.name}>{ref.title ?? (ref.source ? hostOf(ref.source) : 'Picture')}</p>
               {ref.colours.length > 0 && (
                 <div className="mt-1 flex flex-wrap gap-1 px-1">{ref.colours.slice(0, 8).map((colour) => <Swatch key={colour.hex} hex={colour.hex} label={colour.role ?? colour.hex} />)}</div>
               )}
@@ -553,6 +561,83 @@ export function StyleKitPanel({ name, locked, refresh, onChanged }: { name: stri
           </ul>
         </>
       )}
+    </Panel>
+  )
+}
+
+// ---- Apply to a video ---------------------------------------------------------------------------------------
+
+/**
+ * Apply this style to a video (Next plan, Phase 9): pick a video, read what goes out of date, confirm.
+ * Nothing runs by itself; the person redoes the phases in the video when they want to.
+ */
+export function StyleApplyPanel({ name, locked }: { name: string; locked: boolean }): React.JSX.Element {
+  const api = getApi().longform
+  const [choices, setChoices] = useState<ApplyStyleChoice[] | null>(null)
+  const [video, setVideo] = useState('')
+  const [preview, setPreview] = useState<ApplyStylePreview | null>(null)
+  const [busy, setBusy] = useState<'check' | 'apply' | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [done, setDone] = useState<string | null>(null)
+
+  useEffect(() => {
+    api.applyStyleChoices(name).then((list) => {
+      setChoices(list)
+      setVideo((current) => (list.some((entry) => entry.videoId === current) ? current : ''))
+    }, (err) => setError(errorMessage(err, 'Could not list the videos.')))
+  }, [api, name])
+
+  const options: SelectOption[] = (choices ?? []).map((entry) => ({ value: entry.videoId, label: entry.title, detail: entry.style === name ? 'uses this style' : `uses ${entry.style}` }))
+  const run = async (step: 'check' | 'apply'): Promise<void> => {
+    setBusy(step)
+    setError(null)
+    setDone(null)
+    try {
+      if (step === 'check') {
+        setPreview(await api.applyStylePreview(name, video))
+      } else {
+        const result = await api.applyStyleToVideo(name, video)
+        setPreview(null)
+        setDone(`Applied to “${result.title}”. Open the video to redo what’s out of date when you’re ready.`)
+        setChoices((list) => list?.map((entry) => (entry.videoId === result.videoId ? { ...entry, style: name } : entry)) ?? list)
+      }
+    } catch (err) {
+      setError(errorMessage(err, step === 'check' ? 'Could not check that video.' : 'Could not apply the style.'))
+    } finally {
+      setBusy(null)
+    }
+  }
+  // In table order: the phases before the chapters, the chapters, then Review and Ending.
+  const after: string[] = preview?.phases.filter((label) => label === 'Review' || label === 'Ending') ?? []
+  const lost = preview ? [...preview.phases.filter((label) => !after.includes(label)), ...(preview.chapters ? [`${preview.chapters} ${preview.chapters === 1 ? 'chapter' : 'chapters'}`] : []), ...after] : []
+
+  return (
+    <Panel>
+      <PanelHeader title="Use in a video" description="Replace a started video’s copy of its style with this one. Its finished images and chapters go out of date; nothing runs until you redo them." />
+      {choices === null ? (error ? null : <p className="mt-3 text-xs text-ink-subtle">Loading…</p>) : options.length === 0 ? (
+        <p className="mt-3 text-xs text-ink-subtle">No videos yet.</p>
+      ) : (
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <div className="min-w-[220px] flex-1">
+            <Select size="sm" aria-label="Video to apply this style to" value={video} options={options} placeholder="Pick a video" onChange={(value) => { setVideo(value); setPreview(null); setDone(null) }} />
+          </div>
+          <Button size="sm" variant="secondary" loading={busy === 'check'} disabled={busy !== null || locked || !video} onClick={() => void run('check')}>Check what changes</Button>
+        </div>
+      )}
+      {preview && preview.refused && <Callout className="mt-3" tone="danger">{preview.refused}</Callout>}
+      {preview && !preview.refused && (
+        <Callout className="mt-3" tone="warning" title={`Apply ${name} to “${preview.title}”?`}
+          action={<Button size="sm" variant="danger" loading={busy === 'apply'} disabled={busy !== null || locked} onClick={() => void run('apply')}>Apply to this video</Button>}>
+          <span className="block" data-selectable>
+            {lost.length ? <>Out of date afterwards: {lost.join(', ')}. Redoing them makes new images (image runs) and new chapters (Claude Code time).</> : 'Nothing finished in this video uses the style yet, so nothing goes out of date.'}
+          </span>
+          <span className="mt-1 block">{preview.keepsVoice ? 'Its own saved voice stays.' : 'The style’s voice comes too, so the voice is spoken again.'} The video’s old style copy is kept in .work/previous.</span>
+          {preview.currentStyle && preview.currentStyle !== name && <span className="mt-1 block">It uses {preview.currentStyle} now.</span>}
+        </Callout>
+      )}
+      {done && <p role="status" className="mt-2 text-xs text-success" data-selectable>{done}</p>}
+      {locked && <p className="mt-1.5 text-2xs text-ink-subtle">The chat is changing this style; it can be applied once its reply has finished.</p>}
+      {error && <p role="alert" className="mt-2 text-xs text-danger" data-selectable>{error}</p>}
     </Panel>
   )
 }

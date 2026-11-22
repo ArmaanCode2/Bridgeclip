@@ -8,9 +8,9 @@ import { assertStyleIdle } from './styles'
  * a Style phase on them.
  */
 
-type StyleWork = 'chat' | 'board' | 'restore' | 'kit' | '3d' | 'sample'
+type StyleWork = 'chat' | 'board' | 'restore' | 'kit' | '3d' | 'sample' | 'copy'
 
-const WORK_LABEL: Record<Exclude<StyleWork, 'chat'>, string> = { board: 'a reference', restore: 'going back to a version', kit: 'its motion kit', '3d': 'its 3D look', sample: 'its sample picture' }
+const WORK_LABEL: Record<Exclude<StyleWork, 'chat'>, string> = { board: 'a reference', restore: 'going back to a version', kit: 'its motion kit', '3d': 'its 3D look', sample: 'its sample picture', copy: 'copying it into a video' }
 
 const holders = new Map<string, StyleWork>()
 
@@ -28,13 +28,33 @@ export function markStyleChatting(name: string, on: boolean): void {
   else if (holders.get(name) === 'chat') holders.delete(name)
 }
 
-/** Before the Style workspace changes a style's files: idle, nothing else of the workspace on it, and its voice not being changed. */
-export function assertStyleWritable(name: string): void {
+/** Nothing of the workspace on the style, and its voice not being changed. */
+function assertStyleFree(name: string): void {
   const work = holders.get(name)
   if (work === 'chat') throw new Error('The chat is changing this style right now. Wait for its reply to finish, or stop it.')
   if (work) throw new Error(`BridgeClip is changing this style right now (${WORK_LABEL[work]}). Wait a moment, then try again.`)
   if (voiceChanging(`style:${name}`)) throw new Error('This style’s voice is being changed. Wait a moment, then try again.')
+}
+
+/** Before the Style workspace changes a style's files: idle, nothing else of the workspace on it, and its voice not being changed. */
+export function assertStyleWritable(name: string): void {
+  assertStyleFree(name)
   assertStyleIdle(name)
+}
+
+/**
+ * For copying the style into a video (Next plan, Phase 9). The copy only reads the style, so videos
+ * using it may run meanwhile; the workspace, a chapter's kit copy and a voice being written are kept
+ * off it until the copy is done.
+ */
+export async function holdStyleToCopy<T>(name: string, run: () => Promise<T>): Promise<T> {
+  assertStyleFree(name)
+  holders.set(name, 'copy')
+  try {
+    return await run()
+  } finally {
+    if (holders.get(name) === 'copy') holders.delete(name)
+  }
 }
 
 /**

@@ -56,6 +56,27 @@ export interface StyleSkill {
   allowScripts?: boolean
 }
 
+/** A video this style can be applied to (Next plan, Phase 9). */
+export interface ApplyStyleChoice {
+  videoId: string
+  title: string
+  /** The style the video uses now. */
+  style: string
+}
+
+/** What applying this style to a video would do, or why it can't now. */
+export interface ApplyStylePreview {
+  videoId: string
+  title: string
+  currentStyle: string
+  /** Phases besides chapters that become out of date, in table order. */
+  phases: string[]
+  chapters: number
+  /** The video has its own saved voice, which stays; otherwise the style's voice comes along and Voice is out of date. */
+  keepsVoice: boolean
+  refused: string | null
+}
+
 /** A skill zip checked and unpacked into staging, for the person to review before Install (Next plan, Phase 8). */
 export interface SkillImportReview {
   /** Null when the zip was refused: `problems` says why. */

@@ -14,6 +14,7 @@ import { loadLongformSettings, longformDataFolder } from './settings'
 import { skillFolder } from './skill'
 import { assertStyleWritable, holdStyle, markStyleChatting } from './style-busy'
 import { importedSkillFolder, importedSkills } from './skill-import'
+import { stopBoardVideosForQuit } from './style-refs'
 import { installedSkills, isSkillName } from './style-skills'
 import { ensureBaseline, recordVersion, restoreVersion, styleVersions } from './style-versions'
 import { workspaceStyleFolder } from './styles'
@@ -516,4 +517,6 @@ export function stopStyleMessage(name: unknown): void {
 /** will-quit: replies stop now; they show as cut short on the next start. */
 export function stopStyleChatsForQuit(): void {
   for (const turn of turns.values()) turn.abort.abort()
+  // A video link being read for a board (Phase 9) stops too.
+  stopBoardVideosForQuit()
 }
