@@ -480,6 +480,8 @@ def _pipeline_fixture(monkeypatch, tmp_path, jev_enabled):
                             duration_ms=request.end_time_ms - request.start_time_ms)
 
     monkeypatch.setattr(pipeline.rendering_service, "render_clip", render)
+    # Picture strips (Phase 2 of docs/CLIP_PICKING_PLAN.md) have their own tests: these jobs pick from text.
+    monkeypatch.setattr(pipeline_module, "StripMaker", lambda *args, **kwargs: None)
     return pipeline, tr, context, transcribed, rendered
 
 

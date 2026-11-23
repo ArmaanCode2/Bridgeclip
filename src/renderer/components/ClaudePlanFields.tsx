@@ -90,7 +90,7 @@ export function ClaudePlanFields({ commit, test, children }: {
       />
       <SettingRow
         title="Read images"
-        description="Lets smart framing and the review look at video frames, which uses more of your plan. With this off, framing uses built-in face tracking, and a video with no speech can’t be planned."
+        description="Lets clip picking, the second opinion, smart framing and the review look at video frames, which uses more of your plan. With this off, clips are picked from the transcript alone, framing uses built-in face tracking, and a video with no speech can’t be planned."
         control={<Switch label="Read images with my Claude plan" checked={vision === 'on'} onChange={(on) => void commit({ claudePlanVision: on ? 'on' : 'off' }).then(setError)} />}
       />
       {error && <p role="alert" className="text-xs text-danger">{error}</p>}

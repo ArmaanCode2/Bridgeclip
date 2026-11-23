@@ -616,7 +616,7 @@ export function ModelPresetForm({ preset, onClose, onSaved, onMovedToLocal, just
       </div>
       <SettingRow
         title="This model can read images"
-        description="Lets smart framing look at video frames. Leave off for text-only models, or framing falls back to its built-in face tracking."
+        description="Lets clip picking, the second opinion and smart framing look at video frames. Leave off for text-only models: clips are then picked from the transcript alone, and framing uses its built-in face tracking."
         control={<Switch label="This model can read images" checked={vision === 'on'} onChange={(on) => setVision(on ? 'on' : 'off')} />}
       />
       <SettingRow

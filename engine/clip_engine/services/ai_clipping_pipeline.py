@@ -89,6 +89,7 @@ from clip_engine.services.transcription_service import (
     load_partial_transcript,
     load_saved_transcript,
 )
+from clip_engine.services.picture_strips import StripMaker
 from clip_engine.services.visual_clip_sampling import has_visual_change, sample_frames_at, sample_visual_planning_frames
 from clip_engine.services.video_downloader import (
     DownloadResult,
@@ -516,6 +517,10 @@ class AIClippingPipeline:
                 clip_request=request.clip_request,
                 progress=lambda message: self._update_progress(job_id, JobStatus.PLANNING, 30, message),
                 chat_reactions=picker_reactions(self._chat_report) if self._chat_report else None,
+                # When the model can read images, every picking request and the judge see the video too
+                # (docs/CLIP_PICKING_PLAN.md Phase 2). The planner uses it only with a transcript.
+                picture_strips=(StripMaker(download_result.video_path, work_dir, video_duration)
+                                if self.intelligence_planner.sees_images() else None),
             )
             clip_plan = await self.intelligence_planner.plan_clips(**planning_args)
             edit_audit['planner'] = getattr(self.intelligence_planner, 'audit', {'requests': []})
@@ -688,9 +693,10 @@ class AIClippingPipeline:
                                        self._chat_report)
                 # Turned down by the selection loop, or by the planner's score floor or judge.
                 judged = [tuple(entry['original_interval']) for entry in edit_audit['candidates'] if entry['status'] != 'accepted']
-                if not planning_args.get('chat_reactions'):
-                    # When the picker saw chat, it was steered to chat moments that the text-only judge, the score
-                    # floor or the ranking cap may then drop; the chat check (which sees frames) still looks at those.
+                if not planning_args.get('chat_reactions') or planning_args.get('picture_strips') is not None:
+                    # When the picker saw chat but the judge saw only text, chat moments the judge, the score floor or
+                    # the ranking cap dropped are still looked at by the chat check (which sees frames). A judge that
+                    # saw pictures already looked: those aren't paid for twice.
                     judged += list(getattr(self.intelligence_planner, 'dropped_intervals', []))
                 found = await self._find_chat_clips(
                     job_id, edit_audit['chat'], accepted, planning_args, clip_plan, download_result.video_path, work_dir,
@@ -1485,7 +1491,7 @@ class AIClippingPipeline:
                 plan = await self.intelligence_planner.plan_clips(**{
                     **planning_args, 'max_clips': 1, 'auto_clip_count': False, 'frames': frames,
                     'start_time_seconds': window[0], 'end_time_seconds': window[1],
-                    'jev_enabled': False, 'chat_moment': moment, 'progress': None, 'chat_reactions': None,
+                    'jev_enabled': False, 'chat_moment': moment, 'progress': None, 'chat_reactions': None, 'picture_strips': None,
                 })
                 self._add_planning_costs(clip_plan, plan)
                 failures_in_a_row = 0
