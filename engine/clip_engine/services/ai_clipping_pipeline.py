@@ -90,6 +90,7 @@ from clip_engine.services.transcription_service import (
     load_saved_transcript,
 )
 from clip_engine.services.picture_strips import StripMaker
+from clip_engine.services.sound_reactions import picker_sound_reactions, scan as listen_for_reactions, summary as sound_summary
 from clip_engine.services.visual_clip_sampling import has_visual_change, sample_frames_at, sample_visual_planning_frames
 from clip_engine.services.video_downloader import (
     DownloadResult,
@@ -101,6 +102,9 @@ from clip_engine.services.webhook_service import (
 )
 
 logger = logging.getLogger(__name__)
+
+# With Jev and a range, reactions are listened for this far past the range (its picks may reach past it).
+JEV_LISTEN_MARGIN_SECONDS = 300
 
 MAX_AUDIT_CANDIDATES = 128
 
@@ -496,6 +500,9 @@ class AIClippingPipeline:
             # With a chat file, chat is read once before picking: the picker sees its reactions, and the
             # check after selection marks the clips from the same reading (docs/CLIP_PICKING_PLAN.md Phase 1).
             self._chat_report = await self._read_chat(job_id, request, video_duration) if request.chat_path else None
+            # Reactions heard in the sound (docs/CLIP_PICKING_PLAN.md Phase 3): on this computer, before picking.
+            self._sound_report = (await self._listen(job_id, request, download_result.video_path, video_duration, jev_enabled)
+                                  if getattr(self.settings, 'listen_for_reactions', True) else None)
             planning_args = dict(
                 transcript_result=transcription_result,
                 video_metadata=download_result.metadata,
@@ -521,6 +528,7 @@ class AIClippingPipeline:
                 # (docs/CLIP_PICKING_PLAN.md Phase 2). The planner uses it only with a transcript.
                 picture_strips=(StripMaker(download_result.video_path, work_dir, video_duration)
                                 if self.intelligence_planner.sees_images() else None),
+                sound_reactions=picker_sound_reactions(self._sound_report) or None,
             )
             clip_plan = await self.intelligence_planner.plan_clips(**planning_args)
             edit_audit['planner'] = getattr(self.intelligence_planner, 'audit', {'requests': []})
@@ -1391,6 +1399,68 @@ class AIClippingPipeline:
         self._update_progress(job_id, JobStatus.PLANNING, 27, line)
         return report
 
+    async def _listen(self, job_id: str, request: ClippingJobRequest, video_path: str, video_duration: float,
+                      jev_enabled: bool) -> dict:
+        """Reactions heard in the job's sound, saved as sound_reactions.json. Without Jev, only the chosen
+        range is listened to (clips come only from it); with Jev and a range, the range and 5 minutes either
+        side (its picks may reach past it). A job continued in the same folder reuses a saved scan of the same
+        video and range. It never fails the job."""
+        if jev_enabled:
+            start = None if request.start_time_seconds is None else max(0.0, request.start_time_seconds - JEV_LISTEN_MARGIN_SECONDS)
+            end = None if request.end_time_seconds is None else request.end_time_seconds + JEV_LISTEN_MARGIN_SECONDS
+        else:
+            start, end = request.start_time_seconds, request.end_time_seconds
+        try:
+            size = os.path.getsize(video_path)
+        except OSError:
+            size = None
+        saved = self._saved_sound_report(job_id, start, end, size) if self.local_mode else None
+        if saved is not None:
+            report = saved
+        else:
+            # The progress key is new, so this line isn't dropped by the rate limit after the one before.
+            self._last_progress_key = None
+            self._update_progress(job_id, JobStatus.PLANNING, 27, "Listening for reactions in the sound...")
+            loop = asyncio.get_running_loop()
+            total = round(((end if end is not None else video_duration) - (start or 0.0)) / 60)
+
+            def heard_so_far(seconds: float) -> None:
+                loop.call_soon_threadsafe(self._update_progress, job_id, JobStatus.PLANNING, 27,
+                                          f"Listening for reactions in the sound ({round(seconds / 60)} of {total} min)...")
+
+            try:
+                report = await asyncio.to_thread(listen_for_reactions, video_path, video_duration, start, end, None, heard_so_far)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("Listening for reactions failed; picking clips without it")
+                report = {'status': 'skipped', 'reason': 'error'}
+            report = {**report, 'video_bytes': size, 'requested': [start, end]}
+        self._last_progress_key = None
+        self._update_progress(job_id, JobStatus.PLANNING, 28, sound_summary(report))
+        if self.local_mode and saved is None:
+            try:
+                self._save_local_json(job_id, 'sound_reactions', report)
+            except Exception:
+                logger.warning("Could not save sound_reactions.json", exc_info=True)
+        return report
+
+    def _saved_sound_report(self, job_id: str, start: Optional[float], end: Optional[float], size: Optional[int]) -> Optional[dict]:
+        """A scan this job folder already holds for the same video and range (a continued job), or None."""
+        try:
+            path = os.path.join(self._get_local_output_dir(job_id), 'sound_reactions.json')
+            if not os.path.isfile(path) or os.path.getsize(path) > 2 * 1024 * 1024:
+                return None
+            with open(path, encoding='utf-8') as file:
+                report = json.load(file)
+        except (OSError, ValueError):
+            return None
+        if (isinstance(report, dict) and report.get('status') == 'checked' and size is not None
+                and report.get('video_bytes') == size and report.get('requested') == [start, end]
+                and isinstance(report.get('reactions'), list)):
+            return report
+        return None
+
     def _save_chat_report(self, job_id: str, report: dict) -> None:
         """chat_signals.json: every reaction, the clip it is in, and what each check found."""
         if not self.local_mode:
@@ -1492,6 +1562,7 @@ class AIClippingPipeline:
                     **planning_args, 'max_clips': 1, 'auto_clip_count': False, 'frames': frames,
                     'start_time_seconds': window[0], 'end_time_seconds': window[1],
                     'jev_enabled': False, 'chat_moment': moment, 'progress': None, 'chat_reactions': None, 'picture_strips': None,
+                    'sound_reactions': None,
                 })
                 self._add_planning_costs(clip_plan, plan)
                 failures_in_a_row = 0

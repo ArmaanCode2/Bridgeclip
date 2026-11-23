@@ -106,7 +106,7 @@ class FakeStrips:
         self.parts, self.clips = [], []
         self.picture = base64.b64encode(strips.compose([np.zeros((180, 320, 3), dtype=np.uint8)], [0])).decode()
 
-    async def strips(self, start, end):
+    async def strips(self, start, end, max_strips=12):
         self.parts.append((start, end))
         return [{'base64': self.picture, 'mime_type': 'image/jpeg', 'start': start, 'end': min(end, start + 240), 'frames': 9, 'spacing': 30.0}]
 

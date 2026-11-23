@@ -130,6 +130,21 @@ test('looking at chat moments no clip covers is on by default, the Claude plan i
   } finally { t.cleanup() }
 })
 
+test('listening for reactions is on by default, saves off, refuses others and reaches the engine', () => {
+  const t = openStore()
+  try {
+    assert.equal(t.store.loadSettings().listenForReactions, 'on')
+    assert.equal(t.store.getSettingsForBridge(t.store.loadSettings()).LISTEN_FOR_REACTIONS, 'true')
+    // Settings saved before this switch existed, or with a value no longer allowed, load as on.
+    t.writeRaw(savedFile(t.dir, { listenForReactions: 'maybe', aiProvider: 'claude-plan' }))
+    assert.equal(t.store.loadSettings().listenForReactions, 'on')
+    assert.equal(t.store.savePublicSettings({ listenForReactions: 'off' }).listenForReactions, 'off')
+    assert.equal(t.raw().listenForReactions, 'off')
+    assert.equal(t.store.getSettingsForBridge(t.store.loadSettings()).LISTEN_FOR_REACTIONS, 'false')
+    assert.throws(() => t.store.savePublicSettings({ listenForReactions: 'sometimes' }), /listen for reactions/)
+  } finally { t.cleanup() }
+})
+
 test('the webcam location is Auto by default, saves a corner, refuses others and reaches the engine', () => {
   const t = openStore()
   try {

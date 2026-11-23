@@ -480,8 +480,10 @@ def _pipeline_fixture(monkeypatch, tmp_path, jev_enabled):
                             duration_ms=request.end_time_ms - request.start_time_ms)
 
     monkeypatch.setattr(pipeline.rendering_service, "render_clip", render)
-    # Picture strips (Phase 2 of docs/CLIP_PICKING_PLAN.md) have their own tests: these jobs pick from text.
+    # Picture strips and reactions heard in the sound (Phases 2 and 3 of docs/CLIP_PICKING_PLAN.md) have their
+    # own tests: these jobs pick from text alone.
     monkeypatch.setattr(pipeline_module, "StripMaker", lambda *args, **kwargs: None)
+    monkeypatch.setattr(settings, "listen_for_reactions", False)
     return pipeline, tr, context, transcribed, rendered
 
 

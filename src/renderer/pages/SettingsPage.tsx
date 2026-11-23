@@ -39,7 +39,7 @@ export function SettingsPage({ showUpdates = 0 }: { showUpdates?: number }): Rea
     outputDirectory, pythonPath, customVocabulary, openrouterConfigured, zernioConfigured,
     geminiConfigured, aiProvider, openaiCompatibleUrl, openaiCompatibleModel,
     transcriptionSource, localWhisperMode, localWhisperUrl, transcriptionEndpointUrl, transcriptionEndpointModel,
-    webcamPosition, webcamLocation, screenFraming, videoEncoder, clipJudge, chatMomentChecks,
+    webcamPosition, webcamLocation, screenFraming, videoEncoder, clipJudge, chatMomentChecks, listenForReactions,
     saving, save, toolStatus, toolError, checkTools, checkingTools
   } = useSettingsStore()
   const keys = useApiKeyDrafts()
@@ -279,6 +279,19 @@ export function SettingsPage({ showUpdates = 0 }: { showUpdates?: number }): Rea
                     value={chatMomentChecks === 'off' ? 'off' : 'on'}
                     options={[{ value: 'on', label: 'On' }, { value: 'off', label: 'Off' }]}
                     onChange={(value) => void commit({ chatMomentChecks: value })}
+                  />
+                }
+              />
+              <SettingRow
+                title="Listen for reactions"
+                description="Listens to the video's sound on this computer for laughs, screams, shouts and gasps, and tells the picker and the second opinion where they are, so rage, scare and funny moments with few words get found. With pictures on, the strongest ones (and chat's) get close-up frames. Adds about 1.5 minutes per two hours of video; no AI requests of its own."
+                control={
+                  <Segmented
+                    label="Listen for reactions"
+                    size="sm"
+                    value={listenForReactions === 'off' ? 'off' : 'on'}
+                    options={[{ value: 'on', label: 'On' }, { value: 'off', label: 'Off' }]}
+                    onChange={(value) => void commit({ listenForReactions: value })}
                   />
                 }
               />

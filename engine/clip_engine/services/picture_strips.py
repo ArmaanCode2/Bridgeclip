@@ -151,11 +151,11 @@ class StripMaker:
         return {'base64': base64.b64encode(data).decode(), 'mime_type': 'image/jpeg',
                 'start': times[0], 'end': times[-1], 'frames': len(times), 'spacing': spacing}
 
-    async def strips(self, start: float, end: float) -> list[dict]:
-        """Strips over one part of the video, at most MAX_STRIPS_PER_REQUEST. Never raises."""
+    async def strips(self, start: float, end: float, max_strips: int = MAX_STRIPS_PER_REQUEST) -> list[dict]:
+        """Strips over one part of the video, at most `max_strips`. Never raises."""
         try:
             start, end = self._inside(start, end)
-            groups = strip_times(start, end)
+            groups = strip_times(start, end, max_strips=max(1, max_strips))
             flat = [at for group in groups for at in group]
             if not flat:
                 return []
@@ -171,6 +171,22 @@ class StripMaker:
         except Exception:
             logger.warning('Picture strips for %s-%s s could not be made', round(start), round(end), exc_info=True)
             return []
+
+    async def moment_strip(self, at: float, before: float, after: float) -> Optional[dict]:
+        """A close-up of one moment (docs/CLIP_PICKING_PLAN.md Phase 3): 9 frames from `before` seconds ahead
+        of it to `after` seconds past it, timed in video seconds. Never raises."""
+        try:
+            first, last = self._inside(at - before, at + after)
+            if last <= first:
+                return None
+            times = [first + index * (last - first) / (FRAMES_PER_STRIP - 1) for index in range(FRAMES_PER_STRIP)]
+            frames = await self._frames(times)
+            return await asyncio.to_thread(self._packed, frames, times, (last - first) / (FRAMES_PER_STRIP - 1))
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.warning('A close-up at %s s could not be made', round(at), exc_info=True)
+            return None
 
     async def clip_strip(self, start: float, end: float) -> Optional[dict]:
         """One strip over one clip, its frames timed from the clip's start. Never raises."""

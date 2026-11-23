@@ -77,6 +77,7 @@ export interface AppSettings extends JevThresholdSettings {
   /** 'on': automatic picks offer more candidates and a second AI request scores each one blind before ranking. */
   clipJudge: string
   chatMomentChecks: string
+  listenForReactions: string
   /** Opt-in beta: Jev review of automatic clips via the existing OpenRouter key. Review & edit always uses Jev. */
   jevEnabled: string
   /** Additional OpenRouter frame observations, explicitly opt-in. */
@@ -95,7 +96,7 @@ export interface StoredModelPreset extends ModelPreset {
 }
 
 export type ApiKeyName = 'openrouterApiKey' | 'zernioApiKey' | 'geminiApiKey' | 'openaiCompatibleApiKey' | 'transcriptionEndpointApiKey'
-export type PublicSettings = Pick<AppSettings, 'outputDirectory' | 'pythonPath' | 'customVocabulary' | 'jevEnabled' | 'jevVisualContext' | 'sourceContextWebResearch' | 'aiProvider' | 'claudePlanModel' | 'claudePlanEffort' | 'claudePlanVision' | 'geminiModel' | 'openaiCompatibleUrl' | 'openaiCompatibleModel' | 'openaiCompatibleVision' | 'openaiCompatibleTimeout' | 'transcriptionSource' | 'transcriptionEndpointUrl' | 'transcriptionEndpointModel' | 'localWhisperMode' | 'localWhisperUrl' | 'localWhisperModel' | 'localWhisperDevice' | 'localWhisperLanguage' | 'webcamPosition' | 'webcamLocation' | 'screenFraming' | 'videoEncoder' | 'clipJudge' | 'chatMomentChecks' | keyof JevThresholdSettings> & {
+export type PublicSettings = Pick<AppSettings, 'outputDirectory' | 'pythonPath' | 'customVocabulary' | 'jevEnabled' | 'jevVisualContext' | 'sourceContextWebResearch' | 'aiProvider' | 'claudePlanModel' | 'claudePlanEffort' | 'claudePlanVision' | 'geminiModel' | 'openaiCompatibleUrl' | 'openaiCompatibleModel' | 'openaiCompatibleVision' | 'openaiCompatibleTimeout' | 'transcriptionSource' | 'transcriptionEndpointUrl' | 'transcriptionEndpointModel' | 'localWhisperMode' | 'localWhisperUrl' | 'localWhisperModel' | 'localWhisperDevice' | 'localWhisperLanguage' | 'webcamPosition' | 'webcamLocation' | 'screenFraming' | 'videoEncoder' | 'clipJudge' | 'chatMomentChecks' | 'listenForReactions' | keyof JevThresholdSettings> & {
   openrouterConfigured: boolean
   zernioConfigured: boolean
   geminiConfigured: boolean
@@ -142,6 +143,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   videoEncoder: DEFAULT_VIDEO_ENCODER,
   clipJudge: 'on',
   chatMomentChecks: 'on',
+  listenForReactions: 'on',
   outputDirectory: join(app.getPath('home'), 'BridgeClip'),
   pythonPath: process.platform === 'win32' ? 'python' : 'python3',
   customVocabulary: ''
@@ -196,6 +198,7 @@ interface PersistedSettings extends JevThresholdSettings {
   videoEncoder?: string
   clipJudge?: string
   chatMomentChecks?: string
+  listenForReactions?: string
   jevEnabled: string
   jevVisualContext: string
   sourceContextWebResearch: string
@@ -343,6 +346,7 @@ function normalizeSettings(settings: Partial<AppSettings>): AppSettings {
     videoEncoder: oneOf(settings.videoEncoder, VIDEO_ENCODERS, DEFAULT_SETTINGS.videoEncoder, 'video encoder'),
     clipJudge: settings.clipJudge ?? DEFAULT_SETTINGS.clipJudge,
     chatMomentChecks: settings.chatMomentChecks ?? DEFAULT_SETTINGS.chatMomentChecks,
+    listenForReactions: settings.listenForReactions ?? DEFAULT_SETTINGS.listenForReactions,
     jevEnabled: settings.jevEnabled ?? DEFAULT_SETTINGS.jevEnabled,
     jevVisualContext: settings.jevVisualContext ?? DEFAULT_SETTINGS.jevVisualContext,
     sourceContextWebResearch: settings.sourceContextWebResearch ?? DEFAULT_SETTINGS.sourceContextWebResearch,
@@ -364,6 +368,7 @@ function normalizeSettings(settings: Partial<AppSettings>): AppSettings {
   if (!SWITCHES.includes(normalized.claudePlanVision)) throw new Error('Invalid Claude plan image reading setting')
   if (!SWITCHES.includes(normalized.clipJudge)) throw new Error('Invalid second opinion setting')
   if (!SWITCHES.includes(normalized.chatMomentChecks)) throw new Error('Invalid chat moments setting')
+  if (!SWITCHES.includes(normalized.listenForReactions)) throw new Error('Invalid listen for reactions setting')
   if (!isAbsolute(normalized.outputDirectory)) throw new Error('Settings folders must be absolute paths')
   return normalized
 }
@@ -598,6 +603,7 @@ export function loadSettings(): AppSettings {
       // Files saved before this setting existed have none, and so load as on.
       clipJudge: typeof raw.clipJudge === 'string' && SWITCHES.includes(raw.clipJudge) ? raw.clipJudge : DEFAULT_SETTINGS.clipJudge,
       chatMomentChecks: typeof raw.chatMomentChecks === 'string' && SWITCHES.includes(raw.chatMomentChecks) ? raw.chatMomentChecks : DEFAULT_SETTINGS.chatMomentChecks,
+      listenForReactions: typeof raw.listenForReactions === 'string' && SWITCHES.includes(raw.listenForReactions) ? raw.listenForReactions : DEFAULT_SETTINGS.listenForReactions,
       outputDirectory: typeof raw.outputDirectory === 'string' ? raw.outputDirectory : DEFAULT_SETTINGS.outputDirectory,
       pythonPath: typeof raw.pythonPath === 'string' ? raw.pythonPath : DEFAULT_SETTINGS.pythonPath,
       customVocabulary: typeof raw.customVocabulary === 'string' ? raw.customVocabulary : DEFAULT_SETTINGS.customVocabulary
@@ -657,6 +663,7 @@ function writeSettings(settings: AppSettings): void {
     videoEncoder: settings.videoEncoder,
     clipJudge: settings.clipJudge,
     chatMomentChecks: settings.chatMomentChecks,
+    listenForReactions: settings.listenForReactions,
     jevEnabled: settings.jevEnabled,
     jevVisualContext: settings.jevVisualContext,
     sourceContextWebResearch: settings.sourceContextWebResearch,
@@ -728,6 +735,7 @@ export function publicSettings(settings: AppSettings): PublicSettings {
     videoEncoder: settings.videoEncoder,
     clipJudge: settings.clipJudge,
     chatMomentChecks: settings.chatMomentChecks,
+    listenForReactions: settings.listenForReactions,
     jevEnabled: settings.jevEnabled,
     jevVisualContext: settings.jevVisualContext,
     sourceContextWebResearch: settings.sourceContextWebResearch
@@ -780,6 +788,7 @@ export function savePublicSettings(update: Partial<PublicSettings>): PublicSetti
     videoEncoder: update.videoEncoder ?? current.videoEncoder,
     clipJudge: update.clipJudge ?? current.clipJudge,
     chatMomentChecks: update.chatMomentChecks ?? current.chatMomentChecks,
+    listenForReactions: update.listenForReactions ?? current.listenForReactions,
     jevEnabled: update.jevEnabled ?? current.jevEnabled,
     jevVisualContext: update.jevVisualContext ?? current.jevVisualContext,
     sourceContextWebResearch: update.sourceContextWebResearch ?? current.sourceContextWebResearch
@@ -947,6 +956,7 @@ export function getSettingsForBridge(settings: AppSettings): Record<string, stri
     VIDEO_ENCODER: settings.videoEncoder,
     CLIP_JUDGE: settings.clipJudge === 'off' ? 'false' : 'true',
     CHAT_MOMENT_CHECKS: settings.chatMomentChecks === 'off' ? 'false' : 'true',
+    LISTEN_FOR_REACTIONS: settings.listenForReactions === 'off' ? 'false' : 'true',
     SOURCE_CONTEXT_WEB_RESEARCH: openrouterPlanning && settings.sourceContextWebResearch !== 'off' ? 'true' : 'false',
     JEV_THRESHOLD: settings.jevThreshold,
     JEV_SELF_CONTAINED_THRESHOLD: settings.jevSelfContainedThreshold,
