@@ -50,6 +50,8 @@ export interface PhaseState {
   noRenderRuns?: number
   /** The wasted-run guard put the earlier render back: its scan can't ask for a render made by this run. */
   restoredRender?: boolean
+  /** Apply style (Next plan, Phase 9) replaced the video's style since this phase last finished: its next run makes everything again for the new style. */
+  styleRedo?: boolean
 }
 
 export interface TaskState {

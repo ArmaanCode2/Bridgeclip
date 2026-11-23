@@ -487,6 +487,8 @@ export interface BridgeClipAPI {
     addBoardLink: (name: string, url: string) => Promise<StyleBoardView>
     /** A YouTube or video-file link being read for the board stops. */
     stopBoardVideo: (name: string) => Promise<void>
+    /** Whether a video link is being read for this style's board, and whether Stop can still stop it. */
+    boardVideoState: (name: string) => Promise<{ running: boolean; stoppable: boolean }>
     /** Apply this style to a video (Next plan, Phase 9): the videos, what it would do, and doing it. */
     applyStyleChoices: (name: string) => Promise<ApplyStyleChoice[]>
     applyStylePreview: (name: string, videoId: string) => Promise<ApplyStylePreview>
@@ -817,6 +819,7 @@ const api: BridgeClipAPI = {
     addBoardPictureBytes: (name, bytes) => ipcRenderer.invoke('longform:addBoardPictureBytes', name, bytes),
     addBoardLink: (name, url) => ipcRenderer.invoke('longform:addBoardLink', name, url),
     stopBoardVideo: (name) => ipcRenderer.invoke('longform:stopBoardVideo', name),
+    boardVideoState: (name) => ipcRenderer.invoke('longform:boardVideoState', name),
     applyStyleChoices: (name) => ipcRenderer.invoke('longform:applyStyleChoices', name),
     applyStylePreview: (name, videoId) => ipcRenderer.invoke('longform:applyStylePreview', name, videoId),
     applyStyleToVideo: (name, videoId) => ipcRenderer.invoke('longform:applyStyleToVideo', name, videoId),

@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'fs'
 import { rm } from 'fs/promises'
 import { dirname, extname, join } from 'path'
 import { randomUUID } from 'crypto'
@@ -13,7 +13,7 @@ import { readJson, writeJsonAtomicAsync } from './json-file'
 import { downloadPicture, imageType } from './review-notes'
 import { longformDataFolder } from './settings'
 import { captureSite, type SiteCapture } from './site-capture'
-import { assertStyleWritable, holdStyle } from './style-busy'
+import { assertStyleWritable, holdStyle, markVideoLinkRunning } from './style-busy'
 import { workspaceStyleFolder } from './styles'
 import { STYLE_STARRED_MAX, type StyleBoardView, type StyleRef, type StyleRefColour } from '../../shared/longform-style-chat'
 
@@ -274,7 +274,38 @@ export async function addBoardLink(name: unknown, rawUrl: unknown): Promise<Styl
 // ---- Video links (Next plan, Phase 9) -------------------------------------------------------------------
 
 const VIDEO_FRAMES = 6
-const videoRuns = new Map<string, AbortController>()
+/** The video link being read for each style; `adding` once its frames go on the board, when Stop no longer can. */
+const videoRuns = new Map<string, { controller: AbortController; adding: boolean }>()
+
+/** Whether a video link is being read for this style, and whether Stop can still stop it. */
+export function boardVideoState(name: unknown): { running: boolean; stoppable: boolean } {
+  const run = typeof name === 'string' ? videoRuns.get(name) : undefined
+  return { running: Boolean(run), stoppable: Boolean(run && !run.adding) }
+}
+
+/** A download folder, removed in the background with retries (a tool that just ended may still hold its file). */
+async function removeVideoWork(work: string): Promise<void> {
+  try {
+    await rm(work, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 })
+  } catch (error) {
+    // The next start sweeps what is left.
+    logger.warn('longform.board_video.work_not_removed', errorSummary(error))
+  }
+}
+
+/** At start: downloads a quit or a crash left behind in style-work/<style>/video-*. */
+export function sweepBoardVideoWork(): void {
+  const root = join(longformDataFolder(), 'style-work')
+  let styles: string[] = []
+  try { styles = readdirSync(root) } catch { return }
+  for (const style of styles) {
+    let entries: string[] = []
+    try { entries = readdirSync(join(root, style)) } catch { continue }
+    for (const entry of entries) {
+      if (/^video-[0-9a-f]{12}$/.test(entry)) void removeVideoWork(join(root, style, entry))
+    }
+  }
+}
 
 /**
  * A YouTube or video-file link: the video is downloaded into the app's own style-work folder (never the
@@ -289,30 +320,40 @@ export async function addBoardVideo(name: unknown, url: string, run?: ToolRunner
   if (problem) throw new Error(problem)
   if (refs.length + VIDEO_FRAMES > MAX_REFS) throw new Error(`A video adds ${VIDEO_FRAMES} pictures and the board has room for ${MAX_REFS - refs.length}. Remove some first.`)
   if (videoRuns.has(style)) throw new Error('A video link is already being read for this style.')
-  const controller = new AbortController()
-  videoRuns.set(style, controller)
+  const entry = { controller: new AbortController(), adding: false }
+  videoRuns.set(style, entry)
+  markVideoLinkRunning(style, true)
   const work = join(longformDataFolder(), 'style-work', style, `video-${randomUUID().replace(/-/g, '').slice(0, 12)}`)
   try {
     mkdirSync(work, { recursive: true })
-    const found = await videoFrames(url, work, VIDEO_FRAMES, controller.signal, run, download)
+    const found = await videoFrames(url, work, VIDEO_FRAMES, entry.controller.signal, run, download)
+    entry.adding = true
     await holdStyle(style, 'board', async () => {
+      // The board may have filled while the video downloaded: all the frames go on, or none.
+      const now = loadBoard(folder)
+      if (now.problem) throw new Error(now.problem)
+      if (now.refs.length + found.frames.length > MAX_REFS) {
+        throw new Error(`The board filled up while the video was read: it has room for ${Math.max(0, MAX_REFS - now.refs.length)} of its ${found.frames.length} frames. Remove some pictures, then add the link again.`)
+      }
       for (const frame of found.frames) await addPictureToBoard(folder, frame.bytes, 'link', found.source, frameTitle(frame.at, found.title), false)
       await redrawBoard(folder, loadBoard(folder).refs)
     })
   } finally {
     videoRuns.delete(style)
-    rmSync(work, { recursive: true, force: true })
+    markVideoLinkRunning(style, false)
+    // Never throws: a file still held is retried, and the next start sweeps what's left.
+    await removeVideoWork(work)
   }
   return styleBoard(name)
 }
 
 /** Stop on the page: the download or frame-taking for this style's video link stops. */
 export function stopBoardVideo(name: unknown): void {
-  if (typeof name === 'string') videoRuns.get(name)?.abort()
+  if (typeof name === 'string') videoRuns.get(name)?.controller.abort()
 }
 
 export function stopBoardVideosForQuit(): void {
-  for (const controller of videoRuns.values()) controller.abort()
+  for (const run of videoRuns.values()) run.controller.abort()
 }
 
 export async function starBoardRef(name: unknown, id: unknown, starred: unknown): Promise<StyleBoardView> {

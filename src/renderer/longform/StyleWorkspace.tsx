@@ -7,6 +7,7 @@ import {
   STYLE_MESSAGE_MAX, STYLE_SKILLS_MAX, STYLE_STARRED_MAX, type ApplyStyleChoice, type ApplyStylePreview, type StyleBoardView, type StyleChatView, type SkillImportReview, type StyleKitPending, type StyleKitView, type StyleSkillsView, type StyleVersionLook, type StyleVersionsView
 } from '../../shared/longform-style-chat'
 import type { StyleSummary } from '../../shared/longform-look'
+import { videoLinkKind } from '../../shared/video-source'
 import { getApi } from '../lib/ipc'
 import { cn, errorMessage, localFileUrl } from '../lib/utils'
 import { Badge } from '../components/ui/Badge'
@@ -367,26 +368,48 @@ function SkillImportDialog({ review, onClose, onInstalled }: { review: SkillImpo
 
 // ---- Reference board ---------------------------------------------------------------------------------------
 
-/** For the page's hint and Stop only: main decides what a link is (a YouTube link, or a video file). */
-const VIDEO_LINK = /^https?:\/\/(((www|m|music)\.)?youtube\.com\/(watch|shorts|embed|live)|youtu\.be\/)|^https?:\/\/[^?#]+\.(mp4|m4v|webm|mov)([?#]|$)/i
-
 export function StyleBoardPanel({ name, locked, refresh, onChanged }: { name: string; locked: boolean; refresh: number; onChanged: () => void }): React.JSX.Element {
   const api = getApi().longform
   const [view, setView] = useState<StyleBoardView | null>(null)
   const [link, setLink] = useState('')
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
+  // A video link being read for this style, also one started before the page was opened again.
+  const [videoRun, setVideoRun] = useState<{ running: boolean; stoppable: boolean } | null>(null)
 
   useEffect(() => { api.styleBoard(name).then(setView, (err) => setError(errorMessage(err, 'Could not read the board.'))) }, [api, name, refresh])
+
+  const readingLink = busy === 'link' && videoLinkKind(link.trim()) !== null
+  useEffect(() => {
+    let live = true
+    let wasRunning = false
+    const check = (): void => {
+      api.boardVideoState(name).then((state) => {
+        if (!live) return
+        setVideoRun(state.running ? state : null)
+        // One started before the page opened again has finished: show what it added.
+        if (wasRunning && !state.running && !readingLink) api.styleBoard(name).then((next) => { if (live) setView(next) }, () => {})
+        wasRunning = state.running
+      }, () => {})
+    }
+    check()
+    const timer = setInterval(check, 1500)
+    return () => { live = false; clearInterval(timer) }
+  }, [api, name, readingLink])
 
   const act = async (label: string, call: () => Promise<StyleBoardView | null>): Promise<void> => {
     setBusy(label)
     setError(null)
+    setNotice(null)
     try {
       const next = await call()
       if (next) { setView(next); onChanged() }
     } catch (err) {
-      setError(errorMessage(err, 'That did not work.'))
+      const message = errorMessage(err, 'That did not work.')
+      // Stopping is the person's own choice, not a failure.
+      if (message === 'Stopped.') setNotice('Stopped. Nothing was added.')
+      else setError(message)
     } finally {
       setBusy(null)
     }
@@ -415,12 +438,13 @@ export function StyleBoardPanel({ name, locked, refresh, onChanged }: { name: st
         <TextInput inputSize="sm" className="flex-1" aria-label="Website, picture or video address" placeholder="https://… a website, a picture, or a YouTube or video link" value={link} maxLength={2000} disabled={locked || busy === 'link'} onChange={(event) => setLink(event.target.value)} />
         <Button type="submit" size="sm" icon={<Link2 className="h-3.5 w-3.5" />} loading={busy === 'link'} disabled={busy !== null || locked || !link.trim()}>Add</Button>
       </form>
-      {busy === 'link' && (VIDEO_LINK.test(link.trim()) ? (
+      {(readingLink || videoRun) ? (
         <p className="mt-1.5 flex flex-wrap items-center gap-2 text-2xs text-ink-subtle">
-          Downloading the video (up to 60 minutes long, 300 MB) and taking 6 frames…
-          <Button size="sm" variant="ghost" icon={<Square className="h-3 w-3" />} onClick={() => void api.stopBoardVideo(name)}>Stop</Button>
+          {videoRun && !videoRun.stoppable ? 'Adding the 6 frames to the board…' : readingLink ? 'Downloading the video (up to 60 minutes long, 300 MB) and taking 6 frames…' : 'A video link is being read for this board (up to 60 minutes long, 300 MB)…'}
+          {(videoRun?.stoppable ?? readingLink) && <Button size="sm" variant="ghost" icon={<Square className="h-3 w-3" />} onClick={() => void api.stopBoardVideo(name)}>Stop</Button>}
         </p>
-      ) : <p className="mt-1.5 text-2xs text-ink-subtle">Capturing the page (up to 30 seconds)…</p>)}
+      ) : busy === 'link' && <p className="mt-1.5 text-2xs text-ink-subtle">Capturing the page (up to 30 seconds)…</p>}
+      {notice && <p role="status" className="mt-2 text-xs text-ink-subtle">{notice}</p>}
       {locked && <p className="mt-1.5 text-2xs text-ink-subtle">The chat is changing this style; the board can change once its reply has finished.</p>}
       {view?.problem && <Callout className="mt-3" tone="danger">{view.problem}</Callout>}
       {error && <p role="alert" className="mt-2 text-xs text-danger" data-selectable>{error}</p>}
@@ -613,7 +637,7 @@ export function StyleApplyPanel({ name, locked }: { name: string; locked: boolea
 
   return (
     <Panel>
-      <PanelHeader title="Use in a video" description="Replace a started video’s copy of its style with this one. Its finished images and chapters go out of date; nothing runs until you redo them." />
+      <PanelHeader title="Use in a video" description="Replace a started video’s copy of its style with this one. Its finished storyboard, images and chapters go out of date; nothing runs until you redo them." />
       {choices === null ? (error ? null : <p className="mt-3 text-xs text-ink-subtle">Loading…</p>) : options.length === 0 ? (
         <p className="mt-3 text-xs text-ink-subtle">No videos yet.</p>
       ) : (
@@ -629,9 +653,11 @@ export function StyleApplyPanel({ name, locked }: { name: string; locked: boolea
         <Callout className="mt-3" tone="warning" title={`Apply ${name} to “${preview.title}”?`}
           action={<Button size="sm" variant="danger" loading={busy === 'apply'} disabled={busy !== null || locked} onClick={() => void run('apply')}>Apply to this video</Button>}>
           <span className="block" data-selectable>
-            {lost.length ? <>Out of date afterwards: {lost.join(', ')}. Redoing them makes new images (image runs) and new chapters (Claude Code time).</> : 'Nothing finished in this video uses the style yet, so nothing goes out of date.'}
+            {lost.length ? <>Out of date afterwards: {lost.join(', ')}. Redoing them makes them again for this style: a new storyboard and images (image runs) and new chapters (Claude Code time).</> : 'Nothing finished in this video uses the style yet, so nothing goes out of date.'}
           </span>
-          <span className="mt-1 block">{preview.keepsVoice ? 'Its own saved voice stays.' : 'The style’s voice comes too, so the voice is spoken again.'} The video’s old style copy is kept in .work/previous.</span>
+          {preview.restarted.length > 0 && <span className="mt-1 block" data-selectable>Starts over, because its partial work is in the old style: {preview.restarted.join(', ')}.</span>}
+          <span className="mt-1 block">{preview.keepsVoice ? 'Its own saved voice stays.' : preview.voiceSame ? 'The style’s voice is the same as this video’s, so the voice stays.' : 'The style’s voice comes too, so the voice is spoken again.'} The video’s old style copy is kept in .work/previous.</span>
+          {preview.kitWaiting && <span className="mt-1 block">Motion-kit pieces this video’s chapters made aren’t in the style yet. They stay only with the old copy: add them to the style first (Motion kit) to keep them.</span>}
           {preview.currentStyle && preview.currentStyle !== name && <span className="mt-1 block">It uses {preview.currentStyle} now.</span>}
         </Callout>
       )}

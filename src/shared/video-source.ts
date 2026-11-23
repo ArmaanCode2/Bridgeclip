@@ -24,6 +24,22 @@ export function normalizeVideoSource(value: string): string {
 }
 
 /** Canonical public video link for source navigation and metadata lookups. */
+const VIDEO_FILE = /\.(mp4|m4v|webm|mov)$/i
+
+/**
+ * A style board's video link (Long-form, Next plan Phase 9): a YouTube link, a direct link to a video
+ * file (.mp4, .m4v, .webm, .mov), or neither. Main and the page both use this, so they never disagree.
+ */
+export function videoLinkKind(url: string): 'youtube' | 'file' | null {
+  if (youtubeSourceUrl(url)) return 'youtube'
+  try {
+    const parsed = new URL(url)
+    return ['http:', 'https:'].includes(parsed.protocol) && VIDEO_FILE.test(parsed.pathname) ? 'file' : null
+  } catch {
+    return null
+  }
+}
+
 export function youtubeSourceUrl(value: unknown): string | null {
   if (typeof value !== 'string' || value.length > 8192) return null
   try {

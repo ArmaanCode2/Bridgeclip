@@ -14,6 +14,18 @@ const WORK_LABEL: Record<Exclude<StyleWork, 'chat'>, string> = { board: 'a refer
 
 const holders = new Map<string, StyleWork>()
 
+/** Styles with a video link being read for their board (Phase 9): the style can't be deleted meanwhile. */
+const videoLinks = new Set<string>()
+
+export function markVideoLinkRunning(name: string, on: boolean): void {
+  if (on) videoLinks.add(name)
+  else videoLinks.delete(name)
+}
+
+export function videoLinkRunning(name: string): boolean {
+  return videoLinks.has(name)
+}
+
 export function styleChatBusy(name: string): boolean {
   return holders.has(name)
 }

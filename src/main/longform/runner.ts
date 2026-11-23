@@ -367,6 +367,7 @@ function taskContext(video: VideoEntry, def: PhaseDef, task: SkillTask, run: Act
     fix,
     choice,
     resumeSession,
+    styleRedo: project.phases[def.id]?.styleRedo === true,
     signal: run.abort.signal,
     quitting: () => quitting,
     onSession: (sessionId) => {
@@ -815,6 +816,8 @@ async function finishPhase(video: VideoEntry, def: PhaseDef, startedAt: number, 
     // A finished chapter (a new render, or one the person kept) starts the wasted-run count again.
     delete phaseState(file, def.id).noRenderRuns
     delete phaseState(file, def.id).restoredRender
+    // Made again for the style the video now has.
+    delete phaseState(file, def.id).styleRedo
     if (def.approval && file.autonomous && !file.approvals[def.approval]) file.approvals[def.approval] = { at: now, by: 'autonomous', note: '' }
   })
   logActivity(video, def.id, 'finished', {
@@ -1050,6 +1053,9 @@ export function applyReview(id: unknown, phaseId: unknown): VideoDetail {
 export function renderChapter(id: unknown, phaseId: unknown): VideoDetail {
   const { video, project, def, chapter } = reviewableChapter(id, phaseId, 'render the chapter', true)
   if (isQuickRendering(video.id, chapter)) throw new Error('A quick render of this chapter is running. Wait for it, or stop it first.')
+  if (project.phases[def.id]?.styleRedo === true) {
+    throw new Error('This video’s style changed since the chapter was made, so rendering its sources again would mix the two looks. Redo the chapter instead: it’s rebuilt for the new style.')
+  }
   enqueue(video, project, def, 'render', 'user')
   return getVideo(video.id)
 }

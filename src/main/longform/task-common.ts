@@ -34,6 +34,8 @@ export interface TaskContext {
   choice: LongformTaskChoice
   /** Continue: the Claude session to resume. */
   resumeSession: string | null
+  /** Apply style replaced the video's style since this phase last finished (Next plan, Phase 9). */
+  styleRedo?: boolean
   /** Stop. A Claude task ends at once; an agy run is never cut short, only the waits around it. */
   signal: AbortSignal
   /** True once BridgeClip is quitting, so a cut-short task says why. */
@@ -76,6 +78,18 @@ export function isoOrNull(value: unknown): string | null {
 }
 
 /**
+ * After Apply style (Next plan, Phase 9): what was made in the old style must be made again, not skipped
+ * or rendered as it is. The task's own files would otherwise say it's done.
+ */
+const STYLE_REDO_DEFAULT = 'This video’s style was replaced since this phase last ran: style/ now holds the new style. Use it, not anything made for the old one.'
+const STYLE_REDO: Partial<Record<SkillTask, string>> = {
+  script: 'This video’s style was replaced since the script was written, and its characters changed: write for the characters in style/ now.',
+  storyboard: 'This video’s style was replaced since the storyboard was made: plan it again for the style in style/ now (its characters and poses, palette and look). Nothing may name the old style’s characters, poses or colours.',
+  images: 'This video’s style was replaced since these images were made: make every asset again in the style in style/ now. Don’t skip assets that assets/manifest.json marks done; they are in the old style.',
+  animate: 'This video’s style was replaced since this chapter was made: rebuild the chapter in video/ for the style in style/ now (fonts, palette, characters, motion kit) before rendering. Rendering the old sources again changes nothing.'
+}
+
+/**
  * The skill's task mode, exactly as the skill takes it. A chapter with a note gets
  * `note=notes/<chapter>.md`; a note that can't be read stops the task here, so it never runs without it.
  * A fix run gets `fix=review/notes/<chapter>.json`.
@@ -90,6 +104,7 @@ export function taskPrompt(context: TaskContext, account: string | null): string
   if (context.fix && context.task === 'animate' && context.chapter) parts.push(`fix=review/notes/${context.chapter}.json`)
   if (account) parts.push(`account=${account}`)
   let prompt = `Use the armaan-longform skill in task mode: ${parts.join(' ')}. Skill folder: ${skill}. Read ${join(skill, 'SKILL.md')} first.`
+  if (context.styleRedo && !context.fix) prompt += ` ${STYLE_REDO[context.task] ?? STYLE_REDO_DEFAULT}`
   if (context.resumeSession) prompt += ' You were stopped partway; continue from where the files show you got to.'
   if (context.resumeSession && note) prompt += ' Read the note again: it may have changed.'
   // A resumed session may still hold a note the person has since cleared.

@@ -354,7 +354,9 @@ test('a video’s copy of a style leaves the workspace’s own folders out', asy
     const root = path.join('S', 'styles', 'warm')
     assert.equal(app.styleCopyFilter(root, root), true)
     assert.equal(app.styleCopyFilter(root, path.join(root, 'style.json')), true)
-    assert.equal(app.styleCopyFilter(root, path.join(root, 'refs', 'inputs', 'board.json')), true)
+    // The reference board is the workspace's: no video task reads it (Phase 9 review).
+    assert.equal(app.styleCopyFilter(root, path.join(root, 'refs', 'inputs', 'board.json')), false)
+    assert.equal(app.styleCopyFilter(root, path.join(root, 'refs', 'style-sample.png')), true)
     for (const own of ['.chat', '.versions', '.work', 'runner']) {
       assert.equal(app.styleCopyFilter(root, path.join(root, own)), false)
       assert.equal(app.styleCopyFilter(root, path.join(root, own, 'conversation.json')), false)

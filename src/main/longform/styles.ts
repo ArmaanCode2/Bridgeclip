@@ -3,7 +3,7 @@ import { dirname, join } from 'path'
 import { shell } from 'electron'
 import { readJson } from './json-file'
 import { readTextFile } from './research'
-import { styleChatBusy } from './style-busy'
+import { styleChatBusy, videoLinkRunning } from './style-busy'
 import { isVideoBusy, runnerSnapshot } from './runner'
 import { loadLongformSettings, longformDataFolder } from './settings'
 import { STYLE_NAME, loadRegistry, styles, tryReadProject } from './videos'
@@ -321,6 +321,7 @@ export function assertStyleIdle(name: string): void {
 export function deleteStyle(name: unknown): StyleSummary[] {
   const folder = workspaceStyleFolder(name)
   if (styleChatBusy(name as string)) throw new Error('The Style workspace is changing this style right now. Wait for its reply to finish, or stop it.')
+  if (videoLinkRunning(name as string)) throw new Error('A video link is being read for this style’s reference board. Stop it first, then delete the style.')
   assertStyleIdle(name as string)
   rmSync(folder, { recursive: true, maxRetries: 2 })
   // The chat's image-run settings, logs and temp files for this style.

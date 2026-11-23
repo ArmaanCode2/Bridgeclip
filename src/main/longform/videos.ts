@@ -132,6 +132,7 @@ function normalizedPhase(raw: unknown): PhaseState {
   if (value.renderPending !== true) delete phase.renderPending
   if (typeof value.noRenderRuns !== 'number' || !Number.isInteger(value.noRenderRuns) || value.noRenderRuns < 1) delete phase.noRenderRuns
   if (value.restoredRender !== true) delete phase.restoredRender
+  if (value.styleRedo !== true) delete phase.styleRedo
   const choices = record(value.choices)
   if (choices) {
     for (const key of Object.keys(choices)) {
@@ -481,7 +482,9 @@ const STYLE_APP_FOLDERS = new Set(['.chat', '.versions', '.work', 'runner'])
 export function styleCopyFilter(styleRoot: string, source: string): boolean {
   const rel = relative(styleRoot, source)
   if (!rel) return true
-  return !STYLE_APP_FOLDERS.has(rel.split(sep)[0])
+  const parts = rel.split(sep)
+  // The reference board (refs/inputs) is the workspace's: no video task reads it, and it can be 900 MB.
+  return !STYLE_APP_FOLDERS.has(parts[0]) && !(parts[0] === 'refs' && parts[1] === 'inputs')
 }
 
 /** Makes the video's folder, project.json and brief.md, and adds it to the registry. Starts nothing. */

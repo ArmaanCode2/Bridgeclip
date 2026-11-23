@@ -34,6 +34,7 @@ function workspace() {
     export * as video from './src/main/longform/board-video'
     export * as busy from './src/main/longform/style-busy'
     export * as chat from './src/main/longform/style-chat'
+    export * as styles from './src/main/longform/styles'
     export { longformDataFolder } from './src/main/longform/settings'
   `, { electron })
 
@@ -83,7 +84,7 @@ function workspace() {
 
 const outOfDate = (project) => PHASES.filter((id) => project.phases[id]?.outOfDate === true)
 
-test('Apply style replaces the video’s copy, keeps the old one, and puts images, voice and what follows out of date', async () => {
+test('Apply style replaces the video’s copy, keeps the old one, and puts the storyboard, images, voice and what follows out of date', async () => {
   const { app, addStyle, addVideo, project, cleanup } = workspace()
   try {
     addStyle('old-look', 'Old')
@@ -91,10 +92,13 @@ test('Apply style replaces the video’s copy, keeps the old one, and puts image
     const video = addVideo('First video', 'old-look')
     assert.deepEqual(app.apply.applyStyleChoices('new-look').map((entry) => [entry.title, entry.style]), [['First video', 'old-look']])
 
-    const preview = app.apply.applyStylePreview('new-look', video.id)
+    const preview = await app.apply.applyStylePreview('new-look', video.id)
     assert.equal(preview.refused, null)
     assert.equal(preview.keepsVoice, false)
-    assert.deepEqual(preview.phases, ['Voice', 'Images', 'Sound', 'Review', 'Ending'])
+    assert.equal(preview.voiceSame, false)
+    assert.equal(preview.kitWaiting, false)
+    assert.deepEqual(preview.restarted, [])
+    assert.deepEqual(preview.phases, ['Storyboard', 'Voice', 'Images', 'Sound', 'Review', 'Ending'])
     assert.equal(preview.chapters, 2)
     assert.equal(outOfDate(project(video)).length, 0, 'the preview changes nothing')
 
@@ -112,8 +116,17 @@ test('Apply style replaces the video’s copy, keeps the old one, and puts image
     const saved = project(video)
     assert.equal(saved.style, 'new-look')
     assert.equal(saved.newStyle, false)
-    assert.deepEqual(outOfDate(saved), ['voice', 'images', 'sound', 'ch00', 'ch01', 'review', 'ending'])
-    assert.deepEqual(fs.readdirSync(path.join(video.folder, '.work')).filter((name) => name.startsWith('style-incoming')), [])
+    assert.deepEqual(outOfDate(saved), ['storyboard', 'voice', 'images', 'sound', 'ch00', 'ch01', 'review', 'ending'])
+    // Each is told on its next run to make everything again for the new style.
+    assert.deepEqual(PHASES.filter((id) => saved.phases[id]?.styleRedo === true), ['storyboard', 'voice', 'images', 'sound', 'ch00', 'ch01', 'review', 'ending'])
+    assert.equal(typeof saved.styleApplied, 'string')
+    assert.deepEqual(fs.readdirSync(path.join(video.folder, '.work')).filter((name) => name.startsWith('style-incoming') || name === 'apply-style.json'), [])
+
+    // A second check lists what is out of date, also what already was.
+    assert.deepEqual((await app.apply.applyStylePreview('old-look', video.id)).phases, ['Storyboard', 'Voice', 'Images', 'Sound', 'Review', 'Ending'])
+    // The same style again, file for file: nothing would change.
+    assert.match((await app.apply.applyStylePreview('new-look', video.id)).refused, /exact copy of the style/)
+    await assert.rejects(app.apply.applyStyleToVideo('new-look', video.id), /exact copy of the style/)
 
     // Only the last 3 old copies stay.
     for (let round = 0; round < 3; round++) {
@@ -126,17 +139,17 @@ test('Apply style replaces the video’s copy, keeps the old one, and puts image
   }
 })
 
-test('a video with its own saved voice keeps it: Voice and Sound stay finished', async () => {
+test('a video with its own saved voice keeps it, and Voice stays finished', async () => {
   const { app, addStyle, addVideo, project, cleanup } = workspace()
   try {
     addStyle('old-look', 'Old')
     addStyle('new-look', 'New')
     const video = addVideo('Own voice', 'old-look', { ownVoice: true })
-    const preview = app.apply.applyStylePreview('new-look', video.id)
+    const preview = await app.apply.applyStylePreview('new-look', video.id)
     assert.equal(preview.keepsVoice, true)
-    assert.deepEqual(preview.phases, ['Images', 'Review', 'Ending'])
+    assert.deepEqual(preview.phases, ['Storyboard', 'Images', 'Sound', 'Review', 'Ending'])
     await app.apply.applyStyleToVideo('new-look', video.id)
-    assert.deepEqual(outOfDate(project(video)), ['images', 'ch00', 'ch01', 'review', 'ending'])
+    assert.deepEqual(outOfDate(project(video)), ['storyboard', 'images', 'sound', 'ch00', 'ch01', 'review', 'ending'])
     assert.equal(fs.readFileSync(path.join(video.folder, 'voice', 'ref.wav'), 'utf8'), 'own voice')
   } finally {
     cleanup()
@@ -154,14 +167,14 @@ test('Apply is refused while the style is being changed and while a new style is
 
     addStyle('own-style', 'Own')
     const making = addVideo('Making', 'own-style', { newStyle: true, styleDone: false })
-    assert.match(app.apply.applyStylePreview('new-look', making.id).refused, /still making its own new style/)
+    assert.match((await app.apply.applyStylePreview('new-look', making.id)).refused, /still making its own new style/)
     await assert.rejects(app.apply.applyStyleToVideo('new-look', making.id), /still making its own new style/)
     assert.equal(project(making).style, 'own-style')
 
     const made = addVideo('Made', 'own-style', { newStyle: true })
     await app.apply.applyStyleToVideo('new-look', made.id)
     assert.equal(project(made).newStyle, false)
-    assert.throws(() => app.apply.applyStylePreview('no-such-style', made.id))
+    await assert.rejects(app.apply.applyStylePreview('no-such-style', made.id))
   } finally {
     cleanup()
   }
@@ -212,6 +225,9 @@ test('a YouTube link becomes 6 frames spread over the video, with the link and t
     for (const args of asked) {
       for (const flag of ['--ignore-config', '--no-playlist', '--no-cache-dir']) assert.ok(args.includes(flag), flag)
       assert.equal(args[args.indexOf('--use-extractors') + 1], 'youtube')
+      // No proxy from the environment, and the bundled ffmpeg.
+      assert.equal(args[args.indexOf('--proxy') + 1], '')
+      assert.ok(args.includes('--ffmpeg-location'))
     }
     assert.ok(asked[1].includes('--max-filesize'))
 
@@ -256,7 +272,7 @@ test('live, too long, too large and disguised videos are refused, and a direct l
 })
 
 test('the board must have room for the frames, one video link runs per style, and Stop stops it', { skip: !CAN_RUN && 'needs the engine’s Python, ffmpeg and ffprobe' }, async () => {
-  const { app, dir, storage, addStyle, cleanup } = workspace()
+  const { app, storage, addStyle, cleanup } = workspace()
   try {
     addStyle('look', 'Look')
     const inputs = path.join(storage, 'styles', 'look', 'refs', 'inputs')
@@ -277,6 +293,239 @@ test('the board must have room for the frames, one video link runs per style, an
     await assert.rejects(first, /^Error: Stopped\.$/)
     assert.deepEqual(fs.readdirSync(path.join(app.longformDataFolder(), 'style-work', 'look')), [])
     assert.equal(JSON.parse(fs.readFileSync(path.join(inputs, 'board.json'), 'utf8')).length, 0)
+  } finally {
+    cleanup()
+  }
+})
+
+// ---- Review fixes (2026-11-23) ------------------------------------------------------------------------------
+
+test('Script goes out of date when the characters differ, and the voice stays when it is the same', async () => {
+  const { app, addStyle, addVideo, project, cleanup } = workspace()
+  try {
+    const next = addStyle('bolt-look', 'Bolt')
+    fs.mkdirSync(path.join(next, 'characters', 'bolt', 'cut'), { recursive: true })
+    fs.writeFileSync(path.join(next, 'characters', 'bolt', 'cut', 'idle.png'), 'bolt')
+    const video = addVideo('Octo video', 'octo-look')
+    fs.mkdirSync(path.join(video.folder, 'style', 'characters', 'octo', 'cut'), { recursive: true })
+    fs.writeFileSync(path.join(video.folder, 'style', 'characters', 'octo', 'cut', 'idle.png'), 'octo')
+    // The same voice clip as the style's.
+    fs.mkdirSync(path.join(video.folder, 'style', 'voice'), { recursive: true })
+    fs.writeFileSync(path.join(video.folder, 'style', 'voice', 'ref.wav'), 'bolt-look voice')
+
+    const preview = await app.apply.applyStylePreview('bolt-look', video.id)
+    assert.equal(preview.voiceSame, true)
+    // Script, and everything after it: Voice too, since the narration follows the script.
+    assert.deepEqual(preview.phases, ['Script', 'Storyboard', 'Voice', 'Images', 'Sound', 'Review', 'Ending'])
+    await app.apply.applyStyleToVideo('bolt-look', video.id)
+    const saved = project(video)
+    assert.ok(outOfDate(saved).includes('script'))
+    assert.equal(saved.approvals.script, null)
+  } finally {
+    cleanup()
+  }
+})
+
+test('the voice stays when only the look changes and the voice clip is the same', async () => {
+  const { app, addStyle, addVideo, project, cleanup } = workspace()
+  try {
+    addStyle('new-look', 'New')
+    const video = addVideo('Same voice', 'old-look')
+    fs.mkdirSync(path.join(video.folder, 'style', 'voice'), { recursive: true })
+    fs.writeFileSync(path.join(video.folder, 'style', 'voice', 'ref.wav'), 'new-look voice')
+    const preview = await app.apply.applyStylePreview('new-look', video.id)
+    assert.equal(preview.voiceSame, true)
+    assert.deepEqual(preview.phases, ['Storyboard', 'Images', 'Sound', 'Review', 'Ending'])
+    await app.apply.applyStyleToVideo('new-look', video.id)
+    assert.equal(project(video).phases.voice.outOfDate, false)
+  } finally {
+    cleanup()
+  }
+})
+
+test('unfinished phases lose their old-style work, so Continue and Keep can’t carry it on', async () => {
+  const { app, addStyle, addVideo, project, cleanup } = workspace()
+  try {
+    addStyle('new-look', 'New')
+    const video = addVideo('Half done', 'old-look')
+    const file = path.join(video.folder, 'project.json')
+    const raw = JSON.parse(fs.readFileSync(file, 'utf8'))
+    raw.phases.images = { status: 'interrupted', task: 'images', session: randomUUID() }
+    raw.phases.ch01 = { status: 'blocked', task: 'animate', session: randomUUID(), rendered: true, scan: { verdict: 'glitch' }, reason: 'A flagged frame' }
+    fs.writeFileSync(file, JSON.stringify(raw))
+
+    const preview = await app.apply.applyStylePreview('new-look', video.id)
+    assert.equal(preview.restarted.length, 2)
+    assert.ok(preview.restarted.includes('Images'))
+    await app.apply.applyStyleToVideo('new-look', video.id)
+    const saved = project(video)
+    for (const id of ['images', 'ch01']) {
+      assert.equal(saved.phases[id].session, null, id)
+      assert.equal(saved.phases[id].rendered, false, id)
+      assert.equal(saved.phases[id].styleRedo, true, id)
+    }
+    assert.equal(saved.phases.ch01.scan, undefined)
+  } finally {
+    cleanup()
+  }
+})
+
+test('Apply is refused while another video’s Style phase still makes the style, and for links in the style', async () => {
+  const { app, addStyle, addVideo, cleanup } = workspace()
+  try {
+    addStyle('fresh-look', 'Fresh')
+    // Its Style phase hasn't finished (paused on an image limit, stopped, or not started): the characters may be missing.
+    addVideo('Maker', 'fresh-look', { newStyle: true, styleDone: false })
+    const target = addVideo('Target', 'old-look')
+    assert.match((await app.apply.applyStylePreview('fresh-look', target.id)).refused, /still being made/)
+    await assert.rejects(app.apply.applyStyleToVideo('fresh-look', target.id), /still being made/)
+
+    // A junction inside the style is never copied into a video.
+    const linked = addStyle('linked-look', 'Linked')
+    const outside = path.join(path.dirname(path.dirname(linked)), 'outside')
+    fs.mkdirSync(outside, { recursive: true })
+    fs.writeFileSync(path.join(outside, 'secret.txt'), 'x')
+    fs.symlinkSync(outside, path.join(linked, 'refs-link'), 'junction')
+    assert.match((await app.apply.applyStylePreview('linked-look', target.id)).refused, /link to another folder/)
+    await assert.rejects(app.apply.applyStyleToVideo('linked-look', target.id), /link to another folder/)
+    assert.equal(fs.existsSync(path.join(target.folder, 'style', 'refs-link')), false)
+  } finally {
+    cleanup()
+  }
+})
+
+test('the board stays out of a video’s copy, and kit pieces waiting to go back are warned about', async () => {
+  const { app, addStyle, addVideo, cleanup } = workspace()
+  try {
+    const style = addStyle('new-look', 'New')
+    fs.mkdirSync(path.join(style, 'refs', 'inputs'), { recursive: true })
+    fs.writeFileSync(path.join(style, 'refs', 'inputs', 'board.json'), '[]')
+    fs.writeFileSync(path.join(style, 'refs', 'style-sample.png'), 'sample')
+    const video = addVideo('Kit video', 'old-look')
+    fs.mkdirSync(path.join(video.folder, 'runner'), { recursive: true })
+    fs.writeFileSync(path.join(video.folder, 'runner', 'style-kit.json'), JSON.stringify({ base: null, copied: null, pending: { reason: 'busy', chapter: 'ch01', at: new Date().toISOString() } }))
+    assert.equal((await app.apply.applyStylePreview('new-look', video.id)).kitWaiting, true)
+    await app.apply.applyStyleToVideo('new-look', video.id)
+    assert.ok(fs.existsSync(path.join(video.folder, 'style', 'refs', 'style-sample.png')))
+    assert.equal(fs.existsSync(path.join(video.folder, 'style', 'refs', 'inputs')), false)
+  } finally {
+    cleanup()
+  }
+})
+
+test('at start, an Apply cut off before project.json was written is put back; a finished one is kept', async () => {
+  const { app, addStyle, addVideo, project, cleanup } = workspace()
+  try {
+    addStyle('new-look', 'New')
+    const cut = addVideo('Cut off', 'old-look')
+    // What a crash between the folder swap and the project write leaves: the new copy in style/, the old one in previous.
+    const stamp = '2026-11-23T10-00-00-000Z'
+    fs.mkdirSync(path.join(cut.folder, '.work', 'previous'), { recursive: true })
+    fs.renameSync(path.join(cut.folder, 'style'), path.join(cut.folder, '.work', 'previous', `style-${stamp}`))
+    fs.mkdirSync(path.join(cut.folder, 'style'))
+    fs.writeFileSync(path.join(cut.folder, 'style', 'style.json'), JSON.stringify({ title: 'New' }))
+    fs.writeFileSync(path.join(cut.folder, '.work', 'apply-style.json'), JSON.stringify({ stamp, style: 'new-look' }))
+    assert.match((await app.apply.applyStylePreview('new-look', cut.id)).refused, /didn’t finish/)
+
+    const finished = addVideo('Finished', 'old-look')
+    await app.apply.applyStyleToVideo('new-look', finished.id)
+    const finishedStamp = project(finished).styleApplied
+    fs.writeFileSync(path.join(finished.folder, '.work', 'apply-style.json'), JSON.stringify({ stamp: finishedStamp, style: 'new-look' }))
+
+    app.apply.recoverStyleApplies()
+    assert.equal(JSON.parse(fs.readFileSync(path.join(cut.folder, 'style', 'style.json'), 'utf8')).title, 'old-look copy')
+    assert.equal(project(cut).style, 'old-look')
+    assert.equal(fs.existsSync(path.join(cut.folder, '.work', 'apply-style.json')), false)
+    assert.equal(JSON.parse(fs.readFileSync(path.join(finished.folder, 'style', 'style.json'), 'utf8')).title, 'New')
+    assert.equal(fs.existsSync(path.join(finished.folder, '.work', 'apply-style.json')), false)
+    assert.equal((await app.apply.applyStylePreview('new-look', cut.id)).refused, null)
+  } finally {
+    cleanup()
+  }
+})
+
+test('Stop and the time limit end a tool with everything it started (yt-dlp.exe is a launcher)', async () => {
+  const { app, dir, cleanup } = workspace()
+  try {
+    const pidFile = path.join(dir, 'grandchild.pid')
+    const parent = path.join(dir, 'launcher.js')
+    // Like engine-bin/yt-dlp.exe: it starts a child that does the work, and waits.
+    const child = `require('fs').writeFileSync(process.argv[1], String(process.pid)); setInterval(() => {}, 1000)`
+    fs.writeFileSync(parent, [
+      `const { spawn } = require('child_process')`,
+      `spawn(process.execPath, ['-e', ${JSON.stringify(child)}, ${JSON.stringify(pidFile)}], { stdio: 'ignore' })`,
+      `setInterval(() => {}, 1000)`
+    ].join('\n'))
+    const alive = (pid) => { try { process.kill(pid, 0); return true } catch { return false } }
+    const settle = async (check) => { for (let i = 0; i < 60 && !check(); i++) await new Promise((resolve) => setTimeout(resolve, 100)) }
+    const started = () => fs.existsSync(pidFile) && fs.readFileSync(pidFile, 'utf8').length > 0
+
+    const controller = new AbortController()
+    const running = app.video.runProcess(process.execPath, [parent], { timeout: 60_000, signal: controller.signal })
+    await settle(started)
+    const grandchild = Number(fs.readFileSync(pidFile, 'utf8'))
+    assert.ok(alive(grandchild))
+    controller.abort()
+    await assert.rejects(running, (error) => error.name === 'AbortError')
+    await settle(() => !alive(grandchild))
+    assert.equal(alive(grandchild), false, 'the launcher’s child is gone too')
+
+    fs.rmSync(pidFile)
+    await assert.rejects(app.video.runProcess(process.execPath, [parent], { timeout: 1500 }), (error) => error.name === 'TimeoutError')
+    await settle(started)
+    const second = Number(fs.readFileSync(pidFile, 'utf8'))
+    await settle(() => !alive(second))
+    assert.equal(alive(second), false)
+
+    // The tools get no proxy settings from BridgeClip's environment.
+    process.env.HTTPS_PROXY = 'http://proxy.invalid:1'
+    try { assert.equal(app.video.toolEnvironment().HTTPS_PROXY, undefined) } finally { delete process.env.HTTPS_PROXY }
+  } finally {
+    cleanup()
+  }
+})
+
+test('the board is checked again before the frames go on: all of them or none', { skip: !CAN_RUN && 'needs the engine’s Python, ffmpeg and ffprobe' }, async () => {
+  const { app, dir, storage, addStyle, cleanup } = workspace()
+  try {
+    const sample = sampleVideo(dir)
+    addStyle('look', 'Look')
+    const inputs = path.join(storage, 'styles', 'look', 'refs', 'inputs')
+    fs.mkdirSync(inputs, { recursive: true })
+    fs.writeFileSync(path.join(inputs, 'board.json'), '[]')
+    const entries = (count) => Array.from({ length: count }, (_, index) => ({ id: index.toString(16).padStart(8, '0'), kind: 'image', name: `pic-${index.toString(16).padStart(8, '0')}.png`, source: null, title: null, colours: [], fonts: [], starred: false, addedAt: new Date().toISOString() }))
+    let state = null
+    // While the video downloads, the board fills to 57, and the style can't be deleted.
+    const filling = async (args, options) => {
+      if (!args.includes('--skip-download')) {
+        state = app.refs.boardVideoState('look')
+        assert.throws(() => app.styles.deleteStyle('look'), /video link is being read/)
+        fs.writeFileSync(path.join(inputs, 'board.json'), JSON.stringify(entries(57)))
+      }
+      return youtube(sample)(args, options)
+    }
+    await assert.rejects(app.refs.addBoardVideo('look', 'https://youtu.be/jNQXAC9IVRw', runner(filling)), /board filled up/)
+    assert.deepEqual(state, { running: true, stoppable: true })
+    assert.equal(JSON.parse(fs.readFileSync(path.join(inputs, 'board.json'), 'utf8')).length, 57)
+    assert.deepEqual(app.refs.boardVideoState('look'), { running: false, stoppable: false })
+    assert.deepEqual(fs.readdirSync(path.join(app.longformDataFolder(), 'style-work', 'look')), [])
+  } finally {
+    cleanup()
+  }
+})
+
+test('at start, board downloads a quit left behind are removed', async () => {
+  const { app, cleanup } = workspace()
+  try {
+    const left = path.join(app.longformDataFolder(), 'style-work', 'look', 'video-0123456789ab')
+    fs.mkdirSync(left, { recursive: true })
+    fs.writeFileSync(path.join(left, 'source.mp4'), 'x')
+    const other = path.join(app.longformDataFolder(), 'style-work', 'look', 'images.json')
+    fs.writeFileSync(other, '{}')
+    app.refs.sweepBoardVideoWork()
+    for (let i = 0; i < 40 && fs.existsSync(left); i++) await new Promise((resolve) => setTimeout(resolve, 50))
+    assert.equal(fs.existsSync(left), false)
+    assert.ok(fs.existsSync(other), 'only video-* download folders go')
   } finally {
     cleanup()
   }

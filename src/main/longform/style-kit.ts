@@ -96,6 +96,16 @@ function writeMarker(videoFolder: string, marker: KitMarker): void {
   writeJsonAtomic(markerPath(videoFolder), marker)
 }
 
+/**
+ * Pieces this video's chapters added to its kit that aren't in the style yet: a copy back that waits for
+ * the person, or one that didn't happen. Replacing the video's style copy would leave them behind.
+ */
+export function kitWaiting(videoFolder: string): boolean {
+  const { marker, known } = readMarker(videoFolder)
+  if (marker.pending) return true
+  return known && kitHash(kitFolder(join(videoFolder, 'style'))) !== marker.copied
+}
+
 /** When a video's style copy is made: which kit it starts from, so a later copy back knows nothing was overwritten. */
 export function recordKitBase(videoFolder: string): void {
   const start = kitHash(kitFolder(join(videoFolder, 'style')))

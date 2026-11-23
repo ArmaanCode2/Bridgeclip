@@ -20,8 +20,8 @@ import { addReviewImage, addReviewLink, deleteReviewNote, reviewNotesView, saveR
 import {
   createStyle, restoreStyleVersion, sendStyleMessage, setStyleSkills, stopStyleMessage, styleChatView, styleSkills, styleVersionsView
 } from './style-chat'
-import { addBoardLink, addBoardPictureBytes, addBoardPictures, removeBoardRef, starBoardRef, stopBoardVideo, styleBoard } from './style-refs'
-import { applyStyleChoices, applyStylePreview, applyStyleToVideo } from './apply-style'
+import { addBoardLink, addBoardPictureBytes, addBoardPictures, boardVideoState, removeBoardRef, starBoardRef, stopBoardVideo, styleBoard, sweepBoardVideoWork } from './style-refs'
+import { applyStyleChoices, applyStylePreview, applyStyleToVideo, recoverStyleApplies } from './apply-style'
 import { addVideoKitToStyle, fillStyleKit, styleKit } from './style-kit'
 import { addStyleLook3d, makeStyleTest3d } from './style-3d'
 import { setSamplePicture, styleVersionLook } from './style-extras'
@@ -52,6 +52,10 @@ import {
  * main, and the Freesound key goes in but never comes back out.
  */
 export function registerLongformIpc(handle: typeof ipcMain.handle, getMainWindow: () => BrowserWindow | null): void {
+  // Before the runner starts (Phase 9): an Apply style cut off by a crash is put back, and board
+  // downloads a quit left behind are removed.
+  recoverStyleApplies()
+  sweepBoardVideoWork()
   onAgyAccountAction((state) => {
     const window = getMainWindow()
     if (window && !window.isDestroyed()) window.webContents.send('longform:agyAccountAction', state)
@@ -184,6 +188,7 @@ export function registerLongformIpc(handle: typeof ipcMain.handle, getMainWindow
   handle('longform:addBoardPictureBytes', (_event, name: unknown, bytes: unknown) => addBoardPictureBytes(name, bytes))
   handle('longform:addBoardLink', (_event, name: unknown, url: unknown) => addBoardLink(name, url))
   handle('longform:stopBoardVideo', (_event, name: unknown) => stopBoardVideo(name))
+  handle('longform:boardVideoState', (_event, name: unknown) => boardVideoState(name))
   handle('longform:applyStyleChoices', (_event, name: unknown) => applyStyleChoices(name))
   handle('longform:applyStylePreview', (_event, name: unknown, videoId: unknown) => applyStylePreview(name, videoId))
   handle('longform:applyStyleToVideo', (_event, name: unknown, videoId: unknown) => applyStyleToVideo(name, videoId))

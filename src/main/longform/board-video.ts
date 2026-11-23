@@ -1,23 +1,23 @@
-import { execFile } from 'child_process'
+import { execFile, spawn } from 'child_process'
 import { closeSync, createWriteStream, existsSync, lstatSync, openSync, readFileSync, readSync, readdirSync, rmSync } from 'fs'
-import { join } from 'path'
-import { promisify } from 'util'
+import { dirname, join } from 'path'
 import type { Agent } from 'undici'
 import { logger } from '../logger'
 import { assertPublicWebUrl } from '../network-policy'
 import { resolveBinary } from '../tools'
-import { youtubeSourceUrl } from '../../shared/video-source'
+import { videoLinkKind, youtubeSourceUrl } from '../../shared/video-source'
 import { publicOnlyAgent } from './quote-check'
+
+export { videoLinkKind }
 
 /**
  * Frames from a video link for a style's reference board (docs/LONGFORM_NEXT_PLAN.md Phase 9). A YouTube
- * link goes through the engine's yt-dlp with the clip maker's limits (its YouTube extractor only; no
- * config, cookies or playlists); a direct link to a video file is downloaded here (public addresses
- * only, each redirect checked). At most 60 minutes and 300 MB, at most 720p. ffmpeg only ever reads the
- * downloaded file, as the container its first bytes name, and takes frames spread over the video.
+ * link goes through the engine's yt-dlp command line (its YouTube extractor only; no config, cookies,
+ * playlists or proxies, and a short list of environment variables); a direct link to a video file is
+ * downloaded here (public addresses only, each redirect checked). At most 60 minutes and 300 MB, at most
+ * 720p from YouTube and 4K from a file. ffmpeg only ever reads the downloaded file, as the container its
+ * first bytes name, and takes frames spread over the video. Stop ends each tool with everything it started.
  */
-
-const execFileAsync = promisify(execFile)
 
 export const VIDEO_MAX_SECONDS = 60 * 60
 export const VIDEO_MAX_BYTES = 300 * 1024 * 1024
@@ -25,10 +25,13 @@ const DOWNLOAD_TIMEOUT_MS = 10 * 60 * 1000
 const STEP_TIMEOUT_MS = 60_000
 const MAX_REDIRECTS = 3
 const REDIRECTS = new Set([301, 302, 303, 307, 308])
-const VIDEO_FILE = /\.(mp4|m4v|webm|mov)$/i
 const VIDEO_TYPES = new Set(['video/mp4', 'video/webm', 'video/quicktime', 'video/x-m4v', 'application/octet-stream', 'binary/octet-stream'])
 const FRAME_WIDTH = 1280
-const YT_DLP = ['--ignore-config', '--no-playlist', '--no-warnings', '--no-cache-dir', '--use-extractors', 'youtube', '--socket-timeout', '20', '--retries', '2', '--extractor-retries', '1']
+// A direct file larger than 4K isn't decoded.
+const MAX_FILE_SIDE = 4096
+const MAX_FILE_PIXELS = 3840 * 2160
+const MAX_TOOL_OUTPUT = 4 * 1024 * 1024
+const YT_DLP_BASE = ['--ignore-config', '--no-playlist', '--no-warnings', '--no-cache-dir', '--use-extractors', 'youtube', '--proxy', '', '--socket-timeout', '20', '--retries', '2', '--extractor-retries', '1']
 // At most 720p and H.264 when there is a choice; never over 300 MB when YouTube says the size.
 const YT_SORT = 'res:720,vcodec:h264'
 const YT_FORMAT = 'bv*[filesize<?300M]/b[filesize<?300M]/wv*/w'
@@ -45,21 +48,86 @@ export interface VideoFrames {
 export type ToolRunner = (tool: 'yt-dlp' | 'ffmpeg' | 'ffprobe', args: string[], options: { timeout: number; signal?: AbortSignal }) => Promise<string>
 export type FileDownloader = (url: string, file: string, signal?: AbortSignal) => Promise<void>
 
-export const runTool: ToolRunner = async (tool, args, { timeout, signal }) => {
-  const { stdout } = await execFileAsync(resolveBinary(tool), args, { timeout, signal, maxBuffer: 4 * 1024 * 1024, windowsHide: true, encoding: 'utf8' })
-  return stdout
+/** The folder of the bundled ffmpeg, when BridgeClip has one (not the system's). */
+function bundledToolFolder(): string | null {
+  const ffmpeg = resolveBinary('ffmpeg')
+  return ffmpeg.includes('/') || ffmpeg.includes('\\') ? dirname(ffmpeg) : null
 }
 
-/** A YouTube link, a direct link to a video file (.mp4, .m4v, .webm, .mov), or neither. */
-export function videoLinkKind(url: string): 'youtube' | 'file' | null {
-  if (youtubeSourceUrl(url)) return 'youtube'
-  try {
-    const parsed = new URL(url)
-    return ['http:', 'https:'].includes(parsed.protocol) && VIDEO_FILE.test(parsed.pathname) ? 'file' : null
-  } catch {
-    return null
+/** What the tools get from BridgeClip's environment: the system's basics only (no proxies, no keys), the bundled tools first on PATH. */
+export function toolEnvironment(): Record<string, string> {
+  const environment: Record<string, string> = {}
+  for (const key of ['PATH', 'Path', 'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TMPDIR', 'TEMP', 'TMP', 'SystemRoot', 'WINDIR', 'COMSPEC', 'LANG', 'LC_ALL', 'SSL_CERT_FILE', 'SSL_CERT_DIR']) {
+    const value = process.env[key]
+    if (value) environment[key] = value
   }
+  const path = environment.PATH ?? environment.Path ?? ''
+  delete environment.Path
+  const bundled = bundledToolFolder()
+  environment.PATH = bundled ? [bundled, path].filter(Boolean).join(process.platform === 'win32' ? ';' : ':') : path
+  return environment
 }
+
+function yt(): string[] {
+  const bundled = bundledToolFolder()
+  return [...YT_DLP_BASE, ...(bundled ? ['--ffmpeg-location', bundled] : [])]
+}
+
+/** Ends a tool and everything it started (engine-bin's yt-dlp.exe is a launcher with a Python child); resolves when that's done. */
+function stopTree(pid: number | undefined): Promise<void> {
+  if (!pid) return Promise.resolve()
+  if (process.platform !== 'win32') {
+    try { process.kill(-pid, 'SIGKILL') } catch { /* Already gone. */ }
+    return Promise.resolve()
+  }
+  return new Promise((resolve) => { execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { timeout: 5000, windowsHide: true }, () => resolve()) })
+}
+
+function namedError(name: string, message: string, stderr = ''): Error {
+  return Object.assign(new Error(message), { name, stderr })
+}
+
+/**
+ * Runs a program and resolves to its output. Stop and the time limit end it with everything it started
+ * before the promise settles, so its files can be removed right after.
+ */
+export function runProcess(command: string, args: string[], { timeout, signal, env }: { timeout: number; signal?: AbortSignal; env?: Record<string, string> }): Promise<string> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(namedError('AbortError', 'Stopped.'))
+    const child = spawn(command, args, { env, windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] })
+    let stdout = ''
+    let stderr = ''
+    let closed = false
+    let settled = false
+    const finish = (error: Error | null): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
+      if (!error) return resolve(stdout)
+      // Still running: end the whole tree first, then report.
+      if (closed) return reject(error)
+      void stopTree(child.pid).then(() => reject(error))
+    }
+    const onAbort = (): void => finish(namedError('AbortError', 'Stopped.'))
+    const timer = setTimeout(() => finish(namedError('TimeoutError', `it took longer than ${Math.max(1, Math.round(timeout / 60_000))} minute${timeout > 90_000 ? 's' : ''}`)), timeout)
+    signal?.addEventListener('abort', onAbort, { once: true })
+    child.stdout.setEncoding('utf8')
+    child.stderr.setEncoding('utf8')
+    child.stdout.on('data', (chunk: string) => {
+      stdout += chunk
+      if (stdout.length > MAX_TOOL_OUTPUT) finish(new Error('it printed too much'))
+    })
+    child.stderr.on('data', (chunk: string) => { stderr = (stderr + chunk).slice(-8000) })
+    child.on('error', (error) => { closed = true; finish(error) })
+    child.on('close', (code) => {
+      closed = true
+      finish(code === 0 ? null : namedError('Error', `it stopped with code ${code}`, stderr))
+    })
+  })
+}
+
+export const runTool: ToolRunner = (tool, args, { timeout, signal }) => runProcess(resolveBinary(tool), args, { timeout, signal, env: toolEnvironment() })
 
 /** A video file from a public address: each redirect checked, 300 MB, 10 minutes, streamed to `file`. */
 export const downloadVideoFile: FileDownloader = async (url, file, signal) => {
@@ -72,7 +140,11 @@ export const downloadVideoFile: FileDownloader = async (url, file, signal) => {
     for (let redirects = 0; ; redirects++) {
       try {
         await assertPublicWebUrl(current)
-      } catch {
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code
+        if (code === 'ENOTFOUND' || code === 'EAI_AGAIN' || (error instanceof Error && /lookup timed out/i.test(error.message))) {
+          throw new Error('BridgeClip couldn’t find that web address. Check the link and your connection.')
+        }
         throw new Error(redirects ? 'The link sends BridgeClip to an address that isn’t a public website.' : 'Only public web addresses can be added.')
       }
       const response = await fetch(current, {
@@ -115,7 +187,14 @@ export const downloadVideoFile: FileDownloader = async (url, file, signal) => {
               await reader.cancel().catch(() => {})
               throw new Error('The video is larger than 300 MB.')
             }
-            if (!sink.write(part.value)) await new Promise<void>((resolve) => { sink.once('drain', () => resolve()); sink.once('error', () => resolve()) })
+            if (!sink.write(part.value)) {
+              // Both listeners go once either fires, so nothing piles up over a long download.
+              await new Promise<void>((resolve) => {
+                const done = (): void => { sink.off('drain', done); sink.off('error', done); resolve() }
+                sink.on('drain', done)
+                sink.on('error', done)
+              })
+            }
             if (failure) throw failure
           }
         }
@@ -175,7 +254,7 @@ export async function videoFrames(url: string, work: string, count: number, sign
     source = youtubeSourceUrl(url) as string
     let info: { title?: unknown; duration?: unknown; is_live?: unknown; live_status?: unknown }
     try {
-      info = JSON.parse(lastLine(await run('yt-dlp', [...YT_DLP, '--skip-download', '--print', '{"title":%(title)j,"duration":%(duration)j,"is_live":%(is_live)j,"live_status":%(live_status)j}', '--', source], { timeout: STEP_TIMEOUT_MS, signal })))
+      info = JSON.parse(lastLine(await run('yt-dlp', [...yt(), '--skip-download', '--print', '{"title":%(title)j,"duration":%(duration)j,"is_live":%(is_live)j,"live_status":%(live_status)j}', '--', source], { timeout: STEP_TIMEOUT_MS, signal })))
     } catch (error) {
       throw toolError(error, 'YouTube didn’t give BridgeClip that video. It may be private, age-restricted or removed.')
     }
@@ -184,13 +263,13 @@ export async function videoFrames(url: string, work: string, count: number, sign
     if (info.duration > VIDEO_MAX_SECONDS) throw new Error('Videos can be up to 60 minutes long.')
     title = typeof info.title === 'string' ? info.title.trim().slice(0, 150) : ''
     try {
-      await run('yt-dlp', [...YT_DLP, '--quiet', '--no-progress', '--no-part', '--no-mtime', '--max-filesize', '300M', '-S', YT_SORT, '-f', YT_FORMAT, '-o', join(work, 'source.%(ext)s'), '--', source], { timeout: DOWNLOAD_TIMEOUT_MS, signal })
+      await run('yt-dlp', [...yt(), '--quiet', '--no-progress', '--no-part', '--no-mtime', '--max-filesize', '300M', '-S', YT_SORT, '-f', YT_FORMAT, '-o', join(work, 'source.%(ext)s'), '--', source], { timeout: DOWNLOAD_TIMEOUT_MS, signal })
     } catch (error) {
       throw toolError(error, 'The video couldn’t be downloaded.')
     }
     // --max-filesize skips a file that's too large without failing: nothing downloaded means just that.
     const name = readdirSync(work).find((entry) => entry.startsWith('source.'))
-    if (!name) throw new Error('Even at its lowest quality the video is over 300 MB.')
+    if (!name) throw new Error('The video is over 300 MB at the quality BridgeClip picks (up to 720p). Try a shorter video.')
     file = join(work, name)
   } else {
     file = join(work, 'source.video')
@@ -204,16 +283,21 @@ export async function videoFrames(url: string, work: string, count: number, sign
   // Only the local file, read as that container: a disguised playlist can't make ffmpeg fetch anything.
   const input = ['-protocol_whitelist', 'file', '-f', container]
   let seconds: number
+  let width = 0
+  let height = 0
   try {
-    const probe = JSON.parse(await run('ffprobe', ['-v', 'error', ...input, '-select_streams', 'v:0', '-show_entries', 'format=duration:stream=codec_type', '-of', 'json', '-i', file], { timeout: STEP_TIMEOUT_MS, signal })) as { format?: { duration?: unknown }; streams?: { codec_type?: unknown }[] }
+    const probe = JSON.parse(await run('ffprobe', ['-v', 'error', ...input, '-select_streams', 'v:0', '-show_entries', 'format=duration:stream=codec_type,width,height', '-of', 'json', '-i', file], { timeout: STEP_TIMEOUT_MS, signal })) as { format?: { duration?: unknown }; streams?: { codec_type?: unknown; width?: unknown; height?: unknown }[] }
     seconds = Number(probe.format?.duration)
     if (probe.streams?.[0]?.codec_type !== 'video') throw new Error('no video')
+    width = Number(probe.streams[0].width) || 0
+    height = Number(probe.streams[0].height) || 0
   } catch (error) {
     if (error instanceof Error && error.name === 'AbortError') throw new Error('Stopped.')
     throw new Error('The download has no picture BridgeClip can read.')
   }
   if (!Number.isFinite(seconds) || seconds <= 0) throw new Error('BridgeClip couldn’t tell how long the video is.')
   if (seconds > VIDEO_MAX_SECONDS) throw new Error('Videos can be up to 60 minutes long.')
+  if (Math.max(width, height) > MAX_FILE_SIDE || width * height > MAX_FILE_PIXELS) throw new Error('Video files can be up to 4K (3840 × 2160).')
   if (!title) title = 'Video'
 
   const frames: VideoFrames['frames'] = []

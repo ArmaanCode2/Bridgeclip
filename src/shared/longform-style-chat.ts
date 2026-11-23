@@ -69,11 +69,18 @@ export interface ApplyStylePreview {
   videoId: string
   title: string
   currentStyle: string
-  /** Phases besides chapters that become out of date, in table order. */
+  /** Phases besides chapters that are out of date afterwards (also those that already were), in table order. */
   phases: string[]
+  /** Chapters out of date afterwards. */
   chapters: number
+  /** Unfinished phases (stopped, paused or blocked) whose partial work, made in the old style, is dropped. */
+  restarted: string[]
   /** The video has its own saved voice, which stays; otherwise the style's voice comes along and Voice is out of date. */
   keepsVoice: boolean
+  /** The style's voice is the same as the video's copy's, so Voice stays as it is. */
+  voiceSame: boolean
+  /** Motion-kit pieces this video's chapters added aren't in the style yet: they stay only with the old copy. */
+  kitWaiting: boolean
   refused: string | null
 }
 
