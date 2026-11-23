@@ -337,7 +337,7 @@ function ChatFileRow({ value, onChange, disabled }: { value: string; onChange: (
         title="Twitch chat (optional)"
         description={value
           ? <span className="block truncate" title={value}>{fileName(value)}</span>
-          : 'A TwitchDownloader chat .json for this VOD. Big chat reactions get checked for extra clips, and clips chat reacted to get a badge.'}
+          : 'A TwitchDownloader chat .json for this VOD, or for the same part of it as your video. The picker sees chat’s big reactions, and clips chat reacted to get a badge.'}
         control={value
           ? <div className="flex shrink-0 gap-1">
               <Button size="sm" variant="ghost" onClick={browse} disabled={disabled}>Replace</Button>

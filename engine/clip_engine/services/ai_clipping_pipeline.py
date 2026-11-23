@@ -47,7 +47,9 @@ from clip_engine.services.chat_signals import (
     covers_moment,
     fails_every_request,
     frame_times,
+    match_spikes,
     near_clip,
+    picker_reactions,
     planner_moment,
     protected_interval,
     spikes_to_check,
@@ -68,6 +70,7 @@ from clip_engine.services.rendering_service import (
     RenderResult,
     RenderingService,
 )
+from clip_engine.services import claude_plan
 from clip_engine.services.claude_plan import raise_if_stopped
 from clip_engine.services.s3_upload_service import (
     ClipArtifact,
@@ -489,6 +492,9 @@ class AIClippingPipeline:
                 if self.local_mode:
                     self._save_local_json(job_id, 'edit_audit', edit_audit)
             save_edit_audit()
+            # With a chat file, chat is read once before picking: the picker sees its reactions, and the
+            # check after selection marks the clips from the same reading (docs/CLIP_PICKING_PLAN.md Phase 1).
+            self._chat_report = await self._read_chat(job_id, request, video_duration) if request.chat_path else None
             planning_args = dict(
                 transcript_result=transcription_result,
                 video_metadata=download_result.metadata,
@@ -509,6 +515,7 @@ class AIClippingPipeline:
                 jev_enabled=jev_enabled,
                 clip_request=request.clip_request,
                 progress=lambda message: self._update_progress(job_id, JobStatus.PLANNING, 30, message),
+                chat_reactions=picker_reactions(self._chat_report) if self._chat_report else None,
             )
             clip_plan = await self.intelligence_planner.plan_clips(**planning_args)
             edit_audit['planner'] = getattr(self.intelligence_planner, 'audit', {'requests': []})
@@ -542,7 +549,7 @@ class AIClippingPipeline:
                         # The editor project runs Jev on every candidate, chat ones included, and the person decides.
                         return None
 
-                    await self._check_chat(job_id, request, candidates, video_duration, effective_end_time, edit_audit, "planning")
+                    await self._check_chat(job_id, request, candidates, video_duration, effective_end_time, edit_audit, "planning", self._chat_report)
                     candidates = candidates + await self._find_chat_clips(
                         job_id, edit_audit['chat'], candidates, planning_args, clip_plan, download_result.video_path, work_dir,
                         video_duration, jev_enabled, "planning", editor_reviews)
@@ -677,10 +684,14 @@ class AIClippingPipeline:
 
                 # The stage the selection loop reported, so the timeline gains no row.
                 stage = "reviewing" if jev_enabled else "planning"
-                await self._check_chat(job_id, request, accepted, video_duration, effective_end_time, edit_audit, stage)
+                await self._check_chat(job_id, request, accepted, video_duration, effective_end_time, edit_audit, stage,
+                                       self._chat_report)
                 # Turned down by the selection loop, or by the planner's score floor or judge.
                 judged = [tuple(entry['original_interval']) for entry in edit_audit['candidates'] if entry['status'] != 'accepted']
-                judged += list(getattr(self.intelligence_planner, 'dropped_intervals', []))
+                if not planning_args.get('chat_reactions'):
+                    # When the picker saw chat, it was steered to chat moments that the text-only judge, the score
+                    # floor or the ranking cap may then drop; the chat check (which sees frames) still looks at those.
+                    judged += list(getattr(self.intelligence_planner, 'dropped_intervals', []))
                 found = await self._find_chat_clips(
                     job_id, edit_audit['chat'], accepted, planning_args, clip_plan, download_result.video_path, work_dir,
                     video_duration, jev_enabled, stage, review_chat_clip, judged, speech_required=jev_enabled)
@@ -1312,24 +1323,28 @@ class AIClippingPipeline:
         end_time_seconds: Optional[float],
         edit_audit: dict,
         stage: str,
+        read: Optional[dict] = None,
     ) -> None:
         """Mark each selected clip that holds a big Twitch chat reaction and keep that moment out of pacing cuts.
 
         Never fails the job and never removes, rescores or reorders a clip. The
         report, with the reactions no clip covers, is saved as chat_signals.json.
+        `read` is the reading made before picking (_read_chat); without one, the file is read here.
         """
         self._update_progress(job_id, JobStatus.PLANNING, 36, "Checking Twitch chat...", stage_id=stage)
-        try:
-            # The whole video: Jev picks can reach past a preferred range. Only the checks keep to it.
-            report = await asyncio.to_thread(
-                analyze_chat, request.chat_path, request.video_url, video_duration,
-                [(clip.start_time_ms, clip.end_time_ms) for clip in clips],
-            )
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.exception("Chat check failed; rendering the clips without it")
-            report = {'status': 'skipped', 'reason': 'error'}
+        spans = [(clip.start_time_ms, clip.end_time_ms) for clip in clips]
+        if read is not None:
+            # The reading made before picking, matched to the clips now selected.
+            report = {**read, 'spikes': match_spikes(read.get('spikes', []), spans)} if read.get('status') == 'checked' else dict(read)
+        else:
+            try:
+                # The whole video: Jev picks can reach past a preferred range. Only the checks keep to it.
+                report = await asyncio.to_thread(analyze_chat, request.chat_path, request.video_url, video_duration, spans)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("Chat check failed; rendering the clips without it")
+                report = {'status': 'skipped', 'reason': 'error'}
         for spike in report.get('spikes', []):
             # Review & edit can hold alternatives with the same span; each gets the badge.
             for clip in (c for c in clips if spike['clip_ms'] == [c.start_time_ms, c.end_time_ms]):
@@ -1348,6 +1363,27 @@ class AIClippingPipeline:
         # A skipped file is decided in milliseconds; its reason must not be lost to the progress rate limit.
         self._last_progress_key = None
         self._update_progress(job_id, JobStatus.PLANNING, 37, chat_summary(report), stage_id=stage)
+
+    async def _read_chat(self, job_id: str, request: ClippingJobRequest, video_duration: float) -> dict:
+        """The chat file read before picking: its reactions over the whole video, not yet matched to clips.
+        A problem with the file becomes a skip reason; it never fails the job."""
+        self._update_progress(job_id, JobStatus.PLANNING, 26, "Reading Twitch chat...")
+        try:
+            report = await asyncio.to_thread(analyze_chat, request.chat_path, request.video_url, video_duration, [])
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Reading the chat failed; picking clips without it")
+            report = {'status': 'skipped', 'reason': 'error'}
+        self._last_progress_key = None
+        if report.get('status') == 'checked':
+            count = len(picker_reactions(report))
+            line = (f"Twitch chat read: {count} big reaction{'s' if count != 1 else ''} for the picker to look at."
+                    + (f" {report['warning']}" if report.get('warning') else ''))
+        else:
+            line = chat_summary(report)
+        self._update_progress(job_id, JobStatus.PLANNING, 27, line)
+        return report
 
     def _save_chat_report(self, job_id: str, report: dict) -> None:
         """chat_signals.json: every reaction, the clip it is in, and what each check found."""
@@ -1393,9 +1429,10 @@ class AIClippingPipeline:
                                planning_args.get('start_time_seconds'), planning_args.get('end_time_seconds'))
         if not todo:
             return []
-        if provider_of(self.settings) == 'claude-plan':
-            # Reaching the plan's limit stops every later step of the job, so optional checks never risk it.
-            report['checks'] = {'status': 'skipped', 'reason': 'claude_plan'}
+        if not getattr(self.settings, 'chat_moment_checks', True):
+            # Settings: "Look at chat moments no clip covers" (on by default, the Claude plan included;
+            # each check is one more request, and the plan's limit stops them at once: fails_every_request).
+            report['checks'] = {'status': 'skipped', 'reason': 'turned_off'}
             return []
         if is_longform(planning_args['aspect_ratio'], min_seconds):
             report['checks'] = {'status': 'skipped', 'reason': 'longform'}
@@ -1412,7 +1449,13 @@ class AIClippingPipeline:
                        for c in clips + found)
 
         failures_in_a_row = 0
+        on_plan = provider_of(self.settings) == 'claude-plan'
+        near = False
         for number, spike in enumerate(todo, 1):
+            if on_plan and claude_plan.near_limit():
+                # The plan warned it's close to its limit: these checks are optional, the rest of the job isn't.
+                near = True
+                break
             if any(near_clip(spike, c.start_time_ms, c.end_time_ms) for c in found):
                 spike['check'] = {'status': 'skipped', 'reason': 'near_a_found_clip'}
                 continue
@@ -1442,7 +1485,7 @@ class AIClippingPipeline:
                 plan = await self.intelligence_planner.plan_clips(**{
                     **planning_args, 'max_clips': 1, 'auto_clip_count': False, 'frames': frames,
                     'start_time_seconds': window[0], 'end_time_seconds': window[1],
-                    'jev_enabled': False, 'chat_moment': moment, 'progress': None,
+                    'jev_enabled': False, 'chat_moment': moment, 'progress': None, 'chat_reactions': None,
                 })
                 self._add_planning_costs(clip_plan, plan)
                 failures_in_a_row = 0
@@ -1501,7 +1544,8 @@ class AIClippingPipeline:
             spike['check'] = {'status': 'clip', 'clip_ms': [segment.start_time_ms, segment.end_time_ms],
                               'score': round(segment.virality_score, 3), 'title': segment.summary}
             found.append(segment)
-        report['checks'] = {'status': 'done', 'checked': sum(1 for s in todo if 'check' in s), 'clips_found': len(found)}
+        report['checks'] = {'status': 'done', 'checked': sum(1 for s in todo if 'check' in s), 'clips_found': len(found),
+                            **({'reason': 'plan_near_limit'} if near else {})}
         if found:
             self._update_progress(job_id, JobStatus.PLANNING, 39,
                 f"Found {len(found)} more clip{'s' if len(found) != 1 else ''} from Twitch chat", stage_id=stage)

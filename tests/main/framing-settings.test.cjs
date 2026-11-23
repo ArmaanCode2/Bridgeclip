@@ -111,6 +111,25 @@ test('the clip judge is on by default, saves off, refuses others and reaches the
   } finally { t.cleanup() }
 })
 
+test('looking at chat moments no clip covers is on by default, the Claude plan included, saves off and reaches the engine', () => {
+  const t = openStore()
+  try {
+    assert.equal(t.store.loadSettings().chatMomentChecks, 'on')
+    assert.equal(t.store.getSettingsForBridge(t.store.loadSettings()).CHAT_MOMENT_CHECKS, 'true')
+    // Settings saved before this switch existed (the Claude plan skipped these checks then) load as on.
+    t.writeRaw(savedFile(t.dir, { aiProvider: 'claude-plan' }))
+    assert.equal(t.store.loadSettings().chatMomentChecks, 'on')
+    // A value no longer allowed loads as on too.
+    t.writeRaw(savedFile(t.dir, { chatMomentChecks: 'maybe', aiProvider: 'claude-plan' }))
+    assert.equal(t.store.loadSettings().chatMomentChecks, 'on')
+    assert.equal(t.store.getSettingsForBridge(t.store.loadSettings()).CHAT_MOMENT_CHECKS, 'true')
+    assert.equal(t.store.savePublicSettings({ chatMomentChecks: 'off' }).chatMomentChecks, 'off')
+    assert.equal(t.raw().chatMomentChecks, 'off')
+    assert.equal(t.store.getSettingsForBridge(t.store.loadSettings()).CHAT_MOMENT_CHECKS, 'false')
+    assert.throws(() => t.store.savePublicSettings({ chatMomentChecks: 'sometimes' }), /chat moments/)
+  } finally { t.cleanup() }
+})
+
 test('the webcam location is Auto by default, saves a corner, refuses others and reaches the engine', () => {
   const t = openStore()
   try {

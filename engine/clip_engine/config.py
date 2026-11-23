@@ -726,6 +726,9 @@ class Settings(BaseSettings):
     # Automatic picks: the planner offers up to 3x the clips, and separate
     # requests score every candidate blind before ranking (clip_judge.py).
     clip_judge: bool = True
+    # With a Twitch chat file: after selection, look for clips where chat reacted and no clip is
+    # (one planner request per reaction). On for every provider, the Claude plan included.
+    chat_moment_checks: bool = True
 
     # Layout vision: classifies each shot's framing and locates webcam/screen
     # overlays from one keyframe per distinct setup. Gemini 3.8 Flash has the

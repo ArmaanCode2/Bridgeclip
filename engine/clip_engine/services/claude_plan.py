@@ -84,6 +84,15 @@ def raise_if_stopped() -> None:
         raise _error(_stopped_by)
 
 
+_near_limit = False
+
+
+def near_limit() -> bool:
+    """Claude Code said the plan is close to its usage limit (a warning, not yet a refusal) during this job.
+    Optional requests stop here, so they never push the job's own steps past the limit."""
+    return _near_limit
+
+
 def _stop_job(reason: str) -> None:
     global _stopped_by
     if reason in _STOPS_THE_JOB and _stopped_by is None:
@@ -344,6 +353,9 @@ async def _ask(settings: Any, payload: dict[str, Any], timeout: float) -> dict[s
     # Paid overflow past the plan's limit. This answer is kept; nothing more is sent.
     if any(limit.get("isUsingOverage") for limit in _limits(events)):
         _stop_job("plan_limit")
+    if any(limit.get("status") == "allowed_warning" for limit in _limits(events)):
+        global _near_limit
+        _near_limit = True
     return _answer(result, str(payload.get("model", "")))
 
 

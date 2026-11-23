@@ -53,10 +53,18 @@ MOMENT_AFTER_SECONDS = 5
 # a few seconds cut from the start would shift every reaction off its moment.
 MAX_LENGTH_DIFFERENCE_SECONDS = 30
 MAX_LOCAL_LENGTH_DIFFERENCE_SECONDS = 5
+# A chat for part of a stream and a video of that part, cut separately: their lengths differ by seconds.
+MAX_PART_LENGTH_DIFFERENCE_SECONDS = 60
+# A part download's usual rounding (a video segment or two); a longer gap is noted in the run.
+MAX_UNNOTED_EXTRA_SECONDS = 15
+# Chat reactions the picker is shown with each part of the transcript, strongest first.
+MAX_PICKER_REACTIONS = 25
+PICKER_SAMPLES = 3
 # Checks end after this many fail in a row; one refused moment does not end them.
 MAX_FAILED_CHECKS_IN_A_ROW = 3
 # Errors that would fail every check alike: a bad key, no credits, a missing model or endpoint.
-EVERY_REQUEST_FAILS = frozenset({'auth', 'quota', 'model_not_found', 'endpoint_not_found', 'model_missing', 'url_missing'})
+# The Claude plan's usage limit (plan_limit) too: the checks stop at once instead of spending what's left.
+EVERY_REQUEST_FAILS = frozenset({'auth', 'quota', 'model_not_found', 'endpoint_not_found', 'model_missing', 'url_missing', 'plan_limit'})
 MAX_SAMPLES = 8
 
 # Planner checks for reactions no clip covers: 10 per job, rising to 15 for streams of five hours or more.
@@ -239,29 +247,79 @@ def _header_and_comments(reader: _Reader) -> tuple[ChatInfo, Iterator[dict]]:
     return info, comments()
 
 
+@dataclass
+class ChatAlignment:
+    """How the chat's times map onto the video: video seconds = message seconds - `offset`."""
+
+    offset: float
+    # 'whole': the video is the whole stream. 'part': the video is the part of the stream the chat covers.
+    # 'start': neither length matches, so the chat is lined up at its own start (`warning` says so).
+    fit: str
+    warning: Optional[str] = None
+
+
+# Short: the run keeps 300 characters of the chat line, which also counts reactions and clips.
+LENGTHS_DIFFER = "The video and chat lengths don't match, so chat was lined up at its start; times may be off."
+LENGTHS_DIFFER_WHOLE = "The video and chat lengths don't match; chat kept the stream's times, which may be off."
+
+
+def _part_warning(extra: float) -> Optional[str]:
+    """A part video's length differs from the chat's part by more than a download's usual rounding."""
+    if extra > MAX_UNNOTED_EXTRA_SECONDS:
+        return f'The video is {round(extra)} s longer than the chat; the extra was taken as its start. Times may be off a little.'
+    if extra < -MAX_LOCAL_LENGTH_DIFFERENCE_SECONDS:
+        return f'The video is {round(-extra)} s shorter than the chat; it was taken as cut at its end. Times may be off a little.'
+    return None
+
+
 def chat_mismatch(info: ChatInfo, video_url: str, video_duration: float) -> Optional[str]:
-    """Why this chat cannot be lined up with the video, or None when it can."""
-    if info.start > 1 or (info.end is not None and info.end < info.length - 1):
-        return 'trimmed'
+    """Why this chat can't be used with the video at all, or None when it can (chat_alignment says how)."""
     vod = re.search(r'twitch\.tv/videos/(\d+)', video_url or '')
     if vod and vod[1] != info.video_id:
         return 'different_vod'
     if not vod and not os.path.isabs(video_url or ''):
         return 'unsupported_source'
-    allowed = MAX_LENGTH_DIFFERENCE_SECONDS if vod else MAX_LOCAL_LENGTH_DIFFERENCE_SECONDS
-    if abs(video_duration - info.length) > allowed:
-        return 'length_mismatch'
     return None
 
 
-def _collect(comments: Iterator[dict], seconds: float, streamer: set[str]) -> ChatBins:
-    """People's messages per bin, without bots, commands or sub and raid notices."""
+def chat_alignment(info: ChatInfo, video_url: str, video_duration: float) -> ChatAlignment:
+    """Lines the chat up with the video. A chat for part of a stream counts its messages from the stream's
+    start (TwitchDownloader keeps the stream's times), so a video of that same part starts near the chat's
+    `start`, and a video of the whole stream at 0.
+
+    - A Twitch VOD link: the job downloads the whole VOD, so the stream's times always.
+    - A file as long as the stream (5 s): the stream's times.
+    - A file as long as the chat's part (60 s): the part. When it's longer, the extra is taken as its start:
+      a download of part of a stream starts at the video segment before the chosen time (checked on a real
+      stream: the video was 12.5 s longer and its on-screen chat box showed messages 14-15 s after the
+      file's times). A gap past a download's usual rounding, or a shorter video, is noted.
+    - A file long enough to hold the chat's part where the stream has it: the stream's times, noted.
+    - Anything else: lined up at the chat's start, noted.
+    """
+    end = info.end if info.end is not None else info.length
+    if re.search(r'twitch\.tv/videos/(\d+)', video_url or ''):
+        fits = abs(video_duration - info.length) <= MAX_LENGTH_DIFFERENCE_SECONDS
+        return ChatAlignment(0.0, 'whole', None if fits else LENGTHS_DIFFER_WHOLE)
+    if abs(video_duration - info.length) <= MAX_LOCAL_LENGTH_DIFFERENCE_SECONDS:
+        return ChatAlignment(0.0, 'whole')
+    extra = video_duration - (end - info.start)
+    if abs(extra) <= MAX_PART_LENGTH_DIFFERENCE_SECONDS:
+        return ChatAlignment(max(0.0, info.start - max(0.0, extra)), 'part', _part_warning(extra))
+    if video_duration >= end - MAX_LOCAL_LENGTH_DIFFERENCE_SECONDS:
+        return ChatAlignment(0.0, 'whole', LENGTHS_DIFFER_WHOLE)
+    return ChatAlignment(info.start, 'start', LENGTHS_DIFFER)
+
+
+def _collect(comments: Iterator[dict], seconds: float, streamer: set[str], shift: float = 0.0) -> ChatBins:
+    """People's messages per bin on the video's timeline (message time - `shift`), without bots, commands
+    or sub and raid notices."""
     count = int(seconds // BIN_SECONDS) + 1
     bins = ChatBins([set() for _ in range(count)], [0] * count, [[] for _ in range(count)], streamer=streamer)
     for number, comment in enumerate(comments, 1):
         if number > MAX_COMMENTS:
             raise ChatFileError('too_large')
-        offset = _number(comment.get('content_offset_seconds'))
+        stamp = _number(comment.get('content_offset_seconds'))
+        offset = None if stamp is None else stamp - shift
         commenter = comment.get('commenter') if isinstance(comment.get('commenter'), dict) else {}
         message = comment.get('message') if isinstance(comment.get('message'), dict) else {}
         body = message.get('body')
@@ -314,19 +372,34 @@ def _label(classes: Counter, total: int) -> str:
     return name if count >= LABEL_MIN_MESSAGES and count >= LABEL_MIN_SHARE * total else 'other'
 
 
-def find_spikes(bins: ChatBins, start_seconds: Optional[float] = None, end_seconds: Optional[float] = None) -> list[dict]:
-    """The strongest moments chat reacted to, in time order, inside the optional range."""
+def find_spikes(bins: ChatBins, start_seconds: Optional[float] = None, end_seconds: Optional[float] = None,
+                covered: Optional[tuple[float, float]] = None, stream: Optional[tuple[float, float]] = None) -> list[dict]:
+    """The strongest moments chat reacted to, in time order, inside the optional range.
+
+    `covered` is where on the video the chat has messages (a chat for part of a stream holds only that
+    part); outside it, silence says nothing, so it's never a reaction's baseline. `stream` is where the
+    stream itself starts and ends on the video: greetings and goodbyes near those are left out, but not
+    the edges of a part.
+    """
     count = len(bins.users)
     length = count * BIN_SECONDS
     people = [len(set().union(*bins.users[i:i + WINDOW_BINS])) for i in range(count)]
     first = start_seconds if start_seconds is not None else 0.0
     last = end_seconds if end_seconds is not None else length
+    from_s, to_s = covered if covered else (0.0, length)
+    stream_start, stream_end = stream if stream else (0.0, length)
+    low, high = max(0, int(from_s // BIN_SECONDS)), min(count, int(math.ceil(to_s / BIN_SECONDS)))
     candidates = []
-    for i in range(MIN_BASELINE_BINS, count):
+    for i in range(low, high):
         seconds = i * BIN_SECONDS
-        if seconds < max(EDGE_SECONDS, first) or seconds > min(length - EDGE_SECONDS, last):
+        if seconds < max(stream_start + EDGE_SECONDS, first, from_s) or seconds > min(stream_end - EDGE_SECONDS, last, to_s - BIN_SECONDS):
             continue
-        before = people[max(0, i - BASELINE_BINS):i]
+        before = people[max(low, i - BASELINE_BINS):i]
+        if len(before) < MIN_BASELINE_BINS:
+            # At the start of a chat's part: the minutes after the reaction stand in for those before it.
+            before = (before + people[i + WINDOW_BINS:min(high, i + WINDOW_BINS + BASELINE_BINS)])[:BASELINE_BINS]
+            if len(before) < MIN_BASELINE_BINS:
+                continue
         normal = statistics.median(before)
         spread = statistics.median(abs(value - normal) for value in before) or 1.0
         z = (people[i] - normal) / spread
@@ -416,8 +489,14 @@ def analyze_chat(path: str, video_url: str, video_duration: float, clips: list[t
             if reason:
                 logger.info('Chat file not used: %s', reason)
                 return {'status': 'skipped', 'reason': reason, **report}
+            alignment = chat_alignment(info, video_url, video_duration)
+            report.update({'chat_start_seconds': alignment.offset, 'fit': alignment.fit,
+                           **({'warning': alignment.warning} if alignment.warning else {})})
+            if alignment.fit != 'whole':
+                logger.info('Chat lined up at %ss of the stream (%s)', round(alignment.offset), alignment.fit)
             # Bins follow the video, never the length the file claims.
-            bins = _collect(comments, min(info.length, video_duration), info.streamer)
+            bins = _collect(comments, video_duration if alignment.fit != 'whole' else min(info.length, video_duration),
+                            info.streamer, alignment.offset)
     except ChatFileError as error:
         logger.warning('Chat file skipped: %s', error.reason)
         return {'status': 'skipped', 'reason': error.reason}
@@ -426,8 +505,46 @@ def analyze_chat(path: str, video_url: str, video_duration: float, clips: list[t
         return {'status': 'skipped', 'reason': 'unreadable'}
     if not bins.messages:
         return {'status': 'skipped', 'reason': 'no_messages', **report}
-    spikes = match_spikes(find_spikes(bins, start_seconds, end_seconds), clips)
+    # On the video's timeline: where the chat has messages, and where the stream itself starts and ends.
+    end = info.end if info.end is not None else info.length
+    covered = (max(0.0, info.start - alignment.offset), min(video_duration, end - alignment.offset))
+    stream_span = (-alignment.offset, info.length - alignment.offset)
+    spikes = match_spikes(find_spikes(bins, start_seconds, end_seconds, covered, stream_span), clips)
     return {'status': 'checked', **report, 'messages': bins.messages, 'spikes': spikes}
+
+
+def picker_reactions(report: dict) -> list[dict]:
+    """The chat reactions the picker sees with the transcript (docs/CLIP_PICKING_PLAN.md Phase 1): when,
+    how many people, what kind, and a few short messages, those of that kind first. Chat answering the
+    streamer (a poll, a question, greetings) points at nothing on screen and is left out, and a burst with
+    no clear kind ("other") only when it's at least as strong as the job's typical reaction."""
+    if report.get('status') != 'checked':
+        return []
+    on_screen = [spike for spike in report.get('spikes', []) if spike['label'] not in NOT_ON_SCREEN]
+    typical = statistics.median(spike['strength'] for spike in on_screen) if on_screen else 0.0
+
+    def samples(spike: dict) -> list[str]:
+        texts = spike.get('samples', [])
+        if spike['label'] not in REACTIONS:
+            return texts[:PICKER_SAMPLES]
+        return sorted(texts, key=lambda text: message_class(text) != spike['label'])[:PICKER_SAMPLES]
+
+    return [{
+        'at_seconds': round(spike['time_ms'] / 1000),
+        'people_typing': spike['people'],
+        'usually_typing': spike['normal'],
+        'kind': spike['label'],
+        'common_words': spike['words'],
+        'messages': samples(spike),
+        'strength': spike['strength'],
+    } for spike in on_screen if spike['label'] in REACTIONS or spike['strength'] >= typical]
+
+
+def reactions_between(reactions: list[dict], start_seconds: float, end_seconds: float) -> list[dict]:
+    """The strongest reactions inside one part of the transcript, at most MAX_PICKER_REACTIONS, in time order."""
+    inside = [r for r in reactions if start_seconds <= r['at_seconds'] <= end_seconds]
+    strongest = sorted(inside, key=lambda r: r['strength'], reverse=True)[:MAX_PICKER_REACTIONS]
+    return [{key: value for key, value in r.items() if key != 'strength'} for r in sorted(strongest, key=lambda r: r['at_seconds'])]
 
 
 def clip_chat(spike: dict, found: bool = False) -> dict:
@@ -511,14 +628,19 @@ def chat_summary(report: dict) -> str:
         return SKIP_REASONS.get(report.get('reason'), SKIP_REASONS['error'])
     spikes = report['spikes']
     matched = sum(1 for spike in spikes if spike['clip_ms'] is not None)
+    warning = f" {report['warning']}" if report.get('warning') else ''
     if not spikes:
-        return 'Twitch chat checked: no big chat reactions found.'
+        return 'Twitch chat checked: no big chat reactions found.' + warning
     line = (f"Twitch chat checked: {len(spikes)} big reaction{'s' if len(spikes) != 1 else ''}, "
             f"{matched} inside the planned clips")
     checks = report.get('checks') or {}
     found = checks.get('clips_found')
     if found:
         line += f", {found} more clip{'s' if found != 1 else ''} found from chat"
-    if checks.get('reason') == 'claude_plan':
+    if checks.get('reason') == 'turned_off':
+        line += '. Looking at chat moments no clip covers is turned off in Settings'
+    elif checks.get('reason') == 'plan_near_limit':
+        line += '. Stopped looking at chat moments: your Claude plan is near its usage limit'
+    elif checks.get('reason') == 'claude_plan':
         line += '. Extra clips from chat are not searched on the Claude plan, to protect its usage limit'
-    return line + '.'
+    return line + '.' + warning

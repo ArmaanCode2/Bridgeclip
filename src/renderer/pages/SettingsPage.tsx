@@ -39,7 +39,7 @@ export function SettingsPage({ showUpdates = 0 }: { showUpdates?: number }): Rea
     outputDirectory, pythonPath, customVocabulary, openrouterConfigured, zernioConfigured,
     geminiConfigured, aiProvider, openaiCompatibleUrl, openaiCompatibleModel,
     transcriptionSource, localWhisperMode, localWhisperUrl, transcriptionEndpointUrl, transcriptionEndpointModel,
-    webcamPosition, webcamLocation, screenFraming, videoEncoder, clipJudge,
+    webcamPosition, webcamLocation, screenFraming, videoEncoder, clipJudge, chatMomentChecks,
     saving, save, toolStatus, toolError, checkTools, checkingTools
   } = useSettingsStore()
   const keys = useApiKeyDrafts()
@@ -266,6 +266,19 @@ export function SettingsPage({ showUpdates = 0 }: { showUpdates?: number }): Rea
                     value={clipJudge === 'off' ? 'off' : 'on'}
                     options={[{ value: 'on', label: 'On' }, { value: 'off', label: 'Off' }]}
                     onChange={(value) => void commit({ clipJudge: value })}
+                  />
+                }
+              />
+              <SettingRow
+                title="Look at chat moments no clip covers"
+                description="With a Twitch chat file, the picker always sees chat's big reactions. After picking, this also looks at each big reaction no clip covers (up to 15 a job) and can add a clip there: one AI request each, sometimes two. On the Claude plan it stops when the plan warns it's near its limit."
+                control={
+                  <Segmented
+                    label="Look at chat moments no clip covers"
+                    size="sm"
+                    value={chatMomentChecks === 'off' ? 'off' : 'on'}
+                    options={[{ value: 'on', label: 'On' }, { value: 'off', label: 'Off' }]}
+                    onChange={(value) => void commit({ chatMomentChecks: value })}
                   />
                 }
               />

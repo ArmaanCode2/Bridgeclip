@@ -99,6 +99,7 @@ export interface ClipSettings extends JevThresholdSettings {
   screenFraming: ScreenFraming
   videoEncoder: VideoEncoder
   clipJudge: string
+  chatMomentChecks: string
   jevEnabled: string
   jevVisualContext: string
   sourceContextWebResearch: string
