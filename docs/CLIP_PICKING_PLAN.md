@@ -36,7 +36,7 @@ file for better clip selection."
 | 1 | Chat for part-of-stream files, and chat in the picking | Small to medium |
 | 2 | Pictures in the picking and the judging | Medium |
 | 3 | Listen for reactions | Medium |
-| 4 | Quiet moments the eye catches | Medium |
+| 4 | Quiet moments the eye catches | Measured, not built |
 
 ### Phase 1: Chat for part-of-stream files, and chat in the picking
 
@@ -47,7 +47,7 @@ file for better clip selection."
 | After picking | Marking clips and protecting their moments stays. The "chat moments no clip covers" checks get a setting, **Look at chat moments no clip covers**, on by default for every provider, the Claude plan included (the user's choice, 2026-11-23; each check is one more request, so it can be turned off). |
 | Checks | Unit tests: a part-of-stream chat lined up correctly (message at stream 9,780 s lands at video 60 s), length difference within and over 60 s, a different VOD still refused, reactions in the picker's request inside its window only, viewer text marked as data, at most 25. The chat module had no tests before this phase; `engine/tests/test_chat_signals.py` is new. On the real "242 - 5" chat (a temp copy), the reactions line up with the stream's own on-screen chat box (in place of a 10-minute cut job, which needs a real AI run). |
 
-**Status (2026-11-23): built, not committed.**
+**Status (2026-11-23): built and committed (`56b7e43`).**
 
 | Plan said | Built |
 |---|---|
@@ -69,7 +69,7 @@ Checks: `engine/tests/test_chat_signals.py` (21): part-of-stream, a longer and a
 | Cost | About 690 tokens per strip (960 × 540 px). For "242 - 5": about 31 picker strips (21,000 tokens) and about 30 judge strips (20,000 tokens), on top of about 233,000 prompt tokens today. Measured in this phase. |
 | Checks | Unit tests: strip times and labels, the 12-strip cap, no pictures with the switch off, the judge's strip per candidate, picture parts reaching the Claude plan transport. A real run on a 30-minute cut copy, after asking. |
 
-**Status (2026-11-23): built, not committed.**
+**Status (2026-11-23): built and committed (`5cadd7c`).**
 
 | Plan said | Built |
 |---|---|
@@ -95,7 +95,7 @@ Left for later: length repair and the final set check still send text only; Open
 | Setting | **Listen for reactions**, on by default. It runs on this computer; only the list and the strips add tokens (about 12,000 for 15 strips). |
 | Checks | Unit tests for the loudness timeline, the burst rule, the peak spacing and the list; the model check on real sounds; a job on the 30-minute cut compared with job `6901ebc1`'s clips from the same stretch. |
 
-**Status (2026-11-23): built, not committed.**
+**Status (2026-11-23): built and committed (`5bbb2b9`).**
 
 | Plan said | Built |
 |---|---|
@@ -115,6 +115,21 @@ Checks: `engine/tests/test_sound_reactions.py` (20): a clear laugh and the model
 | To the picker | These moments join Phase 3's list and strips. |
 | Checks | Unit tests on made-up frames; the 30-minute cut. |
 
+**Status (2026-11-23): measured, not built (the user's choice).** On the keyframes of "242 - 5" (a temp copy,
+read only), the planned scan finds menus, page changes and game camera cuts, not moments worth a clip.
+
+| Measured | Result |
+|---|---|
+| Reading | The stream has a keyframe every 2.000 s. Reading only keyframes as 160 × 90 grey frames takes about 100 s for the 2 h 18 min stream. Two frames a second needs every frame decoded: 20–31 s per 10 minutes (runs varied), about 5–7 minutes for the stream; GPU decoding was slower (72 s per 10 minutes). |
+| Whole-frame motion | Between keyframes 2 s apart the typical change is 40 grey levels (most of the stream is GTA gameplay with a moving camera), so a jump to 3 × its minute happens 3 times in 2 h 18 min. A shift correction for scrolling and pans applies to 7 % of steps. |
+| Per region | Each cell of an 8 × 6 grid against its own minute, calm before, settling after, no scene cut: 84–187 moments depending on the thresholds. Of its strongest 40, 1 is within 30 s before one of the chat's 15 reactions (about 2 for random times) and none within 10 s before one of the 7 reactions heard in the sound. |
+| Looked at | Close-ups of 10 hits, the 4 strongest whole-frame ones and 6 per-region ones from outside the screen's top band (where most of the strongest were page changes): web pages changing (3), a menu or phone screen opening or closing (4), game camera cuts (3). None is a moment worth a clip. |
+| Why | A menu, a page change and a camera cut are a sudden change after calm that settles: the shape the plan meant to find moments by. At 2 frames a second the instant jumps could be dropped, but in gameplay the rest is ordinary motion. |
+
+Ideas for later, not planned: the streamer's sudden body movement in the facecam (the engine's face detector on the
+keyframes: leaning back, standing up, covering the face), which may mostly repeat what the sound hears; facial
+expressions (see Not doing).
+
 ## 3. Costs (estimates; each phase measures its own)
 
 | | Prompt tokens for "242 - 5" |
@@ -123,7 +138,7 @@ Checks: `engine/tests/test_sound_reactions.py` (20): a clear laugh and the model
 | Phase 1 | + about 3,000 (chat lists), plus the chat-moment checks when they run: up to 10–15 requests a job (10 for "242 - 5"), each a short window of transcript and up to 14 frames, sometimes with a length fix; not measured yet, roughly + 30,000–60,000 |
 | Phase 2 | + about 41,000 (picker and judge strips) |
 | Phase 3 | + about 14,000 (reaction list and 15 strips) |
-| Phase 4 | + a little (more moments in the same lists) |
+| Phase 4 | not built: + 0 |
 | Total | about a quarter more |
 
 Transcription doesn't change: a trimmed video is still transcribed only for its own length.
