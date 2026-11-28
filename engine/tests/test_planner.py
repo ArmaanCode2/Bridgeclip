@@ -358,6 +358,24 @@ class TestPlanClips:
         assert "USER CLIP REQUEST" not in system["content"] and "Return up to 3 clips as JSON. Return fewer" in system["content"]
         assert not any("clip request" in part.get("text", "").lower() for part in user["content"])
 
+    def test_a_start_only_trim_plans_from_that_start_to_the_source_end(self, no_sleep):
+        # BUG-002: a trim with a start and no end turned the open end into int(float('inf')),
+        # an OverflowError after the video was already downloaded and transcribed.
+        planner = make_planner()
+        # The model also offers a clip from before the start; none may come back from there.
+        planner._http_client = FakeClient([(200, completion(json.dumps({"clips": [clip(5, 40), clip(100, 130)]})))])
+        result = asyncio.run(planner.plan_clips(
+            transcript_result=make_transcript(300), video_metadata=SimpleNamespace(duration_seconds=300),
+            max_clips=3, auto_clip_count=False, min_duration_seconds=15, max_duration_seconds=60,
+            start_time_seconds=30, end_time_seconds=None, jev_enabled=False,
+        ))
+        assert result.segments and all(c.start_time_ms >= 30000 for c in result.segments)
+        # Only the chosen part reaches the model: from 30 s through the end of the source.
+        user = planner._http_client.payloads[0]["messages"][1]
+        text = " ".join(part["text"] for part in user["content"] if part["type"] == "text")
+        assert "word30 end." in text and "word295 end." in text
+        assert "word25 end." not in text
+
     def test_happy_path_records_real_cost_and_serving_model(self, no_sleep):
         planner = make_planner(planner_model="primary/model")
         content = json.dumps({

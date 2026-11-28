@@ -641,7 +641,8 @@ class IntelligencePlannerService:
         # cuts. Otherwise clips come only from the selected range.
         if not jev_enabled and (start_time_seconds is not None or end_time_seconds is not None):
             start_ms = int((start_time_seconds or 0) * 1000)
-            end_ms = int((end_time_seconds or float('inf')) * 1000)
+            # An open end stays a float: int() of infinity raises OverflowError (BUG-002).
+            end_ms = int(end_time_seconds * 1000) if end_time_seconds is not None else float('inf')
 
             original_count = len(transcript)
             transcript = [
@@ -2054,7 +2055,10 @@ Do not overlap clips by more than 5 seconds."""
             return clips_data, insights
 
         except IntelligencePlanningError as e:
+            # The checks above: no content, no JSON, or clips that are not a list. A crash in
+            # BridgeClip's own code below stays a plain failure instead of blaming the model.
             e.retryable = True
+            e.unusable_reply = True
             raise
         except Exception as e:
             logger.error(f"Failed to parse clip plan response: {e}")
@@ -2631,11 +2635,15 @@ Do not overlap clips by more than 5 seconds."""
 
 
 class IntelligencePlanningError(Exception):
-    """Exception raised when intelligence planning fails."""
+    """Exception raised when intelligence planning fails.
 
-    def __init__(self, message: str, retryable: bool = False):
+    `unusable_reply` marks a reply that could not be read as a plan, so a failed job says so (BUG-005).
+    """
+
+    def __init__(self, message: str, retryable: bool = False, unusable_reply: bool = False):
         super().__init__(message)
         self.retryable = retryable
+        self.unusable_reply = unusable_reply
 
 
 def _refused_request(error: BaseException) -> bool:

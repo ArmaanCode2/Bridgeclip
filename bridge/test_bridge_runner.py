@@ -23,6 +23,79 @@ class BridgeTests(unittest.TestCase):
     def config(self, **overrides):
         return {"contract_version": 3, "layout_vision_enabled": True, "job_id": "job-123", "video_url": "https://example.com/video", **overrides}
 
+    def test_openrouter_planning_failures_name_their_cause(self):
+        # BUG-005: a rejected key, no credits, a rate limit, a missing model or an unreadable reply
+        # from planning on OpenRouter all ended as the generic "The clipping pipeline failed."
+        import re
+        from unittest.mock import AsyncMock
+        import httpx
+        from clip_engine.config import Settings
+        from clip_engine.error_policy import safe_failure_code, safe_job_error_text, safe_processing_error
+        from clip_engine.services.intelligence_planner import IntelligencePlannerService
+        from clip_engine.services.transcription_service import TranscriptSegment, TranscriptionResult
+
+        def planning_error(status, body):
+            planner = IntelligencePlannerService()
+            planner.settings = Settings(_env_file=None, openrouter_api_key="test", clip_judge=False)
+            # A streamed body, as OpenRouter's reply is read (a `content=` reply counts as already read).
+            planner._http_client = httpx.AsyncClient(base_url="https://example.invalid", transport=httpx.MockTransport(
+                lambda request: httpx.Response(status, stream=httpx.ByteStream(body))))
+            segments = [TranscriptSegment(start_time_ms=s * 1000, end_time_ms=s * 1000 + 4500, text=f"word{s} end.") for s in range(0, 300, 5)]
+            with patch("clip_engine.services.intelligence_planner.asyncio.sleep", new=AsyncMock()), self.assertRaises(Exception) as caught:
+                asyncio.run(planner.plan_clips(
+                    transcript_result=TranscriptionResult(segments=segments, full_text="", duration_seconds=300),
+                    video_metadata=types.SimpleNamespace(duration_seconds=300), max_clips=3, auto_clip_count=False,
+                    min_duration_seconds=15, max_duration_seconds=60))
+            return caught.exception
+
+        private = json.dumps({"error": {"message": "private provider text"}}).encode()
+        reply = lambda content: json.dumps({"choices": [{"message": {"content": content}, "finish_reason": "stop"}], "usage": {}}).encode()
+        cases = [
+            (401, private, "OpenRouter rejected the API key.", "planning.openrouter_auth"),
+            (402, private, "Your OpenRouter account is out of credits.", "planning.openrouter_quota"),
+            (403, private, "OpenRouter refused the request.", "planning.openrouter_refused"),
+            (404, private, "OpenRouter cannot run the chosen model.", "planning.openrouter_no_endpoint"),
+            (429, private, "OpenRouter is limiting requests right now.", "planning.openrouter_rate_limit"),
+            (503, private, "OpenRouter or the chosen model is unavailable right now.", "planning.openrouter_unavailable"),
+            (400, private, "OpenRouter rejected the request.", "planning.openrouter_bad_request"),
+            # An error inside a 200 reply carries the status it stands for.
+            (200, json.dumps({"error": {"code": 402, "message": "private provider text"}}).encode(),
+             "Your OpenRouter account is out of credits.", "planning.openrouter_quota"),
+            (200, b"not json", "OpenRouter returned an unusable response.", "planning.openrouter_invalid_response"),
+            (200, reply("no plan here"), "The planning model returned a plan BridgeClip could not read.", "planning.unusable_reply"),
+        ]
+        for status, body, message, code in cases:
+            with self.subTest(status=status, code=code):
+                error = planning_error(status, body)
+                public = safe_processing_error(error)
+                failure = bridge.describe_failure(public)
+                self.assertEqual(failure["message"], message)
+                self.assertEqual(safe_failure_code(error), code)
+                self.assertEqual(safe_job_error_text(public), public)
+                for text in failure.values():
+                    self.assertNotIn("private", text)
+                    # What main's safeBridgeText (src/main/pipeline-runner.ts) lets through; anything else becomes a generic line.
+                    self.assertLessEqual(len(text), 300)
+                    self.assertIsNone(re.search(r"https?://|[\\/]|(?:token|secret|key)\s*[:=]", text, re.I), text)
+
+        # The last attempt's own failure wins over an earlier request's error in its context (a resend
+        # without pictures runs inside the first request's `except`).
+        from clip_engine.services.intelligence_planner import IntelligencePlanningError
+        from clip_engine.services.openrouter import OpenRouterError
+        try:
+            try:
+                raise IntelligencePlanningError("first request", retryable=True) from OpenRouterError("400", openrouter_reason="bad_request")
+            except IntelligencePlanningError:
+                raise IntelligencePlanningError("resend unreadable", retryable=True, unusable_reply=True)
+        except IntelligencePlanningError as resent:
+            self.assertEqual(safe_failure_code(resent), "planning.unusable_reply")
+
+        # A crash in BridgeClip's own pick handling is not blamed on the model.
+        with patch.object(IntelligencePlannerService, "_bounded_clips", side_effect=TypeError("bug")):
+            error = planning_error(200, reply(json.dumps({"clips": []})))
+        self.assertEqual(bridge.describe_failure(safe_processing_error(error))["message"], "The clipping pipeline failed.")
+        self.assertEqual(safe_failure_code(error), "pipeline.failed")
+
     def test_real_subprocess_loads_in_repo_engine(self):
         repo_root = os.path.dirname(os.path.dirname(os.path.abspath(bridge.__file__)))
         venv_python = os.path.join(repo_root, "engine", ".venv", "Scripts" if os.name == "nt" else "bin", "python.exe" if os.name == "nt" else "python")

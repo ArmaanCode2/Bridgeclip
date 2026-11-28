@@ -199,6 +199,10 @@ protocol.registerSchemesAsPrivileged([
 ])
 
 app.whenReady().then(() => {
+  // A second launch only hands over to the copy already running (see the lock above). If Electron
+  // still emits ready after that quit, this start-up would sweep the running copy's job work
+  // folders and voice-lab draft and rewrite its Long-form state (BUG-001).
+  if (!gotTheLock) { app.quit(); return }
   cleanStaleWorkspaces()
   electronApp.setAppUserModelId('com.bridgemind.bridgeclip')
   if (hiddenForTests) app.dock?.hide()

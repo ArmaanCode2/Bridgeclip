@@ -95,7 +95,8 @@ def test_provider_errors_are_classified_without_exposing_response(monkeypatch, t
 
     original_client = httpx.AsyncClient
     transport = httpx.MockTransport(respond)
-    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: original_client(transport=transport, **kwargs))
+    # The mock replaces the client's own direct transport.
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: original_client(**{**kwargs, "transport": transport}))
     service = TranscriptionService.__new__(TranscriptionService)
     service.settings = SimpleNamespace(openrouter_api_key="test-key", transcription_diarize=True)
     with pytest.raises(TranscriptionProviderError) as raised:

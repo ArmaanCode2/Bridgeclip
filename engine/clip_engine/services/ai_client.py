@@ -174,8 +174,11 @@ def get_ai_client(settings: Any, timeout: float = 600.0, limit: Optional[float] 
 
         return httpx.AsyncClient(base_url=CLAUDE_PLAN_BASE_URL, transport=ClaudePlanTransport(settings, timeout))
     if provider == "openrouter":
+        # An own transport: httpx would otherwise take the Windows registry proxy, which the network
+        # guard refuses (BUG-003). The transport still honours SSL_CERT_FILE.
         return httpx.AsyncClient(
             base_url=settings.openrouter_base_url,
+            transport=httpx.AsyncHTTPTransport(),
             timeout=httpx.Timeout(timeout, connect=30.0),
             headers={
                 "Authorization": f"Bearer {settings.openrouter_api_key}",
@@ -190,6 +193,7 @@ def get_ai_client(settings: Any, timeout: float = 600.0, limit: Optional[float] 
     headers = {"Authorization": f"Bearer {key}"} if key else {}
     return httpx.AsyncClient(
         base_url=base_url_for(settings),
+        transport=httpx.AsyncHTTPTransport(),  # direct, never a system proxy (BUG-003)
         timeout=httpx.Timeout(timeout, connect=30.0),
         headers=headers,
     )

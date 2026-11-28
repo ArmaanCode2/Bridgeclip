@@ -175,7 +175,7 @@ class TranscriptionTests(unittest.TestCase):
         class HTTPError(Exception): pass
         # The connection-level errors a dropped connection raises (retried on the same model).
         class ConnectError(HTTPError): pass
-        httpx = types.SimpleNamespace(AsyncClient=Client, Timeout=lambda *a, **k: 90,
+        httpx = types.SimpleNamespace(AsyncClient=Client, Timeout=lambda *a, **k: 90, AsyncHTTPTransport=lambda: "direct",
                                       TimeoutException=HTTPError, NetworkError=HTTPError, HTTPError=HTTPError,
                                       ConnectError=ConnectError, ConnectTimeout=ConnectError, WriteError=ConnectError,
                                       WriteTimeout=ConnectError, ReadError=ConnectError)
@@ -187,6 +187,8 @@ class TranscriptionTests(unittest.TestCase):
             self.assertEqual(args, ("POST", "https://openrouter.ai/api/v1/audio/transcriptions"))
             self.assertEqual(request["headers"]["Authorization"], "Bearer test-openrouter")
             self.assertFalse(calls[0]["follow_redirects"])
+            # Its own transport: never the Windows system proxy, which the network guard refuses (BUG-003).
+            self.assertEqual(calls[0]["transport"], "direct")
             payload = request["json"]
             self.assertEqual(payload["model"], "microsoft/mai-transcribe-2")
             self.assertEqual(base64.b64decode(payload["input_audio"]["data"]), b"test audio")

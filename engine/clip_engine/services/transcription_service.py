@@ -822,7 +822,9 @@ class TranscriptionService:
         if key:
             headers["Authorization"] = f"Bearer {key}"
         try:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(ENDPOINT_READ_TIMEOUT_SECONDS, connect=15.0), follow_redirects=False) as client:
+            # An own transport: direct, never a system proxy the network guard would refuse (BUG-003).
+            async with httpx.AsyncClient(transport=httpx.AsyncHTTPTransport(), timeout=httpx.Timeout(ENDPOINT_READ_TIMEOUT_SECONDS, connect=15.0),
+                                         follow_redirects=False) as client:
                 async with client.stream(
                     "POST", url, data=data, files={"file": (os.path.basename(audio_path), audio, "audio/wav")}, headers=headers,
                 ) as response:
@@ -920,7 +922,8 @@ class TranscriptionService:
         if language and language != "auto":
             payload["language"] = language
         try:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(90.0, connect=15.0), follow_redirects=False) as client:
+            # An own transport: direct, never a system proxy the network guard would refuse (BUG-003).
+            async with httpx.AsyncClient(transport=httpx.AsyncHTTPTransport(), timeout=httpx.Timeout(90.0, connect=15.0), follow_redirects=False) as client:
                 async with client.stream(
                     "POST", "https://openrouter.ai/api/v1/audio/transcriptions",
                     headers={"Authorization": f"Bearer {self.settings.openrouter_api_key}", "Accept-Encoding": "identity"}, json=payload,

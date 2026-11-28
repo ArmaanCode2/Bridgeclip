@@ -414,6 +414,8 @@ async def _transcribe_server(settings: Any, path: str, language: Optional[str], 
         data["prompt"] = prompt
     try:
         async with httpx.AsyncClient(
+            # An own transport: straight to the server the user entered, never a system proxy (BUG-003).
+            transport=httpx.AsyncHTTPTransport(),
             timeout=httpx.Timeout(SERVER_READ_TIMEOUT_SECONDS, connect=5.0), follow_redirects=False,
         ) as client:
             async with client.stream(

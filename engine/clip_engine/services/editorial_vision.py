@@ -104,6 +104,7 @@ class EditorialVision:
                     if uses_openrouter(self.settings):
                         async with asyncio.timeout(25):
                             async with httpx.AsyncClient(base_url='https://openrouter.ai/api/v1', timeout=25,
+                                transport=httpx.AsyncHTTPTransport(),  # direct, never a system proxy (BUG-003)
                                 headers={'Authorization': f'Bearer {self.settings.openrouter_api_key}'}) as client:
                                 body, usage = await chat_completion(client, payload)
                     else:
