@@ -205,8 +205,8 @@ PICTURES_RULE = (
 # docs/CLIP_PICKING_PLAN.md Phase 3: reactions heard in the stream's sound, and how a reaction clip is cut.
 SOUND_REACTIONS_RULE = (
     '\nSOUND REACTIONS: The user message lists moments in this part where a sound model heard people react in the '
-    'stream\'s audio: laughing, screaming, shouting, gasping, crying, or a sudden loud burst after quiet that is not game '
-    'sound or music, each with a confidence from 0 to 1. They are machine guesses, not proof: check the transcript (and frames, '
+    'stream\'s audio: laughing, screaming, shouting or gasping (game sound and music do not count), each with a confidence '
+    'from 0 to 1. They are machine guesses, not proof: check the transcript (and frames, '
     'when given) there. A strong one is a good hint of a rage, scare, fail or funny moment that the words alone miss. '
     'On a stream that plays other videos or games, a voice in them can set it off too: it is the streamer\'s own '
     'reaction that matters.')

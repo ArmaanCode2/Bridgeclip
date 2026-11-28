@@ -177,6 +177,13 @@ def planner_answering(monkeypatch, sees=True, clips=None, **settings):
     return planner
 
 
+def test_the_pickers_rule_names_only_the_kinds_the_scan_reports():
+    # Crying and a separate "sudden loud" kind were dropped from the scan; the picker isn't told they exist.
+    rule = SOUND_REACTIONS_RULE.lower()
+    assert all(kind in rule for kind in sr.KINDS)
+    assert 'crying' not in rule and 'sudden loud' not in rule
+
+
 def test_the_picker_hears_the_reactions_in_its_part_and_sees_close_ups(monkeypatch):
     planner = planner_answering(monkeypatch)
     made = StripsWithCloseups()
