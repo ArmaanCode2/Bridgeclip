@@ -619,9 +619,8 @@ class Settings(BaseSettings):
     # JSON from the main process: the command, environment and folder for a run.
     claude_plan_runner: Optional[str] = None
     # The person's Google plan, reached through the Antigravity CLI (agy) on this computer. The model is
-    # any id `agy models` lists (Long-form's default here); the effort is one of agy's own levels.
+    # any id `agy models` lists (Long-form's default here); the id carries its thinking level.
     agy_plan_model: str = "gemini-3.8-flash-high"
-    agy_plan_effort: Literal["low", "medium", "high", "xhigh", "max"] = "medium"
     # JSON from the main process, as for the Claude plan (src/main/agy-plan/runner.ts).
     agy_plan_runner: Optional[str] = None
     # Where speech is transcribed. "cloud" is OpenRouter; "endpoint" is the person's

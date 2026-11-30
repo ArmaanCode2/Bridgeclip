@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useState, type ReactNode } from 'react'
 import { useSettingsStore } from '../store/use-settings-store'
 import { getApi } from '../lib/ipc'
-import { AGY_PLAN_EFFORTS, CLAUDE_PLAN_EFFORT_LABELS, agyPlanBlock, type AgyPlanEffort } from '../../shared/providers'
+import { AGY_LEVEL_LABELS, agyModelForGroup, agyModelGroups, agyModelParts, agyPlanBlock, type AgyModelGroup } from '../../shared/providers'
 import type { AgyStatus } from '../../shared/longform'
 import type { CommitSettings } from './ProviderSetup'
 import { Badge } from './ui/Badge'
@@ -31,9 +31,13 @@ function useAgyStatus(): { status: AgyStatus | null; checking: boolean; failed: 
 }
 
 /**
- * The model and effort of the Google plan, shown when its card is chosen. agy signs in on its own,
- * so there is no key here: only whether a job could use the plan right now. The models are the ones
- * `agy models` lists, so new ones appear without an app update.
+ * The model and thinking level of the Google plan, shown when its card is chosen. agy signs in on its
+ * own, so there is no key here: only whether a job could use the plan right now.
+ *
+ * agy lists each level as its own model (gemini-4-hydrogen-high, ...-xhigh) and refuses a separate
+ * effort that disagrees, so one value is saved: the listed id. The page splits agy's list into a model
+ * and the levels agy offers for it, and both pickers save the matching id. New models appear without
+ * an app update.
  */
 export function AgyPlanFields({ commit, test, children }: {
   commit: CommitSettings
@@ -43,18 +47,21 @@ export function AgyPlanFields({ commit, test, children }: {
   children?: ReactNode
 }): React.JSX.Element {
   const model = useSettingsStore((s) => s.agyPlanModel)
-  const effort = useSettingsStore((s) => s.agyPlanEffort)
   const { status, checking, failed, check } = useAgyStatus()
   const [error, setError] = useState<string | null>(null)
   const modelId = useId()
   const effortId = useId()
   const problem = status && agyPlanBlock(status)
-  const models = status?.models ?? []
-  // A saved model agy no longer lists stays visible, so the choice is never changed behind the person's back.
-  const modelOptions = [
-    ...models.map((item) => ({ value: item.id, label: item.label })),
-    ...(models.some((item) => item.id === model) ? [] : [{ value: model, label: model, detail: models.length ? 'not listed by agy' : undefined }])
-  ]
+  const listed = status?.models ?? []
+  const groups = agyModelGroups(listed)
+  const saved = agyModelParts(model)
+  // A saved model agy does not list (or before agy has answered) stays visible, so the choice is never
+  // changed behind the person's back.
+  const known = groups.find((group) => group.options.some((option) => option.id === model))
+  const chosen: AgyModelGroup = known ?? { key: `saved:${model}`, label: model, options: [{ level: saved.level, id: model }] }
+  const shown = known ? groups : [...groups, chosen]
+  const option = chosen.options.find((item) => item.id === model) ?? chosen.options[0]
+  const save = (id: string): void => { if (id !== model) void commit({ agyPlanModel: id }).then(setError) }
 
   return (
     <div className="space-y-3">
@@ -73,19 +80,28 @@ export function AgyPlanFields({ commit, test, children }: {
       )}
       <SettingRow
         title={<label htmlFor={modelId}>Model</label>}
-        description="Every model your agy sign-in offers. Gemini names carry their own thinking level."
+        description="Every model your agy sign-in offers."
         control={
-          <Select id={modelId} size="sm" className="w-56" value={model} options={modelOptions}
-            onChange={(value) => void commit({ agyPlanModel: value }).then(setError)} />
+          <Select id={modelId} size="sm" className="w-56" value={chosen.key}
+            options={shown.map((group) => ({
+              value: group.key, label: group.label,
+              detail: group === chosen && !known && listed.length ? 'not listed by agy' : undefined
+            }))}
+            onChange={(key) => {
+              const group = shown.find((item) => item.key === key)
+              if (group) save(agyModelForGroup(group, option.level))
+            }} />
         }
       />
       <SettingRow
         title={<label htmlFor={effortId}>Effort</label>}
-        description="Higher effort thinks longer and uses more of your plan. Medium suits most videos."
+        description={chosen.options.length > 1
+          ? 'The thinking levels agy offers for this model. Higher thinks longer and uses more of your plan. Medium suits most videos.'
+          : 'agy offers this model at one thinking level.'}
         control={
-          <Select id={effortId} size="sm" className="w-32" value={effort}
-            options={AGY_PLAN_EFFORTS.map((id) => ({ value: id, label: CLAUDE_PLAN_EFFORT_LABELS[id] }))}
-            onChange={(value) => void commit({ agyPlanEffort: value as AgyPlanEffort }).then(setError)} />
+          <Select id={effortId} size="sm" className="w-32" value={option.id} disabled={chosen.options.length < 2}
+            options={chosen.options.map((item) => ({ value: item.id, label: item.level ? AGY_LEVEL_LABELS[item.level] : 'Standard' }))}
+            onChange={save} />
         }
       />
       <p className="px-1 text-xs text-ink-subtle">

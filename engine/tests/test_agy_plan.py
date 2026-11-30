@@ -126,8 +126,7 @@ class FakeAgy:
         return json.dumps(value)
 
     def settings(self, **overrides):
-        values = dict(ai_provider="agy-plan", agy_plan_model="gemini-3.8-flash-high", agy_plan_effort="medium",
-                      agy_plan_runner=self.runner())
+        values = dict(ai_provider="agy-plan", agy_plan_model="gemini-3.8-flash-high", agy_plan_runner=self.runner())
         values.update(overrides)
         return SimpleNamespace(**values)
 
@@ -167,12 +166,13 @@ def after(argv, flag):
 
 
 class TestRun:
-    def test_a_request_runs_agy_in_print_mode_with_the_chosen_model_and_effort(self, agy):
-        ask(agy.settings(agy_plan_model="gemini-4-hydrogen-xhigh", agy_plan_effort="max"))
+    def test_a_request_runs_agy_in_print_mode_with_the_chosen_model_id_and_no_separate_effort(self, agy):
+        ask(agy.settings(agy_plan_model="gemini-4-hydrogen-xhigh"))
         argv = agy.last()["argv"]
         assert argv[0] == "-p="
         assert after(argv, "--model") == "gemini-4-hydrogen-xhigh"
-        assert after(argv, "--effort") == "max"
+        # agy 1.5.20 refuses "--model gemini-4-hydrogen-xhigh --effort low": the level is in the id alone.
+        assert "--effort" not in argv
         assert after(argv, "--input-format") == "stream-json"
         assert after(argv, "--output-format") == "stream-json"
         # A word in a transcript must never turn into a skill or a slash command.
@@ -469,7 +469,7 @@ import asyncio, os
 from types import SimpleNamespace
 from clip_engine.services.ai_client import own_model_chat
 
-settings = SimpleNamespace(ai_provider="agy-plan", agy_plan_model="gemini-3.8-flash-high", agy_plan_effort="low",
+settings = SimpleNamespace(ai_provider="agy-plan", agy_plan_model="gemini-3.8-flash-high",
                            agy_plan_runner=os.environ["AGY_RUNNER"])
 
 async def main():
@@ -547,19 +547,19 @@ class TestProvider:
     def test_settings_read_it_from_the_environment(self, monkeypatch):
         monkeypatch.setenv("AI_PROVIDER", "agy-plan")
         monkeypatch.setenv("AGY_PLAN_MODEL", "gemini-4-hydrogen-high")
-        monkeypatch.setenv("AGY_PLAN_EFFORT", "xhigh")
         monkeypatch.setenv("AGY_PLAN_RUNNER", '{"command": ["agy"]}')
         settings = Settings(_env_file=None)
-        assert (settings.ai_provider, settings.agy_plan_model, settings.agy_plan_effort) == ("agy-plan", "gemini-4-hydrogen-high", "xhigh")
+        assert (settings.ai_provider, settings.agy_plan_model) == ("agy-plan", "gemini-4-hydrogen-high")
+        assert not hasattr(settings, "agy_plan_effort")
         assert settings.agy_plan_runner == '{"command": ["agy"]}'
 
-    def test_settings_default_to_long_forms_model_and_medium_effort(self):
+    def test_settings_default_to_long_forms_model(self):
         settings = Settings(_env_file=None)
-        assert (settings.agy_plan_model, settings.agy_plan_effort) == ("gemini-3.8-flash-high", "medium")
+        assert settings.agy_plan_model == "gemini-3.8-flash-high"
 
     @pytest.mark.parametrize("field, value", [("agy_plan_model", "--dangerously-skip-permissions"), ("agy_plan_model", "a b"),
-                                              ("agy_plan_model", ""), ("agy_plan_effort", "ultra")])
-    def test_settings_refuse_a_model_or_effort_that_is_not_one(self, field, value):
+                                              ("agy_plan_model", "")])
+    def test_settings_refuse_a_model_that_is_not_one(self, field, value):
         with pytest.raises(ValueError):
             Settings(_env_file=None, **{field: value})
 
@@ -583,7 +583,7 @@ class TestProvider:
     def test_a_planner_request_runs_through_the_same_path(self, agy):
         from clip_engine.services.intelligence_planner import IntelligencePlannerService
 
-        settings = Settings(_env_file=None, ai_provider="agy-plan", agy_plan_model="gemini-3.8-flash-high", agy_plan_effort="high",
+        settings = Settings(_env_file=None, ai_provider="agy-plan", agy_plan_model="gemini-3.8-flash-high",
                             agy_plan_runner=agy.runner())
         agy.answers(answered('{"segments": []}'))
         planner = IntelligencePlannerService()

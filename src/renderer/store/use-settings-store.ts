@@ -1,5 +1,5 @@
 import { JEV_DEFAULTS, JEV_FEATURE_DEFAULTS } from '../../shared/jev-settings'
-import { DEFAULT_AGY_PLAN_EFFORT, DEFAULT_AGY_PLAN_MODEL, DEFAULT_CLAUDE_PLAN_EFFORT, DEFAULT_CLAUDE_PLAN_MODEL, DEFAULT_GEMINI_MODEL, DEFAULT_LOCAL_WHISPER_MODEL, DEFAULT_OPENAI_COMPATIBLE_TIMEOUT, describeGaps, metadataWriterGap, setupGaps, type SetupGap } from '../../shared/providers'
+import { DEFAULT_AGY_PLAN_MODEL, DEFAULT_CLAUDE_PLAN_EFFORT, DEFAULT_CLAUDE_PLAN_MODEL, DEFAULT_GEMINI_MODEL, DEFAULT_LOCAL_WHISPER_MODEL, DEFAULT_OPENAI_COMPATIBLE_TIMEOUT, describeGaps, metadataWriterGap, setupGaps, type SetupGap } from '../../shared/providers'
 import { DEFAULT_SCREEN_FRAMING, DEFAULT_WEBCAM_LOCATION, DEFAULT_WEBCAM_POSITION } from '../../shared/framing'
 import { DEFAULT_VIDEO_ENCODER } from '../../shared/video-encoder'
 import { create } from 'zustand'
@@ -50,7 +50,6 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   claudePlanEffort: DEFAULT_CLAUDE_PLAN_EFFORT,
   claudePlanVision: 'off',
   agyPlanModel: DEFAULT_AGY_PLAN_MODEL,
-  agyPlanEffort: DEFAULT_AGY_PLAN_EFFORT,
   transcriptionSource: 'cloud',
   transcriptionEndpointUrl: '',
   transcriptionEndpointModel: '',
@@ -165,7 +164,6 @@ function pickSettings(s: ClipSettings): ClipSettings {
     claudePlanEffort: s.claudePlanEffort ?? DEFAULT_CLAUDE_PLAN_EFFORT,
     claudePlanVision: s.claudePlanVision ?? 'off',
     agyPlanModel: s.agyPlanModel ?? DEFAULT_AGY_PLAN_MODEL,
-    agyPlanEffort: s.agyPlanEffort ?? DEFAULT_AGY_PLAN_EFFORT,
     transcriptionSource: s.transcriptionSource ?? 'cloud',
     transcriptionEndpointUrl: s.transcriptionEndpointUrl ?? '',
     transcriptionEndpointModel: s.transcriptionEndpointModel ?? '',

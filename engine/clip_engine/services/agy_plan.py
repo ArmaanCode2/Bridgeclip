@@ -167,8 +167,9 @@ def _arguments(settings: Any, settings_file: str, log_file: str, schema_file: Op
         "-p=",
         "--input-format", "stream-json",
         "--output-format", "stream-json",
+        # No --effort: the model id carries its thinking level, and agy refuses one that disagrees
+        # ("--model gemini-4-hydrogen-xhigh conflicts with --effort=low").
         "--model", str(settings.agy_plan_model),
-        "--effort", str(settings.agy_plan_effort),
         "--disable-slash-commands",
         "--settings", settings_file,
         "--log-file", log_file,

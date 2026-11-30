@@ -1,5 +1,5 @@
 import {
-  AI_PROVIDER_LABELS, DEFAULT_AGY_PLAN_EFFORT, DEFAULT_CLAUDE_PLAN_EFFORT, DEFAULT_GEMINI_MODEL, GEMINI_OPENAI_BASE_URL, checkEndpointUrl, isLocalEndpoint, type AiProvider
+  AI_PROVIDER_LABELS, DEFAULT_CLAUDE_PLAN_EFFORT, DEFAULT_GEMINI_MODEL, GEMINI_OPENAI_BASE_URL, checkEndpointUrl, isLocalEndpoint, type AiProvider
 } from '../shared/providers'
 import { askClaudePlan } from './claude-plan/chat'
 import { askAgyPlan } from './agy-plan/chat'
@@ -268,10 +268,9 @@ export async function chatJson(target: ChatTarget, request: {
 }, deps: { fetch?: FetchLike; askClaudePlan?: typeof askClaudePlan; askAgyPlan?: typeof askAgyPlan } = {}): Promise<unknown> {
   if (target.provider === 'agy-plan') {
     const joined = (wanted: boolean): string => request.messages.filter((message) => (message.role === 'system') === wanted).map((message) => message.content).join('\n\n')
-    // As on the Claude plan: the effort chosen for picking clips would be wasted on a title.
+    // The chosen model id, its thinking level included: agy takes no separate effort.
     const answer = await (deps.askAgyPlan ?? askAgyPlan)({
-      system: joined(true), prompt: joined(false), schema: request.schema, model: target.model,
-      effort: DEFAULT_AGY_PLAN_EFFORT, timeoutMs: target.timeoutMs
+      system: joined(true), prompt: joined(false), schema: request.schema, model: target.model, timeoutMs: target.timeoutMs
     })
     if (!answer.ok) throw new ProviderError(answer.message)
     return extractJson(answer.content)

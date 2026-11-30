@@ -1107,7 +1107,7 @@ export function createBridgeClipTools(host: ToolHost): AssistantToolSpec[] {
           ...(settings.aiProvider === 'gemini' ? { geminiModel: settings.geminiModel } : {}),
           ...(settings.aiProvider === 'openai-compatible' ? { openaiCompatibleModel: settings.openaiCompatibleModel } : {}),
           ...(settings.aiProvider === 'claude-plan' ? { claudePlanModel: settings.claudePlanModel, claudePlanEffort: settings.claudePlanEffort } : {}),
-          ...(settings.aiProvider === 'agy-plan' ? { agyPlanModel: settings.agyPlanModel, agyPlanEffort: settings.agyPlanEffort } : {}),
+          ...(settings.aiProvider === 'agy-plan' ? { agyPlanModel: settings.agyPlanModel } : {}),
           openrouterKeySaved: settings.openrouterConfigured,
           geminiKeySaved: settings.geminiConfigured,
           openaiCompatibleKeySaved: settings.openaiCompatibleConfigured,

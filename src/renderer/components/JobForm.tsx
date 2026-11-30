@@ -18,7 +18,7 @@ import { SettingRow } from './ui/SettingRow'
 import { onRadioKeyDown } from './ui/Segmented'
 import { CLIP_REQUEST_MAX_CHARS, DURATION_OPTIONS, VIDEO_SPEED_OPTIONS } from '../../shared/job-contract'
 import { isModelId } from '../../shared/openrouter-models'
-import { AI_PROVIDER_LABELS, CLAUDE_PLAN_EFFORT_LABELS, CLAUDE_PLAN_MODEL_LABELS, providerReadsImages, type AiProvider, type TranscriptionSource } from '../../shared/providers'
+import { AI_PROVIDER_LABELS, CLAUDE_PLAN_EFFORT_LABELS, CLAUDE_PLAN_MODEL_LABELS, agyPlanLabel, providerReadsImages, type AiProvider, type TranscriptionSource } from '../../shared/providers'
 import { useModelStore } from '../store/use-model-store'
 import { useSettingsStore } from '../store/use-settings-store'
 import { ModelPicker } from './ModelPicker'
@@ -811,14 +811,13 @@ function useProviderView(): {
   const claudePlanEffort = useSettingsStore((s) => s.claudePlanEffort)
   const claudePlanVision = useSettingsStore((s) => s.claudePlanVision)
   const agyPlanModel = useSettingsStore((s) => s.agyPlanModel)
-  const agyPlanEffort = useSettingsStore((s) => s.agyPlanEffort)
   const transcriptionSource = useSettingsStore((s) => s.transcriptionSource)
   const localWhisperMode = useSettingsStore((s) => s.localWhisperMode)
   const localWhisperModel = useSettingsStore((s) => s.localWhisperModel)
 
   const plannerModel = aiProvider === 'gemini' ? geminiModel : aiProvider === 'openai-compatible' ? (openaiCompatibleModel || 'No model set')
     : aiProvider === 'claude-plan' ? `${CLAUDE_PLAN_MODEL_LABELS[claudePlanModel]} · ${CLAUDE_PLAN_EFFORT_LABELS[claudePlanEffort]} effort`
-      : aiProvider === 'agy-plan' ? `${agyPlanModel} · ${CLAUDE_PLAN_EFFORT_LABELS[agyPlanEffort]} effort` : ''
+      : aiProvider === 'agy-plan' ? agyPlanLabel(agyPlanModel) : ''
   const canSeeFrames = providerReadsImages({ aiProvider, openaiCompatibleVision, claudePlanVision })
   const transcriptionEndpointModel = useSettingsStore((s) => s.transcriptionEndpointModel)
   const transcriptionLabel = transcriptionSource === 'local'

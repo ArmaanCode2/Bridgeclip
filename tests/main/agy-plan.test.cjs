@@ -8,7 +8,7 @@ const path = require('node:path')
 const { loadMain, tempDir, fakeElectron } = require('../zernio/support/load-main.cjs')
 const { directoryLinkType } = require('../support/symlinks.cjs')
 
-const { AI_PROVIDERS, AI_PROVIDER_LABELS, aiReady, agyPlanBlock, providerReadsImages, testSubject } = loadMain("export * from './src/shared/providers'")
+const { AI_PROVIDERS, AI_PROVIDER_LABELS, aiReady, agyModelForGroup, agyModelGroups, agyModelParts, agyPlanBlock, agyPlanLabel, providerReadsImages, testSubject } = loadMain("export * from './src/shared/providers'")
 const { agyPlanArgs, agyPlanMessage, readAgyRun, askAgyPlan } = loadMain("export * from './src/main/agy-plan/chat'")
 const { AGY_SESSIONS_FILE, agyPlanRunner, agyPlanEnvironment, agyPlanWorkspace } = loadMain("export * from './src/main/agy-plan/runner'")
 const sessions = loadMain("export * from './src/main/agy-plan/sessions'")
@@ -44,7 +44,7 @@ const states = (outcome) => Object.fromEntries(outcome.checks.map((check) => [ch
 
 // ---- Settings ----------------------------------------------------------------------
 
-test('the Google plan is a provider; a new install still starts on OpenRouter, with Gemini 3.8 Flash (High) at medium effort ready', () => {
+test('the Google plan is a provider; a new install still starts on OpenRouter, with Gemini 3.8 Flash (High) ready', () => {
   assert.ok(AI_PROVIDERS.includes('agy-plan'))
   assert.equal(AI_PROVIDER_LABELS['agy-plan'], 'Google plan')
   const t = openStore()
@@ -52,32 +52,29 @@ test('the Google plan is a provider; a new install still starts on OpenRouter, w
     const view = t.store.publicSettings(t.store.loadSettings())
     assert.equal(view.aiProvider, 'openrouter')
     assert.equal(view.agyPlanModel, 'gemini-3.8-flash-high')
-    assert.equal(view.agyPlanEffort, 'medium')
+    assert.equal('agyPlanEffort' in view, false, 'the model id carries its level; there is no separate effort')
   } finally { t.cleanup() }
 })
 
-test('the Google plan choice, any model agy lists and the effort survive a restart', () => {
+test('the Google plan choice and any model agy lists survive a restart', () => {
   const t = openStore()
   try {
-    t.store.savePublicSettings({ aiProvider: 'agy-plan', agyPlanModel: 'claude-opus-4-6-thinking', agyPlanEffort: 'xhigh' })
+    t.store.savePublicSettings({ aiProvider: 'agy-plan', agyPlanModel: 'claude-opus-4-6-thinking' })
     const saved = loadMain("export * from './src/main/settings-store'", { electron: fakeElectron(t.dir).electron }).loadSettings()
     assert.equal(saved.aiProvider, 'agy-plan')
     assert.equal(saved.agyPlanModel, 'claude-opus-4-6-thinking')
-    assert.equal(saved.agyPlanEffort, 'xhigh')
     assert.equal(t.raw().version, 15)
   } finally { t.cleanup() }
 })
 
-test('a model id agy could not print, or an unknown effort, is refused and nothing changes', () => {
+test('a model id agy could not print is refused and nothing changes', () => {
   const t = openStore()
   try {
     t.store.savePublicSettings({ aiProvider: 'agy-plan', agyPlanModel: 'gemini-4-hydrogen-high' })
     assert.throws(() => t.store.savePublicSettings({ agyPlanModel: 'gemini 4; rm -rf' }), /Invalid Google plan model/)
     assert.throws(() => t.store.savePublicSettings({ agyPlanModel: '-gemini' }), /Invalid Google plan model/)
-    assert.throws(() => t.store.savePublicSettings({ agyPlanEffort: 'turbo' }), /Invalid Google plan effort/)
     const saved = t.store.loadSettings()
     assert.equal(saved.agyPlanModel, 'gemini-4-hydrogen-high')
-    assert.equal(saved.agyPlanEffort, 'medium')
   } finally { t.cleanup() }
 })
 
@@ -88,7 +85,6 @@ test('damaged saved values load as the defaults rather than stopping the app', (
     const saved = t.store.loadSettings()
     assert.equal(saved.aiProvider, 'agy-plan')
     assert.equal(saved.agyPlanModel, 'gemini-3.8-flash-high')
-    assert.equal(saved.agyPlanEffort, 'medium')
   } finally { t.cleanup() }
 })
 
@@ -102,32 +98,66 @@ test('a version 14 file upgrades, keeping the Claude plan choice and adding the 
     assert.equal(saved.agyPlanModel, 'gemini-3.8-flash-high')
     const raw = t.raw()
     assert.equal(raw.version, 15)
-    assert.equal(raw.agyPlanEffort, 'medium')
+    assert.equal(raw.agyPlanModel, 'gemini-3.8-flash-high')
   } finally { t.cleanup() }
 })
 
-test('a job on the Google plan gets the model and effort, and no OpenRouter key it does not need', () => {
+test('a job on the Google plan gets the model id with its level, no separate effort, and no OpenRouter key it does not need', () => {
   const t = openStore()
   try {
-    t.store.savePublicSettings({ aiProvider: 'agy-plan', agyPlanModel: 'gemini-4-hydrogen-low', agyPlanEffort: 'low', transcriptionSource: 'local' })
+    t.store.savePublicSettings({ aiProvider: 'agy-plan', agyPlanModel: 'gemini-4-hydrogen-low', transcriptionSource: 'local' })
     t.store.replaceApiKey('openrouterApiKey', 'sk-or-secret')
     const env = t.store.getSettingsForBridge(t.store.loadSettings())
     assert.equal(env.AI_PROVIDER, 'agy-plan')
     assert.equal(env.AGY_PLAN_MODEL, 'gemini-4-hydrogen-low')
-    assert.equal(env.AGY_PLAN_EFFORT, 'low')
+    assert.equal('AGY_PLAN_EFFORT' in env, false)
     assert.equal(Object.values(env).includes('sk-or-secret'), false)
   } finally { t.cleanup() }
 })
 
 // ---- The shared rules --------------------------------------------------------------
 
-test('the Google plan needs no key, never gets frames, and a test result belongs to one model and effort', () => {
+test('the Google plan needs no key, never gets frames, and a test result belongs to one model id', () => {
   assert.equal(aiReady({ aiProvider: 'agy-plan', openrouterConfigured: false, geminiConfigured: false, openaiCompatibleUrl: '', openaiCompatibleModel: '' }), true)
   assert.equal(providerReadsImages({ aiProvider: 'agy-plan', openaiCompatibleVision: 'on', claudePlanVision: 'on' }), false)
   const base = { openaiCompatibleUrl: '', openaiCompatibleModel: '', geminiModel: '' }
-  const a = testSubject('agy-plan', { ...base, agyPlanModel: 'gemini-3.8-flash-high', agyPlanEffort: 'medium' })
-  assert.notEqual(a, testSubject('agy-plan', { ...base, agyPlanModel: 'gemini-3.8-flash-low', agyPlanEffort: 'medium' }))
-  assert.notEqual(a, testSubject('agy-plan', { ...base, agyPlanModel: 'gemini-3.8-flash-high', agyPlanEffort: 'max' }))
+  const a = testSubject('agy-plan', { ...base, agyPlanModel: 'gemini-3.8-flash-high' })
+  assert.notEqual(a, testSubject('agy-plan', { ...base, agyPlanModel: 'gemini-3.8-flash-low' }))
+})
+
+// What `agy models` listed on 2026-11-30 (agy 1.5.20), in its own order.
+const LISTED = [
+  ['gemini-4-hydrogen-high', 'Gemini 4 Hydrogen (High)'], ['gemini-4-hydrogen-xhigh', 'Gemini 4 Hydrogen (XHigh)'],
+  ['gemini-4-hydrogen-medium', 'Gemini 4 Hydrogen (Medium)'], ['gemini-4-hydrogen-low', 'Gemini 4 Hydrogen (Low)'],
+  ['gemini-3.8-flash-high', 'Gemini 3.8 Flash (High)'], ['gemini-3.8-flash-medium', 'Gemini 3.8 Flash (Medium)'],
+  ['gemini-3.8-flash-low', 'Gemini 3.8 Flash (Low)'], ['claude-sonnet-4-6', 'Claude Sonnet 4.6 (Thinking)'],
+  ['claude-opus-4-6-thinking', 'Claude Opus 4.6 (Thinking)'], ['gpt-oss-120b-medium', 'GPT-OSS 120B (Medium)']
+].map(([id, label]) => ({ id, label }))
+
+test('agy’s list becomes models and the levels agy offers for each, so Model and Effort never disagree', () => {
+  const groups = agyModelGroups(LISTED)
+  assert.deepEqual(groups.map((group) => group.label), ['Gemini 4 Hydrogen', 'Gemini 3.8 Flash', 'Claude Sonnet 4.6 (Thinking)', 'Claude Opus 4.6 (Thinking)', 'GPT-OSS 120B'])
+  const hydrogen = groups[0]
+  assert.deepEqual(hydrogen.options.map((option) => option.level), ['low', 'medium', 'high', 'xhigh'])
+  assert.deepEqual(hydrogen.options.map((option) => option.id), ['gemini-4-hydrogen-low', 'gemini-4-hydrogen-medium', 'gemini-4-hydrogen-high', 'gemini-4-hydrogen-xhigh'])
+  // A model agy lists without a level has one fixed level; "thinking" is part of its name.
+  assert.deepEqual(groups[2].options, [{ level: null, id: 'claude-sonnet-4-6' }])
+  assert.deepEqual(groups[3].options, [{ level: null, id: 'claude-opus-4-6-thinking' }])
+  assert.deepEqual(groups[4].options, [{ level: 'medium', id: 'gpt-oss-120b-medium' }])
+  // Every id saved from the pickers is one agy listed.
+  for (const group of groups) for (const option of group.options) assert.ok(LISTED.some((model) => model.id === option.id))
+  assert.deepEqual(agyModelParts('gemini-4-hydrogen-xhigh'), { base: 'gemini-4-hydrogen', level: 'xhigh' })
+  assert.deepEqual(agyModelParts('claude-opus-4-6-thinking'), { base: 'claude-opus-4-6-thinking', level: null })
+})
+
+test('switching model keeps the level when the new model has it, else medium, else the one level it has', () => {
+  const groups = agyModelGroups(LISTED)
+  assert.equal(agyModelForGroup(groups[1], 'high'), 'gemini-3.8-flash-high')
+  assert.equal(agyModelForGroup(groups[1], 'xhigh'), 'gemini-3.8-flash-medium')
+  assert.equal(agyModelForGroup(groups[2], 'xhigh'), 'claude-sonnet-4-6')
+  assert.equal(agyModelForGroup(groups[0], null), 'gemini-4-hydrogen-medium')
+  assert.equal(agyPlanLabel('gemini-4-hydrogen-xhigh'), 'gemini-4-hydrogen · Extra high effort')
+  assert.equal(agyPlanLabel('claude-sonnet-4-6'), 'claude-sonnet-4-6')
 })
 
 test('agy that is missing or not signed in blocks a job with the fix; a signed-in agy does not', () => {
@@ -322,16 +352,17 @@ test('a link in place of agy’s brain folder is not followed, so a tampered lis
 
 // ---- One question from the main process ----------------------------------------------
 
-const question = { system: 'Write titles.', prompt: 'A transcript.', schema: SCHEMA, model: 'gemini-3.8-flash-high', effort: 'high', timeoutMs: 20000 }
+const question = { system: 'Write titles.', prompt: 'A transcript.', schema: SCHEMA, model: 'gemini-3.8-flash-high', timeoutMs: 20000 }
 const after = (args, flag) => args[args.indexOf(flag) + 1]
 
-test('a question runs agy in print mode with no tool allowed, the message on stdin, and the chosen model and effort', () => {
+test('a question runs agy in print mode with no tool allowed, the message on stdin, and the chosen model id with no separate effort', () => {
   const args = agyPlanArgs(question)
   assert.equal(args[0], '-p=')
   assert.equal(after(args, '--input-format'), 'stream-json')
   assert.equal(after(args, '--output-format'), 'stream-json')
   assert.equal(after(args, '--model'), 'gemini-3.8-flash-high')
-  assert.equal(after(args, '--effort'), 'high')
+  // agy refuses "--model gemini-4-hydrogen-xhigh --effort low": the level lives in the id alone.
+  assert.equal(args.includes('--effort'), false)
   assert.ok(args.includes('--disable-slash-commands'))
   assert.deepEqual(JSON.parse(after(args, '--settings')), { permissions: { allow: [] } })
   assert.deepEqual(JSON.parse(after(args, '--json-schema')), SCHEMA)
@@ -394,7 +425,7 @@ test('a run that takes too long is stopped, and no agy says so', async () => {
 
 const own = { aiProvider: 'agy-plan', agyPlanModel: 'gemini-4-hydrogen-medium', claudePlanModel: 'sonnet', geminiApiKey: '', geminiModel: '', openaiCompatibleUrl: '', openaiCompatibleApiKey: '', openaiCompatibleModel: '', openaiCompatibleTimeout: '30' }
 
-test('titles and captions are written by the Google plan when it is the provider, at medium effort', async () => {
+test('titles and captions are written by the Google plan when it is the provider, on the chosen model id', async () => {
   const target = ownModelTarget(own)
   assert.equal(target.provider, 'agy-plan')
   assert.equal(target.model, 'gemini-4-hydrogen-medium')
@@ -404,7 +435,8 @@ test('titles and captions are written by the Google plan when it is the provider
   assert.deepEqual(answer, { answer: 'Title' })
   assert.equal(asked.system, 'Rules.')
   assert.equal(asked.prompt, 'Clip text.')
-  assert.equal(asked.effort, 'medium')
+  assert.equal('effort' in asked, false)
+  assert.equal(asked.model, 'gemini-4-hydrogen-medium')
   await assert.rejects(chatJson(target, { messages: [{ role: 'user', content: 'x' }], schema: SCHEMA, schemaName: 'meta', maxTokens: 10 },
     { askAgyPlan: async () => ({ ok: false, message: 'Your Google plan reached its usage limit. Try again after it resets.' }) }),
   (error) => error instanceof ProviderError && PROVIDER_MESSAGE_PREFIX.test(error.message))
@@ -412,9 +444,9 @@ test('titles and captions are written by the Google plan when it is the provider
 
 const signedIn = { installed: true, version: '1.5.20', signedIn: true, email: 'me@example.com', label: 'Account A', checkedAt: '', detail: null,
   models: [{ id: 'gemini-3.8-flash-high', label: 'Gemini 3.8 Flash (High)' }, { id: 'gemini-4-hydrogen-medium', label: 'Gemini 4 Hydrogen (Medium)' }] }
-const saved = { agyPlanModel: 'gemini-4-hydrogen-medium', agyPlanEffort: 'max', openaiCompatibleUrl: '', openaiCompatibleModel: '', geminiModel: '' }
+const saved = { agyPlanModel: 'gemini-4-hydrogen-medium', openaiCompatibleUrl: '', openaiCompatibleModel: '', geminiModel: '' }
 
-test('Test connection checks agy, its sign-in, the model among agy’s own, and a JSON answer at low effort', async () => {
+test('Test connection checks agy, its sign-in, the model among agy’s own, and a JSON answer on that exact model', async () => {
   let asked = null
   const outcome = await testAiProvider('agy-plan', saved, {
     agyStatus: async () => signedIn,
@@ -424,7 +456,8 @@ test('Test connection checks agy, its sign-in, the model among agy’s own, and 
   assert.deepEqual(states(outcome), { server: 'ok', key: 'ok', model: 'ok', json: 'ok', images: 'skipped' })
   assert.deepEqual(outcome.models, ['gemini-3.8-flash-high', 'gemini-4-hydrogen-medium'])
   assert.equal(asked.model, 'gemini-4-hydrogen-medium')
-  assert.equal(asked.effort, 'low')
+  // No lower effort for the test: agy refuses an effort that disagrees with the model id (the bug seen on 2026-11-30).
+  assert.equal('effort' in asked, false)
   assert.equal(outcome.subject, testSubject('agy-plan', saved))
   assert.equal(JSON.stringify(outcome).includes('me@example.com'), false)
 })

@@ -449,7 +449,8 @@ async function testClaudePlan(settings: Pick<AppSettings, 'claudePlanModel' | 'c
 
 /**
  * agy, its sign-in (the check lists agy's models and reads the account), the chosen model among those
- * models, then one small JSON question at low effort. agy's print mode takes text only, so there is
+ * models, then one small JSON question on that model as chosen (its id carries its thinking level, and
+ * agy refuses a separate effort that disagrees). agy's print mode takes text only, so there is
  * no image test: a job on the Google plan frames with face tracking.
  */
 async function testAgyPlan(settings: Pick<AppSettings, 'agyPlanModel'>, subject: string, deps: ProviderCheckDeps): Promise<ProviderTestResult> {
@@ -469,7 +470,7 @@ async function testAgyPlan(settings: Pick<AppSettings, 'agyPlanModel'>, subject:
   }
   const answer = await (deps.askAgyPlan ?? askAgyPlan)({
     system: 'Answer by filling in the JSON schema.', prompt: 'Set ok to true and word to "clip".', schema: JSON_SCHEMA,
-    model: settings.agyPlanModel, effort: 'low', timeoutMs: MAX_CHAT_TIMEOUT_MS
+    model: settings.agyPlanModel, timeoutMs: MAX_CHAT_TIMEOUT_MS
   })
   if (!answer.ok) return finish([...checks, { id: 'model', state: 'failed', message: answer.message }], models, null, subject)
   checks.push({ id: 'model', state: 'ok', message: 'The model answered.' })

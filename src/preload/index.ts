@@ -84,9 +84,8 @@ export interface ClipSettings extends JevThresholdSettings {
   claudePlanEffort: ClaudePlanEffort
   /** 'on' when the Claude plan is sent video frames. */
   claudePlanVision: string
-  /** The Google plan's agy model id and effort. */
+  /** The Google plan's agy model id, its thinking level included (gemini-4-hydrogen-xhigh). */
   agyPlanModel: string
-  agyPlanEffort: ClaudePlanEffort
   transcriptionSource: TranscriptionSource
   /** Your endpoint under Speech to text; the key never leaves main (transcriptionEndpointConfigured says one is saved). */
   transcriptionEndpointUrl: string

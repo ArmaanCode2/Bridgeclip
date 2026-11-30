@@ -47,13 +47,63 @@ export function claudePlanBlock(status: Pick<AssistantProviderStatus, 'state' | 
 /**
  * The Google plan: clip picking through the Antigravity CLI (`agy`) signed in with the person's Google
  * account. Its models come from `agy models` when Settings opens, so new ones appear without an app
- * update; a saved id only has to look like one. The effort levels are the ones `agy --effort` takes.
+ * update; a saved id only has to look like one.
+ *
+ * agy's model ids carry their thinking level (gemini-4-hydrogen-xhigh), and agy refuses a separate
+ * `--effort` that disagrees ("--model gemini-4-hydrogen-xhigh conflicts with --effort=low", agy 1.5.20).
+ * So the one saved value is the listed id, sent as it is, and Settings splits the list into a model
+ * and the levels agy offers for it.
  */
 export const AGY_PLAN_MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$/
 export const DEFAULT_AGY_PLAN_MODEL = 'gemini-3.8-flash-high'
-export const AGY_PLAN_EFFORTS = CLAUDE_PLAN_EFFORTS
-export type AgyPlanEffort = ClaudePlanEffort
-export const DEFAULT_AGY_PLAN_EFFORT: AgyPlanEffort = 'medium'
+
+/** The thinking levels that end agy's model ids, lowest first. */
+export const AGY_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
+export type AgyLevel = (typeof AGY_LEVELS)[number]
+export const AGY_LEVEL_LABELS: Record<AgyLevel, string> = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max' }
+
+/** A listed agy model id split into its model and thinking level; a model without a level has none. */
+export function agyModelParts(id: string): { base: string; level: AgyLevel | null } {
+  const match = /^(.+)-(low|medium|high|xhigh|max)$/.exec(id)
+  return match ? { base: match[1], level: match[2] as AgyLevel } : { base: id, level: null }
+}
+
+/** One model in the Google plan's Model picker, with the ids of the levels agy lists for it, lowest first. */
+export interface AgyModelGroup {
+  key: string
+  label: string
+  options: { level: AgyLevel | null; id: string }[]
+}
+
+/** agy's model list as models and their levels: "Gemini 4 Hydrogen (High)" and "(Low)" become one model with two levels. */
+export function agyModelGroups(models: readonly { id: string; label: string }[]): AgyModelGroup[] {
+  const groups: AgyModelGroup[] = []
+  for (const model of models) {
+    const { base, level } = agyModelParts(model.id)
+    let group = groups.find((item) => item.key === base)
+    if (!group) {
+      // The label without its level, when agy names one: "Gemini 4 Hydrogen (High)" -> "Gemini 4 Hydrogen".
+      const label = level ? model.label.replace(/\s*\((?:low|medium|high|x-?high|max)\)\s*$/i, '') : model.label
+      group = { key: base, label, options: [] }
+      groups.push(group)
+    }
+    if (!group.options.some((option) => option.id === model.id)) group.options.push({ level, id: model.id })
+  }
+  const rank = (level: AgyLevel | null): number => (level === null ? -1 : AGY_LEVELS.indexOf(level))
+  for (const group of groups) group.options.sort((a, b) => rank(a.level) - rank(b.level))
+  return groups
+}
+
+/** A saved agy model id as the Create page shows it: "gemini-4-hydrogen · Extra high effort". */
+export function agyPlanLabel(id: string): string {
+  const { base, level } = agyModelParts(id)
+  return level ? `${base} · ${AGY_LEVEL_LABELS[level]} effort` : id
+}
+
+/** The id to save when the person picks another model: the same level if it has one, else medium, else its first. */
+export function agyModelForGroup(group: AgyModelGroup, level: AgyLevel | null): string {
+  return (group.options.find((option) => option.level === level) ?? group.options.find((option) => option.level === 'medium') ?? group.options[0]).id
+}
 
 /** Why agy cannot pick clips right now, or null. `signedIn` is null when agy could not say (signed out or offline). */
 export function agyPlanBlock(status: { installed: boolean; signedIn: boolean | null }): string | null {
@@ -142,11 +192,11 @@ export interface ProviderTestResult {
 export function testSubject(provider: AiProvider, settings: {
   openaiCompatibleUrl: string; openaiCompatibleModel: string; geminiModel: string
   claudePlanModel?: string; claudePlanEffort?: string; claudePlanVision?: string
-  agyPlanModel?: string; agyPlanEffort?: string
+  agyPlanModel?: string
 }): string {
   if (provider === 'gemini') return `gemini|${(settings.geminiModel || DEFAULT_GEMINI_MODEL).trim()}`
   if (provider === 'claude-plan') return `claude-plan|${settings.claudePlanModel}|${settings.claudePlanEffort}|${settings.claudePlanVision}`
-  if (provider === 'agy-plan') return `agy-plan|${settings.agyPlanModel}|${settings.agyPlanEffort}`
+  if (provider === 'agy-plan') return `agy-plan|${settings.agyPlanModel}`
   if (provider === 'openai-compatible') {
     const checked = checkEndpointUrl(settings.openaiCompatibleUrl)
     return `openai-compatible|${checked.ok ? checked.url : ''}|${settings.openaiCompatibleModel.trim()}`

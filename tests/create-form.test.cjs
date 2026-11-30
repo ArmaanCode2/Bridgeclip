@@ -452,13 +452,13 @@ test('choosing the Claude plan offers its model, effort and image reading, and n
   assert.doesNotMatch(html, /API key/)
 })
 
-test('choosing the Google plan offers agy’s model and effort, says it reads text only, and asks for no key', () => {
+test('choosing the Google plan offers the model and its level from the saved agy id, says it reads text only, and asks for no key', () => {
   const { ProviderFields, useApiKeyDrafts } = form.exports
   const Fields = () => React.createElement(ProviderFields, { commit: async () => null, keys: useApiKeyDrafts() })
-  const html = withSettings({ aiProvider: 'agy-plan', agyPlanModel: 'gemini-4-hydrogen-high', agyPlanEffort: 'xhigh' }, () => render(Fields))
+  const html = withSettings({ aiProvider: 'agy-plan', agyPlanModel: 'gemini-4-hydrogen-xhigh' }, () => render(Fields))
   assert.match(html, />Model</)
   // Before agy has listed its models, the saved one is still shown.
-  assert.match(html, /gemini-4-hydrogen-high/)
+  assert.match(html, /gemini-4-hydrogen-xhigh/)
   assert.match(html, />Effort</)
   assert.match(html, />Extra high</)
   assert.match(html, /agy reads text only/)

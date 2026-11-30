@@ -15,8 +15,8 @@ export interface AgyPlanQuestion {
   system: string
   prompt: string
   schema: object
+  /** An id agy lists. It carries its thinking level, so no separate effort is sent. */
   model: string
-  effort: string
   timeoutMs: number
 }
 
@@ -94,8 +94,8 @@ export function agyPlanArgs(question: AgyPlanQuestion): string[] {
     '-p=',
     '--input-format', 'stream-json',
     '--output-format', 'stream-json',
+    // No --effort: agy refuses one that disagrees with the level in the model id.
     '--model', question.model,
-    '--effort', question.effort,
     '--disable-slash-commands',
     '--settings', NO_TOOLS,
     '--json-schema', JSON.stringify(question.schema)
