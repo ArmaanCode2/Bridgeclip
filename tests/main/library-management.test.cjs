@@ -85,6 +85,43 @@ test('finishing an interrupted deletion cleans up its Claude sessions too', asyn
   } finally { f.cleanup() }
 })
 
+/** The Google plan's cleanup, recording what it is handed; the real one runs agy (tests/main/agy-plan.test.cjs covers it). */
+function agyCleanup() {
+  const seen = []
+  const mock = {
+    removeAgyRunSessions: async (folder) => {
+      seen.push({ folder, list: fs.readFileSync(path.join(folder, 'agy-sessions.txt'), 'utf8') })
+    }
+  }
+  return { seen, mocks: { './agy-plan/sessions': mock } }
+}
+
+test('deleting a run hands its agy conversation list to the cleanup before the files go', async () => {
+  const agy = agyCleanup()
+  const f = fixture(agy.mocks)
+  try {
+    fs.writeFileSync(path.join(f.run, 'agy-sessions.txt'), '11111111-2222-4333-8444-555555555555\n')
+    await f.main.deleteLibraryRun(f.run)
+    assert.equal(agy.seen.length, 1)
+    assert.equal(agy.seen[0].list, '11111111-2222-4333-8444-555555555555\n')
+    assert.equal(fs.existsSync(f.run), false)
+    assert.equal(fs.existsSync(agy.seen[0].folder), false)
+  } finally { f.cleanup() }
+})
+
+test('finishing an interrupted deletion cleans up its agy conversations too', async () => {
+  const agy = agyCleanup()
+  const f = fixture(agy.mocks)
+  try {
+    const interrupted = path.join(f.library, '.deleting-11111111-2222-4333-8444-555555555555')
+    fs.mkdirSync(interrupted)
+    fs.writeFileSync(path.join(interrupted, 'agy-sessions.txt'), '66666666-7777-4888-9999-000000000000\n')
+    await f.main.sweepDeletingRuns()
+    assert.deepEqual(agy.seen.map((call) => call.list), ['66666666-7777-4888-9999-000000000000\n'])
+    assert.equal(fs.existsSync(interrupted), false)
+  } finally { f.cleanup() }
+})
+
 test('a run still deletes when Claude’s folder cannot be cleaned', async (t) => {
   const f = fixture()
   const saved = process.env.CLAUDE_CONFIG_DIR

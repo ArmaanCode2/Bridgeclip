@@ -85,6 +85,25 @@ FAILURES = (
     (("your claude plan cannot use this model",),
      "Your Claude plan cannot use the chosen model.",
      "Pick another model on the Claude plan card in Settings → AI & transcription, then press Continue."),
+    # The Google plan, through the Antigravity CLI (agy).
+    (("agy is not signed in to google",),
+     "agy is not signed in to your Google account.",
+     "Open a terminal, run agy and sign in, then press Continue."),
+    (("your google plan reached its usage limit",),
+     "Your Google plan reached its usage limit.",
+     "Press Continue after it resets, or pick another AI provider in Settings → AI & transcription and press Continue."),
+    (("your google plan cannot use this model",),
+     "Your Google plan cannot use the chosen model.",
+     "Pick another model on the Google plan card in Settings → AI & transcription, then press Continue."),
+    (("agy took too long to answer",),
+     "agy took too long to answer.",
+     "Pick a lower effort or a faster model on the Google plan card in Settings → AI & transcription, then press Continue."),
+    (("agy could not be started",),
+     "BridgeClip could not start agy.",
+     "Check that the Antigravity CLI is installed and signed in, then press Continue. You can also pick another AI provider in Settings → AI & transcription."),
+    (("your google plan cannot read images",),
+     "This video has no speech, and your Google plan can't read its frames.",
+     "Pick an AI provider that reads images in Settings → AI & transcription, then press Continue."),
     (("too long for the chosen claude model",),
      "This request is too long for the chosen Claude model.",
      "Pick a larger model on the Claude plan card in Settings → AI & transcription, then press Continue."),
@@ -305,6 +324,9 @@ def missing_configuration(settings, transcribes: bool = True) -> list[str]:
             missing.append("OPENAI_COMPATIBLE_URL")
         if not getattr(settings, "openai_compatible_model", None):
             missing.append("OPENAI_COMPATIBLE_MODEL")
+    elif provider == "agy-plan":
+        if not getattr(settings, "agy_plan_runner", None):
+            missing.append("AGY_PLAN_RUNNER")
     elif provider == "claude-plan":
         if not getattr(settings, "claude_plan_runner", None):
             missing.append("CLAUDE_PLAN_RUNNER")

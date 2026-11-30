@@ -386,7 +386,7 @@ export function createBridgeClipTools(host: ToolHost): AssistantToolSpec[] {
         const transcriptionUse = chosen.transcriptionSource === 'endpoint' ? 'Transcription uses your own endpoint.' : 'Transcription runs on this computer.'
         const usage = chosen.aiProvider === 'openrouter'
           ? (chosen.transcriptionSource === 'cloud' ? 'Uses your OpenRouter credit for transcription and planning.' : `Uses your OpenRouter credit for planning. ${transcriptionUse}`)
-          : `Uses your ${chosen.aiProvider === 'claude-plan' ? 'Claude plan' : `${AI_PROVIDER_LABELS[chosen.aiProvider]} account`} for planning. ${chosen.transcriptionSource === 'cloud' ? 'Transcription uses your OpenRouter credit.' : transcriptionUse}`
+          : `Uses your ${chosen.aiProvider === 'claude-plan' ? 'Claude plan' : chosen.aiProvider === 'agy-plan' ? 'Google plan' : `${AI_PROVIDER_LABELS[chosen.aiProvider]} account`} for planning. ${chosen.transcriptionSource === 'cloud' ? 'Transcription uses your OpenRouter credit.' : transcriptionUse}`
         return [
           `Video: ${label}`,
           `${input.workflow === 'review' ? 'Review & edit' : 'Automatic'} · ${input.mode === 'economy' ? 'Economy' : 'Quality'} · ${input.aspectRatio ?? '9:16'}${input.speed && input.speed !== 1 ? ` · ${input.speed}×` : ''}`,
@@ -1107,6 +1107,7 @@ export function createBridgeClipTools(host: ToolHost): AssistantToolSpec[] {
           ...(settings.aiProvider === 'gemini' ? { geminiModel: settings.geminiModel } : {}),
           ...(settings.aiProvider === 'openai-compatible' ? { openaiCompatibleModel: settings.openaiCompatibleModel } : {}),
           ...(settings.aiProvider === 'claude-plan' ? { claudePlanModel: settings.claudePlanModel, claudePlanEffort: settings.claudePlanEffort } : {}),
+          ...(settings.aiProvider === 'agy-plan' ? { agyPlanModel: settings.agyPlanModel, agyPlanEffort: settings.agyPlanEffort } : {}),
           openrouterKeySaved: settings.openrouterConfigured,
           geminiKeySaved: settings.geminiConfigured,
           openaiCompatibleKeySaved: settings.openaiCompatibleConfigured,

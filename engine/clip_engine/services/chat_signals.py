@@ -64,7 +64,8 @@ PICKER_SAMPLES = 3
 MAX_FAILED_CHECKS_IN_A_ROW = 3
 # Errors that would fail every check alike: a bad key, no credits, a missing model or endpoint.
 # The Claude plan's usage limit (plan_limit) too: the checks stop at once instead of spending what's left.
-EVERY_REQUEST_FAILS = frozenset({'auth', 'quota', 'model_not_found', 'endpoint_not_found', 'model_missing', 'url_missing', 'plan_limit'})
+EVERY_REQUEST_FAILS = frozenset({'auth', 'quota', 'model_not_found', 'endpoint_not_found', 'model_missing', 'url_missing', 'plan_limit',
+                                 'agy_auth', 'agy_limit', 'agy_model', 'agy_not_installed'})
 MAX_SAMPLES = 8
 
 # Planner checks for reactions no clip covers: 10 per job, rising to 15 for streams of five hours or more.

@@ -99,7 +99,7 @@ test('a version 13 file upgrades, keeping the saved provider and cards and addin
     assert.equal(saved.activeModelPreset, 'one')
     assert.equal(saved.modelPresets.length, 1)
     assert.equal(saved.claudePlanModel, 'sonnet')
-    assert.equal(t.raw().version, 14)
+    assert.equal(t.raw().version, 15)
   } finally { t.cleanup() }
 })
 

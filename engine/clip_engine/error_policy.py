@@ -61,6 +61,13 @@ AI_PROVIDER_ERRORS = {
     "outdated": "Claude Code is too old for BridgeClip",
     "plan_limit": "Your Claude plan reached its usage limit",
     "too_long": "This request is too long for the chosen Claude model",
+    # The Google plan, through the Antigravity CLI (agy).
+    "agy_auth": "agy is not signed in to Google",
+    "agy_limit": "Your Google plan reached its usage limit",
+    "agy_model": "Your Google plan cannot use this model",
+    "agy_timeout": "agy took too long to answer",
+    "agy_not_installed": "agy could not be started",
+    "agy_images": "Your Google plan cannot read images",
 }
 
 

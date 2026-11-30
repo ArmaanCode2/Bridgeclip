@@ -457,6 +457,10 @@ class ProviderConfigurationTests(unittest.TestCase):
             (dict(ai_provider="claude-plan", transcription_source="local"), ["CLAUDE_PLAN_RUNNER"]),
             # Cloud transcription still runs on OpenRouter.
             (dict(ai_provider="claude-plan", claude_plan_runner='{"command": ["claude"]}'), ["OPENROUTER_API_KEY"]),
+            # The Google plan likewise needs only a way to start agy.
+            (dict(ai_provider="agy-plan", agy_plan_runner='{"command": ["agy"]}', transcription_source="local"), []),
+            (dict(ai_provider="agy-plan", transcription_source="local"), ["AGY_PLAN_RUNNER"]),
+            (dict(ai_provider="agy-plan", agy_plan_runner='{"command": ["agy"]}'), ["OPENROUTER_API_KEY"]),
             # Your endpoint needs its URL and model, never an OpenRouter key; its own key is optional.
             (dict(ai_provider="gemini", gemini_api_key="g", transcription_source="endpoint"),
              ["TRANSCRIPTION_ENDPOINT_URL", "TRANSCRIPTION_ENDPOINT_MODEL"]),
@@ -486,6 +490,31 @@ class ProviderConfigurationTests(unittest.TestCase):
                 self.assertIn(words, failure["hint"])
                 self.assertEqual(safe_failure_code(error), f"planning.ai_{reason}")
                 self.assertNotIn("secret", json.dumps(failure))
+
+    def test_google_plan_failures_say_what_to_do_next(self):
+        import re
+        from clip_engine.error_policy import safe_failure_code, safe_job_error_text, safe_processing_error
+        from clip_engine.services.agy_plan import _error
+
+        # From the error the provider raises to what the person reads, through the pipeline's own filter.
+        for reason, message, words in (("agy_auth", "not signed in to your Google account", "run agy and sign in"),
+                                       ("agy_limit", "Google plan reached its usage limit", "after it resets"),
+                                       ("agy_model", "cannot use the chosen model", "another model on the Google plan card"),
+                                       ("agy_timeout", "agy took too long", "lower effort"),
+                                       ("agy_not_installed", "could not start agy", "Antigravity CLI is installed"),
+                                       ("agy_images", "can't read its frames", "reads images")):
+            with self.subTest(reason=reason):
+                error = _error(reason, "words from agy, with a secret")
+                public = safe_processing_error(error)
+                failure = bridge.describe_failure(public)
+                self.assertIn(message, failure["message"])
+                self.assertIn(words, failure["hint"])
+                self.assertEqual(safe_failure_code(error), f"planning.ai_{reason}")
+                self.assertEqual(safe_job_error_text(public), public)
+                self.assertNotIn("secret", json.dumps(failure))
+                # What main's safeBridgeText lets through; anything else would become a generic line.
+                for text in failure.values():
+                    self.assertIsNone(re.search(r"https?://|[\\/]|(?:token|secret|key)\s*[:=]", text, re.I), text)
 
     def test_local_whisper_failures_are_not_reported_as_openrouter_problems(self):
         for error in ("Local Whisper is not installed", "Local Whisper model could not be loaded",

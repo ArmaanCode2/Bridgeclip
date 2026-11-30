@@ -193,7 +193,7 @@ function safeMetrics(value: unknown): Record<string, unknown> | null {
 export function shownRunCost(costs: unknown): number | null {
   if (!record(costs) || typeof costs.total_estimated_cost_usd !== 'number') return null
   const planning = costs.planning
-  return costs.total_estimated_cost_usd === 0 && record(planning) && planning.provider === 'claude-plan' ? null : costs.total_estimated_cost_usd
+  return costs.total_estimated_cost_usd === 0 && record(planning) && (planning.provider === 'claude-plan' || planning.provider === 'agy-plan') ? null : costs.total_estimated_cost_usd
 }
 
 export function parseJobOutput(value: unknown): JobOutput | null {

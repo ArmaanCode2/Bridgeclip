@@ -456,7 +456,7 @@ test('an older file turns its one custom endpoint into a chosen card, keeping th
     assert.deepEqual([env.OPENAI_COMPATIBLE_URL, env.OPENAI_COMPATIBLE_MODEL, env.OPENAI_COMPATIBLE_API_KEY, env.OPENAI_COMPATIBLE_TIMEOUT_SECONDS],
       ['https://api.groq.com/openai/v1', 'openai/gpt-oss-120b', 'gsk-groq', '300'])
     const disk = t.raw()
-    assert.equal(disk.version, 14)
+    assert.equal(disk.version, 15)
     assert.equal(disk.modelPresets[0].apiKey.scheme, 'safeStorage')
     assert.equal(disk.openaiCompatibleUrl, 'https://api.groq.com/openai/v1', 'an older BridgeClip still finds the chosen model')
     // Loading again keeps the same card rather than adding another.

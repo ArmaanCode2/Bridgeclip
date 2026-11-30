@@ -599,7 +599,7 @@ class Settings(BaseSettings):
     jev_cut_threshold: float = Field(default=0.95, ge=0, le=1, allow_inf_nan=False)
     # Which service plans clips. Gemini, OpenAI-compatible endpoints and the
     # Claude plan are reached through clip_engine.services.ai_client.
-    ai_provider: Literal["openrouter", "gemini", "openai-compatible", "claude-plan"] = "openrouter"
+    ai_provider: Literal["openrouter", "gemini", "openai-compatible", "claude-plan", "agy-plan"] = "openrouter"
     gemini_api_key: Optional[str] = None
     gemini_model: str = "gemini-3.8-flash"
     openai_compatible_url: Optional[str] = None
@@ -618,6 +618,12 @@ class Settings(BaseSettings):
     claude_plan_vision: bool = False
     # JSON from the main process: the command, environment and folder for a run.
     claude_plan_runner: Optional[str] = None
+    # The person's Google plan, reached through the Antigravity CLI (agy) on this computer. The model is
+    # any id `agy models` lists (Long-form's default here); the effort is one of agy's own levels.
+    agy_plan_model: str = "gemini-3.8-flash-high"
+    agy_plan_effort: Literal["low", "medium", "high", "xhigh", "max"] = "medium"
+    # JSON from the main process, as for the Claude plan (src/main/agy-plan/runner.ts).
+    agy_plan_runner: Optional[str] = None
     # Where speech is transcribed. "cloud" is OpenRouter; "endpoint" is the person's
     # own OpenAI-compatible /audio/transcriptions service; "local" runs Whisper on
     # this computer, either inside the engine ("builtin") or on a local server.
@@ -782,6 +788,14 @@ class Settings(BaseSettings):
             return 0.6
         # 60 means 60/100, as the app writes scores.
         return min(max(score / 100 if score > 1 else score, 0.0), 1.0)
+
+    @field_validator("agy_plan_model")
+    @classmethod
+    def _validate_agy_plan_model(cls, value: str) -> str:
+        # An agy model id, as `agy models` prints them; never a flag or anything with spaces.
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,79}", value or ""):
+            raise ValueError("AGY_PLAN_MODEL must be an agy model id")
+        return value
 
     @field_validator("openai_compatible_timeout_seconds", mode="before")
     @classmethod

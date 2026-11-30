@@ -13,6 +13,7 @@ import { assertChatFile, assertMediaPath, isWebUrl } from './security'
 import { assertPublicWebUrl } from './network-policy'
 import { validateJobConfig } from './validation'
 import { checkProvider } from './assistant/providers'
+import { agyPlanStartBlock } from './agy-plan/status'
 import { claudePlanBlock, gateJobStart, localWhisperBlock, whisperSetupBlock } from './job-gates'
 import { whisperSetupState } from './whisper-setup'
 import { resolveAdvancedModels } from './openrouter-models'
@@ -65,6 +66,13 @@ export async function startClipJobRequest(request: unknown, options: { resumeTra
     const blocked = claudePlanBlock(await checkProvider('claude'))
     if (blocked) {
       logger.warn('job.start.blocked', { reason: 'claude-plan' })
+      return { error: blocked }
+    }
+  }
+  if (settings.aiProvider === 'agy-plan') {
+    const blocked = await agyPlanStartBlock()
+    if (blocked) {
+      logger.warn('job.start.blocked', { reason: 'agy-plan' })
       return { error: blocked }
     }
   }

@@ -4,7 +4,8 @@ Chat-completions client for AI providers other than OpenRouter.
 OpenRouter keeps using ``openrouter.chat_completion`` unchanged. This module
 serves Google Gemini (through Google's OpenAI-compatible endpoint), any
 user-supplied OpenAI-compatible endpoint (OpenAI, Ollama, LM Studio, vLLM...) and
-the person's Claude plan (through Claude Code, see ``claude_plan``).
+the person's Claude plan (through Claude Code, see ``claude_plan``) and their Google plan
+(through the Antigravity CLI, see ``agy_plan``).
 
 Compatible servers differ in what they accept. The JSON schema is always
 written into the prompt as well, because some servers accept ``response_format``
@@ -49,6 +50,8 @@ DEFAULT_OPENAI_COMPATIBLE_TIMEOUT_SECONDS = 1800.0
 DEFAULT_CLAUDE_PLAN_TIMEOUT_SECONDS = 1800.0
 # Stands in for a server address: no request to Claude Code opens a connection.
 CLAUDE_PLAN_BASE_URL = "http://claude-plan.invalid"
+# The same for the Google plan: a request starts an agy run (agy_plan), never a connection.
+AGY_PLAN_BASE_URL = "http://agy-plan.invalid"
 
 # OpenAI-style reasoning models reject a temperature value, and Google asks for
 # Gemini 3 models to keep their default of 1.0: lower values can make them loop.
@@ -87,7 +90,7 @@ class AiClientError(OpenRouterError):
 
 def provider_of(settings: Any) -> str:
     provider = getattr(settings, "ai_provider", "openrouter")
-    return provider if provider in ("openrouter", "gemini", "openai-compatible", "claude-plan") else "openrouter"
+    return provider if provider in ("openrouter", "gemini", "openai-compatible", "claude-plan", "agy-plan") else "openrouter"
 
 
 def uses_openrouter(settings: Any) -> bool:
@@ -103,11 +106,15 @@ def supports_images(settings: Any) -> bool:
         return bool(getattr(settings, "openai_compatible_vision", False))
     if provider == "claude-plan":
         return bool(getattr(settings, "claude_plan_vision", False))
+    if provider == "agy-plan":
+        # agy print mode takes text only.
+        return False
     return True
 
 
 def provider_label(settings: Any) -> str:
-    return {"gemini": "Gemini", "openai-compatible": "your AI endpoint", "claude-plan": "your Claude plan"}.get(provider_of(settings), "OpenRouter")
+    return {"gemini": "Gemini", "openai-compatible": "your AI endpoint", "claude-plan": "your Claude plan",
+            "agy-plan": "your Google plan"}.get(provider_of(settings), "OpenRouter")
 
 
 def active_model(settings: Any) -> str:
@@ -122,6 +129,8 @@ def active_model(settings: Any) -> str:
         return model
     if provider == "claude-plan":
         return str(getattr(settings, "claude_plan_model", ""))
+    if provider == "agy-plan":
+        return str(getattr(settings, "agy_plan_model", ""))
     return str(getattr(settings, "planner_model", ""))
 
 
@@ -134,6 +143,8 @@ def has_credentials(settings: Any) -> bool:
         return bool(getattr(settings, "openai_compatible_url", None))
     if provider == "claude-plan":
         return bool(getattr(settings, "claude_plan_runner", None))
+    if provider == "agy-plan":
+        return bool(getattr(settings, "agy_plan_runner", None))
     return bool(getattr(settings, "openrouter_api_key", None))
 
 
@@ -149,6 +160,8 @@ def base_url_for(settings: Any) -> str:
         return raw
     if provider == "claude-plan":
         return CLAUDE_PLAN_BASE_URL
+    if provider == "agy-plan":
+        return AGY_PLAN_BASE_URL
     return str(settings.openrouter_base_url)
 
 
@@ -156,7 +169,8 @@ def request_timeout(settings: Any, default: float, limit: Optional[float] = None
     """Seconds to wait for a reply. A custom endpoint uses its own setting, since a
     local model can be far slower than a hosted one; ``limit`` caps it for calls
     made many times per job, such as one per video frame."""
-    if provider_of(settings) == "claude-plan":
+    # A plan run (Claude Code or agy) may take many minutes at a high effort.
+    if provider_of(settings) in ("claude-plan", "agy-plan"):
         return min(DEFAULT_CLAUDE_PLAN_TIMEOUT_SECONDS, limit) if limit else DEFAULT_CLAUDE_PLAN_TIMEOUT_SECONDS
     if provider_of(settings) != "openai-compatible":
         return default
@@ -173,6 +187,10 @@ def get_ai_client(settings: Any, timeout: float = 600.0, limit: Optional[float] 
         from clip_engine.services.claude_plan import ClaudePlanTransport
 
         return httpx.AsyncClient(base_url=CLAUDE_PLAN_BASE_URL, transport=ClaudePlanTransport(settings, timeout))
+    if provider == "agy-plan":
+        from clip_engine.services.agy_plan import AgyPlanTransport
+
+        return httpx.AsyncClient(base_url=AGY_PLAN_BASE_URL, transport=AgyPlanTransport(settings, timeout))
     if provider == "openrouter":
         # An own transport: httpx would otherwise take the Windows registry proxy, which the network
         # guard refuses (BUG-003). The transport still honours SSL_CERT_FILE.

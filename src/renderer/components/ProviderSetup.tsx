@@ -15,6 +15,7 @@ import {
 import type { LocalWhisperStatus, ProviderTestResult, PublicModelPreset, TranscriptionTestResult } from '../../preload/index'
 import { ApiKeyInput } from './ApiKeyInput'
 import { ClaudePlanFields } from './ClaudePlanFields'
+import { AgyPlanFields } from './AgyPlanFields'
 import { WhisperModelsPanel } from './WhisperModelsPanel'
 import { LOCAL_WHISPER_LANGUAGES, type LocalWhisperLanguage } from '../../shared/whisper-models'
 import { Select } from './ui/Select'
@@ -34,8 +35,9 @@ export type CommitSettings = (patch: SettingsPatch) => Promise<string | null>
 
 type Keys = ReturnType<typeof useApiKeyDrafts>
 
-const PROVIDER_CHOICES: { id: 'claude-plan' | 'openrouter' | 'gemini'; title: string; description: string }[] = [
+const PROVIDER_CHOICES: { id: 'claude-plan' | 'agy-plan' | 'openrouter' | 'gemini'; title: string; description: string }[] = [
   { id: 'claude-plan', title: AI_PROVIDER_LABELS['claude-plan'], description: 'Picks clips with your own plan, through Claude Code on this computer. No key needed.' },
+  { id: 'agy-plan', title: AI_PROVIDER_LABELS['agy-plan'], description: 'Picks clips with your Google plan, through agy on this computer. No key needed.' },
   { id: 'openrouter', title: AI_PROVIDER_LABELS.openrouter, description: 'One key for everything. Includes Jev review and automatic failover.' },
   { id: 'gemini', title: AI_PROVIDER_LABELS.gemini, description: 'Your own Google AI Studio key. Picks clips and frames the shots.' }
 ]
@@ -134,10 +136,10 @@ export function ProviderPicker({ commit, compact = false }: { commit: CommitSett
 
   return (
     <div>
-      <div role="radiogroup" aria-label="AI provider" className={cn('grid gap-2', compact ? 'grid-cols-2' : 'grid-cols-1 sm:grid-cols-3')}>
+      <div role="radiogroup" aria-label="AI provider" className={cn('grid gap-2', compact ? 'grid-cols-2' : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-4')}>
         {PROVIDER_CHOICES.map((choice, index) => {
           const chosen = aiProvider === choice.id
-          const ready = choice.id === 'claude-plan' || (choice.id === 'openrouter' ? openrouterConfigured : geminiConfigured)
+          const ready = choice.id === 'claude-plan' || choice.id === 'agy-plan' || (choice.id === 'openrouter' ? openrouterConfigured : geminiConfigured)
           return (
             <button
               key={choice.id}
@@ -386,7 +388,9 @@ function TestConnection({ provider, keys, onModels, preset }: {
         </Button>
         {testing && provider !== 'openrouter' && (
           <span role="status" className="text-2xs text-ink-subtle">
-            {provider === 'claude-plan' ? 'Asking Claude Code a short question, which uses a little of your plan.' : 'Sending short test requests. A local model can take a minute to load.'}
+            {provider === 'claude-plan' ? 'Asking Claude Code a short question, which uses a little of your plan.'
+              : provider === 'agy-plan' ? 'Asking agy a short question, which uses a little of your Google plan.'
+                : 'Sending short test requests. A local model can take a minute to load.'}
           </span>
         )}
         {!testing && current && <Outcome ok={current.ok}>{current.message}</Outcome>}
@@ -455,6 +459,10 @@ export function ProviderFields({ commit, keys, compact = false }: { commit: Comm
 
   if (aiProvider === 'claude-plan') {
     return <ClaudePlanFields commit={commit} test={<TestConnection provider="claude-plan" />}>{onlyOpenRouter}</ClaudePlanFields>
+  }
+
+  if (aiProvider === 'agy-plan') {
+    return <AgyPlanFields commit={commit} test={<TestConnection provider="agy-plan" />}>{onlyOpenRouter}</AgyPlanFields>
   }
 
   if (aiProvider === 'gemini') {

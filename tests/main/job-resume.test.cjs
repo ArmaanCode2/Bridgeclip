@@ -43,6 +43,7 @@ function setup(settingsPatch = {}, resumable = {}, claude = { state: 'connected'
     },
     './provider-checks': { checkLocalWhisper: async () => { calls.whisperChecks++; return { available: true, modelCached: false } } },
     './assistant/providers': { checkProvider: async () => { calls.claudeChecks = (calls.claudeChecks ?? 0) + 1; return claude } },
+    './agy-plan/status': { agyPlanStartBlock: async () => null },
     './run-history': { createRunRecord: () => {}, finishRunRecord: () => {} },
     './job-manager': {
       enqueueJob: (jobId, config, outputDirectory, request) => {

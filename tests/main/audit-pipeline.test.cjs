@@ -53,6 +53,7 @@ function startRunner({ child, env = process.env, onSpawn = () => {}, settings: s
     './settings-store': { loadSettings: () => settings, getSettingsForBridge: () => ({ OPENROUTER_API_KEY: SECRET, LOCAL_MODE: 'true', LOCAL_OUTPUT_DIR: WORK_HOME }), vocabularyTerms: () => [] },
     './job-gates': jobGates,
     './claude-plan/runner': { claudePlanEnvironment: () => ({}) },
+    './agy-plan/runner': { agyPlanEnvironment: () => ({}) },
     './logger': { logger: { info() {}, error() {}, warn() {} } },
     '../shared/job-output': jobOutput,
     '../shared/run-diagnostics': loadShared('run-diagnostics.ts'),

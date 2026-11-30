@@ -3,6 +3,7 @@ import { join } from 'path'
 import { randomUUID } from 'crypto'
 import { logger } from '../logger'
 import { agyConversationsSince } from './agy-transcript'
+import { clipsAgyConversationIds } from '../agy-plan/sessions'
 import { loadLongformSettings, longformDataFolder } from './settings'
 import type { AgyLimits, AgyPacingState } from '../../shared/longform-videos'
 
@@ -153,14 +154,16 @@ const RUN_SLACK_MS = 5000
  * agy conversations started at or after `sinceMs` that no run through this gate started. The gate
  * lets one run through at a time, so a conversation started while a run was going (or its
  * sub-agents) belongs to that run; any other was started outside BridgeClip's pacing (BUG-019).
+ * A Clips job on the Google plan lists its own conversations, which are not Long-form's runs.
  */
 export function untrackedAgyConversations(sinceMs: number, now = Date.now()): { id: string; startedAt: number }[] {
   const file = readGate()
   const known = new Set(file.runs.map((run) => run.conversationId).filter((id): id is string => !!id))
   // A run still going owns everything up to now, with the same slack (folder times carry fractions of a millisecond).
   const windows = file.runs.map((run) => [Date.parse(run.startedAt) - RUN_SLACK_MS, (run.endedAt ? Date.parse(run.endedAt) : now) + RUN_SLACK_MS])
+  const clips = clipsAgyConversationIds()
   return agyConversationsSince(sinceMs).filter((conversation) =>
-    !known.has(conversation.id) && !windows.some(([from, to]) => conversation.startedAt >= from && conversation.startedAt <= to))
+    !known.has(conversation.id) && !clips.has(conversation.id) && !windows.some(([from, to]) => conversation.startedAt >= from && conversation.startedAt <= to))
 }
 
 /** Counts agy runs BridgeClip didn't start against the hourly and daily run limits, as runs that already ended. */

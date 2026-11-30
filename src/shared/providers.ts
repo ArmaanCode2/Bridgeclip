@@ -9,7 +9,7 @@ import type { AssistantProviderStatus } from './assistant'
  * hidden default for a URL or a custom model name.
  */
 
-export const AI_PROVIDERS = ['openrouter', 'gemini', 'openai-compatible', 'claude-plan'] as const
+export const AI_PROVIDERS = ['openrouter', 'gemini', 'openai-compatible', 'claude-plan', 'agy-plan'] as const
 export type AiProvider = (typeof AI_PROVIDERS)[number]
 
 /**
@@ -41,6 +41,25 @@ export function claudePlanBlock(status: Pick<AssistantProviderStatus, 'state' | 
   if (status.state === 'signed-out') return `Claude Code is not signed in. Open a terminal, run claude and sign in with your Claude plan. ${fix}`
   if (status.state === 'unknown') return `Claude Code did not report how it is signed in. Run claude update, then try again. ${fix}`
   if (!status.plan) return `Claude Code is signed in with an API key or another account, so this would not use your Claude plan. Sign in with your plan. ${fix}`
+  return null
+}
+
+/**
+ * The Google plan: clip picking through the Antigravity CLI (`agy`) signed in with the person's Google
+ * account. Its models come from `agy models` when Settings opens, so new ones appear without an app
+ * update; a saved id only has to look like one. The effort levels are the ones `agy --effort` takes.
+ */
+export const AGY_PLAN_MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$/
+export const DEFAULT_AGY_PLAN_MODEL = 'gemini-3.8-flash-high'
+export const AGY_PLAN_EFFORTS = CLAUDE_PLAN_EFFORTS
+export type AgyPlanEffort = ClaudePlanEffort
+export const DEFAULT_AGY_PLAN_EFFORT: AgyPlanEffort = 'medium'
+
+/** Why agy cannot pick clips right now, or null. `signedIn` is null when agy could not say (signed out or offline). */
+export function agyPlanBlock(status: { installed: boolean; signedIn: boolean | null }): string | null {
+  const fix = 'Or pick another AI provider in Settings → AI & transcription.'
+  if (!status.installed) return `The Antigravity CLI (agy) is not installed on this computer. Install it, run agy once in a terminal and sign in with your Google account. ${fix}`
+  if (status.signedIn !== true) return `agy did not show that it is signed in. Open a terminal, run agy and sign in with your Google account, and check that you are online. ${fix}`
   return null
 }
 
@@ -123,9 +142,11 @@ export interface ProviderTestResult {
 export function testSubject(provider: AiProvider, settings: {
   openaiCompatibleUrl: string; openaiCompatibleModel: string; geminiModel: string
   claudePlanModel?: string; claudePlanEffort?: string; claudePlanVision?: string
+  agyPlanModel?: string; agyPlanEffort?: string
 }): string {
   if (provider === 'gemini') return `gemini|${(settings.geminiModel || DEFAULT_GEMINI_MODEL).trim()}`
   if (provider === 'claude-plan') return `claude-plan|${settings.claudePlanModel}|${settings.claudePlanEffort}|${settings.claudePlanVision}`
+  if (provider === 'agy-plan') return `agy-plan|${settings.agyPlanModel}|${settings.agyPlanEffort}`
   if (provider === 'openai-compatible') {
     const checked = checkEndpointUrl(settings.openaiCompatibleUrl)
     return `openai-compatible|${checked.ok ? checked.url : ''}|${settings.openaiCompatibleModel.trim()}`
@@ -140,6 +161,8 @@ export function testSubject(provider: AiProvider, settings: {
 export function providerReadsImages(settings: { aiProvider: AiProvider; openaiCompatibleVision: string; claudePlanVision: string }): boolean {
   if (settings.aiProvider === 'openai-compatible') return settings.openaiCompatibleVision === 'on'
   if (settings.aiProvider === 'claude-plan') return settings.claudePlanVision === 'on'
+  // agy's print mode takes text only, so the Google plan never gets frames.
+  if (settings.aiProvider === 'agy-plan') return false
   return true
 }
 
@@ -236,7 +259,8 @@ export const AI_PROVIDER_LABELS: Record<AiProvider, string> = {
   openrouter: 'OpenRouter',
   gemini: 'Google Gemini',
   'openai-compatible': 'OpenAI-compatible',
-  'claude-plan': 'Claude plan'
+  'claude-plan': 'Claude plan',
+  'agy-plan': 'Google plan'
 }
 
 export interface LocalWhisperModelInfo {
@@ -431,8 +455,8 @@ export interface SetupGap {
 export function aiReady(input: ProviderSetupInput): boolean {
   if (input.aiProvider === 'openrouter') return input.openrouterConfigured
   if (input.aiProvider === 'gemini') return input.geminiConfigured
-  // Claude Code signs in on its own. Whether it is installed and signed in is checked when a job starts.
-  if (input.aiProvider === 'claude-plan') return true
+  // Claude Code and agy sign in on their own. Whether they are installed and signed in is checked when a job starts.
+  if (input.aiProvider === 'claude-plan' || input.aiProvider === 'agy-plan') return true
   return Boolean(input.openaiCompatibleUrl.trim() && input.openaiCompatibleModel.trim())
 }
 

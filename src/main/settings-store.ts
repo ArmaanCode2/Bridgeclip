@@ -1,10 +1,10 @@
 import { JEV_DEFAULTS, JEV_FEATURE_DEFAULTS, type JevThresholdSettings } from '../shared/jev-settings'
 import {
-  AI_PROVIDERS, CLAUDE_PLAN_EFFORTS, CLAUDE_PLAN_MODELS, DEFAULT_CLAUDE_PLAN_EFFORT, DEFAULT_CLAUDE_PLAN_MODEL, DEFAULT_GEMINI_MODEL,
+  AGY_PLAN_EFFORTS, AGY_PLAN_MODEL_ID, AI_PROVIDERS, CLAUDE_PLAN_EFFORTS, CLAUDE_PLAN_MODELS, DEFAULT_AGY_PLAN_EFFORT, DEFAULT_AGY_PLAN_MODEL, DEFAULT_CLAUDE_PLAN_EFFORT, DEFAULT_CLAUDE_PLAN_MODEL, DEFAULT_GEMINI_MODEL,
   DEFAULT_LOCAL_WHISPER_MODEL, DEFAULT_OPENAI_COMPATIBLE_TIMEOUT, LOCAL_WHISPER_MODES,
   MAX_MODEL_PRESETS, OPENAI_COMPATIBLE_TIMEOUTS, TRANSCRIPTION_SOURCES,
   aiProviderChange, aiReady, checkEndpointUrl, checkLocalWhisperUrl, isBuiltinWhisperModel, isSafeModelName, modelPresetName, providerReadsImages,
-  type AiProvider, type ClaudePlanEffort, type ClaudePlanModel, type LocalWhisperMode, type ModelPreset, type OpenaiCompatibleTimeout, type PublicModelPreset, type TranscriptionSource
+  type AgyPlanEffort, type AiProvider, type ClaudePlanEffort, type ClaudePlanModel, type LocalWhisperMode, type ModelPreset, type OpenaiCompatibleTimeout, type PublicModelPreset, type TranscriptionSource
 } from '../shared/providers'
 import { LOCAL_WHISPER_DEVICES, LOCAL_WHISPER_LANGUAGE_CODES, type LocalWhisperDevice, type LocalWhisperLanguage } from '../shared/whisper-models'
 import { DEFAULT_SCREEN_FRAMING, DEFAULT_WEBCAM_LOCATION, DEFAULT_WEBCAM_POSITION, SCREEN_FRAMINGS, WEBCAM_LOCATIONS, WEBCAM_POSITIONS, type ScreenFraming, type WebcamLocation, type WebcamPosition } from '../shared/framing'
@@ -51,6 +51,9 @@ export interface AppSettings extends JevThresholdSettings {
   claudePlanEffort: ClaudePlanEffort
   /** 'on' sends video frames to the Claude plan. */
   claudePlanVision: string
+  /** The agy model (an id `agy models` lists) and effort that plan clips on the person's Google plan. */
+  agyPlanModel: string
+  agyPlanEffort: AgyPlanEffort
   /** Speech-to-text source: Cloud (OpenRouter), the person's own endpoint, or Local Whisper. */
   transcriptionSource: TranscriptionSource
   /** Your endpoint: an OpenAI-compatible /audio/transcriptions service. The key may be empty (a self-hosted one may need none). */
@@ -96,7 +99,7 @@ export interface StoredModelPreset extends ModelPreset {
 }
 
 export type ApiKeyName = 'openrouterApiKey' | 'zernioApiKey' | 'geminiApiKey' | 'openaiCompatibleApiKey' | 'transcriptionEndpointApiKey'
-export type PublicSettings = Pick<AppSettings, 'outputDirectory' | 'pythonPath' | 'customVocabulary' | 'jevEnabled' | 'jevVisualContext' | 'sourceContextWebResearch' | 'aiProvider' | 'claudePlanModel' | 'claudePlanEffort' | 'claudePlanVision' | 'geminiModel' | 'openaiCompatibleUrl' | 'openaiCompatibleModel' | 'openaiCompatibleVision' | 'openaiCompatibleTimeout' | 'transcriptionSource' | 'transcriptionEndpointUrl' | 'transcriptionEndpointModel' | 'localWhisperMode' | 'localWhisperUrl' | 'localWhisperModel' | 'localWhisperDevice' | 'localWhisperLanguage' | 'webcamPosition' | 'webcamLocation' | 'screenFraming' | 'videoEncoder' | 'clipJudge' | 'chatMomentChecks' | 'listenForReactions' | keyof JevThresholdSettings> & {
+export type PublicSettings = Pick<AppSettings, 'outputDirectory' | 'pythonPath' | 'customVocabulary' | 'jevEnabled' | 'jevVisualContext' | 'sourceContextWebResearch' | 'aiProvider' | 'claudePlanModel' | 'claudePlanEffort' | 'claudePlanVision' | 'agyPlanModel' | 'agyPlanEffort' | 'geminiModel' | 'openaiCompatibleUrl' | 'openaiCompatibleModel' | 'openaiCompatibleVision' | 'openaiCompatibleTimeout' | 'transcriptionSource' | 'transcriptionEndpointUrl' | 'transcriptionEndpointModel' | 'localWhisperMode' | 'localWhisperUrl' | 'localWhisperModel' | 'localWhisperDevice' | 'localWhisperLanguage' | 'webcamPosition' | 'webcamLocation' | 'screenFraming' | 'videoEncoder' | 'clipJudge' | 'chatMomentChecks' | 'listenForReactions' | keyof JevThresholdSettings> & {
   openrouterConfigured: boolean
   zernioConfigured: boolean
   geminiConfigured: boolean
@@ -128,6 +131,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   claudePlanModel: DEFAULT_CLAUDE_PLAN_MODEL,
   claudePlanEffort: DEFAULT_CLAUDE_PLAN_EFFORT,
   claudePlanVision: 'off',
+  agyPlanModel: DEFAULT_AGY_PLAN_MODEL,
+  agyPlanEffort: DEFAULT_AGY_PLAN_EFFORT,
   transcriptionSource: 'cloud',
   transcriptionEndpointUrl: '',
   transcriptionEndpointApiKey: '',
@@ -149,8 +154,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   customVocabulary: ''
 }
 
-/** 14: the Claude plan's model, effort and image switch. 13: saved models (modelPresets); the endpoint fields are filled from the chosen one. */
-const SETTINGS_VERSION = 14
+/** 15: the Google plan's model and effort. 14: the Claude plan's model, effort and image switch. 13: saved models (modelPresets); the endpoint fields are filled from the chosen one. */
+const SETTINGS_VERSION = 15
 /**
  * Versions 9-11 (pre-release builds of this feature) saved Jev review and web
  * research as on by default, and older versions drop the fields entirely, so a
@@ -182,6 +187,8 @@ interface PersistedSettings extends JevThresholdSettings {
   claudePlanModel?: string
   claudePlanEffort?: string
   claudePlanVision?: string
+  agyPlanModel?: string
+  agyPlanEffort?: string
   openaiCompatibleTimeout?: string
   transcriptionSource?: string
   transcriptionEndpointUrl?: string
@@ -245,6 +252,13 @@ function modelName(value: string | undefined, fallback: string, label: string): 
   if (!trimmed) return fallback
   if (!isSafeModelName(trimmed)) throw new Error(`${label} can only contain letters, numbers and . _ : / @ + -`)
   return trimmed
+}
+
+/** An agy model id, as `agy models` prints them. A missing value takes the default. */
+function agyPlanModel(value: string | undefined): string {
+  if (value === undefined) return DEFAULT_SETTINGS.agyPlanModel
+  if (!AGY_PLAN_MODEL_ID.test(value)) throw new Error('Invalid Google plan model')
+  return value
 }
 
 function whisperModel(value: string | undefined, mode: LocalWhisperMode): string {
@@ -331,6 +345,8 @@ function normalizeSettings(settings: Partial<AppSettings>): AppSettings {
     claudePlanModel: oneOf(settings.claudePlanModel, CLAUDE_PLAN_MODELS, DEFAULT_SETTINGS.claudePlanModel, 'Claude plan model'),
     claudePlanEffort: oneOf(settings.claudePlanEffort, CLAUDE_PLAN_EFFORTS, DEFAULT_SETTINGS.claudePlanEffort, 'Claude plan effort'),
     claudePlanVision: settings.claudePlanVision ?? DEFAULT_SETTINGS.claudePlanVision,
+    agyPlanModel: agyPlanModel(settings.agyPlanModel),
+    agyPlanEffort: oneOf(settings.agyPlanEffort, AGY_PLAN_EFFORTS, DEFAULT_SETTINGS.agyPlanEffort, 'Google plan effort'),
     transcriptionSource: oneOf(settings.transcriptionSource, TRANSCRIPTION_SOURCES, DEFAULT_SETTINGS.transcriptionSource, 'transcription source'),
     transcriptionEndpointUrl: endpointUrl(settings.transcriptionEndpointUrl, 'Transcription endpoint URL'),
     transcriptionEndpointApiKey: (settings.transcriptionEndpointApiKey ?? DEFAULT_SETTINGS.transcriptionEndpointApiKey).trim(),
@@ -410,7 +426,7 @@ function savedJevSettings(raw: Record<string, unknown>): Pick<AppSettings, keyof
  */
 function savedProviderSettings(raw: Record<string, unknown>): Pick<AppSettings,
   'aiProvider' | 'geminiModel' | 'openaiCompatibleUrl' | 'openaiCompatibleModel' | 'openaiCompatibleVision' | 'openaiCompatibleTimeout' |
-  'claudePlanModel' | 'claudePlanEffort' | 'claudePlanVision' |
+  'claudePlanModel' | 'claudePlanEffort' | 'claudePlanVision' | 'agyPlanModel' | 'agyPlanEffort' |
   'transcriptionSource' | 'transcriptionEndpointUrl' | 'transcriptionEndpointModel' |
   'localWhisperMode' | 'localWhisperUrl' | 'localWhisperModel' | 'localWhisperDevice' | 'localWhisperLanguage'> {
   const legacy = !Object.hasOwn(raw, 'localWhisperMode')
@@ -459,6 +475,8 @@ function savedProviderSettings(raw: Record<string, unknown>): Pick<AppSettings,
     claudePlanModel: pick(raw.claudePlanModel, CLAUDE_PLAN_MODELS, DEFAULT_SETTINGS.claudePlanModel),
     claudePlanEffort: pick(raw.claudePlanEffort, CLAUDE_PLAN_EFFORTS, DEFAULT_SETTINGS.claudePlanEffort),
     claudePlanVision: pick(raw.claudePlanVision, SWITCHES, DEFAULT_SETTINGS.claudePlanVision),
+    agyPlanModel: typeof raw.agyPlanModel === 'string' && AGY_PLAN_MODEL_ID.test(raw.agyPlanModel) ? raw.agyPlanModel : DEFAULT_SETTINGS.agyPlanModel,
+    agyPlanEffort: pick(raw.agyPlanEffort, AGY_PLAN_EFFORTS, DEFAULT_SETTINGS.agyPlanEffort),
     transcriptionSource,
     transcriptionEndpointUrl: urlOrEmpty(text(raw.transcriptionEndpointUrl)),
     transcriptionEndpointModel: modelOrEmpty(text(raw.transcriptionEndpointModel)),
@@ -648,6 +666,8 @@ function writeSettings(settings: AppSettings): void {
     claudePlanModel: settings.claudePlanModel,
     claudePlanEffort: settings.claudePlanEffort,
     claudePlanVision: settings.claudePlanVision,
+    agyPlanModel: settings.agyPlanModel,
+    agyPlanEffort: settings.agyPlanEffort,
     transcriptionSource: settings.transcriptionSource,
     transcriptionEndpointUrl: settings.transcriptionEndpointUrl,
     transcriptionEndpointApiKey: encodeSecret(settings.transcriptionEndpointApiKey),
@@ -721,6 +741,8 @@ export function publicSettings(settings: AppSettings): PublicSettings {
     claudePlanModel: settings.claudePlanModel,
     claudePlanEffort: settings.claudePlanEffort,
     claudePlanVision: settings.claudePlanVision,
+    agyPlanModel: settings.agyPlanModel,
+    agyPlanEffort: settings.agyPlanEffort,
     transcriptionSource: settings.transcriptionSource,
     transcriptionEndpointUrl: settings.transcriptionEndpointUrl,
     transcriptionEndpointModel: settings.transcriptionEndpointModel,
@@ -774,6 +796,8 @@ export function savePublicSettings(update: Partial<PublicSettings>): PublicSetti
     claudePlanModel: update.claudePlanModel ?? current.claudePlanModel,
     claudePlanEffort: update.claudePlanEffort ?? current.claudePlanEffort,
     claudePlanVision: update.claudePlanVision ?? current.claudePlanVision,
+    agyPlanModel: update.agyPlanModel ?? current.agyPlanModel,
+    agyPlanEffort: update.agyPlanEffort ?? current.agyPlanEffort,
     transcriptionSource: update.transcriptionSource ?? current.transcriptionSource,
     ...endpointUpdate(current, update.transcriptionEndpointUrl),
     transcriptionEndpointModel: update.transcriptionEndpointModel ?? current.transcriptionEndpointModel,
@@ -939,6 +963,8 @@ export function getSettingsForBridge(settings: AppSettings): Record<string, stri
     CLAUDE_PLAN_MODEL: settings.claudePlanModel,
     CLAUDE_PLAN_EFFORT: settings.claudePlanEffort,
     CLAUDE_PLAN_VISION: settings.claudePlanVision === 'on' ? 'true' : 'false',
+    AGY_PLAN_MODEL: settings.agyPlanModel,
+    AGY_PLAN_EFFORT: settings.agyPlanEffort,
     TRANSCRIPTION_SOURCE: settings.transcriptionSource,
     // Your endpoint: sent only when it does the transcribing.
     TRANSCRIPTION_ENDPOINT_URL: settings.transcriptionSource === 'endpoint' ? settings.transcriptionEndpointUrl : '',

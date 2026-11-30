@@ -812,6 +812,9 @@ class IntelligencePlannerService:
             if not transcript:
                 if provider_of(self.settings) == 'claude-plan':
                     raise AiClientError(AI_PROVIDER_ERRORS['images_off'], reason='images_off')
+                if provider_of(self.settings) == 'agy-plan':
+                    # agy print mode takes text only, so a video with no speech can't be planned on it.
+                    raise AiClientError(AI_PROVIDER_ERRORS['agy_images'], reason='agy_images')
                 raise VisualPlanningUnsupportedError("Selected planner requires a video with speech")
             frames_to_send = []
         frame_images = await self._load_frames_as_base64(frames_to_send)

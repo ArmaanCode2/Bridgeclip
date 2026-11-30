@@ -810,12 +810,15 @@ function useProviderView(): {
   const claudePlanModel = useSettingsStore((s) => s.claudePlanModel)
   const claudePlanEffort = useSettingsStore((s) => s.claudePlanEffort)
   const claudePlanVision = useSettingsStore((s) => s.claudePlanVision)
+  const agyPlanModel = useSettingsStore((s) => s.agyPlanModel)
+  const agyPlanEffort = useSettingsStore((s) => s.agyPlanEffort)
   const transcriptionSource = useSettingsStore((s) => s.transcriptionSource)
   const localWhisperMode = useSettingsStore((s) => s.localWhisperMode)
   const localWhisperModel = useSettingsStore((s) => s.localWhisperModel)
 
   const plannerModel = aiProvider === 'gemini' ? geminiModel : aiProvider === 'openai-compatible' ? (openaiCompatibleModel || 'No model set')
-    : aiProvider === 'claude-plan' ? `${CLAUDE_PLAN_MODEL_LABELS[claudePlanModel]} · ${CLAUDE_PLAN_EFFORT_LABELS[claudePlanEffort]} effort` : ''
+    : aiProvider === 'claude-plan' ? `${CLAUDE_PLAN_MODEL_LABELS[claudePlanModel]} · ${CLAUDE_PLAN_EFFORT_LABELS[claudePlanEffort]} effort`
+      : aiProvider === 'agy-plan' ? `${agyPlanModel} · ${CLAUDE_PLAN_EFFORT_LABELS[agyPlanEffort]} effort` : ''
   const canSeeFrames = providerReadsImages({ aiProvider, openaiCompatibleVision, claudePlanVision })
   const transcriptionEndpointModel = useSettingsStore((s) => s.transcriptionEndpointModel)
   const transcriptionLabel = transcriptionSource === 'local'
@@ -830,13 +833,15 @@ function useProviderView(): {
       ? 'Checks uncertain shots with Gemini. Uses your Gemini quota.'
       : aiProvider === 'claude-plan'
         ? canSeeFrames ? 'Checks uncertain shots with your Claude plan. Uses more of your plan.' : 'Read images is off for your Claude plan, so framing uses built-in face tracking. Turn it on in Settings to change that.'
+        : aiProvider === 'agy-plan' ? 'agy reads text only, so framing uses built-in face tracking.'
         : canSeeFrames
         ? 'Checks uncertain shots with your model. Uses its usage.'
         : 'Your model is set as text-only, so framing uses built-in face tracking. Turn on “This model can read images” in Settings to change that.'
   const planning = aiProvider === 'openrouter'
     ? `Clip planning${transcriptionSource === 'cloud' ? ' and transcription bill' : ' bills'} your OpenRouter account.`
     : aiProvider === 'gemini' ? 'Clip planning uses your Gemini key.'
-      : aiProvider === 'claude-plan' ? 'Clip planning uses your Claude plan.' : 'Clip planning uses your own endpoint.'
+      : aiProvider === 'claude-plan' ? 'Clip planning uses your Claude plan.'
+        : aiProvider === 'agy-plan' ? 'Clip planning uses your Google plan.' : 'Clip planning uses your own endpoint.'
   const billingHint = `Runs on this computer. ${planning}${aiProvider === 'openrouter' && transcriptionSource === 'cloud' ? '' : ` ${transcriptionNote}`}`
   return {
     aiProvider, plannerModel, transcriptionSource, transcriptionLabel, transcriptionNote, canSeeFrames, visionHint, billingHint,

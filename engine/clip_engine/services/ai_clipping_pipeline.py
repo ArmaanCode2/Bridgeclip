@@ -232,9 +232,9 @@ class AIClippingPipeline:
         self._current_owner_user_id: Optional[str] = None
 
     def _review_costs(self, clip_plan: ClipPlanResponse, total: float) -> dict:
-        """The costs of a Review & edit run. The Claude plan's section lets Run stats say it was included."""
+        """The costs of a Review & edit run. A plan's section (Claude or Google) lets Run stats say it was included."""
         costs = {'total_estimated_cost_usd': total, 'cost_incomplete': True}
-        if provider_of(self.settings) == 'claude-plan' and clip_plan.api_costs:
+        if provider_of(self.settings) in ('claude-plan', 'agy-plan') and clip_plan.api_costs:
             costs['planning'] = asdict(clip_plan.api_costs)
         return costs
 
