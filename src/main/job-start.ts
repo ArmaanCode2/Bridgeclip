@@ -6,8 +6,8 @@ import { loadSettings } from './settings-store'
 import { ensureOutputDir } from './file-manager'
 import { getBridgeRunnerPath, getEnginePath, preflightCheck, resolvePythonPath, runtimeEnvironment, validatePython, type ClipJobConfig } from './pipeline-runner'
 import { checkLocalWhisper } from './provider-checks'
-import { createRunRecord, finishRunRecord } from './run-history'
-import { enqueueJob, isPartialTranscript, resumableJob } from './job-manager'
+import { createRunRecord, finishRunRecord, saveRunRequest, savedRun } from './run-history'
+import { enqueueJob, getJob, isPartialTranscript, resumableJob } from './job-manager'
 import { logger } from './logger'
 import { assertChatFile, assertMediaPath, isWebUrl } from './security'
 import { assertPublicWebUrl } from './network-policy'
@@ -154,6 +154,13 @@ export async function startClipJobRequest(request: unknown, options: { resumeTra
     config.chatPath = copy
     submitted.chatPath = copy
   }
+  // Run again and Continue still work after a quit, crash or update restart (BUG-006). A run that
+  // can't save them still runs; it just can't be started again from its folder later.
+  try {
+    saveRunRequest(settings.outputDirectory, jobId, { request: submitted, resumeTranscript: config.resumeTranscript ?? null })
+  } catch {
+    logger.warn('job.start.requestNotSaved', { jobId })
+  }
   // Starts now when a slot is free; otherwise waits its turn in the queue.
   const job = enqueueJob(jobId, config, settings.outputDirectory, submitted)
   return { jobId, queued: job.status === 'queued', job }
@@ -166,6 +173,30 @@ export async function startClipJobRequest(request: unknown, options: { resumeTra
  */
 export async function resumeClipJobRequest(jobId: unknown): Promise<StartJobResult> {
   const resumable = typeof jobId === 'string' ? resumableJob(jobId) : null
-  if (!resumable) return { error: 'This job has no saved transcript to continue from. Use Run again instead.' }
-  return startClipJobRequest(resumable.request, { resumeTranscript: resumable.transcript })
+  if (resumable) return startClipJobRequest(resumable.request, { resumeTranscript: resumable.transcript })
+  const saved = typeof jobId === 'string' ? earlierRun(jobId) : null
+  if (saved?.pickedFile) return { error: PICKED_FILE }
+  if (!saved?.transcript) return { error: 'This job has no saved transcript to continue from. Use Run again instead.' }
+  return startClipJobRequest(saved.request, { resumeTranscript: saved.transcript })
+}
+
+const PICKED_FILE = 'This run’s video was chosen from outside the Library in an earlier session, so BridgeClip can’t open it again by itself. Start the job again from Create and choose the video.'
+
+/**
+ * A run from an earlier session, as its folder saved it (BUG-006). A job this session knows is never
+ * read from its folder: it may still be running, and its own state decides.
+ */
+function earlierRun(jobId: string): ReturnType<typeof savedRun> {
+  return getJob(jobId) ? null : savedRun(loadSettings().outputDirectory, jobId)
+}
+
+/**
+ * Start a run from an earlier session again with the options its folder saved, re-checked against
+ * today's Settings (BUG-006). This session's own jobs carry their options in the job list.
+ */
+export async function rerunClipJobRequest(jobId: unknown): Promise<StartJobResult> {
+  const saved = typeof jobId === 'string' ? earlierRun(jobId) : null
+  if (!saved) return { error: 'This run’s options weren’t saved, so it can’t run again from here. Start it again from Create.' }
+  if (saved.pickedFile) return { error: PICKED_FILE }
+  return startClipJobRequest(saved.request)
 }

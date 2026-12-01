@@ -44,6 +44,10 @@ It cannot read or change API keys, the Library folder, app updates or social acc
 
 Every action that **publishes**, **deletes** or **spends OpenRouter credit** stops and shows an approval card in the chat, describing exactly what will happen: the video, the accounts, the caption, the time. Nothing happens until you choose **Allow**. **Don't allow**, stopping the reply or 15 minutes without an answer all decline. Chat's sidebar item shows a badge while a card is waiting.
 
+Changing what a switched-on automation will post counts as publishing too: adding clips to its queue, editing a queued clip's title or caption, reordering the queue, and changing its accounts, profile, times, time zone, captions or YouTube visibility. A card rests on what it showed: if the automation changes while the card is open, **Allow** does nothing and the assistant has to ask again. **Post the next clip now** names the clip the schedule would post (clips waiting for a TikTok review or a caption draft are skipped) and posts exactly that clip.
+
+Stopping a reply also stops its tool calls: none of the remaining calls run, and no new card appears. If Zernio doesn't confirm a post, asking again for the same clip and accounts replays the same request instead of posting a second time; with changed accounts it is a new post. Once Zernio's safe retry window has ended, check your Zernio dashboard: if the post isn't there, ask for it as a new post, and the card says that the earlier one won't be replayed.
+
 ## Privacy and isolation
 
 - Your messages, and the tool results the assistant reads (video titles, transcripts, clip and account names), go to Anthropic or OpenAI under your subscription, the same as any Claude Code or Codex session. On an OpenRouter model they go to OpenRouter and the model's provider under your OpenRouter account.

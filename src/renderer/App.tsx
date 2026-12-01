@@ -31,11 +31,12 @@ import { useDataVersionStore } from './store/use-data-version-store'
 import { usePostsStore } from './store/use-posts-store'
 import { requestSettingsSection } from './lib/settings-focus'
 import { ChangelogDialog } from './components/Changelog'
-import { Button } from './components/ui/Button'
+import { SettingsLoadError, UnreadableKeysNotice, type SettingsFileProblem } from './components/SettingsRecovery'
 import { getApi } from './lib/ipc'
 
 export default function App(): React.JSX.Element {
   const [loadError, setLoadError] = useState(false)
+  const [fileProblem, setFileProblem] = useState<SettingsFileProblem | null>(null)
   const [retry, setRetry] = useState(0)
   const [page, setPage] = useState<Page>('clip')
   /** Each mode remembers its own page while the app is open; Long-form's first page is its Settings. */
@@ -49,6 +50,7 @@ export default function App(): React.JSX.Element {
   const loadSettings = useSettingsStore((s) => s.load)
   const checkTools = useSettingsStore((s) => s.checkTools)
   const settingsLoaded = useSettingsStore((s) => s.loaded)
+  const unreadableKeys = useSettingsStore((s) => s.unreadableKeys)
   const changelogOpen = useChangelogStore((s) => s.open)
   const closeChangelog = useCallback(() => useChangelogStore.getState().setOpen(false), [])
 
@@ -129,7 +131,11 @@ export default function App(): React.JSX.Element {
 
   useEffect(() => {
     setLoadError(false)
-    void loadSettings().then(() => checkTools()).catch(() => setLoadError(true))
+    void loadSettings().then(() => checkTools()).catch(() => {
+      setLoadError(true)
+      // Say what is wrong and where, instead of a Retry that repeats it (BUG-009).
+      void getApi().settings.fileProblem().then(setFileProblem, () => setFileProblem(null))
+    })
   }, [loadSettings, checkTools, retry])
 
   // The main process owns the job list. Subscribe first, then load the list,
@@ -223,6 +229,8 @@ export default function App(): React.JSX.Element {
       {settingsLoaded ? (
         <Layout currentPage={mode === 'clips' ? page : lfPage} onNavigate={navigateRoot} onModeChange={switchMode}>
           <Fragment key={pageVisit}>
+            {mode === 'clips' && <UnreadableKeysNotice keys={unreadableKeys} onOpenSettings={() => openAssistantSettings('keys')}
+              onForget={async () => { await getApi().settings.forgetUnreadableKeys(); await useSettingsStore.getState().load() }} />}
             {mode === 'clips' && page === 'clip' && <ClipPage onNavigate={setPage} />}
             {mode === 'clips' && page === 'library' && <LibraryPage onNavigate={setPage} initialRun={libraryRun?.outputDir} initialClipIndex={libraryRun?.clipIndex} />}
             {mode === 'clips' && page === 'jobs' && <JobsPage onNavigate={setPage} onViewLibrary={viewLibraryRun} />}
@@ -247,10 +255,12 @@ export default function App(): React.JSX.Element {
       ) : (
         <div className="app-backdrop drag flex h-screen items-center justify-center">
           {loadError ? (
-            <div className="glass no-drag space-y-3 rounded-3xl px-5 py-5 text-center animate-pop-in">
-              <p role="alert" className="text-sm text-danger">Could not load settings. Please try again.</p>
-              <Button onClick={() => setRetry((value) => value + 1)}>Retry</Button>
-            </div>
+            <SettingsLoadError
+              problem={fileProblem}
+              onRetry={() => setRetry((value) => value + 1)}
+              onShowFile={() => { void getApi().settings.showFile().catch(() => {}) }}
+              onSetAside={async () => { await getApi().settings.setAside(); setRetry((value) => value + 1) }}
+            />
           ) : <BridgeClipLogo className="h-7 animate-pulse opacity-80" />}
         </div>
       )}

@@ -84,11 +84,15 @@ def no_approved_clips_message(reports):
     Opting into review never falls back to unreviewed clips; the message says
     why nothing was approved and how to proceed.
     """
-    incomplete = unavailable = reviewed = credits = 0
+    incomplete = unavailable = reviewed = credits = too_long = no_speech = 0
     for report in reports:
         trace = report.get('coherence', {})
         repairs = trace.get('repairs', [])
         attempts = trace.get('attempts', [])
+        # Never judged: the excerpt did not fit in a review request, or had no speech (BUG-010).
+        reason = attempts[-1].get('reason') if attempts else None
+        too_long += reason in {'evidence_limit', 'request_size_limit'}
+        no_speech += reason == 'missing_transcript'
         last = (attempts[-1].get('judgment') or {}) if attempts else {}
         policy = (attempts[-1].get('policy_judgment') or {}) if attempts else {}
         statuses = {j.get('status') for j in (last, policy)}
@@ -119,6 +123,14 @@ def no_approved_clips_message(reports):
         return (f'No clips were approved because Jev review was unavailable for every candidate ({unavailable} of {len(reports)}). '
                 'This does not establish that the video has no suitable clips. No clip was forced. '
                 'Retry later, ' + TURN_OFF_JEV)
+    # Only when the review read none of them: a few unreadable candidates among ones judged on their
+    # merits are not why the run produced nothing.
+    if reports and too_long + no_speech == len(reports):
+        reasons = ([f'{too_long} {"was" if too_long == 1 else "were"} too long for the review to read'] if too_long else []) + \
+                  ([f'{no_speech} had no speech to review'] if no_speech else [])
+        return (f'No clips were approved because the review could not read any of the {len(reports)} candidates: '
+                f'{" and ".join(reasons)}. This does not establish that the video has no suitable clips. No clip was forced. '
+                + ('Choose a shorter clip length, ' + TURN_OFF_JEV if too_long else 'To clip moments without speech, ' + TURN_OFF_JEV.removeprefix('or ')))
     if incomplete:
         return (f'No clips were approved. Review could not finish for {incomplete} of {len(reports)} candidates '
                 'because a model response was incomplete, unavailable, or exceeded a review limit. '
@@ -224,12 +236,16 @@ class CoherenceReviewer:
 
     async def judge(self, title, keeps, report, stage):
         state = self.state(title, keeps, report)
-        # Missing speech or too much evidence cannot silently become a pass.
+        # Missing speech or too much evidence cannot silently become a pass. The size limit is the
+        # judge's own request cap (MAX_REQUEST_BYTES, the whole request in UTF-8): it answers
+        # 'evidence_limit' without sending anything. A fixed 12,000-byte cap on the dialogue alone
+        # refused about 12 minutes of English or 6 of Russian (BUG-010).
         has_speech = any(s.text.strip() and any(s.start_time_ms < b and s.end_time_ms > a for a, b in keeps) for s in self.segments)
-        bounded = len(state['retained_dialogue'].encode()) <= 12000
         requires_visual = bool((report.get('moment') or {}).get('requires_visual_context'))
-        judgment, policy = await asyncio.gather(self.service.evaluate(state, CORE_QUESTIONS), self.service.evaluate(state, POLICY_QUESTIONS)) if bounded and has_speech else (None, None)
-        if stage == 'candidate' and judgment and judgment['status'] == 'success' and (judgment['answers']['evidence']['probabilities']['sufficient'] < self.policy['evidence_threshold'] or requires_visual) and self.visual_observer:
+        judgment, policy = await asyncio.gather(self.service.evaluate(state, CORE_QUESTIONS), self.service.evaluate(state, POLICY_QUESTIONS)) if has_speech else (None, None)
+        bounded = not any(j and j.get('status') == 'evidence_limit' for j in (judgment, policy))
+        # A paid frame check only for an excerpt the review can read whole.
+        if stage == 'candidate' and bounded and judgment and judgment['status'] == 'success' and (judgment['answers']['evidence']['probabilities']['sufficient'] < self.policy['evidence_threshold'] or requires_visual) and self.visual_observer:
             # Review the excerpt itself, even when there are no silent-gap candidates.
             interval = [keeps[0][0], keeps[-1][1]]
             visuals = self.trace(report)['visual_reviews']
@@ -249,7 +265,7 @@ class CoherenceReviewer:
                         and approved({'status': judgment['status'], 'answers': {**judgment.get('answers', {}), **policy['answers']}}, [k for k in CLIP_QUESTIONS if k != 'evidence'], self.policy['threshold'], self.policy))
         attempt = {'stage': stage, 'keeps': [list(p) for p in keeps],
             'decision': 'accept' if accepted else 'reject', 'evidence': state if bounded else {'title': title or '', 'retained_dialogue': '[Evidence exceeds review limit]'},
-            'judgment': judgment, 'policy_judgment': policy, 'reason': 'approved' if accepted else 'missing_transcript' if not has_speech else 'evidence_limit' if not bounded else 'needs_visual_evidence' if visual_missing else self._unapproved_reason(judgment, policy)}
+            'judgment': judgment, 'policy_judgment': policy, 'reason': 'approved' if accepted else 'missing_transcript' if not has_speech else 'needs_visual_evidence' if visual_missing and bounded else self._unapproved_reason(judgment, policy)}
         if visual_unreviewed and not visual_missing:
             attempt['advisory'] = 'visual_context_not_reviewed'
         self.trace(report)['attempts'].append(attempt)

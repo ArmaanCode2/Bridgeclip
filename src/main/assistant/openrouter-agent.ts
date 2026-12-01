@@ -209,6 +209,8 @@ export async function runOpenRouterTurn(options: OpenRouterTurnOptions): Promise
       }))
       messages.push({ role: 'assistant', content: text || null, tool_calls: toolCalls })
       for (const call of toolCalls) {
+        // Stop ends the step: the calls after it neither run nor ask (BUG-015).
+        if (options.signal.aborted) return null
         let args: unknown
         try { args = JSON.parse(call.function.arguments) } catch { args = null }
         const result = args && typeof args === 'object' && !Array.isArray(args)

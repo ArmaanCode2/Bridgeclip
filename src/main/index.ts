@@ -6,7 +6,7 @@ import { Readable } from 'stream'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { createMenu } from './menu'
 import { registerIpcHandlers } from './ipc-handlers'
-import { initAutoUpdater } from './auto-updater'
+import { initAutoUpdater, installingUpdate } from './auto-updater'
 import { logger, getLogFilePath, errorSummary } from './logger'
 import { authorizeMedia, isAudioPath, isLongformAuthorized, isTrustedExternalUrl, openAuthorizedAudio, openAuthorizedMedia } from './security'
 import { loadSettings } from './settings-store'
@@ -19,6 +19,7 @@ import { sweepDeletingRuns } from './library-management'
 import { registerAssistant, type AssistantRuntime } from './assistant/ipc'
 import { guardQuit, startLongformRunner, stopLongformForQuit } from './longform/runner'
 import { agyRunActive, holdAgyGateForQuit } from './longform/agy-gate'
+import { clipJobsHoldQuit, guardClipJobsQuit } from './clip-jobs-quit'
 
 // Catch crashes anywhere in the main process so we get a log line instead
 // of a silent exit. Without these, an unhandled rejection in an IPC handler
@@ -84,10 +85,12 @@ function refreshDevDockIcon(): void {
 
 // What a close blocked by unsaved editor changes should resume after saving.
 let closeIntent: 'quit' | 'close' | null = null
-// Long-form holds a quit while an agy run is going (it is never cut short), so the quit
-// handlers below do nothing until that quit really goes ahead.
+// Long-form holds a quit while an agy run is going (it is never cut short), and running clip jobs
+// hold it until the person says they may be stopped (BUG-006; never in scripted test runs). The
+// quit handlers below do nothing until that quit really goes ahead.
+const quitHeld = (): boolean => agyRunActive() || (!hiddenForTests && !installingUpdate() && clipJobsHoldQuit())
 app.on('before-quit', () => {
-  if (agyRunActive()) return
+  if (quitHeld()) return
   closeIntent = 'quit'
   holdAgyGateForQuit()
 })
@@ -297,13 +300,18 @@ app.whenReady().then(() => {
   assistant = registerAssistant(() => mainWindow)
   const stopAutomations = startAutomationScheduler()
   void sweepDeletingRuns()
-  app.on('before-quit', () => { if (!agyRunActive()) stopAutomations() })
+  app.on('before-quit', () => { if (!quitHeld()) stopAutomations() })
   createWindow()
   initAutoUpdater(() => mainWindow)
   // Long-form: recover what a quit cut short, re-arm waits for limits, and start queued phases.
   startLongformRunner(() => mainWindow)
   // An agy run is never cut short: with one going, quitting asks first.
   app.on('before-quit', (event) => guardQuit(event, () => { if (!mainWindow) createWindow() }))
+  // Running or queued clip jobs are killed by a quit, so it asks first. An agy run asks on its own
+  // first; its quit, once the run ends, comes back here.
+  app.on('before-quit', (event) => {
+    if (!agyRunActive() && !hiddenForTests && !installingUpdate()) guardClipJobsQuit(event, mainWindow, () => { closeIntent = null; if (!mainWindow) createWindow() })
+  })
 
   app.on('activate', () => {
     // Local runs share Electron's bundle identity. Restore our artwork when
@@ -334,4 +342,4 @@ app.on('will-quit', () => {
   stopLongformForQuit()
 })
 // A sign-in still waiting for its browser redirect must not hold the loopback port.
-app.on('before-quit', () => { if (!agyRunActive()) cancelZernioConnect() })
+app.on('before-quit', () => { if (!quitHeld()) cancelZernioConnect() })

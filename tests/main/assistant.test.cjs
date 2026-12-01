@@ -534,3 +534,78 @@ test('tools limited to OpenRouter models are neither listed nor callable from a 
   assert.equal(calls.length, 0)
   assert.match(service.getConversation(first.conversationId).messages[1].parts.map((part) => part.text ?? '').join(''), /Unknown tool: web_only/)
 })
+
+// ---- BUG-015: Stop is honoured by tool calls ----
+
+/** One streamed step that asks for several tool calls at once. */
+const toolBatchChunks = (...calls) => [
+  { choices: [{ delta: { tool_calls: calls.map(([id, name, args], index) => ({ index, id, type: 'function', function: { name, arguments: args } })) }, finish_reason: 'tool_calls' }] }
+]
+
+test('openrouter: after Stop, the rest of the step does not run and no new card appears (BUG-015)', async (t) => {
+  const { service, events, calls, next, turnEnd, send } = openRouterHarness(t, [
+    () => sse(toolBatchChunks(['call_1', 'publish', '{}'], ['call_2', 'echo', '{"text":"after stop"}'], ['call_3', 'publish', '{}'])),
+    () => sse(textChunks('should not be asked'))
+  ])
+  const first = send('Publish, echo, publish')
+  await next((event) => event.type === 'approval')
+  service.stop(first.conversationId)
+  const end = await turnEnd(first.conversationId)
+  assert.equal(end.error, 'You stopped this reply.')
+  await new Promise((resolve) => setTimeout(resolve, 100))
+  assert.deepEqual(calls, [], 'no tool runs after Stop')
+  assert.equal(events.filter((event) => event.type === 'approval').length, 1, 'no card is raised after Stop')
+})
+
+test('a card whose details were still loading when Stop was pressed never appears (BUG-015)', async (t) => {
+  let started
+  const confirmStarted = new Promise((resolve) => { started = resolve })
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  const slow = {
+    name: 'slow_publish', title: 'Slow publish', description: 'Needs approval after a slow lookup', inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    confirm: async () => { started(); await gate; return ['Publish after a slow lookup'] },
+    run: async () => { throw new Error('must not run') }
+  }
+  const { service, events, next, turnEnd, send } = serviceHarness(t, 'claude', [slow])
+  const first = send('CALL slow_publish {}')
+  await confirmStarted
+  service.stop(first.conversationId)
+  const end = await turnEnd(first.conversationId)
+  assert.equal(end.error, 'You stopped this reply.')
+  const ended = events.length
+  release()
+  await new Promise((resolve) => setTimeout(resolve, 200))
+  assert.equal(events.slice(ended).filter((event) => event.type === 'approval').length, 0, 'no card after the reply ended')
+  assert.equal(await next(() => false, 10).catch(() => 'none'), 'none')
+})
+
+test('Allow on a card from a reply that already ended does nothing (BUG-015)', async (t) => {
+  const { service, calls, next, turnEnd, send } = serviceHarness(t)
+  const first = send('CALL publish {}')
+  const approval = await next((event) => event.type === 'approval')
+  service.stop(first.conversationId)
+  await turnEnd(first.conversationId)
+  service.respondToApproval(approval.request.id, true)
+  await new Promise((resolve) => setTimeout(resolve, 100))
+  assert.deepEqual(calls, [])
+})
+
+test('a card whose state changed before Allow runs nothing (BUG-012)', async (t) => {
+  const state = { accounts: 'X' }
+  let ran = false
+  const guarded = {
+    name: 'guarded_publish', title: 'Guarded publish', description: 'Needs approval and rests on state', inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    confirm: () => [`Publish to ${state.accounts}`],
+    fingerprint: () => state.accounts,
+    run: async () => { ran = true; return { published: true } }
+  }
+  const { service, next, turnEnd, send } = serviceHarness(t, 'claude', [guarded])
+  const first = send('CALL guarded_publish {}')
+  const approval = await next((event) => event.type === 'approval')
+  state.accounts = 'Y'
+  service.respondToApproval(approval.request.id, true)
+  await turnEnd(first.conversationId)
+  assert.equal(ran, false)
+  assert.match(service.getConversation(first.conversationId).messages[1].parts.map((part) => part.text ?? '').join(''), /changed before/)
+})

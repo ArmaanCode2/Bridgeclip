@@ -91,6 +91,8 @@ export interface ClipSettings extends JevThresholdSettings {
   transcriptionEndpointUrl: string
   transcriptionEndpointModel: string
   transcriptionEndpointConfigured: boolean
+  /** Saved keys this computer could not decrypt, by name; they need entering again. */
+  unreadableKeys: string[]
   localWhisperMode: LocalWhisperMode
   localWhisperUrl: string
   localWhisperModel: string
@@ -127,6 +129,10 @@ export interface HistoryEntry {
   finishedAt: string | null
   durationMs: number | null
   errorMessage: string | null
+  /** A stopped run from an earlier session that saved its options: it can run again. */
+  canRunAgain?: boolean
+  /** ...and it saved a transcript to continue from. */
+  canContinue?: boolean
 }
 
 export interface ToolStatus {
@@ -238,6 +244,13 @@ export interface BridgeClipAPI {
     checkLocalWhisper: () => Promise<LocalWhisperStatus>
     /** Sends the 6-second speech clip to the saved transcription endpoint and checks every word comes back timed. */
     testTranscriptionEndpoint: () => Promise<TranscriptionTestResult>
+    /** Why the settings file can't be loaded, with where it is; null when it loads. */
+    fileProblem: () => Promise<{ path: string; problem: string } | null>
+    showFile: () => Promise<void>
+    /** Renames an unreadable settings file aside (nothing is deleted) so BridgeClip starts with default settings. */
+    setAside: () => Promise<void>
+    /** Drops the saved keys this computer could not decrypt. */
+    forgetUnreadableKeys: () => Promise<ClipSettings>
   }
   whisper: {
     /** Which Whisper models are on disk, plus the detected engine, RAM and GPU. Reads caches only when called. */
@@ -298,6 +311,8 @@ export interface BridgeClipAPI {
     start: (config: ClipJobRequest) => Promise<{ jobId?: string; queued?: boolean; job?: JobSnapshot; error?: string }>
     /** Queues a failed or cancelled job again from its saved transcript, with the current Settings. */
     resume: (jobId: string) => Promise<{ jobId?: string; queued?: boolean; job?: JobSnapshot; error?: string }>
+    /** Starts a run from an earlier session again with the options its folder saved. */
+    rerun: (jobId: string) => Promise<{ jobId?: string; queued?: boolean; job?: JobSnapshot; error?: string }>
     cancel: (jobId: string) => Promise<boolean>
     /** Every job the main process knows about this session, newest first. */
     list: () => Promise<JobSnapshot[]>
@@ -631,7 +646,11 @@ const api: BridgeClipAPI = {
     selectOutputDir: () => ipcRenderer.invoke('settings:selectOutputDir'),
     testAiProvider: (provider, presetId) => ipcRenderer.invoke('settings:testAiProvider', provider, presetId),
     checkLocalWhisper: () => ipcRenderer.invoke('settings:checkLocalWhisper'),
-    testTranscriptionEndpoint: () => ipcRenderer.invoke('settings:testTranscriptionEndpoint')
+    testTranscriptionEndpoint: () => ipcRenderer.invoke('settings:testTranscriptionEndpoint'),
+    fileProblem: () => ipcRenderer.invoke('settings:fileProblem'),
+    showFile: () => ipcRenderer.invoke('settings:showFile'),
+    setAside: () => ipcRenderer.invoke('settings:setAside'),
+    forgetUnreadableKeys: () => ipcRenderer.invoke('settings:forgetUnreadableKeys')
   },
   whisper: {
     listModels: () => ipcRenderer.invoke('whisper:listModels'),
@@ -673,6 +692,7 @@ const api: BridgeClipAPI = {
   job: {
     start: (config) => ipcRenderer.invoke('job:start', config),
     resume: (jobId) => ipcRenderer.invoke('job:resume', jobId),
+    rerun: (jobId) => ipcRenderer.invoke('job:rerun', jobId),
     cancel: (jobId) => ipcRenderer.invoke('job:cancel', jobId),
     list: () => ipcRenderer.invoke('jobs:list'),
     dismiss: (jobId) => ipcRenderer.invoke('jobs:dismiss', jobId),

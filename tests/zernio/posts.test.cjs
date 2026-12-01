@@ -1171,3 +1171,25 @@ test('a not-found cancellation cannot write into a newly selected workspace', ()
   main.service.resetZernioState(() => null)
   assert.equal(main.posts.listPosts().find((post) => post.id === result.post.id).status, 'scheduled')
 }))
+
+test('a reused attempt id starts clean once settled, and an unconfirmed one stays until a new post is asked for (BUG-014)', () => withPosting(async ({ mock, posting, main, publish }) => {
+  // Settled: Zernio confirmed the post. Letting the attempt go means the next post uploads afresh.
+  assert.equal((await publish()).outcome, 'published')
+  main.posts.releaseAttempt('attempt-1234-abcd')
+  await publish()
+  assert.equal(posting.state.uploads.length, 2, 'a settled attempt uploads again')
+
+  // Unconfirmed: every create answered 500. It is kept, so the repeat replays it.
+  for (let i = 0; i < 3; i++) mock.failNext('POST', '/api/v1/posts', 500, { error: 'boom' })
+  await assert.rejects(publish({ attemptId: 'attempt-5678-efgh' }), /Retry this attempt soon/)
+  main.posts.releaseAttempt('attempt-5678-efgh')
+  await publish({ attemptId: 'attempt-5678-efgh' })
+  assert.equal(posting.state.uploads.length, 3, 'no second upload for an unconfirmed attempt')
+
+  // Unconfirmed, and the person checked the dashboard and asked for a new post.
+  for (let i = 0; i < 3; i++) mock.failNext('POST', '/api/v1/posts', 500, { error: 'boom' })
+  await assert.rejects(publish({ attemptId: 'attempt-9012-ijkl' }), /Retry this attempt soon/)
+  main.posts.releaseAttempt('attempt-9012-ijkl', { startNew: true })
+  await publish({ attemptId: 'attempt-9012-ijkl', caption: 'A new post after checking the dashboard' })
+  assert.equal(posting.state.uploads.length, 5, 'a new post uploads again')
+}))

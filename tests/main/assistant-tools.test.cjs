@@ -34,7 +34,7 @@ test('every BridgeClip tool has a strict schema, and anything that publishes, de
     if (tool.destructive) assert.equal(typeof tool.confirm, 'function', `${tool.name} is destructive and must ask`)
     if (tool.readOnly) assert.equal(tool.confirm, undefined, `${tool.name} is read-only`)
   }
-  for (const name of ['start_clip_job', 'post_clip', 'run_automation_now', 'delete_library_run', 'delete_clips', 'delete_automation', 'cancel_job', 'cancel_scheduled_post', 'retry_post', 'reschedule_post', 'update_settings', 'update_automation', 'remove_automation_clip']) {
+  for (const name of ['start_clip_job', 'post_clip', 'run_automation_now', 'delete_library_run', 'delete_clips', 'delete_automation', 'cancel_job', 'cancel_scheduled_post', 'retry_post', 'reschedule_post', 'update_settings', 'update_automation', 'remove_automation_clip', 'add_clips_to_automation', 'edit_automation_clip', 'move_automation_clip']) {
     assert.equal(typeof tools.find((tool) => tool.name === name)?.confirm, 'function', `${name} asks first`)
   }
   // Never exposed: keys, updates, TikTok consent, account sign-in.
@@ -117,4 +117,181 @@ test('show_in_bridgeclip asks the window to open a page or a Library run', async
   assert.equal(host.shown[1][0], 'library')
   assert.equal(path.basename(host.shown[1][1]), '11111111-1111-4111-8111-111111111111')
   assert.ok(host.shown[1][1].startsWith(dir), 'inside the Library folder')
+})
+
+// ---- BUG-012 / BUG-013: what an enabled automation publishes needs approval ----
+
+const RUN_ID = '0b0e7a4e-1f3c-4c55-9a51-6a3f1d2b7c10'
+
+function content(id, extra = {}) {
+  return { id, fileName: `${id}.mp4`, title: `Clip ${id}`, caption: `Caption ${id}`, transcript: null, generatedMetadata: null, status: 'queued', addedAt: '2026-11-01T00:00:00.000Z', postedAt: null, postId: null, error: null, ...extra }
+}
+
+function automationFixture(extra = {}) {
+  return {
+    id: 'auto-1', name: 'Daily', enabled: true, profileId: 'profile-1', metadataMode: 'manual',
+    accounts: [{ accountId: 'acc-yt', platform: 'youtube' }], times: ['14:00'], timezone: 'UTC',
+    youtubeVisibility: 'unlisted', youtubeMadeForKids: false, lastSlots: {}, content: [content('c1'), content('c2')],
+    createdAt: '2026-11-01T00:00:00.000Z', lastRunAt: null, lastError: null, ...extra
+  }
+}
+
+/** The tools with an in-memory automations module, so nothing touches the real store. */
+function loadAutomationTools(t, automation) {
+  const { dir, cleanup } = tempDir('bridgeclip-assistant-automations-')
+  t.after(cleanup)
+  const { electron } = fakeElectron(dir)
+  const state = { automations: [automation], calls: [] }
+  const list = () => structuredClone(state.automations)
+  const fake = {
+    listAutomations: list,
+    createAutomation: () => list(),
+    deleteAutomation: () => list(),
+    removeAutomationContent: () => list(),
+    addLibraryClipsToAutomation: async (...args) => { state.calls.push(['add', ...args]); return list() },
+    updateAutomationContent: (...args) => { state.calls.push(['edit', ...args]); return list() },
+    reorderAutomationContent: (...args) => { state.calls.push(['move', ...args]); return list() },
+    updateAutomation: async (...args) => { state.calls.push(['update', ...args]); return list() },
+    runAutomation: async (...args) => { state.calls.push(['run', ...args]); return list() }
+  }
+  const mod = loadMain("export * from './src/main/assistant/bridgeclip-tools'", {
+    electron: { ...electron, dialog: {} },
+    '../automations': fake,
+    '../zernio/service': { getZernioOverview: async () => ({ accounts: [] }), readCachedOverview: () => null }
+  })
+  const tools = mod.createBridgeClipTools({ getMainWindow: () => null, dataChanged: () => {}, navigate: () => {} })
+  return { tool: (name) => tools.find((item) => item.name === name), state }
+}
+
+test('queue changes to an enabled automation ask first; a switched-off one does not (BUG-012)', async (t) => {
+  const on = loadAutomationTools(t, automationFixture())
+  const add = { automationId: 'auto-1', runId: RUN_ID, clipIndices: [0, 1] }
+  const edit = { automationId: 'auto-1', contentId: 'c1', caption: 'A caption the user never saw' }
+  const move = { automationId: 'auto-1', contentId: 'c2', beforeContentId: 'c1' }
+  const addCard = await on.tool('add_clips_to_automation').confirm(add)
+  assert.ok(addCard, 'adding clips asks first')
+  assert.match(addCard.join('\n'), /2 clips/)
+  const editCard = await on.tool('edit_automation_clip').confirm(edit)
+  assert.ok(editCard, 'editing a caption asks first')
+  assert.match(editCard.join('\n'), /A caption the user never saw/, 'the card shows the caption that will post')
+  const moveCard = await on.tool('move_automation_clip').confirm(move)
+  assert.ok(moveCard, 'reordering asks first')
+  assert.match(moveCard.join('\n'), /Next to post: “Clip c2”/)
+
+  const off = loadAutomationTools(t, automationFixture({ enabled: false }))
+  assert.equal(await off.tool('add_clips_to_automation').confirm(add), null)
+  assert.equal(await off.tool('edit_automation_clip').confirm(edit), null)
+  assert.equal(await off.tool('move_automation_clip').confirm(move), null)
+})
+
+test('update_automation asks for any change to what an enabled automation publishes (BUG-012)', async (t) => {
+  const { tool } = loadAutomationTools(t, automationFixture())
+  const update = tool('update_automation')
+  for (const change of [{ youtubeVisibility: 'public' }, { youtubeMadeForKids: true }, { metadataMode: 'ai' }, { accountIds: ['acc-yt'] }, { profileId: 'profile-1' }, { times: ['09:00'] }, { timezone: 'Asia/Kolkata' }]) {
+    assert.ok(await update.confirm({ automationId: 'auto-1', ...change }), JSON.stringify(change))
+  }
+  assert.match((await update.confirm({ automationId: 'auto-1', youtubeVisibility: 'public' })).join('\n'), /YouTube: public/)
+  assert.equal(await update.confirm({ automationId: 'auto-1', name: 'Renamed' }), null, 'a rename alone does not publish anything')
+  assert.equal(await update.confirm({ automationId: 'auto-1', enabled: false }), null, 'switching off needs no card')
+})
+
+test('switching an automation on shows what it will post first, filled while it was off (BUG-012)', async (t) => {
+  const off = loadAutomationTools(t, automationFixture({ enabled: false, content: [content('c1', { caption: 'Queued while off' })] }))
+  const card = (await off.tool('update_automation').confirm({ automationId: 'auto-1', enabled: true })).join('\n')
+  assert.match(card, /Queue: 1 clip\. Next to post: “Clip c1”/)
+  assert.match(card, /Caption: Queued while off/)
+  const other = loadAutomationTools(t, automationFixture({ enabled: false, content: [content('c1', { caption: 'Edited while the card was open' })] }))
+  const input = { automationId: 'auto-1', enabled: true }
+  assert.notEqual(off.tool('update_automation').fingerprint(input), other.tool('update_automation').fingerprint(input), 'a changed caption voids the Allow')
+})
+
+test('an approval card rests on the automation state it showed (BUG-012)', (t) => {
+  const first = loadAutomationTools(t, automationFixture())
+  const moved = loadAutomationTools(t, automationFixture({ accounts: [{ accountId: 'acc-other', platform: 'youtube' }] }))
+  for (const name of ['update_automation', 'add_clips_to_automation', 'edit_automation_clip', 'move_automation_clip', 'run_automation_now']) {
+    const input = { automationId: 'auto-1', contentId: 'c1', runId: RUN_ID, clipIndices: [0] }
+    assert.equal(typeof first.tool(name).fingerprint, 'function', `${name} has a fingerprint`)
+    assert.notEqual(first.tool(name).fingerprint(input), moved.tool(name).fingerprint(input), `${name}: other accounts, other fingerprint`)
+  }
+})
+
+test('Post the next clip now names, and posts, the clip the queue would post (BUG-013)', async (t) => {
+  const review = { accountId: 'acc-tt', platform: 'tiktok' }
+  // c1 still needs its TikTok review; c2 has one.
+  const tiktokApproval = { caption: 'tt', options: { consent: true, accounts: { 'acc-tt': { privacyLevel: 'PUBLIC_TO_EVERYONE' } } } }
+  const waiting = loadAutomationTools(t, automationFixture({ accounts: [review], content: [content('c1'), content('c2', { tiktokApproval })] }))
+  const card = await waiting.tool('run_automation_now').confirm({ automationId: 'auto-1' })
+  assert.match(card.join('\n'), /Publish “Clip c2”/)
+  assert.match(card.join('\n'), /\(TikTok: “tt”\)/, 'TikTok posts the caption approved in its review')
+  await waiting.tool('run_automation_now').run({ automationId: 'auto-1' }, {})
+  assert.deepEqual(waiting.state.calls.at(-1), ['run', 'auto-1', undefined, 'c2'], 'the clip on the card is the one posted')
+
+  const failed = loadAutomationTools(t, automationFixture({ content: [content('c1', { error: 'Upload failed' }), content('c2')] }))
+  const failedCard = (await failed.tool('run_automation_now').confirm({ automationId: 'auto-1' })).join('\n')
+  assert.match(failedCard, /Publish “Clip c2”/)
+  assert.match(failedCard, /Caption: Caption c2/)
+  await failed.tool('run_automation_now').run({ automationId: 'auto-1' }, {})
+  assert.deepEqual(failed.state.calls.at(-1), ['run', 'auto-1', undefined, 'c2'])
+
+  const empty = loadAutomationTools(t, automationFixture({ content: [content('c1', { metadataDraft: { id: 'd1' } })] }))
+  await assert.rejects(async () => empty.tool('run_automation_now').confirm({ automationId: 'auto-1' }), /ready to post/)
+})
+
+// ---- BUG-014: repeating post_clip goes through the same attempt, so it cannot post twice ----
+
+function loadPostingTools(t) {
+  const { dir, cleanup } = tempDir('bridgeclip-assistant-post-')
+  t.after(cleanup)
+  const { electron } = fakeElectron(dir)
+  const library = path.join(dir, 'library')
+  fs.mkdirSync(path.join(library, RUN_ID), { recursive: true })
+  const clipPath = path.join(library, RUN_ID, 'clip_01.mp4')
+  fs.writeFileSync(clipPath, 'clip')
+  const output = { clips: [{ clip_index: 0, s3_url: `file://${clipPath}`, duration_ms: 4000, summary: 'Why agents need tests', tags: ['ai'] }] }
+  const account = (id, platform) => ({ id, platform, username: id, displayName: null, profileId: 'profile-1', isActive: true, health: 'healthy', needsReconnect: false, issue: null, canPost: true })
+  const accounts = [account('acc-yt', 'youtube'), account('acc-ig', 'instagram')]
+  const published = []
+  const released = []
+  const mod = loadMain("export * from './src/main/assistant/bridgeclip-tools'; export * as settings from './src/main/settings-store'", {
+    electron: { ...electron, dialog: {} },
+    '../file-manager': { getJobOutput: async () => output, getJobHistory: () => [] },
+    '../zernio/service': { getZernioOverview: async () => ({ accounts }), readCachedOverview: () => null },
+    '../zernio/posts': {
+      publishClip: async (request) => { published.push(request); return { outcome: 'published', message: 'Posted', warnings: [], post: null } },
+      releaseAttempt: (attemptId, options) => released.push([attemptId, options]),
+      probeClipForPosting: async () => ({}), listPosts: () => [], refreshPosts: async () => [], cancelPost: async () => null, reschedulePost: async () => null, retryPost: async () => null
+    }
+  })
+  mod.settings.replaceApiKey('zernioApiKey', 'zernio-test-key')
+  mod.settings.savePublicSettings({ outputDirectory: library, pythonPath: 'python3' })
+  const tools = mod.createBridgeClipTools({ getMainWindow: () => null, dataChanged: () => {}, navigate: () => {} })
+  return { post: tools.find((tool) => tool.name === 'post_clip'), published, released }
+}
+
+test('repeating post_clip for the same clip and accounts reuses one attempt (BUG-014)', async (t) => {
+  const { post, published } = loadPostingTools(t)
+  const input = { runId: RUN_ID, clipIndex: 0, accountIds: ['acc-yt', 'acc-ig'], caption: 'First caption' }
+  await post.run(input, {})
+  await post.run({ ...input, accountIds: ['acc-ig', 'acc-yt'] }, {})
+  assert.equal(published.length, 2)
+  assert.match(published[0].attemptId, /^[A-Za-z0-9-]{8,64}$/, 'a valid attempt id')
+  assert.equal(published[1].attemptId, published[0].attemptId, 'the same clip to the same accounts is one attempt, so a repeat replays instead of posting again')
+
+  // A changed caption is still the same attempt: after an unconfirmed post, Zernio's
+  // journal refuses it with "check your Zernio dashboard" instead of creating a second post.
+  await post.run({ ...input, caption: 'A different caption' }, {})
+  assert.equal(published[2].attemptId, published[0].attemptId)
+
+  await post.run({ ...input, accountIds: ['acc-yt'] }, {})
+  assert.notEqual(published[3].attemptId, published[0].attemptId, 'other accounts are another post')
+})
+
+test('post_clip lets a finished attempt start clean, and starts a new post only when asked (BUG-014)', async (t) => {
+  const { post, published, released } = loadPostingTools(t)
+  const input = { runId: RUN_ID, clipIndex: 0, accountIds: ['acc-yt'] }
+  await post.run(input, {})
+  assert.deepEqual(released[0], [published[0].attemptId, { startNew: false }], 'before posting, a settled earlier attempt is let go')
+  await post.run({ ...input, newPost: true }, {})
+  assert.deepEqual(released[1], [published[1].attemptId, { startNew: true }])
+  assert.match((await post.confirm({ ...input, newPost: true })).join(' '), /A new post: the earlier one Zernio didn’t confirm is not replayed/)
 })

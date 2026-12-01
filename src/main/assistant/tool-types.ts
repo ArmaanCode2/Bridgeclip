@@ -25,6 +25,12 @@ export interface AssistantToolSpec {
    * credit, deleting). Return null to run without asking.
    */
   confirm?: (input: Record<string, unknown>) => Promise<string[] | null> | string[] | null
+  /**
+   * The state an approval card rests on (accounts, queue order, captions), as a string. Read just
+   * before the card is built and again after Allow; if it changed while the card was open, nothing
+   * runs, so what runs is what the card showed.
+   */
+  fingerprint?: (input: Record<string, unknown>) => string
   /** A short label for the chat, e.g. "Started a clipping job". */
   describe?: (input: Record<string, unknown>) => string
   run: (input: Record<string, unknown>, context: AssistantToolContext) => Promise<unknown>

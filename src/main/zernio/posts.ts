@@ -527,6 +527,22 @@ async function publish(request: PostClipRequest, signal: AbortSignal, notify: (p
   } finally { releaseHistoryReservation() }
 }
 
+/**
+ * Lets a reused attempt id (the Assistant's post_clip, BUG-014) start clean. A settled attempt, with
+ * no create request in doubt, is forgotten, so the next post uploads afresh and can be scheduled as
+ * far ahead as a new upload allows. One whose create request Zernio never confirmed is kept, so a
+ * repeat replays that request, or is refused with "check your Zernio dashboard", unless `startNew`:
+ * the person checked the dashboard and asked for a new post.
+ */
+export function releaseAttempt(attemptId: string, { startNew = false }: { startNew?: boolean } = {}): void {
+  if (running.has(attemptId)) return
+  loadAttempts()
+  const attempt = attempts.get(attemptId)
+  if (!attempt || (attempt.requestId && !startNew)) return
+  attempts.delete(attemptId)
+  saveAttempts()
+}
+
 export function cancelUpload(attemptId: unknown): void {
   if (typeof attemptId === 'string') running.get(attemptId)?.abort()
 }

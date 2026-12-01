@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Ban, FileText, FolderOpen, ListVideo, Pencil, Plus, RefreshCw, Search, X } from 'lucide-react'
+import { Ban, FileText, FolderOpen, ListVideo, Pencil, Play, Plus, RefreshCw, RotateCcw, Search, X } from 'lucide-react'
 import type { HistoryEntry } from '../../preload/index'
 import { MAX_PARALLEL_JOBS } from '../../shared/jobs'
 import { EditInspector, InspectEditsButton } from '../components/EditInspector'
@@ -22,6 +22,7 @@ import { cn, errorMessage, formatDate, formatDuration, formatRelativeDate, forma
 import { isJobActive, useActiveJobs, useJobStore, type Job } from '../store/use-job-store'
 
 type Filter = 'all' | HistoryEntry['status']
+type StartResult = Awaited<ReturnType<ReturnType<typeof getApi>['job']['resume']>>
 
 const FILTERS: { id: Filter; label: string }[] = [
   { id: 'all', label: 'All' },
@@ -122,13 +123,13 @@ export function JobsPage({ onNavigate, onViewLibrary }: {
     }
   }
 
-  const runAgain = async (job: Job, fromTranscript = false): Promise<void> => {
+  const startAgain = async (start: () => Promise<StartResult>): Promise<void> => {
     if (startingRef.current) return
     startingRef.current = true
     setStarting(true)
     setError(null)
     try {
-      const result = fromTranscript ? await getApi().job.resume(job.id) : await getApi().job.start(job.request)
+      const result = await start()
       if (result.error) setError(result.error)
       else if (result.jobId) {
         if (result.job) useJobStore.getState().upsert(result.job)
@@ -142,6 +143,12 @@ export function JobsPage({ onNavigate, onViewLibrary }: {
       setStarting(false)
     }
   }
+
+  const runAgain = (job: Job, fromTranscript = false): Promise<void> =>
+    startAgain(() => fromTranscript ? getApi().job.resume(job.id) : getApi().job.start(job.request))
+  // A run from an earlier session: main starts it from the options its folder saved (BUG-006).
+  const runEntryAgain = (entry: HistoryEntry, fromTranscript: boolean): Promise<void> =>
+    startAgain(() => fromTranscript ? getApi().job.resume(entry.jobId) : getApi().job.rerun(entry.jobId))
 
   const openFolder = async (outputDir: string): Promise<void> => {
     try {
@@ -193,11 +200,12 @@ export function JobsPage({ onNavigate, onViewLibrary }: {
         } else if (useJobStore.getState().jobs[entry.jobId]) focusJob(entry.jobId)
       }}
       onOpenFolder={(dir) => { void openFolder(dir) }}
+      onRunEntryAgain={(entry, fromTranscript) => { void runEntryAgain(entry, fromTranscript) }}
     />
   )
 }
 
-function JobsList({ active, entries, filter, query, error, refreshing, onFilter, onQuery, onDismissError, onRefresh, onNew, onOpenJob, onCancel, onOpenEntry, onOpenFolder }: {
+function JobsList({ active, entries, filter, query, error, refreshing, onFilter, onQuery, onDismissError, onRefresh, onNew, onOpenJob, onCancel, onOpenEntry, onOpenFolder, onRunEntryAgain }: {
   active: Job[]
   entries: HistoryEntry[] | null
   filter: Filter
@@ -213,6 +221,7 @@ function JobsList({ active, entries, filter, query, error, refreshing, onFilter,
   onCancel: (job: Job) => void
   onOpenEntry: (entry: HistoryEntry) => void
   onOpenFolder: (dir: string) => void
+  onRunEntryAgain: (entry: HistoryEntry, fromTranscript: boolean) => void
 }): React.JSX.Element {
   const sessionJobs = useJobStore((s) => s.jobs)
   const liveIds = useMemo(() => new Set(active.map((job) => job.id)), [active])
@@ -342,7 +351,8 @@ function JobsList({ active, entries, filter, query, error, refreshing, onFilter,
               ) : (
                 <ul className="divide-y divide-white/[0.05]">
                   {visible.map((entry) => (
-                    <PreviousJobRow key={entry.jobId} entry={entry} hasDetails={Boolean(sessionJobs[entry.jobId])} onOpen={() => onOpenEntry(entry)} onOpenFolder={() => onOpenFolder(entry.outputDir)} />
+                    <PreviousJobRow key={entry.jobId} entry={entry} hasDetails={Boolean(sessionJobs[entry.jobId])} onOpen={() => onOpenEntry(entry)} onOpenFolder={() => onOpenFolder(entry.outputDir)}
+                      onRunAgain={() => onRunEntryAgain(entry, false)} onContinue={() => onRunEntryAgain(entry, true)} />
                   ))}
                 </ul>
               )}
@@ -436,7 +446,9 @@ const STATUS_TEXT: Record<HistoryEntry['status'], string> = {
 }
 
 /** One line per run: status, title, then clips, run time, cost and date in aligned columns. */
-function PreviousJobRow({ entry, hasDetails, onOpen, onOpenFolder }: { entry: HistoryEntry; hasDetails: boolean; onOpen: () => void; onOpenFolder: () => void }): React.JSX.Element {
+function PreviousJobRow({ entry, hasDetails, onOpen, onOpenFolder, onRunAgain, onContinue }: {
+  entry: HistoryEntry; hasDetails: boolean; onOpen: () => void; onOpenFolder: () => void; onRunAgain: () => void; onContinue: () => void
+}): React.JSX.Element {
   const [inspecting, setInspecting] = useState(false)
   const [progress, setProgress] = useState<{ outputDir: string; remaining: number } | null>(null)
   const closeInspector = useCallback(() => setInspecting(false), [])
@@ -496,6 +508,9 @@ function PreviousJobRow({ entry, hasDetails, onOpen, onOpenFolder }: { entry: Hi
       )}
       <ActionMenu label={`Actions for ${entry.videoTitle}`} actions={[
         { label: completed ? 'Open in Library' : 'Open job', icon: <ListVideo className="h-3.5 w-3.5" />, disabled: !openable, onSelect: onOpen },
+        // A run from an earlier session (this session's own jobs open with these buttons) (BUG-006).
+        ...(!hasDetails && entry.canRunAgain ? [{ label: 'Run again', icon: <RotateCcw className="h-3.5 w-3.5" />, onSelect: onRunAgain }] : []),
+        ...(!hasDetails && entry.canContinue ? [{ label: 'Continue from transcript', icon: <Play className="h-3.5 w-3.5" />, onSelect: onContinue }] : []),
         { label: 'Open folder', icon: <FolderOpen className="h-3.5 w-3.5" />, onSelect: onOpenFolder },
         { label: 'Details', icon: <FileText className="h-3.5 w-3.5" />, onSelect: () => setInspecting(true) }
       ]} />
