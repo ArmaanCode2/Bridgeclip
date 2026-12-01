@@ -17,6 +17,7 @@ const bundled = buildSync({
       export { PostsPage } from './src/renderer/pages/PostsPage';
       export { AccountsPage } from './src/renderer/pages/AccountsPage';
       export { SettingsPage } from './src/renderer/pages/SettingsPage';
+      export { SettingsLoadError, UnreadableKeysNotice } from './src/renderer/components/SettingsRecovery';
       export { usePostsStore } from './src/renderer/store/use-posts-store';
       export { useAccountsStore } from './src/renderer/store/use-accounts-store';
       export { useSettingsStore } from './src/renderer/store/use-settings-store';
@@ -50,6 +51,7 @@ const mod = { exports: {} }
 new Function('module', 'exports', 'require', bundled)(mod, mod.exports, require)
 const {
   localFileUrl, youtubeId, sourceLabel, errorMessage, clipFilePath, SourcePicker, ClipList, PostsPage, AccountsPage, SettingsPage,
+  SettingsLoadError, UnreadableKeysNotice,
   usePostsStore, useAccountsStore, useSettingsStore, parseJobOutput
 } = mod.exports
 
@@ -256,4 +258,30 @@ test('source labels and IPC error messages are plain text derived from the URL p
   assert.equal(sourceLabel(`https://www.youtube.com/watch?v=${encodeURIComponent('<b>x</b>')}`), 'youtube.com/watch?v=%3Cb%3Ex%3C%2Fb%3E')
   assert.equal(errorMessage(new Error(`Error invoking remote method 'shell:openPath': Error: ${HOSTILE_SCRIPT}`)), HOSTILE_SCRIPT)
   assert.equal(errorMessage({ toString: () => 'evil' }, 'fallback'), 'fallback')
+})
+
+test('a settings file that cannot be loaded shows the reason, the file and a way out (BUG-009)', () => {
+  const problem = { path: 'C:\\Users\\me\\AppData\\Roaming\\BridgeClip\\settings.json', problem: 'BridgeClip’s settings file is damaged: it is not valid JSON.' }
+  const html = render(React.createElement(SettingsLoadError, { problem, onRetry: () => {}, onShowFile: () => {}, onSetAside: async () => {} }))
+  assert.match(html, /not valid JSON/)
+  assert.match(html, /AppData\\Roaming\\BridgeClip\\settings\.json/)
+  assert.match(html, />Retry</)
+  assert.match(html, />Show in folder</)
+  assert.match(html, /Start with default settings…/, 'starting over asks first')
+  assert.doesNotMatch(html, /Please try again/)
+  assertEscaped(html)
+
+  const unknown = render(React.createElement(SettingsLoadError, { problem: null, onRetry: () => {}, onShowFile: () => {}, onSetAside: async () => {} }))
+  assert.match(unknown, />Retry</)
+  assert.doesNotMatch(unknown, /Start with default settings/, 'no reset without a known problem')
+})
+
+test('keys this computer could not decrypt are named, with a way to enter them again or forget them (BUG-009)', () => {
+  const props = { onOpenSettings: () => {}, onForget: async () => {} }
+  const html = render(React.createElement(UnreadableKeysNotice, { keys: ['OpenRouter', 'Zernio'], ...props }))
+  assert.match(html, /couldn’t be read on this computer: OpenRouter, Zernio/)
+  assert.match(html, /Settings → AI &amp; transcription/, 'names the section the keys are in')
+  assert.match(html, />Open settings</)
+  assert.match(html, />Forget…</, 'forgetting asks first')
+  assert.equal(render(React.createElement(UnreadableKeysNotice, { keys: [], ...props })), '')
 })

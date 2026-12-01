@@ -15,6 +15,21 @@ export interface ClipArtifact {
   tags: string[]
   /** Set when smart framing failed and a letterbox fallback produced the clip. */
   render_fallback: string | null
+  /** The biggest Twitch chat reaction inside the clip, when the run had a chat file. */
+  chat?: ClipChat | null
+}
+
+export interface ClipChat {
+  /** When chat reacted, in source milliseconds. */
+  time_ms: number
+  /** People typing in those 15 seconds, and the usual number just before. */
+  people: number
+  normal: number
+  /** hype, fail, funny, shock, poll, question, greeting or other. */
+  label: string
+  words: string[]
+  /** The chat check found this clip; the planner had not picked it. */
+  found: boolean
 }
 
 export interface JobOutput {
@@ -45,6 +60,19 @@ function finite(value: unknown): value is number {
 
 function boundedText(value: unknown, max: number): string | null {
   return typeof value === 'string' ? value.slice(0, max) : null
+}
+
+/** A clip's chat summary from the engine or a saved file, bounded; null when absent or malformed. */
+export function parseClipChat(value: unknown): ClipChat | null {
+  if (!record(value) || !finite(value.time_ms) || !finite(value.people) || !finite(value.normal)) return null
+  return {
+    time_ms: value.time_ms,
+    people: value.people,
+    normal: value.normal,
+    label: boundedText(value.label, 32) || 'other',
+    words: Array.isArray(value.words) ? value.words.filter((word): word is string => typeof word === 'string').slice(0, 4).map((word) => word.slice(0, 32)) : [],
+    found: value.found === true
+  }
 }
 
 function nonNegative(value: unknown): value is number {
@@ -84,6 +112,8 @@ function safeMetrics(value: unknown): Record<string, unknown> | null {
   if (value.captions_status === 'enabled' || value.captions_status === 'disabled_by_request' ||
       value.captions_status === 'unavailable_without_transcript') result.captions_status = value.captions_status
   if (nonNegative(value.visual_frame_count)) result.visual_frame_count = value.visual_frame_count
+  const chatCheck = boundedText(value.chat_check, 300)
+  if (chatCheck) result.chat_check = chatCheck
   if (record(value.requested_settings)) {
     const requested = value.requested_settings
     const safe: Record<string, unknown> = {}
@@ -163,7 +193,7 @@ function safeMetrics(value: unknown): Record<string, unknown> | null {
 export function shownRunCost(costs: unknown): number | null {
   if (!record(costs) || typeof costs.total_estimated_cost_usd !== 'number') return null
   const planning = costs.planning
-  return costs.total_estimated_cost_usd === 0 && record(planning) && planning.provider === 'claude-plan' ? null : costs.total_estimated_cost_usd
+  return costs.total_estimated_cost_usd === 0 && record(planning) && (planning.provider === 'claude-plan' || planning.provider === 'agy-plan') ? null : costs.total_estimated_cost_usd
 }
 
 export function parseJobOutput(value: unknown): JobOutput | null {
@@ -177,6 +207,7 @@ export function parseJobOutput(value: unknown): JobOutput | null {
       !finite(item.virality_score) || item.duration_ms < 0 || item.start_time_ms < 0 ||
       item.end_time_ms < item.start_time_ms) return null
     indices.add(item.clip_index as number)
+    const chat = parseClipChat(item.chat)
     clips.push({
       editorial: parseEditorialSummary(item.editorial),
       clip_index: item.clip_index as number,
@@ -188,7 +219,8 @@ export function parseJobOutput(value: unknown): JobOutput | null {
       layout_type: typeof item.layout_type === 'string' && ['talking_head', 'two_shot', 'screen_cam', 'screen', 'screen_fill', 'fit', 'center_crop'].includes(item.layout_type) ? item.layout_type : '',
       summary: boundedText(item.summary, 2048),
       tags: Array.isArray(item.tags) ? item.tags.filter((tag): tag is string => typeof tag === 'string').slice(0, 50).map((tag) => tag.slice(0, 64)) : [],
-      render_fallback: boundedText(item.render_fallback, 256)
+      render_fallback: boundedText(item.render_fallback, 256),
+      ...(chat ? { chat } : {})
     })
   }
   return {

@@ -1,0 +1,368 @@
+'use strict'
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
+const { loadMain, tempDir, fakeElectron, ROOT } = require('../zernio/support/load-main.cjs')
+
+// Long-form Style workspace (docs/LONGFORM_NEXT_PLAN.md Phase 3): versions, skills, the board, the chat and its guards.
+
+const ENGINE_PYTHON = fs.existsSync(path.join(ROOT, 'engine-venv', process.platform === 'win32' ? 'python.exe' : 'bin/python3'))
+
+/** A storage folder with one style, its own Claude config folder (skill 1.4.0 with style-chat.md), and the Style modules in one bundle. */
+function workspace() {
+  const { dir, cleanup } = tempDir('bridgeclip-style-')
+  const storage = path.join(dir, 'storage')
+  fs.mkdirSync(path.join(storage, 'styles'), { recursive: true })
+  const claude = path.join(dir, 'claude')
+  const skill = path.join(claude, 'skills', 'armaan-longform')
+  fs.mkdirSync(path.join(skill, 'tasks'), { recursive: true })
+  fs.writeFileSync(path.join(skill, 'SKILL.md'), '---\nname: armaan-longform\ndescription: the pipeline\n---\n')
+  fs.writeFileSync(path.join(skill, 'VERSION'), '1.4.0\n')
+  fs.writeFileSync(path.join(skill, 'tasks', 'style-chat.md'), '# Task: style-chat\n')
+  const envBefore = { root: process.env.ARMAAN_LONGFORM_ROOT, claude: process.env.CLAUDE_CONFIG_DIR }
+  process.env.ARMAAN_LONGFORM_ROOT = storage
+  process.env.CLAUDE_CONFIG_DIR = claude
+  const { electron } = fakeElectron(dir)
+  electron.app.getVersion = () => '0.1.19'
+  const app = loadMain(`
+    export * as chat from './src/main/longform/style-chat'
+    export * as versions from './src/main/longform/style-versions'
+    export * as refs from './src/main/longform/style-refs'
+    export * as skills from './src/main/longform/style-skills'
+    export * as busy from './src/main/longform/style-busy'
+    export * as styles from './src/main/longform/styles'
+    export { styleCopyFilter } from './src/main/longform/videos'
+    export { stopTaskTools } from './src/main/longform/mcp-tools'
+  `, { electron })
+  return {
+    app, dir, storage, claude,
+    cleanup: async () => {
+      app.chat.stopStyleChatsForQuit()
+      // The chat tools' local server, as BridgeClip stops it at quit.
+      await app.stopTaskTools()
+      for (const [key, value] of [['ARMAAN_LONGFORM_ROOT', envBefore.root], ['CLAUDE_CONFIG_DIR', envBefore.claude]]) {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
+      cleanup()
+    }
+  }
+}
+
+/** A 2×1 PNG: one orange pixel, one blue. */
+function png() {
+  return Buffer.from('89504e470d0a1a0a0000000d4948445200000002000000010802000000' + '7b40e8dd' + '0000000f49444154789c63f8ff8fe1a7eefd0b000be803ed' + '6d5f2e2c' + '0000000049454e44ae426082', 'hex')
+}
+
+async function until(what, check, timeout = 30000) {
+  const end = Date.now() + timeout
+  while (!(await check())) {
+    if (Date.now() > end) throw new Error(`Timed out waiting for ${what}`)
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+}
+
+test('versions keep only changed files, record outside changes, go back, and going back can be undone', async () => {
+  const { app, storage, cleanup } = workspace()
+  try {
+    app.chat.createStyle('warm', 'Warm')
+    const folder = path.join(storage, 'styles', 'warm')
+    const json = path.join(folder, 'style.json')
+    const original = fs.readFileSync(json, 'utf8')
+    await app.versions.ensureBaseline(folder)
+    assert.equal(await app.versions.recordVersion(folder, 'nothing'), null)
+
+    fs.writeFileSync(json, original.replace('"palette": {}', '"palette": {"warm": {"hex": "#ff8800"}}'))
+    fs.mkdirSync(path.join(folder, 'refs'), { recursive: true })
+    fs.writeFileSync(path.join(folder, 'refs', 'note.txt'), 'new file')
+    const v1 = await app.versions.recordVersion(folder, 'warmer colours')
+    assert.equal(v1, 1)
+    assert.ok(fs.existsSync(path.join(folder, '.versions', '1', 'files', 'style.json')))
+    assert.ok(!fs.existsSync(path.join(folder, '.versions', '1', 'files', 'frame.md')))
+
+    // A change made outside the chat becomes its own version first; then going back to the start undoes both.
+    fs.writeFileSync(path.join(folder, 'frame.md'), '# by hand')
+    const back = await app.versions.restoreVersion(folder, 0)
+    let view = app.versions.styleVersions(folder)
+    assert.deepEqual(view.versions.map((version) => version.message), ['Starting point', 'warmer colours', 'Changed outside the chat', 'Went back to the starting point'])
+    assert.equal(view.current, back)
+    assert.equal(fs.readFileSync(json, 'utf8'), original)
+    assert.equal(fs.existsSync(path.join(folder, 'frame.md')), false)
+    assert.equal(fs.existsSync(path.join(folder, 'refs', 'note.txt')), false)
+
+    // Going back is a version too: back to v2 brings the hand edit and the warm palette again.
+    await app.versions.restoreVersion(folder, 2)
+    assert.equal(fs.readFileSync(path.join(folder, 'frame.md'), 'utf8'), '# by hand')
+    assert.match(fs.readFileSync(json, 'utf8'), /#ff8800/)
+    view = app.versions.styleVersions(folder)
+    assert.equal(view.versions.at(-1).message, 'Went back to v2')
+    // The chat's own folders are never part of a version.
+    assert.ok(view.versions.every((version) => version.files.every((file) => !file.includes('.chat/') && !file.includes('.versions/'))))
+  } finally {
+    await cleanup()
+  }
+})
+
+test('the last 30 versions are kept; older ones fold into the starting copy, which still restores', async () => {
+  const { app, storage, cleanup } = workspace()
+  try {
+    app.chat.createStyle('many', 'Many')
+    const folder = path.join(storage, 'styles', 'many')
+    await app.versions.ensureBaseline(folder)
+    for (let n = 1; n <= 33; n++) {
+      fs.writeFileSync(path.join(folder, 'frame.md'), `round ${n}`)
+      const time = new Date(Date.now() + n * 1000)
+      fs.utimesSync(path.join(folder, 'frame.md'), time, time)
+      await app.versions.recordVersion(folder, `round ${n}`)
+    }
+    const view = app.versions.styleVersions(folder)
+    assert.equal(view.versions.length, 31)
+    assert.equal(view.versions[1].n, 4)
+    await app.versions.restoreVersion(folder, 0)
+    assert.equal(fs.readFileSync(path.join(folder, 'frame.md'), 'utf8'), 'round 3')
+  } finally {
+    await cleanup()
+  }
+})
+
+test('damaged saved versions make going back refuse before any file changes', async () => {
+  const { app, storage, cleanup } = workspace()
+  try {
+    app.chat.createStyle('safe', 'Safe')
+    const folder = path.join(storage, 'styles', 'safe')
+    await app.versions.ensureBaseline(folder)
+    fs.writeFileSync(path.join(folder, 'frame.md'), 'one')
+    await app.versions.recordVersion(folder, 'one')
+    fs.writeFileSync(path.join(folder, 'frame.md'), 'two')
+    await app.versions.recordVersion(folder, 'two')
+
+    // A version that lists a file it no longer holds (a cleanup cut short) would read as "removed".
+    fs.rmSync(path.join(folder, '.versions', '1', 'files', 'frame.md'))
+    await assert.rejects(app.versions.restoreVersion(folder, 1), /damaged/)
+    assert.equal(fs.readFileSync(path.join(folder, 'frame.md'), 'utf8'), 'two')
+    assert.ok(fs.existsSync(path.join(folder, 'style.json')))
+
+    // No starting copy: going back to the start would remove every file.
+    fs.rmSync(path.join(folder, '.versions', 'baseline'), { recursive: true })
+    await assert.rejects(app.versions.restoreVersion(folder, 0), /damaged/)
+    assert.ok(fs.existsSync(path.join(folder, 'style.json')))
+
+    // A lost index starts the history again, without the old version folders.
+    fs.rmSync(path.join(folder, '.versions', 'index.json'))
+    await app.versions.ensureBaseline(folder)
+    assert.deepEqual(app.versions.styleVersions(folder).versions.map((version) => version.n), [0])
+    assert.equal(fs.existsSync(path.join(folder, '.versions', '2')), false)
+  } finally {
+    await cleanup()
+  }
+})
+
+test('the skills list: user skills and enabled plugins’ skills, without armaan-longform', async () => {
+  const { app, claude, cleanup } = workspace()
+  try {
+    const user = path.join(claude, 'skills', 'design-md')
+    fs.mkdirSync(user, { recursive: true })
+    fs.writeFileSync(path.join(user, 'SKILL.md'), '---\nname: design-md\ndescription: "Brand looks"\n---\nbody')
+    const plugin = path.join(claude, 'plugins', 'cache', 'ui', '1.0.0')
+    fs.mkdirSync(path.join(plugin, 'skills', 'ui-styling'), { recursive: true })
+    fs.writeFileSync(path.join(plugin, 'skills', 'ui-styling', 'SKILL.md'), '---\nname: ui-styling\ndescription: Styling\n---\n')
+    const off = path.join(claude, 'plugins', 'cache', 'off', '1.0.0')
+    fs.mkdirSync(path.join(off, 'skills', 'hidden'), { recursive: true })
+    fs.writeFileSync(path.join(off, 'skills', 'hidden', 'SKILL.md'), '---\nname: hidden\n---\n')
+    fs.writeFileSync(path.join(claude, 'settings.json'), JSON.stringify({ enabledPlugins: { 'ui-pro@market': true, 'off@market': false } }))
+    fs.writeFileSync(path.join(claude, 'plugins', 'installed_plugins.json'), JSON.stringify({ plugins: { 'ui-pro@market': [{ installPath: plugin }], 'off@market': [{ installPath: off }] } }))
+    // A linked skill folder counts too.
+    const shared = path.join(claude, 'elsewhere', 'no-slop')
+    fs.mkdirSync(shared, { recursive: true })
+    fs.writeFileSync(path.join(shared, 'SKILL.md'), '---\nname: no-slop\ndescription: Plain words\n---\n')
+    fs.symlinkSync(shared, path.join(claude, 'skills', 'no-slop'), 'junction')
+    const names = app.skills.installedSkills().map((skill) => skill.name)
+    assert.deepEqual(names, ['design-md', 'no-slop', 'ui-pro:ui-styling'])
+    assert.equal(app.skills.installedSkills()[0].description, 'Brand looks')
+  } finally {
+    await cleanup()
+  }
+})
+
+test('the reference board: pictures checked by their bytes, at most 3 starred, removal deletes the file', async () => {
+  const { app, storage, cleanup } = workspace()
+  try {
+    app.chat.createStyle('board', 'Board')
+    let view = await app.refs.addBoardPictureBytes('board', new Uint8Array(png()))
+    assert.equal(view.refs.length, 1)
+    const first = view.refs[0]
+    assert.ok(fs.existsSync(path.join(storage, 'styles', 'board', 'refs', 'inputs', first.name)))
+    if (ENGINE_PYTHON) assert.ok(first.colours.length >= 1, 'the engine found its colours')
+    await assert.rejects(app.refs.addBoardPictureBytes('board', new Uint8Array(Buffer.from('<svg/>'))), /PNG, JPG and WebP/)
+    for (let n = 0; n < 3; n++) view = await app.refs.addBoardPictureBytes('board', new Uint8Array(png()))
+    for (const ref of view.refs.slice(0, 3)) view = await app.refs.starBoardRef('board', ref.id, true)
+    await assert.rejects(app.refs.starBoardRef('board', view.refs[3].id, true), /at most 3/)
+    view = await app.refs.removeBoardRef('board', first.id)
+    assert.equal(view.refs.length, 3)
+    assert.equal(fs.existsSync(path.join(storage, 'styles', 'board', 'refs', 'inputs', first.name)), false)
+    // Website addresses are checked before anything is fetched.
+    await assert.rejects(app.refs.addBoardLink('board', 'http://127.0.0.1/page'), /public web address/)
+  } finally {
+    await cleanup()
+  }
+})
+
+/** A fake Claude Code first on PATH that streams like the real one, records its args and prompt, and edits style.json. */
+function fakeClaude(dir, mode = 'ok') {
+  const bin = path.join(dir, 'bin')
+  fs.mkdirSync(bin, { recursive: true })
+  fs.writeFileSync(path.join(bin, 'mode.txt'), mode)
+  fs.writeFileSync(path.join(bin, 'fake-claude.js'), `
+const fs = require('fs'), path = require('path')
+const args = process.argv.slice(2)
+if (!args.includes('-p')) { console.log('2.9.0 (Claude Code)'); process.exit(0) }
+let prompt = ''
+process.stdin.on('data', (chunk) => { prompt += chunk })
+process.stdin.on('end', () => {
+  fs.appendFileSync(path.join(__dirname, 'calls.jsonl'), JSON.stringify({ args, prompt, cwd: process.cwd() }) + '\\n')
+  const mode = fs.readFileSync(path.join(__dirname, 'mode.txt'), 'utf8').trim()
+  if (mode === 'stale-stderr' && args.includes('--resume')) {
+    // As the real CLI may: the reason on stderr only, before any output.
+    process.stderr.write('No conversation found with session ID: ' + args[args.indexOf('--resume') + 1] + '\\n')
+    process.exit(1)
+  }
+  if (mode === 'stale' && args.includes('--resume')) {
+    console.log(JSON.stringify({ type: 'result', subtype: 'error_during_execution', is_error: true, result: 'No conversation found with session ID ' + args[args.indexOf('--resume') + 1] }))
+    process.exit(1)
+  }
+  const session = args.includes('--resume') ? args[args.indexOf('--resume') + 1] : '22222222-3333-4444-8555-666666666666'
+  console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: session }))
+  const file = path.join(process.cwd(), 'style.json')
+  if (mode === 'delete-style') fs.rmSync(file)
+  else {
+    const style = JSON.parse(fs.readFileSync(file, 'utf8'))
+    style.palette = { warm: { hex: '#ff8800', role: 'warm' } }
+    fs.writeFileSync(file, JSON.stringify(style, null, 2))
+  }
+  console.log(JSON.stringify({ type: 'assistant', message: { id: 'm-' + Date.now(), content: [{ type: 'text', text: 'Made the palette warmer.' }] } }))
+  console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, session_id: session, usage: { input_tokens: 10, output_tokens: 5 } }))
+})
+`)
+  if (process.platform === 'win32') fs.writeFileSync(path.join(bin, 'claude.cmd'), '@echo off\r\nnode "%~dp0\\fake-claude.js" %*\r\n')
+  else {
+    fs.writeFileSync(path.join(bin, 'claude'), `#!/usr/bin/env node\nrequire(${JSON.stringify(path.join(bin, 'fake-claude.js'))})\n`)
+    fs.chmodSync(path.join(bin, 'claude'), 0o755)
+  }
+  const pathBefore = process.env.PATH
+  process.env.PATH = `${bin}${path.delimiter}${pathBefore}`
+  return {
+    calls: () => { try { return fs.readFileSync(path.join(bin, 'calls.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)) } catch { return [] } },
+    mode: (next) => fs.writeFileSync(path.join(bin, 'mode.txt'), next),
+    restore: () => { process.env.PATH = pathBefore }
+  }
+}
+
+test('a chat message runs Claude in the style folder, streams the reply, saves the session and makes a version; the next one resumes on its own model', async () => {
+  const { app, dir, storage, claude: claudeDir, cleanup } = workspace()
+  const user = path.join(claudeDir, 'skills', 'design-md')
+  fs.mkdirSync(user, { recursive: true })
+  fs.writeFileSync(path.join(user, 'SKILL.md'), '---\nname: design-md\ndescription: Brand looks\n---\n')
+  const claude = fakeClaude(dir)
+  try {
+    app.chat.createStyle('chat', 'Chat')
+    app.chat.setStyleSkills('chat', ['design-md'])
+    let view = app.chat.sendStyleMessage('chat', { text: 'Warmer colours, please.', model: 'sonnet', effort: 'medium' })
+    assert.equal(view.running, true)
+    assert.throws(() => app.chat.sendStyleMessage('chat', { text: 'again', model: 'sonnet', effort: 'medium' }), /already being written/)
+    // While the reply is written, the style's files are the chat's.
+    await assert.rejects(app.refs.addBoardPictureBytes('chat', new Uint8Array(png())), /changing this style/)
+    assert.throws(() => app.styles.deleteStyle('chat'), /changing this style/)
+    await until('the reply', () => !app.chat.styleChatView('chat').running)
+    view = app.chat.styleChatView('chat')
+    const reply = view.messages[1]
+    assert.equal(reply.text, 'Made the palette warmer.')
+    assert.equal(reply.tokens, 15)
+    assert.equal(reply.version, 1, reply.error)
+    const first = claude.calls()[0]
+    assert.equal(path.resolve(first.cwd), path.resolve(path.join(storage, 'styles', 'chat')))
+    assert.match(first.prompt, /task=style-chat style=/)
+    assert.match(first.prompt, /Skills ticked for this style: design-md/)
+    assert.match(first.prompt, /The person says:\nWarmer colours, please\./)
+    assert.ok(!first.args.includes('--resume'))
+    const saved = JSON.parse(fs.readFileSync(path.join(storage, 'styles', 'chat', '.chat', 'conversation.json'), 'utf8'))
+    assert.equal(saved.sessionId, '22222222-3333-4444-8555-666666666666')
+
+    // The next message continues the session, on the model chosen for it, without repeating the setup.
+    app.chat.sendStyleMessage('chat', { text: 'Now a little cooler.', model: 'haiku', effort: 'low' })
+    await until('the second reply', () => !app.chat.styleChatView('chat').running)
+    const second = claude.calls()[1]
+    assert.equal(second.args[second.args.indexOf('--resume') + 1], '22222222-3333-4444-8555-666666666666')
+    assert.equal(second.args[second.args.indexOf('--model') + 1], 'haiku')
+    assert.equal(second.args[second.args.indexOf('--effort') + 1], 'low')
+    assert.equal(second.prompt, 'Now a little cooler.')
+  } finally {
+    claude.restore()
+    await cleanup()
+  }
+})
+
+for (const [mode, how] of [['stale', 'in its result'], ['stale-stderr', 'on stderr only']]) test(`a session that can’t continue (said ${how}) starts again with a summary of the chat`, async () => {
+  const { app, dir, cleanup } = workspace()
+  const claude = fakeClaude(dir)
+  try {
+    app.chat.createStyle('stale', 'Stale')
+    app.chat.sendStyleMessage('stale', { text: 'Make it blue.', model: 'sonnet', effort: 'medium' })
+    await until('the first reply', () => !app.chat.styleChatView('stale').running)
+    claude.mode(mode)
+    app.chat.sendStyleMessage('stale', { text: 'And bolder type.', model: 'opus', effort: 'medium' })
+    await until('the second reply', () => !app.chat.styleChatView('stale').running)
+    const calls = claude.calls()
+    assert.equal(calls.length, 3)
+    assert.ok(calls[1].args.includes('--resume'))
+    assert.ok(!calls[2].args.includes('--resume'))
+    assert.match(calls[2].prompt, /What was said so far:\nPerson: Make it blue\.\nYou: Made the palette warmer\./)
+    assert.match(calls[2].prompt, /The person says:\nAnd bolder type\./)
+    assert.equal(app.chat.styleChatView('stale').messages[3].error, undefined)
+  } finally {
+    claude.restore()
+    await cleanup()
+  }
+})
+
+test('a reply that removes style.json leaves the chat, the list and Go back working', async () => {
+  const { app, dir, storage, cleanup } = workspace()
+  const claude = fakeClaude(dir, 'delete-style')
+  try {
+    app.chat.createStyle('gone', 'Gone')
+    app.chat.sendStyleMessage('gone', { text: 'Start over.', model: 'sonnet', effort: 'medium' })
+    await until('the reply', () => !app.chat.styleChatView('gone').running)
+    const folder = path.join(storage, 'styles', 'gone')
+    assert.equal(fs.existsSync(path.join(folder, 'style.json')), false)
+    // Listed as damaged, so the workspace can still open it.
+    const listed = app.styles.styleLibrary().find((style) => style.name === 'gone')
+    assert.ok(listed && !listed.complete)
+    assert.doesNotThrow(() => app.chat.stopStyleMessage('gone'))
+    const versions = app.chat.styleVersionsView('gone')
+    assert.equal(versions.versions.at(-1).message, 'Start over.', JSON.stringify(app.chat.styleChatView('gone').messages.at(-1)))
+    await app.chat.restoreStyleVersion('gone', 0)
+    assert.ok(fs.existsSync(path.join(folder, 'style.json')))
+  } finally {
+    claude.restore()
+    await cleanup()
+  }
+})
+
+test('a video’s copy of a style leaves the workspace’s own folders out', async () => {
+  const { app, cleanup } = workspace()
+  try {
+    const root = path.join('S', 'styles', 'warm')
+    assert.equal(app.styleCopyFilter(root, root), true)
+    assert.equal(app.styleCopyFilter(root, path.join(root, 'style.json')), true)
+    // The reference board is the workspace's: no video task reads it (Phase 9 review).
+    assert.equal(app.styleCopyFilter(root, path.join(root, 'refs', 'inputs', 'board.json')), false)
+    assert.equal(app.styleCopyFilter(root, path.join(root, 'refs', 'style-sample.png')), true)
+    for (const own of ['.chat', '.versions', '.work', 'runner']) {
+      assert.equal(app.styleCopyFilter(root, path.join(root, own)), false)
+      assert.equal(app.styleCopyFilter(root, path.join(root, own, 'conversation.json')), false)
+    }
+    assert.equal(app.styleCopyFilter(root, path.join(root, 'characters', '.chat')), true)
+  } finally {
+    await cleanup()
+  }
+})

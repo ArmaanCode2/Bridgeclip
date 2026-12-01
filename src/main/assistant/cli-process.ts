@@ -57,6 +57,8 @@ export function wellKnownCliDirectories(home = homedir(), platform = process.pla
       join(home, '.local', 'bin'),
       join(appData, 'npm'),
       join(localAppData, 'Programs', 'claude'),
+      // The Antigravity CLI's installer (Long-form mode).
+      join(localAppData, 'agy', 'bin'),
       join(localAppData, 'Microsoft', 'WinGet', 'Links'),
       join(home, 'scoop', 'shims'),
       join(home, '.bun', 'bin'),
@@ -128,8 +130,11 @@ function resolveWindowsShim(shim: string, pathEntries: string[]): ResolvedCli | 
   }
 }
 
+/** The CLIs BridgeClip starts: the assistant's two, and the Antigravity CLI for Long-form. */
+export type CliName = 'claude' | 'codex' | 'agy'
+
 /** Find a CLI on the login-shell PATH, then the process PATH, then well-known folders. */
-function findCli(name: 'claude' | 'codex', shellPath: string | null): ResolvedCli | null {
+function findCli(name: CliName, shellPath: string | null): ResolvedCli | null {
   const entries = uniquePath([
     ...(shellPath ?? '').split(delimiter),
     ...(process.env.PATH ?? '').split(delimiter),
@@ -155,12 +160,12 @@ function findCli(name: 'claude' | 'codex', shellPath: string | null): ResolvedCl
   return null
 }
 
-export async function resolveCli(name: 'claude' | 'codex'): Promise<ResolvedCli | null> {
+export async function resolveCli(name: CliName): Promise<ResolvedCli | null> {
   return findCli(name, await loginShellPath())
 }
 
 /** resolveCli for code that cannot wait: the login-shell PATH counts only once it has been read. */
-export function resolveCliNow(name: 'claude' | 'codex'): ResolvedCli | null {
+export function resolveCliNow(name: CliName): ResolvedCli | null {
   return findCli(name, knownShellPath)
 }
 
@@ -275,9 +280,9 @@ export function stopAllCliRuns(): void {
 }
 
 /** Run a short CLI command (status checks) and collect its output. */
-export function runCliCommand(cli: ResolvedCli, args: string[], env: Record<string, string>, timeoutMs = 20000): Promise<{ code: number | null; stdout: string; stderr: string }> {
+export function runCliCommand(cli: ResolvedCli, args: string[], env: Record<string, string>, timeoutMs = 20000, cwd?: string): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
-    execFile(cli.command, [...cli.prefixArgs, ...args], { env, timeout: timeoutMs, maxBuffer: 1024 * 1024, windowsHide: true }, (error, stdout, stderr) => {
+    execFile(cli.command, [...cli.prefixArgs, ...args], { env, cwd, timeout: timeoutMs, maxBuffer: 1024 * 1024, windowsHide: true }, (error, stdout, stderr) => {
       const code = error && typeof (error as NodeJS.ErrnoException & { code?: unknown }).code === 'number'
         ? (error as unknown as { code: number }).code
         : error ? null : 0

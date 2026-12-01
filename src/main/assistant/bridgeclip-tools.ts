@@ -1,4 +1,4 @@
-import { randomUUID } from 'crypto'
+import { createHash } from 'crypto'
 import { basename, join } from 'path'
 import { dialog, shell, type BrowserWindow } from 'electron'
 import { CAPTION_PRESETS, CAPTION_PRESET_IDS, DEFAULT_CAPTION_PRESET } from '../../shared/caption-presets'
@@ -6,8 +6,8 @@ import { DURATION_IDS, DURATION_OPTIONS, VIDEO_SPEED_OPTIONS, CLIP_REQUEST_MAX_C
 import type { ClipJobRequest, JobSnapshot } from '../../shared/jobs'
 import { isActiveJobStatus } from '../../shared/jobs'
 import type { JobOutput } from '../../shared/job-output'
-import type { Automation, AutomationUpdate } from '../../shared/automations'
-import { AUTOMATION_PLATFORMS } from '../../shared/automations'
+import type { Automation, AutomationContent, AutomationUpdate } from '../../shared/automations'
+import { AUTOMATION_PLATFORMS, nextAutomationContent, reorderQueuedContent } from '../../shared/automations'
 import type { CandidateEdit } from '../../shared/clip-editor'
 import { defaultCaption, defaultFacebookFormat, youtubeTitleFor, type PostClipRequest, type PostRecord } from '../../shared/zernio-posts'
 import { isPostableAccount, ZERNIO_PLATFORM_NAMES, type ZernioAccount, type ZernioPlatform } from '../../shared/zernio'
@@ -37,7 +37,7 @@ import {
   updateAutomationContent
 } from '../automations'
 import { getZernioOverview, readCachedOverview } from '../zernio/service'
-import { cancelPost, listPosts, probeClipForPosting, publishClip, refreshPosts, reschedulePost, retryPost } from '../zernio/posts'
+import { cancelPost, listPosts, probeClipForPosting, publishClip, refreshPosts, releaseAttempt, reschedulePost, retryPost } from '../zernio/posts'
 import { logger } from '../logger'
 import { AssistantToolError, type AssistantToolSpec } from './tool-types'
 
@@ -188,10 +188,61 @@ function accountLabel(account: ZernioAccount): string {
   return `${ZERNIO_PLATFORM_NAMES[account.platform as ZernioPlatform] ?? account.platform} ${name}`
 }
 
+/**
+ * One posting attempt per clip and set of accounts, not per call (BUG-014). Zernio's double-post
+ * guard is tied to the attempt: a repeat after a post Zernio didn't confirm replays the same request,
+ * or is refused with "check your Zernio dashboard", instead of uploading and posting a second time.
+ */
+function postAttemptId(clipPath: string, targets: readonly { accountId: string }[]): string {
+  const key = JSON.stringify([clipPath, targets.map((target) => target.accountId).sort()])
+  return `assistant-${createHash('sha256').update(key).digest('hex').slice(0, 40)}`
+}
+
+/** update_automation fields that change where, when or how an automation publishes. */
+const PUBLISHING_FIELDS = ['accountIds', 'profileId', 'times', 'timezone', 'metadataMode', 'youtubeVisibility', 'youtubeMadeForKids'] as const
+
+/**
+ * Where, when and how an automation publishes, plus what a card adds (a caption, the queue order).
+ * An approval card about the automation rests on it: a change while the card is open voids the Allow.
+ */
+function automationFingerprint(id: unknown, extra: unknown = null): string {
+  const automation = findAutomation(id)
+  return JSON.stringify([automation.enabled, automation.profileId, automation.accounts, automation.times, automation.timezone,
+    automation.metadataMode, automation.youtubeVisibility, automation.youtubeMadeForKids, extra])
+}
+
+/** The accounts an automation posts to, named when Zernio can say. */
+async function automationTargets(automation: Automation): Promise<string> {
+  const accounts = await socialAccounts().catch(() => [] as ZernioAccount[])
+  return automation.accounts.map((target) => {
+    const account = accounts.find((item) => item.id === target.accountId)
+    return account ? accountLabel(account) : target.platform
+  }).join(', ') || 'no accounts'
+}
+
+/**
+ * The caption a queued clip goes out with. AI captions replace it on each platform they are written
+ * for, and TikTok posts the caption approved in its review.
+ */
+function captionLine(automation: Pick<Automation, 'metadataMode' | 'accounts'>, item: AutomationContent): string {
+  const base = automation.metadataMode === 'ai'
+    ? `Caption: AI writes one for each platform when it posts; otherwise “${item.caption}”`
+    : `Caption: ${item.caption || '(none)'}`
+  const tiktok = automation.accounts.some((account) => account.platform === 'tiktok') ? item.tiktokApproval?.caption : undefined
+  return tiktok ? `${base} (TikTok: “${tiktok}”)` : base
+}
+
+/** The next clip's identity and words, for fingerprints: what a card about the automation showed. */
+function nextShown(automation: Automation): unknown {
+  const next = nextAutomationContent(automation)
+  return next ? [next.id, next.title, next.caption, next.tiktokApproval?.caption ?? null] : null
+}
+
 function waitForJob(jobId: string, timeoutMs: number, signal: AbortSignal): Promise<JobSnapshot | null> {
   return new Promise((resolve) => {
     const current = getJob(jobId)
-    if (!current || !isActiveJobStatus(current.status)) return resolve(current)
+    // An abort listener never fires for a signal that is already aborted (BUG-015).
+    if (!current || !isActiveJobStatus(current.status) || signal.aborted) return resolve(current)
     let unsubscribe = (): void => {}
     const finish = (): void => {
       clearTimeout(timer)
@@ -257,7 +308,8 @@ export function createBridgeClipTools(host: ToolHost): AssistantToolSpec[] {
         const gaps = setupGaps(setupInputFromSettings(settings))
         return {
           aiProvider: AI_PROVIDER_LABELS[settings.aiProvider],
-          transcription: settings.transcriptionSource === 'local' ? `Local Whisper (${settings.localWhisperMode === 'server' ? 'server' : settings.localWhisperModel})` : 'Cloud (OpenRouter)',
+          transcription: settings.transcriptionSource === 'local' ? `Local Whisper (${settings.localWhisperMode === 'server' ? 'server' : settings.localWhisperModel})`
+            : settings.transcriptionSource === 'endpoint' ? `Your endpoint (${settings.transcriptionEndpointModel || 'no model set'})` : 'Cloud (OpenRouter)',
           readyToMakeClips: gaps.length === 0,
           stillNeeded: gaps.map((gap) => gap.message),
           openrouterKeySaved: Boolean(settings.openrouterApiKey),
@@ -382,9 +434,10 @@ export function createBridgeClipTools(host: ToolHost): AssistantToolSpec[] {
         })
         const preset = CAPTION_PRESETS.find((item) => item.id === (input.captionStyle ?? DEFAULT_CAPTION_PRESET))
         const chosen = loadSettings()
+        const transcriptionUse = chosen.transcriptionSource === 'endpoint' ? 'Transcription uses your own endpoint.' : 'Transcription runs on this computer.'
         const usage = chosen.aiProvider === 'openrouter'
-          ? (chosen.transcriptionSource === 'cloud' ? 'Uses your OpenRouter credit for transcription and planning.' : 'Uses your OpenRouter credit for planning. Transcription runs on this computer.')
-          : `Uses your ${chosen.aiProvider === 'claude-plan' ? 'Claude plan' : `${AI_PROVIDER_LABELS[chosen.aiProvider]} account`} for planning. ${chosen.transcriptionSource === 'cloud' ? 'Transcription uses your OpenRouter credit.' : 'Transcription runs on this computer.'}`
+          ? (chosen.transcriptionSource === 'cloud' ? 'Uses your OpenRouter credit for transcription and planning.' : `Uses your OpenRouter credit for planning. ${transcriptionUse}`)
+          : `Uses your ${chosen.aiProvider === 'claude-plan' ? 'Claude plan' : chosen.aiProvider === 'agy-plan' ? 'Google plan' : `${AI_PROVIDER_LABELS[chosen.aiProvider]} account`} for planning. ${chosen.transcriptionSource === 'cloud' ? 'Transcription uses your OpenRouter credit.' : transcriptionUse}`
         return [
           `Video: ${label}`,
           `${input.workflow === 'review' ? 'Review & edit' : 'Automatic'} · ${input.mode === 'economy' ? 'Economy' : 'Quality'} · ${input.aspectRatio ?? '9:16'}${input.speed && input.speed !== 1 ? ` · ${input.speed}×` : ''}`,
@@ -761,7 +814,7 @@ export function createBridgeClipTools(host: ToolHost): AssistantToolSpec[] {
     {
       name: 'update_automation',
       title: 'Update an automation',
-      description: 'Change an automation: name, on/off, the Zernio profile and accounts it posts to (all accounts must belong to that profile; get them from list_social_accounts), daily posting times (HH:mm, 24-hour) and time zone (IANA, e.g. America/New_York), AI or manual captions, and YouTube visibility. Omitted fields stay the same. Turning posting on, or changing where or when an enabled automation posts, needs the user\'s approval.',
+      description: 'Change an automation: name, on/off, the Zernio profile and accounts it posts to (all accounts must belong to that profile; get them from list_social_accounts), daily posting times (HH:mm, 24-hour) and time zone (IANA, e.g. America/New_York), AI or manual captions, and YouTube visibility. Omitted fields stay the same. Turning posting on, or changing where, when or how an enabled automation posts, needs the user\'s approval.',
       inputSchema: object({
         automationId: { type: 'string', pattern: ID_PATTERN },
         name: { type: 'string', minLength: 1, maxLength: 80 },
@@ -778,19 +831,34 @@ export function createBridgeClipTools(host: ToolHost): AssistantToolSpec[] {
       confirm: async (input) => {
         const automation = findAutomation(input.automationId)
         const enabled = (input.enabled as boolean | undefined) ?? automation.enabled
-        const where = input.accountIds !== undefined || input.profileId !== undefined
-        const when = input.times !== undefined || input.timezone !== undefined
-        if (!enabled || (!(input.enabled === true && !automation.enabled) && !where && !when)) return null
+        // Anything that changes where, when or how an enabled automation publishes asks (BUG-012).
+        const publishing = PUBLISHING_FIELDS.some((key) => input[key] !== undefined)
+        if (!enabled || (!(input.enabled === true && !automation.enabled) && !publishing)) return null
         const accounts = await socialAccounts().catch(() => [] as ZernioAccount[])
         const ids = (input.accountIds as string[] | undefined) ?? automation.accounts.map((account) => account.accountId)
         const labels = ids.map((id) => { const account = accounts.find((item) => item.id === id); return account ? accountLabel(account) : id })
         const times = (input.times as string[] | undefined) ?? automation.times
+        const platformOf = (id: string): string | undefined => accounts.find((item) => item.id === id)?.platform ?? automation.accounts.find((item) => item.accountId === id)?.platform
+        const youtube = input.youtubeVisibility !== undefined || input.youtubeMadeForKids !== undefined || ids.some((id) => platformOf(id) === 'youtube')
+        const visibility = (input.youtubeVisibility as string | undefined) ?? automation.youtubeVisibility
+        const madeForKids = (input.youtubeMadeForKids as boolean | undefined) ?? automation.youtubeMadeForKids
+        const mode = (input.metadataMode as 'ai' | 'manual' | undefined) ?? automation.metadataMode
+        // What will go out first, under the new accounts and caption mode: the queue may have been
+        // filled while the automation was off, with no card (BUG-012).
+        const after = { metadataMode: mode, accounts: ids.map((id) => ({ accountId: id, platform: (platformOf(id) ?? '') as AutomationUpdate['accounts'][number]['platform'] })) }
+        const next = nextAutomationContent({ accounts: after.accounts, content: automation.content })
+        const queued = automation.content.filter((item) => item.status === 'queued').length
         return [
           `${automation.enabled ? 'Change scheduled posting for' : 'Turn on scheduled posting for'} “${automation.name}”.`,
           `Posts the next queued clip publicly to: ${labels.join(', ') || 'no accounts yet'}`,
-          `Every day at ${times.join(', ') || 'no times yet'} (${(input.timezone as string | undefined) ?? automation.timezone})`
+          `Every day at ${times.join(', ') || 'no times yet'} (${(input.timezone as string | undefined) ?? automation.timezone})`,
+          `Captions: ${mode === 'ai' ? 'written by AI for each platform' : 'each clip’s own caption'}`,
+          ...(youtube ? [`YouTube: ${visibility}, ${madeForKids ? 'made for kids' : 'not made for kids'}`] : []),
+          `Queue: ${queued} ${queued === 1 ? 'clip' : 'clips'}. Next to post: ${next ? `“${next.title}”` : 'nothing is ready to post'}`,
+          ...(next ? [captionLine(after, next)] : [])
         ]
       },
+      fingerprint: (input) => automationFingerprint(input.automationId, nextShown(findAutomation(input.automationId))),
       run: async (input) => {
         const automation = findAutomation(input.automationId)
         let accounts = automation.accounts
@@ -838,12 +906,27 @@ export function createBridgeClipTools(host: ToolHost): AssistantToolSpec[] {
     {
       name: 'add_clips_to_automation',
       title: 'Added clips to an automation',
-      description: 'Copy Library clips into an automation\'s posting queue (up to 30 at a time).',
+      description: 'Copy Library clips into an automation\'s posting queue (up to 30 at a time). When the automation is switched on, the user approves first, since the clips will post publicly.',
       inputSchema: object({
         automationId: { type: 'string', pattern: ID_PATTERN },
         runId: runIdProperty,
         clipIndices: { type: 'array', items: clipIndexProperty, minItems: 1, maxItems: 30 }
       }, ['automationId', 'runId', 'clipIndices']),
+      // A switched-on automation publishes whatever is queued at its next time (BUG-012).
+      confirm: async (input) => {
+        const automation = findAutomation(input.automationId)
+        if (!automation.enabled) return null
+        const indices = input.clipIndices as number[]
+        const titles = await runOutput(input.runId).then(({ output }) =>
+          indices.map((index) => output.clips.find((clip) => clip.clip_index === index)?.summary || `Clip ${index + 1}`), () => null)
+        return [
+          `Add ${indices.length} ${indices.length === 1 ? 'clip' : 'clips'} to “${automation.name}”, which is switched on.`,
+          ...(titles ? [`Clips: ${titles.map((title) => `“${title}”`).join(', ')}`] : []),
+          `They post publicly, one at each scheduled time, to: ${await automationTargets(automation)}`,
+          `Every day at ${automation.times.join(', ') || 'no times yet'} (${automation.timezone})`
+        ]
+      },
+      fingerprint: (input) => automationFingerprint(input.automationId),
       run: async (input) => {
         const automations = await addLibraryClipsToAutomation(input.automationId, libraryPath(input.runId), input.clipIndices)
         host.dataChanged('automations')
@@ -854,13 +937,30 @@ export function createBridgeClipTools(host: ToolHost): AssistantToolSpec[] {
     {
       name: 'edit_automation_clip',
       title: 'Edited a queued clip',
-      description: 'Change the title and caption of a clip in an automation queue.',
+      description: 'Change the title and caption of a clip in an automation queue. When the automation is switched on, the user approves first.',
       inputSchema: object({
         automationId: { type: 'string', pattern: ID_PATTERN },
         contentId: { type: 'string', pattern: ID_PATTERN },
         title: { type: 'string', minLength: 1, maxLength: 500 },
         caption: { type: 'string', maxLength: 63206 }
       }, ['automationId', 'contentId']),
+      // The scheduler posts the queued title and caption as they are (BUG-012).
+      confirm: async (input) => {
+        const automation = findAutomation(input.automationId)
+        const item = automation.content.find((content) => content.id === input.contentId)
+        if (!automation.enabled || !item) return null
+        const edited = { ...item, title: (input.title as string | undefined) ?? item.title, caption: (input.caption as string | undefined) ?? item.caption }
+        return [
+          `Change “${item.title}” in “${automation.name}”, which is switched on.`,
+          `Title: ${edited.title}`,
+          captionLine(automation, edited),
+          `It posts publicly to: ${await automationTargets(automation)}`
+        ]
+      },
+      fingerprint: (input) => {
+        const item = findAutomation(input.automationId).content.find((content) => content.id === input.contentId)
+        return automationFingerprint(input.automationId, item ? [item.title, item.caption] : null)
+      },
       run: async (input) => {
         const item = findAutomation(input.automationId).content.find((content) => content.id === input.contentId)
         if (!item) throw new AssistantToolError('No clip with that contentId in this automation.')
@@ -872,12 +972,29 @@ export function createBridgeClipTools(host: ToolHost): AssistantToolSpec[] {
     {
       name: 'move_automation_clip',
       title: 'Reordered a queue',
-      description: 'Move a queued clip before another queued clip, or to the end when beforeContentId is omitted.',
+      description: 'Move a queued clip before another queued clip, or to the end when beforeContentId is omitted. When the automation is switched on, the user approves first.',
       inputSchema: object({
         automationId: { type: 'string', pattern: ID_PATTERN },
         contentId: { type: 'string', pattern: ID_PATTERN },
         beforeContentId: { type: 'string', pattern: ID_PATTERN }
       }, ['automationId', 'contentId']),
+      // The order decides which clip a switched-on automation publishes next (BUG-012).
+      confirm: (input) => {
+        const automation = findAutomation(input.automationId)
+        if (!automation.enabled) return null
+        let content: AutomationContent[]
+        // An impossible move changes nothing; run reports why.
+        try { content = reorderQueuedContent(automation.content, String(input.contentId), (input.beforeContentId as string | undefined) ?? null) } catch { return null }
+        const item = automation.content.find((entry) => entry.id === input.contentId)
+        const before = automation.content.find((entry) => entry.id === input.beforeContentId)
+        const next = nextAutomationContent({ ...automation, content })
+        return [
+          `Reorder the queue of “${automation.name}”, which is switched on.`,
+          `Move “${item?.title ?? 'this clip'}” ${before ? `before “${before.title}”` : 'to the end'}.`,
+          `Next to post: ${next ? `“${next.title}”` : 'nothing is ready to post'}`
+        ]
+      },
+      fingerprint: (input) => automationFingerprint(input.automationId, findAutomation(input.automationId).content.map((entry) => [entry.id, entry.status])),
       run: async (input) => {
         reorderAutomationContent(input.automationId, input.contentId, input.beforeContentId ?? null)
         host.dataChanged('automations')
@@ -906,15 +1023,23 @@ export function createBridgeClipTools(host: ToolHost): AssistantToolSpec[] {
       title: 'Post the next clip now',
       description: 'Publish the next queued clip of an automation right now, instead of waiting for its next scheduled time.',
       inputSchema: object({ automationId: { type: 'string', pattern: ID_PATTERN } }, ['automationId']),
+      // The card names the clip the queue would post, chosen the way the scheduler chooses (BUG-013).
       confirm: async (input) => {
         const automation = findAutomation(input.automationId)
-        const next = automation.content.find((item) => item.status === 'queued')
-        const accounts = await socialAccounts().catch(() => [] as ZernioAccount[])
-        const labels = automation.accounts.map((target) => { const account = accounts.find((item) => item.id === target.accountId); return account ? accountLabel(account) : target.platform })
-        return [`Publish “${next?.title ?? 'the next queued clip'}” from “${automation.name}” now.`, `Public post to: ${labels.join(', ') || 'no accounts'}`]
+        const next = nextAutomationContent(automation)
+        if (!next) throw new AssistantToolError(`No clip in “${automation.name}” is ready to post. Clips waiting for a TikTok review or with an unapplied caption draft are skipped.`)
+        return [
+          `Publish “${next.title}” from “${automation.name}” now.`,
+          captionLine(automation, next),
+          `Public post to: ${await automationTargets(automation)}`
+        ]
       },
+      fingerprint: (input) => automationFingerprint(input.automationId, nextShown(findAutomation(input.automationId))),
       run: async (input) => {
-        const automations = await runAutomation(input.automationId)
+        // The fingerprint held, so this is the clip on the card: post exactly that one.
+        const next = nextAutomationContent(findAutomation(input.automationId))
+        if (!next) throw new AssistantToolError('No clip in this automation is ready to post.')
+        const automations = await runAutomation(input.automationId, undefined, next.id)
         host.dataChanged('automations')
         host.dataChanged('posts')
         const automation = automations.find((item) => item.id === input.automationId)
@@ -952,7 +1077,7 @@ export function createBridgeClipTools(host: ToolHost): AssistantToolSpec[] {
     {
       name: 'post_clip',
       title: 'Post a clip',
-      description: 'Publish (or schedule) a Library clip to one or more connected accounts. TikTok needs the user to review TikTok\'s settings and consent in the app, so TikTok accounts are refused here: tell the user to post TikTok from the Library\'s Post dialog. The caption defaults to the clip title plus hashtags from its tags.',
+      description: 'Publish (or schedule) a Library clip to one or more connected accounts. TikTok needs the user to review TikTok\'s settings and consent in the app, so TikTok accounts are refused here: tell the user to post TikTok from the Library\'s Post dialog. The caption defaults to the clip title plus hashtags from its tags. If Zernio did not confirm a post, retry with the same clip and the same accounts: that replays the same request instead of posting again. If Zernio says the safe retry window ended, ask the user to check their Zernio dashboard; only if the post is not there, call again with newPost.',
       inputSchema: object({
         runId: runIdProperty,
         clipIndex: clipIndexProperty,
@@ -965,7 +1090,8 @@ export function createBridgeClipTools(host: ToolHost): AssistantToolSpec[] {
         facebookFormat: { type: 'string', enum: ['feed', 'reel'] },
         threadsTopicTag: { type: 'string', maxLength: 50 },
         scheduleAt: { type: 'string', maxLength: 40, description: 'ISO 8601 date-time to schedule instead of posting now, e.g. 2026-10-02T09:00:00-04:00.' },
-        timezone: { type: 'string', maxLength: 64, description: 'IANA time zone for a scheduled post. Default: this computer\'s.' }
+        timezone: { type: 'string', maxLength: 64, description: 'IANA time zone for a scheduled post. Default: this computer\'s.' },
+        newPost: { type: 'boolean', description: 'Only after Zernio did not confirm an earlier post of this clip to these accounts AND the user has checked their Zernio dashboard and it is not there: start a new post instead of replaying that one. Default false.' }
       }, ['runId', 'clipIndex', 'accountIds']),
       describe: (input) => input.scheduleAt ? 'Schedule a post' : 'Post a clip',
       confirm: async (input) => {
@@ -981,7 +1107,8 @@ export function createBridgeClipTools(host: ToolHost): AssistantToolSpec[] {
           `Caption: ${caption.length > 280 ? `${caption.slice(0, 279)}…` : caption}`,
           ...((input.accountIds as string[]).some((id) => accounts.find((item) => item.id === id)?.platform === 'youtube')
             ? [`YouTube: “${(input.youtubeTitle as string | undefined) ?? youtubeTitleFor(title)}”, ${(input.youtubeVisibility as string | undefined) ?? 'public'}`]
-            : [])
+            : []),
+          ...(input.newPost === true ? ['A new post: the earlier one Zernio didn’t confirm is not replayed. Allow only if your Zernio dashboard shows it didn’t go out.'] : [])
         ]
       },
       run: async (input) => {
@@ -1003,8 +1130,11 @@ export function createBridgeClipTools(host: ToolHost): AssistantToolSpec[] {
         if (platforms.has('facebook') && !facebookFormat) {
           facebookFormat = await probeClipForPosting(clipPath, clip.duration_ms).then(defaultFacebookFormat, () => 'feed' as const)
         }
+        const attemptId = postAttemptId(clipPath, targets)
+        // A finished earlier attempt starts clean; one Zernio never confirmed is replayed (BUG-014).
+        releaseAttempt(attemptId, { startNew: input.newPost === true })
         const request: PostClipRequest = {
-          attemptId: randomUUID(),
+          attemptId,
           clipPath,
           clipTitle: title,
           durationMs: clip.duration_ms,
@@ -1101,9 +1231,11 @@ export function createBridgeClipTools(host: ToolHost): AssistantToolSpec[] {
           aiProvider: settings.aiProvider,
           transcriptionSource: settings.transcriptionSource,
           ...(settings.transcriptionSource === 'local' ? { localWhisperMode: settings.localWhisperMode, localWhisperModel: settings.localWhisperModel } : {}),
+          ...(settings.transcriptionSource === 'endpoint' ? { transcriptionEndpointModel: settings.transcriptionEndpointModel } : {}),
           ...(settings.aiProvider === 'gemini' ? { geminiModel: settings.geminiModel } : {}),
           ...(settings.aiProvider === 'openai-compatible' ? { openaiCompatibleModel: settings.openaiCompatibleModel } : {}),
           ...(settings.aiProvider === 'claude-plan' ? { claudePlanModel: settings.claudePlanModel, claudePlanEffort: settings.claudePlanEffort } : {}),
+          ...(settings.aiProvider === 'agy-plan' ? { agyPlanModel: settings.agyPlanModel } : {}),
           openrouterKeySaved: settings.openrouterConfigured,
           geminiKeySaved: settings.geminiConfigured,
           openaiCompatibleKeySaved: settings.openaiCompatibleConfigured,

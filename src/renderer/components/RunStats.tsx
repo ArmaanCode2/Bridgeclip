@@ -81,14 +81,15 @@ export function RunStats({ output, costs, videoSpeed }: RunStatsProps): React.JS
     />
   )
   const untracked = costNotTracked(costs)
-  const costCell = costs?.planning?.provider === 'claude-plan' ? (
+  const plan = costs?.planning?.provider === 'claude-plan' ? 'Claude' : costs?.planning?.provider === 'agy-plan' ? 'Google' : null
+  const costCell = costs && plan ? (
     <StatCell
       index={2}
       icon={<CircleDollarSign />}
       label="API cost"
       value={costs.total_estimated_cost_usd > 0 ? formatUsd(costs.total_estimated_cost_usd) : 'Included'}
       final={costs.total_estimated_cost_usd > 0 ? formatUsd(costs.total_estimated_cost_usd) : 'Included'}
-      sub={costs.total_estimated_cost_usd > 0 ? 'Picks in your Claude plan' : 'In your Claude plan'}
+      sub={costs.total_estimated_cost_usd > 0 ? `Picks in your ${plan} plan` : `In your ${plan} plan`}
     />
   ) : untracked && costs ? (
     <StatCell
@@ -235,8 +236,9 @@ function OpusClipCard({ headline, comparison, basis }: { headline: string; compa
  */
 function costNotTracked(costs: ApiCosts | null): boolean {
   if (!costs?.cost_incomplete) return false
+  // Your transcription endpoint has no price BridgeClip knows, like a Gemini key or a custom AI endpoint.
   return [costs.planning?.provider, costs.layout_vision?.provider, costs.transcription?.provider]
-    .some((provider) => provider === 'gemini' || provider === 'openai-compatible')
+    .some((provider) => provider === 'gemini' || provider === 'openai-compatible' || provider === 'endpoint')
 }
 
 /** "Transcribe $0.02 · plan $0.11", from the parts the run recorded. */

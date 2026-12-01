@@ -31,6 +31,8 @@ _protocol = None
 
 # Mirrors DURATION_OPTIONS in src/shared/job-contract.ts.
 DURATION_RANGE_IDS = ("xshort", "short", "medium", "long", "xlong", "extended", "feature")
+# What a run saves after each transcribed chunk; Continue transcribes only the rest (BUG-029).
+PARTIAL_TRANSCRIPT = "transcript.partial.json"
 
 # Known failure classes -> (message, hint). Raw engine errors can contain
 # request URLs, proxy credentials and local paths, so only these fixed strings
@@ -83,6 +85,25 @@ FAILURES = (
     (("your claude plan cannot use this model",),
      "Your Claude plan cannot use the chosen model.",
      "Pick another model on the Claude plan card in Settings → AI & transcription, then press Continue."),
+    # The Google plan, through the Antigravity CLI (agy).
+    (("agy is not signed in to google",),
+     "agy is not signed in to your Google account.",
+     "Open a terminal, run agy and sign in, then press Continue."),
+    (("your google plan reached its usage limit",),
+     "Your Google plan reached its usage limit.",
+     "Press Continue after it resets, or pick another AI provider in Settings → AI & transcription and press Continue."),
+    (("your google plan cannot use this model",),
+     "Your Google plan cannot use the chosen model.",
+     "Pick another model on the Google plan card in Settings → AI & transcription, then press Continue."),
+    (("agy took too long to answer",),
+     "agy took too long to answer.",
+     "Pick a lower effort or a faster model on the Google plan card in Settings → AI & transcription, then press Continue."),
+    (("agy could not be started",),
+     "BridgeClip could not start agy.",
+     "Check that the Antigravity CLI is installed and signed in, then press Continue. You can also pick another AI provider in Settings → AI & transcription."),
+    (("your google plan cannot read images",),
+     "This video has no speech, and your Google plan can't read its frames.",
+     "Pick an AI provider that reads images in Settings → AI & transcription, then press Continue."),
     (("too long for the chosen claude model",),
      "This request is too long for the chosen Claude model.",
      "Pick a larger model on the Claude plan card in Settings → AI & transcription, then press Continue."),
@@ -119,6 +140,35 @@ FAILURES = (
     (("ai model is not configured", "ai endpoint url is not configured"),
      "The AI provider is not fully set up.",
      "Enter the endpoint URL and model name in Settings → AI & transcription."),
+    # OpenRouter, from error_policy.OPENROUTER_ERRORS (BUG-005). Before the "out of credits", "(401)" and
+    # connection rows below. The hints have no slash or web address: main replaces those with a generic line.
+    (("openrouter rejected the api key",),
+     "OpenRouter rejected the API key.",
+     "Check your OpenRouter key in Settings → AI & transcription, then run again."),
+    (("openrouter account is out of credits",),
+     "Your OpenRouter account is out of credits.",
+     "Add credits on the OpenRouter website, or raise this key's credit limit there, then run again."),
+    (("openrouter refused the request",),
+     "OpenRouter refused the request.",
+     "The key may not be allowed to use this model, or an OpenRouter guardrail or moderation check blocked it. Check the key's settings on OpenRouter, or pick another model in Advanced mode."),
+    (("openrouter cannot run the chosen model",),
+     "OpenRouter cannot run the chosen model.",
+     "The model may have been renamed or removed, or no provider offers it with what BridgeClip needs. Pick another model in Advanced mode, or use Quality or Economy."),
+    (("openrouter is rate limiting requests",),
+     "OpenRouter is limiting requests right now.",
+     "Wait a few minutes, then run again."),
+    (("openrouter or the model is unavailable",),
+     "OpenRouter or the chosen model is unavailable right now.",
+     "Check your internet connection and retry in a few minutes. If it keeps happening, pick another model in Advanced mode."),
+    (("openrouter rejected the request",),
+     "OpenRouter rejected the request.",
+     "Retry. If it keeps happening, pick another model in Advanced mode, or report this run."),
+    (("openrouter returned an unusable response",),
+     "OpenRouter returned an unusable response.",
+     "Retry. If it keeps happening, pick another model in Advanced mode."),
+    (("the planning model returned an unusable plan",),
+     "The planning model returned a plan BridgeClip could not read.",
+     "Retry. If it keeps happening, pick another planning model."),
     (("selected planner requires a video with speech",),
      "The selected planning model cannot analyze a video without speech.",
      "Choose a planning model that supports silent-video planning in Advanced mode, or use Quality or Economy."),
@@ -137,6 +187,34 @@ FAILURES = (
     (("not enough disk space to save clips",),
      "There is not enough free disk space to finish this video.",
      "Free space on your startup disk and the output drive, then retry. Source videos can use several GB while clipping."),
+    # Speech to text → Your endpoint. Before the OpenRouter entries, so its failures never name OpenRouter.
+    (("transcription endpoint is not set up",),
+     "Your transcription endpoint is not set up.",
+     "Enter its URL and model name in Settings → AI & transcription, then use Test transcription."),
+    (("transcription endpoint rejected the api key",),
+     "Your transcription endpoint rejected the API key.",
+     "Check the key in Settings → AI & transcription → Your endpoint, then use Test transcription."),
+    (("transcription endpoint refused for credit or quota",),
+     "Your transcription endpoint refused the request for credit or quota.",
+     "Check that service's account and limits, then run again."),
+    (("transcription endpoint is rate limiting",),
+     "Your transcription endpoint is limiting requests after automatic retries.",
+     "Wait a few minutes, then run again."),
+    (("transcription endpoint could not be reached",),
+     "Your transcription endpoint could not be reached.",
+     "Check that the service is running and its URL in Settings. Test transcription shows what fails."),
+    (("transcription endpoint refused the audio as too large",),
+     "Your transcription endpoint refused the audio as too large.",
+     "Each part sent is about 10 MB of WAV audio. Raise the server's upload limit (for example nginx client_max_body_size), or use another service."),
+    (("transcription endpoint rejected the request",),
+     "Your transcription endpoint rejected the transcription request.",
+     "The model may not exist there or may not give word timestamps (verbose_json). Run Test transcription in Settings."),
+    (("transcription endpoint returned no word timestamps",),
+     "Your transcription endpoint returned a transcript without word timestamps.",
+     "Use a model that gives word timestamps, such as whisper-1. Test transcription checks this."),
+    (("transcription endpoint returned an unusable response",),
+     "Your transcription endpoint returned an unusable response.",
+     "Run Test transcription in Settings. If it passes, retry the run."),
     (("transcription authentication failed",),
      "OpenRouter rejected the transcription request.",
      "Check the OpenRouter API key in Settings."),
@@ -194,6 +272,12 @@ FAILURES = (
     (("jev review was unavailable for every candidate",),
      "Jev review was unavailable, so no clips were exported.",
      "This does not mean the video has no suitable clips. Retry later, or turn off Jev review in Settings → TypeSafe Jev and re-run to clip without it."),
+    (("too long for the review to read",),
+     "The clips were too long for Jev review to read, so no clips were exported.",
+     "This does not mean the video has no suitable clips. Choose a shorter clip length, or turn off Jev review in Settings → TypeSafe Jev and re-run."),
+    (("had no speech to review",),
+     "Jev review had no speech to read, so no clips were exported.",
+     "Jev review judges what is said. To clip moments without speech, turn off Jev review in Settings → TypeSafe Jev and re-run."),
     (("review could not finish",),
      "Clip review could not finish; no clips were exported.",
      "A review or repair response was incomplete, unavailable, or hit a limit. This does not mean the video has no suitable clips. Inspect transcript & edits in Jobs for the failed requests, then retry."),
@@ -246,6 +330,9 @@ def missing_configuration(settings, transcribes: bool = True) -> list[str]:
             missing.append("OPENAI_COMPATIBLE_URL")
         if not getattr(settings, "openai_compatible_model", None):
             missing.append("OPENAI_COMPATIBLE_MODEL")
+    elif provider == "agy-plan":
+        if not getattr(settings, "agy_plan_runner", None):
+            missing.append("AGY_PLAN_RUNNER")
     elif provider == "claude-plan":
         if not getattr(settings, "claude_plan_runner", None):
             missing.append("CLAUDE_PLAN_RUNNER")
@@ -253,9 +340,16 @@ def missing_configuration(settings, transcribes: bool = True) -> list[str]:
         missing.append("OPENROUTER_API_KEY")
     if not transcribes:
         return missing
-    if getattr(settings, "transcription_source", "cloud") == "local":
+    source = getattr(settings, "transcription_source", "cloud")
+    if source == "local":
         if getattr(settings, "local_whisper_mode", "builtin") == "server" and not getattr(settings, "local_whisper_url", None):
             missing.append("LOCAL_WHISPER_URL")
+    elif source == "endpoint":
+        # The person's own transcription service; its key is optional.
+        if not getattr(settings, "transcription_endpoint_url", None):
+            missing.append("TRANSCRIPTION_ENDPOINT_URL")
+        if not getattr(settings, "transcription_endpoint_model", None):
+            missing.append("TRANSCRIPTION_ENDPOINT_MODEL")
     elif not settings.openrouter_api_key and "OPENROUTER_API_KEY" not in missing:
         missing.append("OPENROUTER_API_KEY")
     return missing
@@ -357,7 +451,9 @@ async def run(config: dict) -> bool:
 
     settings = get_settings()
 
-    missing = missing_configuration(settings, transcribes=not config.get("resume_transcript"))
+    # A whole saved transcript skips transcription; a partial one (a run that stopped part-way) transcribes the rest.
+    resume = config.get("resume_transcript")
+    missing = missing_configuration(settings, transcribes=not resume or os.path.basename(str(resume)) == PARTIAL_TRANSCRIPT)
     if missing:
         prefix = "API keys" if all(m.endswith("_KEY") for m in missing) else "configuration"
         emit({"type": "error", "message": f"Missing required {prefix}: {', '.join(missing)}"})
@@ -403,6 +499,7 @@ async def run(config: dict) -> bool:
         keyterms=config.get("keyterms") or None,
         clip_request=config.get("clip_request"),
         resume_transcript_path=config.get("resume_transcript"),
+        chat_path=config.get("chat_file"),
     )
 
     emit({
@@ -490,11 +587,19 @@ def validate_config(config: object) -> dict:
     resume = config.get("resume_transcript")
     if resume is not None and (
         not isinstance(resume, str) or len(resume) > 4096 or "\0" in resume
-        or not os.path.isabs(resume) or os.path.basename(resume) != "transcript.json"
+        or not os.path.isabs(resume) or os.path.basename(resume) not in ("transcript.json", PARTIAL_TRANSCRIPT)
     ):
         raise ValueError("Invalid saved transcript")
-    # Local Whisper, or a saved transcript, means no cloud transcription model is used.
-    local_transcription = os.environ.get("TRANSCRIPTION_SOURCE") == "local" or resume is not None
+    partial = resume is not None and os.path.basename(resume) == PARTIAL_TRANSCRIPT
+    # Main copies the chosen chat file into the run folder under one of these names.
+    chat = config.get("chat_file")
+    if chat is not None and (
+        not isinstance(chat, str) or len(chat) > 4096 or "\0" in chat
+        or not os.path.isabs(chat) or os.path.basename(chat) not in ("chat.json", "chat.json.gz")
+    ):
+        raise ValueError("Invalid chat file")
+    # Local Whisper, the person's own endpoint, or a whole saved transcript means no OpenRouter transcription model is used.
+    local_transcription = os.environ.get("TRANSCRIPTION_SOURCE") in ("local", "endpoint") or (resume is not None and not partial)
     for field in ("planner_model", "transcription_model"):
         if config.get("clipping_mode") == "advanced":
             value = config.get(field)

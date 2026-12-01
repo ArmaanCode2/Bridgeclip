@@ -15,12 +15,12 @@ import { IconTile } from './ui/IconTile'
 export function SetupCard({ onOpenSettings, className }: { onOpenSettings: () => void; className?: string }): React.JSX.Element | null {
   const { gaps, toolsOk } = useSetupState()
   const aiProvider = useSettingsStore((s) => s.aiProvider)
-  // The Claude plan needs no key, so choosing it can finish setup on the spot. The card stays open
+  // The Claude and Google plans need no key, so choosing one can finish setup on the spot. The card stays open
   // until Done, so its model, sign-in and the move to Local Whisper can be seen.
   const shown = useRef(false)
   const [done, setDone] = useState(false)
   if (gaps.length > 0) shown.current = true
-  const reviewing = gaps.length === 0 && shown.current && aiProvider === 'claude-plan' && !done
+  const reviewing = gaps.length === 0 && shown.current && (aiProvider === 'claude-plan' || aiProvider === 'agy-plan') && !done
   const toolStatus = useSettingsStore((s) => s.toolStatus)
   const toolError = useSettingsStore((s) => s.toolError)
   const save = useSettingsStore((s) => s.save)

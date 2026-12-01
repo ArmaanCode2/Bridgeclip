@@ -12,6 +12,7 @@ import os
 import random
 import stat
 import subprocess
+import wave
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from dataclasses import dataclass, field
@@ -65,6 +66,8 @@ BUDGET_TRANSCRIPTION_MODEL = "openai/whisper-large-v3-turbo"
 BUDGET_FALLBACK_MODEL = "openai/whisper-large-v3"
 TRANSCRIPTION_ATTEMPTS_PER_MODEL = 2
 MAX_TRANSCRIPTION_RETRY_WAIT = 15.0
+# Waits between retries while the connection is down, about 100 s in all (BUG-029).
+CONNECTION_RETRY_WAITS = (2.0, 5.0, 10.0, 20.0, 30.0, 30.0)
 TRANSCRIPTION_MODEL_NAMES = {
     BUDGET_TRANSCRIPTION_MODEL: "Whisper Turbo",
     BUDGET_FALLBACK_MODEL: "Whisper Large V3",
@@ -79,10 +82,22 @@ MIN_LANGUAGE_PROBABILITY_TO_LOCK = 0.8
 TRANSCRIPTION_RANGE_PAD_SECONDS = 5.0
 MAX_TRANSCRIPTION_AUDIO_BYTES = 12 * 1024 * 1024
 MAX_TRANSCRIPTION_RESPONSE_BYTES = 4 * 1024 * 1024
+# The person's own endpoint may be a self-hosted server on the CPU: as long as Local Whisper's server path waits.
+ENDPOINT_READ_TIMEOUT_SECONDS = 1800.0
 MAI_PRICE_PER_HOUR = 0.10
 WHISPER_TURBO_PRICE_PER_HOUR = 0.0108
 WHISPER_V3_PRICE_PER_HOUR = 0.0288
 WAV_INPUT_OPTIONS = ["-protocol_whitelist", "file,pipe,fd", "-format_whitelist", "wav"]
+
+
+def endpoint_transcription_url(base: str) -> str:
+    """The transcription URL for an endpoint base such as https://api.openai.com/v1, as main builds it."""
+    raw = (base or "").strip().rstrip("/")
+    if not raw:
+        return ""
+    if raw.endswith("/audio/transcriptions"):
+        return raw
+    return f"{raw}/audio/transcriptions" if raw.endswith("/v1") else f"{raw}/v1/audio/transcriptions"
 
 
 def _estimate_transcription_cost(duration_seconds: float, model: str = TRANSCRIPTION_MODEL) -> float:
@@ -448,6 +463,7 @@ class TranscriptionService:
         keyterms: Optional[list[str]] = None,
         start_seconds: Optional[float] = None,
         end_seconds: Optional[float] = None,
+        chunk_offset: int = 0,
     ) -> TranscriptionResult:
         """
         Transcribe a video file by extracting audio first.
@@ -485,6 +501,7 @@ class TranscriptionService:
                 translate_to_english=translate_to_english,
                 keyterms=keyterms,
                 timeline_offset_seconds=window_start,
+                chunk_offset=chunk_offset,
             )
         finally:
             # Cleanup extracted audio
@@ -559,6 +576,7 @@ class TranscriptionService:
         translate_to_english: bool = False,
         keyterms: Optional[list[str]] = None,
         timeline_offset_seconds: float = 0.0,
+        chunk_offset: int = 0,
     ) -> TranscriptionResult:
         """Transcribe bounded chunks and retain timestamps on the source timeline.
 
@@ -568,13 +586,14 @@ class TranscriptionService:
         if not os.path.isfile(audio_path):
             raise TranscriptionError("Audio file not found", reason="audio_missing")
         local = self._is_local()
-        if not local and not self.settings.openrouter_api_key:
+        endpoint = self._uses_endpoint()
+        if not local and not endpoint and not self.settings.openrouter_api_key:
             raise TranscriptionProviderError("auth")
         if translate_to_english:
             raise TranscriptionError("Audio translation is not supported", reason="translation_unsupported")
         duration = await asyncio.to_thread(self._audio_duration, audio_path)
         segments: list[TranscriptSegment] = []
-        costs = TranscriptionApiCosts(provider="local" if local else "openrouter", model="")
+        costs = TranscriptionApiCosts(provider="local" if local else "endpoint" if endpoint else "openrouter", model="")
         detected_language = None
         # Local Whisper only: the language every later chunk is told to use.
         locked_language = None
@@ -583,6 +602,9 @@ class TranscriptionService:
             models = [self.settings.local_whisper_model or "small"]
             chosen = getattr(self.settings, "local_whisper_language", "auto")
             locked_language = None if chosen in (None, "", "auto") else chosen
+        elif endpoint:
+            # The person's own service: the one model they named, no OpenRouter fallbacks.
+            models = [self.settings.transcription_model]
         else:
             primary = self.settings.transcription_model
             # Keep the recovered model for the rest of this run. Retrying an
@@ -607,7 +629,13 @@ class TranscriptionService:
                 if getattr(self, 'detail_callback', None):
                     self.detail_callback(index, chunk_count)
                 chunk_language = language or locked_language
-                parsed = await self._transcribe_chunk(chunk_path, chunk_language, keyterms, end - start, models, costs)
+                try:
+                    parsed = await self._transcribe_chunk(chunk_path, chunk_language, keyterms, end - start, models, costs)
+                except TranscriptionError as error:
+                    # The person's own service failed: its messages name it, never OpenRouter.
+                    if endpoint:
+                        error.endpoint = True
+                    raise
                 detected_language = detected_language or parsed.language
                 # Later chunks reuse a detected language, which keeps spelling
                 # consistent. Detection on a chunk that opens with music or
@@ -629,10 +657,18 @@ class TranscriptionService:
                         # Diarization IDs only identify speakers within one API
                         # request; don't imply the same identity across chunks.
                         label = segment.speaker_label
-                        if label and chunk_count > 1:
-                            label = f"C{index + 1}{label}"
+                        # A run continuing a stopped one numbers its chunks after those already saved.
+                        if label and (chunk_count > 1 or chunk_offset):
+                            label = f"C{chunk_offset + index + 1}{label}"
                         segments.append(TranscriptSegment(words[0].start_time_ms, words[-1].end_time_ms,
                                                           " ".join(w.word for w in words), label, words))
+                # What is transcribed so far, saved by the caller so a failed run can continue after this chunk.
+                saved = getattr(self, "chunk_callback", None)
+                if saved and index + 1 < chunk_count:
+                    try:
+                        saved(list(segments), locked_language or detected_language, timeline_offset_seconds + core_end)
+                    except Exception:
+                        logger.warning("Could not save the transcript so far", exc_info=True)
         costs.estimated_cost_usd = round(costs.estimated_cost_usd, 8)
         return TranscriptionResult(
             segments=segments, full_text=" ".join(segment.text for segment in segments),
@@ -656,8 +692,7 @@ class TranscriptionService:
             name = TRANSCRIPTION_MODEL_NAMES.get(model, "transcription model")
             for attempt in range(TRANSCRIPTION_ATTEMPTS_PER_MODEL):
                 try:
-                    costs.attempts += 1
-                    response = await self._request_transcript(path, language, keyterms, model)
+                    response = await self._request_through_drops(path, language, keyterms, model, costs)
                     # A 200 response can be billed even if its words are unusable.
                     # Include that cost before parsing or trying another model.
                     charge = self._response_cost(response, duration, model)
@@ -669,6 +704,9 @@ class TranscriptionService:
                         costs.model = " + ".join([*seen, model])
                     return self._parse_openrouter_response(response, duration, model)
                 except TranscriptionError as error:
+                    # The connection stayed down through every retry: another model wouldn't be reached either.
+                    if _connection_lost(error):
+                        raise
                     transient = error.reason in {"rate_limit", "network"}
                     recoverable = transient or error.reason in {
                         "bad_request", "unavailable", "missing_word_timestamps", "invalid_response",
@@ -690,6 +728,25 @@ class TranscriptionService:
                     logger.info("Switching transcription model: %s -> %s", model, models[0])
                     break
         raise TranscriptionError("No transcription model available")
+
+    async def _request_through_drops(self, path: str, language: Optional[str], keyterms: Optional[list[str]],
+                                     model: str, costs: TranscriptionApiCosts) -> dict:
+        """One chunk's request, retried on the same model while the connection is down.
+
+        A dropped connection (offline, Wi-Fi roaming, a VPN reconnecting) never reached the
+        provider, so it is retried for about two minutes and never moves the run to another model.
+        """
+        for wait in (*CONNECTION_RETRY_WAITS, None):
+            costs.attempts += 1
+            try:
+                return await self._request_transcript(path, language, keyterms, model)
+            except TranscriptionProviderError as error:
+                if wait is None or not _connection_lost(error):
+                    raise
+                logger.warning("Transcription connection lost: model=%s, retrying in %ss", model, wait)
+                self._progress(f"The connection dropped. Retrying in {math.ceil(wait)} seconds...")
+                await asyncio.sleep(wait)
+        raise TranscriptionProviderError("network")
 
     @staticmethod
     def _response_cost(response: dict, duration: float, model: str) -> TranscriptionApiCosts:
@@ -734,6 +791,80 @@ class TranscriptionService:
     def _is_local(self) -> bool:
         return getattr(getattr(self, "settings", None), "transcription_source", "cloud") == "local"
 
+    def _uses_endpoint(self) -> bool:
+        return getattr(getattr(self, "settings", None), "transcription_source", "cloud") == "endpoint"
+
+    async def _request_endpoint_transcript(self, audio_path: str, language: Optional[str], keyterms: Optional[list[str]], model: str) -> dict:
+        """One chunk from the person's own OpenAI-compatible service: a file upload asking for word timestamps.
+
+        The reply is returned in the shape the OpenRouter parser reads, with words gathered from the
+        segments when a server only puts them there.
+        """
+        import httpx
+        url = endpoint_transcription_url(getattr(self.settings, "transcription_endpoint_url", ""))
+        if not url:
+            raise TranscriptionError("Transcription endpoint URL is not configured", reason="endpoint_missing")
+        if os.path.getsize(audio_path) > MAX_TRANSCRIPTION_AUDIO_BYTES:
+            raise TranscriptionError("Transcription audio chunk is too large", reason="audio_chunk_too_large")
+        audio = await asyncio.to_thread(Path(audio_path).read_bytes)
+        data: dict = {"model": model, "response_format": "verbose_json", "timestamp_granularities[]": ["word", "segment"]}
+        if language and language != "auto":
+            data["language"] = language
+        # Imported here so cloud-only runs never load the local Whisper module.
+        from clip_engine.services.local_whisper import normalize_words, vocabulary_prompt
+        # Whisper reads a prompt as earlier speech, which nudges spelling toward these words; kept short,
+        # as some services refuse a long prompt.
+        prompt = vocabulary_prompt(normalize_keyterms(keyterms))
+        if prompt:
+            data["prompt"] = prompt
+        headers = {"Accept-Encoding": "identity"}
+        key = getattr(self.settings, "transcription_endpoint_api_key", None)
+        if key:
+            headers["Authorization"] = f"Bearer {key}"
+        try:
+            # An own transport: direct, never a system proxy the network guard would refuse (BUG-003).
+            async with httpx.AsyncClient(transport=httpx.AsyncHTTPTransport(), timeout=httpx.Timeout(ENDPOINT_READ_TIMEOUT_SECONDS, connect=15.0),
+                                         follow_redirects=False) as client:
+                async with client.stream(
+                    "POST", url, data=data, files={"file": (os.path.basename(audio_path), audio, "audio/wav")}, headers=headers,
+                ) as response:
+                    if response.status_code != 200:
+                        raise _provider_failure(response.status_code, response.headers.get("Retry-After"))
+                    if response.headers.get("content-encoding", "identity").lower() != "identity":
+                        raise TranscriptionProviderError("invalid_response", response.status_code)
+                    body = bytearray()
+                    async for chunk in response.aiter_raw():
+                        if len(chunk) > MAX_TRANSCRIPTION_RESPONSE_BYTES - len(body):
+                            raise TranscriptionProviderError("response_too_large", response.status_code)
+                        body.extend(chunk)
+                    result = json.loads(body)
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.WriteError, httpx.WriteTimeout):
+            raise _dropped_connection() from None
+        except (httpx.TimeoutException, httpx.NetworkError):
+            raise TranscriptionProviderError("network") from None
+        except (ValueError, RecursionError):
+            raise TranscriptionProviderError("invalid_response") from None
+        except httpx.HTTPError:
+            raise TranscriptionProviderError("network") from None
+        if not isinstance(result, dict):
+            raise TranscriptionProviderError("invalid_response")
+        words = result.get("words")
+        if not words and isinstance(result.get("segments"), list):
+            words = [word for segment in result["segments"] if isinstance(segment, dict)
+                     for word in (segment.get("words") or []) if isinstance(word, dict)]
+        if isinstance(words, list) and words:
+            # As for a Local Whisper server: blank words dropped, times clamped to the chunk and made
+            # monotonic, so one odd word doesn't fail the job or make captions flash and overlap.
+            try:
+                with wave.open(audio_path, "rb") as wav:
+                    duration = wav.getnframes() / float(wav.getframerate() or 16000)
+            except (OSError, EOFError, wave.Error):
+                duration = None
+            if duration:
+                words = normalize_words(words, duration)
+        result["words"] = words if isinstance(words, list) else []
+        return result
+
     async def _request_local_transcript(self, audio_path: str, language: Optional[str], keyterms: Optional[list[str]], model: str) -> dict:
         """Transcribe one chunk with Whisper on this computer, at no cost."""
         # Imported here so cloud-only runs never load the local Whisper module.
@@ -758,7 +889,10 @@ class TranscriptionService:
                 return result
         model = model or getattr(getattr(self, "settings", None), "transcription_model", TRANSCRIPTION_MODEL)
         with model_request(model) as call:
-            result = await self._request_transcript_body(audio_path, language, keyterms, model)
+            if self._uses_endpoint():
+                result = await self._request_endpoint_transcript(audio_path, language, keyterms, model)
+            else:
+                result = await self._request_transcript_body(audio_path, language, keyterms, model)
             usage = result.get('usage') if isinstance(result.get('usage'), dict) else {}
             call.update(success=True, input_tokens=usage.get('prompt_tokens'),
                         output_tokens=usage.get('completion_tokens'), cost_usd=usage.get('cost'))
@@ -788,7 +922,8 @@ class TranscriptionService:
         if language and language != "auto":
             payload["language"] = language
         try:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(90.0, connect=15.0), follow_redirects=False) as client:
+            # An own transport: direct, never a system proxy the network guard would refuse (BUG-003).
+            async with httpx.AsyncClient(transport=httpx.AsyncHTTPTransport(), timeout=httpx.Timeout(90.0, connect=15.0), follow_redirects=False) as client:
                 async with client.stream(
                     "POST", "https://openrouter.ai/api/v1/audio/transcriptions",
                     headers={"Authorization": f"Bearer {self.settings.openrouter_api_key}", "Accept-Encoding": "identity"}, json=payload,
@@ -813,6 +948,8 @@ class TranscriptionService:
                             raise _provider_failure(code, response.headers.get("Retry-After"))
                         raise TranscriptionProviderError("invalid_response", response.status_code)
                     return result
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.WriteError, httpx.WriteTimeout):
+            raise _dropped_connection() from None
         except (httpx.TimeoutException, httpx.NetworkError):
             raise TranscriptionProviderError("network") from None
         except (ValueError, RecursionError):
@@ -896,6 +1033,18 @@ class TranscriptionProviderError(TranscriptionError):
         super().__init__(reason, reason=reason)
 
 
+def _dropped_connection() -> "TranscriptionProviderError":
+    """No connection, or it broke while the audio was sent: the provider never got the request."""
+    error = TranscriptionProviderError("network")
+    error.connection_lost = True
+    return error
+
+
+def _connection_lost(error: Exception) -> bool:
+    """A dropped connection, as opposed to a provider's error status or a server that is slow to answer."""
+    return isinstance(error, TranscriptionProviderError) and getattr(error, "connection_lost", False)
+
+
 def _retry_after_seconds(value: str | None) -> float | None:
     if not value:
         return None
@@ -925,6 +1074,9 @@ def _provider_failure(status: int, retry_after: str | None = None) -> Transcript
         reason = "bad_request"
     elif status == 404:
         reason = "unavailable"
+    elif status == 413:
+        # A server (often a proxy in front of a self-hosted one) refused the upload's size.
+        reason = "too_large"
     else:
         reason = "rejected"
     return TranscriptionProviderError(reason, status, _retry_after_seconds(retry_after))
@@ -998,15 +1150,8 @@ def _covers(saved: object, wanted: tuple[Optional[float], Optional[float]], dura
     return saved_end + RANGE_TOLERANCE_SECONDS >= (duration_seconds if wanted_end is None else wanted_end)
 
 
-def load_saved_transcript(path: str, wanted_range: tuple[Optional[float], Optional[float]],
-                          duration_seconds: float) -> tuple[TranscriptionResult, str, tuple[Optional[float], Optional[float]]]:
-    """Read the transcript.json an earlier run of the same video saved.
-
-    Returns the transcript, its status for ``wanted_range`` ("available", or
-    "no_speech" when nothing was said there) and the range it covers. It must be
-    for a video of ``duration_seconds`` and cover ``wanted_range`` (source
-    seconds, None for an open end), the part this run would otherwise transcribe.
-    """
+def _read_saved_transcript(path: str, duration_seconds: float) -> dict:
+    """A saved transcript file, checked: a bounded regular file in the expected shape, for this video's length."""
     try:
         info = os.lstat(path)
         if not stat.S_ISREG(info.st_mode):
@@ -1026,6 +1171,76 @@ def load_saved_transcript(path: str, wanted_range: tuple[Optional[float], Option
     if not _nonnegative_number(saved_duration) \
             or abs(saved_duration - duration_seconds) > SOURCE_DURATION_TOLERANCE_SECONDS:
         raise SavedTranscriptError("Saved transcript is for a different version of the video")
+    return data
+
+
+# What a run saves after each transcribed chunk, so a failed run can continue after it (BUG-029).
+PARTIAL_TRANSCRIPT_NAME = "transcript.partial.json"
+
+
+def is_partial_transcript(path: Optional[str]) -> bool:
+    return bool(path) and os.path.basename(path) == PARTIAL_TRANSCRIPT_NAME
+
+
+def load_partial_transcript(path: str, wanted_range: tuple[Optional[float], Optional[float]],
+                            duration_seconds: float) -> tuple[list[TranscriptSegment], Optional[str], float]:
+    """Read the transcript.partial.json a stopped run saved: the words up to where it stopped.
+
+    It must be for a video of ``duration_seconds`` and start where this run's range
+    starts. Returns its segments, its language and the source second transcription
+    continues from.
+    """
+    data = _read_saved_transcript(path, duration_seconds)
+    until = data.get("partial_until_seconds")
+    source_range = data.get("source_range")
+    if not _nonnegative_number(until) or not isinstance(source_range, list) or len(source_range) != 2 \
+            or (source_range[0] is not None and not _nonnegative_number(source_range[0])):
+        raise SavedTranscriptError("Saved transcript is not in the expected format")
+    saved_start, wanted_start = source_range[0] or 0.0, wanted_range[0] or 0.0
+    wanted_end = duration_seconds if wanted_range[1] is None else wanted_range[1]
+    # It may start earlier than this run needs (a full-source run before Jev was turned off), never later.
+    if saved_start > wanted_start + RANGE_TOLERANCE_SECONDS or not wanted_start < until <= wanted_end + RANGE_TOLERANCE_SECONDS:
+        raise SavedTranscriptError("Saved transcript covers a different part of the video")
+    language = data.get("language")
+    if language is not None and (not isinstance(language, str) or len(language) > 32):
+        raise SavedTranscriptError("Saved transcript has an invalid language")
+    # Every saved word was given to a finished chunk by its midpoint, so all of them belong before `until`;
+    # a segment may still end a little after it. Only segments wholly before this run's range are left out.
+    start_ms = round(wanted_start * 1000)
+    segments = [segment for segment in (_saved_segment(raw) for raw in data["segments"]) if segment.end_time_ms > start_ms]
+    return segments, language, float(until)
+
+
+def join_after(prefix: list["TranscriptSegment"], continuation: list["TranscriptSegment"], until: float) -> list["TranscriptSegment"]:
+    """A saved partial transcript followed by the rest, without words twice.
+
+    The continuation's audio starts a little before ``until`` (transcribe() pads its window), so its
+    words with a midpoint before ``until`` are already in the prefix and are dropped.
+    """
+    limit_ms = until * 1000
+    joined = list(prefix)
+    for segment in continuation:
+        words = [word for word in segment.words if (word.start_time_ms + word.end_time_ms) / 2 >= limit_ms]
+        if not words:
+            continue
+        if len(words) == len(segment.words):
+            joined.append(segment)
+        else:
+            joined.append(TranscriptSegment(words[0].start_time_ms, words[-1].end_time_ms, " ".join(w.word for w in words),
+                                            segment.speaker_label, words, list(segment.audio_events)))
+    return joined
+
+
+def load_saved_transcript(path: str, wanted_range: tuple[Optional[float], Optional[float]],
+                          duration_seconds: float) -> tuple[TranscriptionResult, str, tuple[Optional[float], Optional[float]]]:
+    """Read the transcript.json an earlier run of the same video saved.
+
+    Returns the transcript, its status for ``wanted_range`` ("available", or
+    "no_speech" when nothing was said there) and the range it covers. It must be
+    for a video of ``duration_seconds`` and cover ``wanted_range`` (source
+    seconds, None for an open end), the part this run would otherwise transcribe.
+    """
+    data = _read_saved_transcript(path, duration_seconds)
     if not _covers(data.get("source_range"), wanted_range, duration_seconds):
         raise SavedTranscriptError("Saved transcript covers a different part of the video")
     segments = [_saved_segment(raw) for raw in data["segments"]]

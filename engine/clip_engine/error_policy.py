@@ -21,6 +21,21 @@ LOCAL_WHISPER_ERRORS = {
     "local_whisper_gpu": "Local Whisper could not use the GPU",
 }
 
+# Failures of the person's own transcription endpoint (Speech to text → Your endpoint), by reason.
+TRANSCRIPTION_ENDPOINT_ERRORS = {
+    "auth": "Transcription endpoint rejected the API key",
+    "quota": "Transcription endpoint refused for credit or quota",
+    "rate_limit": "Transcription endpoint is rate limiting",
+    "network": "Transcription endpoint could not be reached",
+    "unavailable": "Transcription endpoint could not be reached",
+    "bad_request": "Transcription endpoint rejected the request",
+    "rejected": "Transcription endpoint rejected the request",
+    "too_large": "Transcription endpoint refused the audio as too large",
+    "invalid_response": "Transcription endpoint returned an unusable response",
+    "response_too_large": "Transcription endpoint returned an unusable response",
+    "missing_word_timestamps": "Transcription endpoint returned no word timestamps",
+}
+
 # Planning failures from Gemini or an OpenAI-compatible endpoint, by the
 # AiClientError reason. These fixed strings are all the UI ever shows.
 AI_PROVIDER_ERRORS = {
@@ -46,7 +61,47 @@ AI_PROVIDER_ERRORS = {
     "outdated": "Claude Code is too old for BridgeClip",
     "plan_limit": "Your Claude plan reached its usage limit",
     "too_long": "This request is too long for the chosen Claude model",
+    # The Google plan, through the Antigravity CLI (agy).
+    "agy_auth": "agy is not signed in to Google",
+    "agy_limit": "Your Google plan reached its usage limit",
+    "agy_model": "Your Google plan cannot use this model",
+    "agy_timeout": "agy took too long to answer",
+    "agy_not_installed": "agy could not be started",
+    "agy_images": "Your Google plan cannot read images",
 }
+
+
+# Failures on OpenRouter (the default provider), by OpenRouterError.openrouter_reason (BUG-005).
+OPENROUTER_ERRORS = {
+    "auth": "OpenRouter rejected the API key",
+    "quota": "OpenRouter account is out of credits",
+    "refused": "OpenRouter refused the request",
+    # 404: the model doesn't exist, or no provider serves it with the parameters asked for.
+    "no_endpoint": "OpenRouter cannot run the chosen model",
+    "rate_limit": "OpenRouter is rate limiting requests",
+    "unavailable": "OpenRouter or the model is unavailable",
+    "bad_request": "OpenRouter rejected the request",
+    "invalid_response": "OpenRouter returned an unusable response",
+}
+# Any provider: the planner's reply could not be read as a plan, on every attempt.
+UNUSABLE_PLAN_ERROR = "The planning model returned an unusable plan"
+
+
+def openrouter_reason(error: BaseException) -> str | None:
+    """The OpenRouterError reason anywhere in the error's cause chain, if any."""
+    seen = set()
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        reason = getattr(current, "openrouter_reason", None)
+        if reason in OPENROUTER_ERRORS:
+            return reason
+        current = current.__cause__ or current.__context__
+    return None
+
+
+def unusable_plan(error: BaseException) -> bool:
+    return type(error).__name__ == "IntelligencePlanningError" and getattr(error, "unusable_reply", False) is True
 
 
 def ai_provider_reason(error: BaseException) -> str | None:
@@ -110,8 +165,17 @@ def safe_processing_error(error: Exception) -> str:
     reason = ai_provider_reason(error)
     if reason:
         return AI_PROVIDER_ERRORS[reason]
+    # First: the final attempt's own failure, not an earlier request's error left in its context
+    # (a resend without pictures happens inside the first request's `except`).
+    if unusable_plan(error):
+        return UNUSABLE_PLAN_ERROR
+    reason = openrouter_reason(error)
+    if reason:
+        return OPENROUTER_ERRORS[reason]
     if type(error).__name__ == "VideoDownloadError":
         return TWITCH_ERRORS.get(getattr(error, "reason", None), "Video download failed")
+    if getattr(error, "endpoint", False) and getattr(error, "reason", None) in TRANSCRIPTION_ENDPOINT_ERRORS:
+        return TRANSCRIPTION_ENDPOINT_ERRORS[error.reason]
     if type(error).__name__ == "TranscriptionProviderError":
         return {
             "auth": "Transcription authentication failed",
@@ -123,6 +187,7 @@ def safe_processing_error(error: Exception) -> str:
             "rejected": "Transcription request rejected by provider",
             "invalid_response": "Transcription response was invalid",
             "response_too_large": "Transcription response was too large",
+            "too_large": "Transcription request rejected by provider",
         }.get(getattr(error, "reason", None), "Transcription failed")
     if type(error).__name__ in ("TranscriptionError", "SavedTranscriptError"):
         return {
@@ -132,6 +197,7 @@ def safe_processing_error(error: Exception) -> str:
             "audio_chunk_failed": "Transcription audio preparation failed",
             "audio_chunk_too_large": "Transcription audio chunk exceeded the size limit",
             "missing_word_timestamps": "Transcription response lacked word timestamps",
+            "endpoint_missing": "Transcription endpoint is not set up",
             "saved_transcript_unusable": SAVED_TRANSCRIPT_ERROR,
             **LOCAL_WHISPER_ERRORS,
         }.get(getattr(error, "reason", None), "Transcription failed")
@@ -156,6 +222,11 @@ def safe_failure_code(error: Exception) -> str:
     reason = ai_provider_reason(error)
     if reason:
         return f"planning.ai_{reason}"
+    if unusable_plan(error):
+        return "planning.unusable_reply"
+    reason = openrouter_reason(error)
+    if reason:
+        return f"planning.openrouter_{reason}"
     if type(error).__name__ in {"TranscriptionError", "TranscriptionProviderError", "SavedTranscriptError"}:
         reason = getattr(error, "reason", "unknown")
         if reason in {
@@ -163,7 +234,7 @@ def safe_failure_code(error: Exception) -> str:
             "response_too_large", "source_missing", "audio_extraction_failed",
             "audio_extraction_empty", "audio_missing", "translation_unsupported",
             "audio_duration_unknown", "audio_chunk_failed", "audio_chunk_too_large",
-            "missing_word_timestamps", "saved_transcript_unusable", *LOCAL_WHISPER_ERRORS,
+            "missing_word_timestamps", "saved_transcript_unusable", "endpoint_missing", "too_large", *LOCAL_WHISPER_ERRORS,
         }:
             return f"transcription.{reason}"
         return "transcription.unknown"
@@ -200,6 +271,8 @@ def safe_job_error_text(error: str | None) -> str | None:
         "Video render failed",
         *LOCAL_WHISPER_ERRORS.values(),
         *AI_PROVIDER_ERRORS.values(),
+        *OPENROUTER_ERRORS.values(),
+        UNUSABLE_PLAN_ERROR,
     }:
         return error
     return "Processing failed"

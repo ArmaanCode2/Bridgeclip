@@ -1,16 +1,19 @@
 import { randomUUID } from 'crypto'
 import { app } from 'electron'
+import { copyFile, link } from 'fs/promises'
+import { join } from 'path'
 import { loadSettings } from './settings-store'
 import { ensureOutputDir } from './file-manager'
 import { getBridgeRunnerPath, getEnginePath, preflightCheck, resolvePythonPath, runtimeEnvironment, validatePython, type ClipJobConfig } from './pipeline-runner'
 import { checkLocalWhisper } from './provider-checks'
-import { createRunRecord, finishRunRecord } from './run-history'
-import { enqueueJob, resumableJob } from './job-manager'
+import { createRunRecord, finishRunRecord, saveRunRequest, savedRun } from './run-history'
+import { enqueueJob, getJob, isPartialTranscript, resumableJob } from './job-manager'
 import { logger } from './logger'
-import { assertMediaPath, isWebUrl } from './security'
+import { assertChatFile, assertMediaPath, isWebUrl } from './security'
 import { assertPublicWebUrl } from './network-policy'
 import { validateJobConfig } from './validation'
 import { checkProvider } from './assistant/providers'
+import { agyPlanStartBlock } from './agy-plan/status'
 import { claudePlanBlock, gateJobStart, localWhisperBlock, whisperSetupBlock } from './job-gates'
 import { whisperSetupState } from './whisper-setup'
 import { resolveAdvancedModels } from './openrouter-models'
@@ -31,10 +34,12 @@ export type StartJobResult = { jobId: string; queued: boolean; job: JobSnapshot 
 export async function startClipJobRequest(request: unknown, options: { resumeTranscript?: string } = {}): Promise<StartJobResult> {
   let config: ClipJobConfig
   const settings = loadSettings()
-  // Continuing from a saved transcript skips transcription, so nothing it needs is checked.
-  const transcribes = !options.resumeTranscript
+  // Continuing from a whole saved transcript skips transcription, so nothing it needs is checked. A partial
+  // one, saved chunk by chunk by a run that stopped mid-transcription, still transcribes the rest.
+  const transcribes = !options.resumeTranscript || isPartialTranscript(options.resumeTranscript)
   try {
-    config = validateJobConfig(request, { transcriptionOptional: !transcribes || settings.transcriptionSource === 'local' })
+    // Local Whisper and Your endpoint use their own model, so no OpenRouter transcription model is required.
+    config = validateJobConfig(request, { transcriptionOptional: !transcribes || settings.transcriptionSource !== 'cloud' })
   } catch (error) { return { error: error instanceof Error ? error.message : 'Invalid job options' } }
   // Kept as submitted: Run again and Continue check it against the Settings of their own moment.
   const submitted: ClipJobConfig = { ...config }
@@ -64,11 +69,18 @@ export async function startClipJobRequest(request: unknown, options: { resumeTra
       return { error: blocked }
     }
   }
+  if (settings.aiProvider === 'agy-plan') {
+    const blocked = await agyPlanStartBlock()
+    if (blocked) {
+      logger.warn('job.start.blocked', { reason: 'agy-plan' })
+      return { error: blocked }
+    }
+  }
 
   try {
     if (config.clippingMode === 'advanced') {
-      // Local Whisper or a saved transcript: any cloud transcription model is ignored rather than validated.
-      if (settings.transcriptionSource === 'local' || !transcribes) delete config.transcriptionModel
+      // Local Whisper, Your endpoint or a saved transcript: any OpenRouter transcription model is ignored rather than validated.
+      if (settings.transcriptionSource !== 'cloud' || !transcribes) delete config.transcriptionModel
       config.plannerCapabilities = await resolveAdvancedModels(config.plannerModel!, config.transcriptionModel)
     }
     if (isWebUrl(config.videoUrl)) await assertPublicWebUrl(config.videoUrl)
@@ -118,6 +130,10 @@ export async function startClipJobRequest(request: unknown, options: { resumeTra
   }
 
   ensureOutputDir(settings.outputDirectory)
+  let chatSource: string | null = null
+  if (config.chatPath) {
+    try { chatSource = assertChatFile(config.chatPath, settings.outputDirectory) } catch { return { error: 'Could not use the Twitch chat file. Start a new job and choose it again.' } }
+  }
 
   const jobId = randomUUID()
   logger.info('job.start.request', { jobId, sourceType: isWebUrl(config.videoUrl) ? 'remote' : 'local', aspectRatio: config.aspectRatio, resumed: !transcribes })
@@ -126,6 +142,24 @@ export async function startClipJobRequest(request: unknown, options: { resumeTra
   } catch {
     try { finishRunRecord(settings.outputDirectory, jobId, 'failed', 'Could not start this run.') } catch { /* Output folder may be unavailable. */ }
     return { error: 'Could not create the clipping run. Check the output folder and retry.' }
+  }
+  // The run keeps its own copy, so Run again and Continue still find the chat after the original moves.
+  // A hard link on the same drive costs no space or time; another drive gets a real copy.
+  if (chatSource) {
+    const copy = join(settings.outputDirectory, jobId, chatSource.toLowerCase().endsWith('.gz') ? 'chat.json.gz' : 'chat.json')
+    try { await link(chatSource, copy).catch(() => copyFile(chatSource, copy)) } catch {
+      try { finishRunRecord(settings.outputDirectory, jobId, 'failed', 'Could not copy the Twitch chat file.') } catch { /* Output folder may be unavailable. */ }
+      return { error: 'Could not copy the Twitch chat file. Check the output folder and retry.' }
+    }
+    config.chatPath = copy
+    submitted.chatPath = copy
+  }
+  // Run again and Continue still work after a quit, crash or update restart (BUG-006). A run that
+  // can't save them still runs; it just can't be started again from its folder later.
+  try {
+    saveRunRequest(settings.outputDirectory, jobId, { request: submitted, resumeTranscript: config.resumeTranscript ?? null })
+  } catch {
+    logger.warn('job.start.requestNotSaved', { jobId })
   }
   // Starts now when a slot is free; otherwise waits its turn in the queue.
   const job = enqueueJob(jobId, config, settings.outputDirectory, submitted)
@@ -139,6 +173,30 @@ export async function startClipJobRequest(request: unknown, options: { resumeTra
  */
 export async function resumeClipJobRequest(jobId: unknown): Promise<StartJobResult> {
   const resumable = typeof jobId === 'string' ? resumableJob(jobId) : null
-  if (!resumable) return { error: 'This job has no saved transcript to continue from. Use Run again instead.' }
-  return startClipJobRequest(resumable.request, { resumeTranscript: resumable.transcript })
+  if (resumable) return startClipJobRequest(resumable.request, { resumeTranscript: resumable.transcript })
+  const saved = typeof jobId === 'string' ? earlierRun(jobId) : null
+  if (saved?.pickedFile) return { error: PICKED_FILE }
+  if (!saved?.transcript) return { error: 'This job has no saved transcript to continue from. Use Run again instead.' }
+  return startClipJobRequest(saved.request, { resumeTranscript: saved.transcript })
+}
+
+const PICKED_FILE = 'This run’s video was chosen from outside the Library in an earlier session, so BridgeClip can’t open it again by itself. Start the job again from Create and choose the video.'
+
+/**
+ * A run from an earlier session, as its folder saved it (BUG-006). A job this session knows is never
+ * read from its folder: it may still be running, and its own state decides.
+ */
+function earlierRun(jobId: string): ReturnType<typeof savedRun> {
+  return getJob(jobId) ? null : savedRun(loadSettings().outputDirectory, jobId)
+}
+
+/**
+ * Start a run from an earlier session again with the options its folder saved, re-checked against
+ * today's Settings (BUG-006). This session's own jobs carry their options in the job list.
+ */
+export async function rerunClipJobRequest(jobId: unknown): Promise<StartJobResult> {
+  const saved = typeof jobId === 'string' ? earlierRun(jobId) : null
+  if (!saved) return { error: 'This run’s options weren’t saved, so it can’t run again from here. Start it again from Create.' }
+  if (saved.pickedFile) return { error: PICKED_FILE }
+  return startClipJobRequest(saved.request)
 }

@@ -19,11 +19,34 @@ RETRYABLE_STATUS_CODES = {408, 429, 500, 502, 503, 504}
 
 
 class OpenRouterError(Exception):
-    """An OpenRouter request failed. `retryable` marks transient failures."""
+    """An OpenRouter request failed. `retryable` marks transient failures.
 
-    def __init__(self, message: str, retryable: bool = False):
+    `openrouter_reason` is a short fixed code (error_policy.OPENROUTER_ERRORS) so a failed job can
+    say why (BUG-005). It is not called `reason`: layout vision and chat checks read `reason` from
+    any OpenRouterError (an AiClientError's) and would stop after one OpenRouter 429.
+    """
+
+    def __init__(self, message: str, retryable: bool = False, openrouter_reason: Optional[str] = None):
         super().__init__(message)
         self.retryable = retryable
+        self.openrouter_reason = openrouter_reason
+
+
+def status_reason(status: int) -> str:
+    """The OpenRouterError reason for an HTTP status, after openrouter.ai/docs/api-reference/errors."""
+    if status == 401:
+        return "auth"
+    if status == 402:
+        return "quota"
+    if status == 403:  # permissions, a guardrail or a moderation flag
+        return "refused"
+    if status == 404:  # no such model, or "No endpoints found" for the parameters asked for
+        return "no_endpoint"
+    if status == 429:
+        return "rate_limit"
+    if status == 408 or status >= 500:
+        return "unavailable"
+    return "bad_request"
 
 
 def json_schema_format(name: str, schema: dict[str, Any]) -> dict[str, Any]:
@@ -89,35 +112,40 @@ async def _chat_completion(
             # Do not hand attacker-controlled compressed bodies to an unbounded
             # decompressor. The request explicitly negotiates an identity body.
             if response.headers.get("content-encoding", "identity").lower() != "identity":
-                raise OpenRouterError("OpenRouter returned an unsupported response encoding")
+                raise OpenRouterError("OpenRouter returned an unsupported response encoding", openrouter_reason="invalid_response")
             content = bytearray()
             async for chunk in response.aiter_raw():
                 if len(chunk) > MAX_CHAT_RESPONSE_BYTES - len(content):
-                    raise OpenRouterError("OpenRouter response exceeds the size limit")
+                    raise OpenRouterError("OpenRouter response exceeds the size limit", openrouter_reason="invalid_response")
                 content.extend(chunk)
             status = response.status_code
     except (httpx.TimeoutException, httpx.TransportError):
-        raise OpenRouterError("OpenRouter request failed", retryable=True) from None
+        raise OpenRouterError("OpenRouter request failed", retryable=True, openrouter_reason="unavailable") from None
 
     if status == 402:
         raise OpenRouterError(
-            "OpenRouter account is out of credits. Add credits at openrouter.ai/credits."
+            "OpenRouter account is out of credits. Add credits at openrouter.ai/credits.",
+            openrouter_reason="quota",
         )
     if status != 200:
         raise OpenRouterError(
             f"OpenRouter API error ({status})",
             retryable=status in RETRYABLE_STATUS_CODES,
+            openrouter_reason=status_reason(status),
         )
     try:
         body = json.loads(content)
     except (ValueError, UnicodeError, RecursionError):
-        raise OpenRouterError("OpenRouter returned invalid JSON") from None
+        raise OpenRouterError("OpenRouter returned invalid JSON", openrouter_reason="invalid_response") from None
     if not isinstance(body, dict):
-        raise OpenRouterError("OpenRouter returned an invalid response")
+        raise OpenRouterError("OpenRouter returned an invalid response", openrouter_reason="invalid_response")
 
     # OpenRouter can return 200 with an upstream provider error in the body.
     if body.get("error"):
-        raise OpenRouterError("OpenRouter provider error", retryable=True)
+        # Its `code` carries the HTTP status the error would have had (402, 429...).
+        code = body["error"].get("code") if isinstance(body["error"], dict) else None
+        reason = status_reason(code) if type(code) is int and 400 <= code < 600 else "unavailable"
+        raise OpenRouterError("OpenRouter provider error", retryable=True, openrouter_reason=reason)
 
     usage = body.get("usage") or {}
     cost = usage.get("cost")

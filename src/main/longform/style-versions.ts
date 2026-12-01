@@ -1,0 +1,349 @@
+import { existsSync, lstatSync, readdirSync, statSync } from 'fs'
+import { copyFile, mkdir, readFile, rm } from 'fs/promises'
+import { dirname, join, sep } from 'path'
+import { logger, errorSummary } from '../logger'
+import { isWithinDirectory } from '../security'
+import { readJson, writeJsonAtomic } from './json-file'
+import type { StyleVersion, StyleVersionsView } from '../../shared/longform-style-chat'
+
+/**
+ * A style's versions (docs/LONGFORM_NEXT_PLAN.md Phase 3), in `<style>/.versions/`: one starting copy
+ * (`baseline/`) and, for each change, only the files it wrote or removed (`<n>/files/`, `<n>/manifest.json`).
+ * The state at version n is the starting copy with versions up to n laid over it. Going back writes that
+ * state and records it as a new version, so it can be undone too. Changes made outside the chat are
+ * recorded before each message, so going back never silently drops them. The last 30 versions are kept,
+ * at most 500 MB: older ones fold into the starting copy.
+ */
+
+const MAX_VERSIONS = 30
+const MAX_BYTES = 500 * 1024 * 1024
+const MAX_FILES = 5000
+/** Folders at the style's top that aren't part of the look: the app's own and a task's scratch space. */
+const SKIPPED = new Set(['.chat', '.versions', '.work', 'runner'])
+/** Tool folders skipped at any depth. */
+const SKIPPED_ANYWHERE = new Set(['node_modules', '.git'])
+const SAFE_PATH = /^(?!.*(?:^|\/)\.\.(?:\/|$))[^:*?"<>|\\]{1,300}$/
+
+interface Tracked { size: number; mtimeMs: number }
+
+interface Index {
+  tracked: Record<string, Tracked>
+  next: number
+  baselineAt: string
+}
+
+interface Manifest {
+  n: number
+  at: string
+  message: string
+  files: { path: string; change: 'write' | 'delete' }[]
+  bytes: number
+}
+
+const versionsFolder = (folder: string): string => join(folder, '.versions')
+const indexPath = (folder: string): string => join(versionsFolder(folder), 'index.json')
+const baselineFolder = (folder: string): string => join(versionsFolder(folder), 'baseline')
+const toDisk = (root: string, path: string): string => join(root, ...path.split('/'))
+
+/**
+ * The style's files that make up its look, by forward-slash path, with size and time. Throws past
+ * 5,000 files: a version that silently left files out could later write over them.
+ */
+export function trackedFiles(folder: string): Map<string, Tracked> {
+  const files = new Map<string, Tracked>()
+  const walk = (dir: string, prefix: string): void => {
+    let entries
+    try { entries = readdirSync(dir, { withFileTypes: true }) } catch { return }
+    for (const entry of entries) {
+      if ((!prefix && SKIPPED.has(entry.name)) || SKIPPED_ANYWHERE.has(entry.name)) continue
+      if (files.size >= MAX_FILES) throw new Error(`This style has more than ${MAX_FILES.toLocaleString('en-US')} files, too many to keep versions of. Remove what it doesn’t need.`)
+      const path = prefix ? `${prefix}/${entry.name}` : entry.name
+      const full = join(dir, entry.name)
+      if (entry.isDirectory()) walk(full, path)
+      else if (entry.isFile() && SAFE_PATH.test(path)) {
+        try {
+          const info = lstatSync(full)
+          files.set(path, { size: info.size, mtimeMs: Math.floor(info.mtimeMs) })
+        } catch { /* gone meanwhile */ }
+      }
+    }
+  }
+  walk(folder, '')
+  return files
+}
+
+function readIndex(folder: string): Index | null {
+  const raw = readJson(indexPath(folder), 8 * 1024 * 1024, folder) as Partial<Index> | null
+  if (!raw || typeof raw !== 'object' || typeof raw.next !== 'number' || !raw.tracked || typeof raw.tracked !== 'object') return null
+  return { tracked: raw.tracked as Record<string, Tracked>, next: Math.max(1, Math.floor(raw.next)), baselineAt: typeof raw.baselineAt === 'string' ? raw.baselineAt : new Date(0).toISOString() }
+}
+
+function checkedManifest(raw: unknown): Manifest | null {
+  if (!raw || typeof raw !== 'object') return null
+  const value = raw as Record<string, unknown>
+  if (typeof value.n !== 'number' || !Number.isInteger(value.n) || value.n < 1 || !Array.isArray(value.files)) return null
+  const files = value.files.filter((entry): entry is Manifest['files'][number] => !!entry && typeof entry === 'object'
+    && typeof (entry as Record<string, unknown>).path === 'string' && SAFE_PATH.test((entry as Record<string, unknown>).path as string)
+    && ((entry as Record<string, unknown>).change === 'write' || (entry as Record<string, unknown>).change === 'delete'))
+  return {
+    n: value.n,
+    at: typeof value.at === 'string' ? value.at : new Date(0).toISOString(),
+    message: typeof value.message === 'string' ? value.message.slice(0, 300) : '',
+    files,
+    bytes: typeof value.bytes === 'number' && Number.isFinite(value.bytes) ? value.bytes : 0
+  }
+}
+
+/** Every kept version, oldest first. A folder that isn't a version (or a damaged manifest) is skipped. */
+function manifests(folder: string): Manifest[] {
+  let names: string[] = []
+  try { names = readdirSync(versionsFolder(folder)).filter((name) => /^\d{1,7}$/.test(name)) } catch { return [] }
+  return names
+    .map((name) => checkedManifest(readJson(join(versionsFolder(folder), name, 'manifest.json'), 4 * 1024 * 1024, folder)))
+    .filter((manifest): manifest is Manifest => !!manifest)
+    .sort((a, b) => a.n - b.n)
+}
+
+/** A file inside the versions folder, or null when the path leads elsewhere. */
+function storedFile(folder: string, root: string, path: string): string | null {
+  if (!SAFE_PATH.test(path)) return null
+  const file = toDisk(root, path)
+  try {
+    return lstatSync(file).isFile() && isWithinDirectory(file, versionsFolder(folder)) ? file : null
+  } catch {
+    return null
+  }
+}
+
+async function copyInto(source: string, target: string): Promise<void> {
+  await mkdir(dirname(target), { recursive: true })
+  await copyFile(source, target)
+}
+
+/**
+ * The starting copy, made the first time: every file of the style as it is now. Without an index,
+ * older version folders can't be trusted (they would lay stale files over the new start), so they go.
+ */
+export async function ensureBaseline(folder: string): Promise<void> {
+  if (readIndex(folder)) return
+  const files = trackedFiles(folder)
+  try {
+    for (const name of readdirSync(versionsFolder(folder))) {
+      if (/^\d{1,7}$/.test(name)) await rm(join(versionsFolder(folder), name), { recursive: true, force: true, maxRetries: 3 })
+    }
+  } catch { /* no versions folder yet */ }
+  await rm(baselineFolder(folder), { recursive: true, force: true, maxRetries: 3 })
+  for (const path of files.keys()) await copyInto(toDisk(folder, path), toDisk(baselineFolder(folder), path))
+  await mkdir(versionsFolder(folder), { recursive: true })
+  writeJsonAtomic(indexPath(folder), { tracked: Object.fromEntries(files), next: 1, baselineAt: new Date().toISOString() } satisfies Index)
+}
+
+/**
+ * Records what changed since the last version (written or removed files) as a new version. Null when
+ * nothing did. The caller makes sure nothing else writes the style meanwhile.
+ */
+export async function recordVersion(folder: string, message: string): Promise<number | null> {
+  await ensureBaseline(folder)
+  const index = readIndex(folder)!
+  const now = trackedFiles(folder)
+  const changes: Manifest['files'] = []
+  for (const [path, info] of now) {
+    const before = index.tracked[path]
+    if (!before || before.size !== info.size || before.mtimeMs !== info.mtimeMs) changes.push({ path, change: 'write' })
+  }
+  for (const path of Object.keys(index.tracked)) if (!now.has(path)) changes.push({ path, change: 'delete' })
+  if (!changes.length) return null
+  const n = index.next
+  const root = join(versionsFolder(folder), String(n))
+  // Made here too: a change that only removes files writes no file into it.
+  await mkdir(root, { recursive: true })
+  let bytes = 0
+  for (const change of changes) {
+    if (change.change !== 'write') continue
+    await copyInto(toDisk(folder, change.path), toDisk(join(root, 'files'), change.path))
+    bytes += now.get(change.path)?.size ?? 0
+  }
+  writeJsonAtomic(join(root, 'manifest.json'), { n, at: new Date().toISOString(), message: message.replace(/\s+/g, ' ').trim().slice(0, 300), files: changes, bytes } satisfies Manifest)
+  writeJsonAtomic(indexPath(folder), { tracked: Object.fromEntries(now), next: n + 1, baselineAt: index.baselineAt } satisfies Index)
+  await prune(folder)
+  return n
+}
+
+/** Folds the oldest versions into the starting copy while there are more than 30, or they take over 500 MB. */
+async function prune(folder: string): Promise<void> {
+  // Folding into a starting copy that's gone would make a partial one that looks whole.
+  if (!existsSync(baselineFolder(folder))) return
+  let kept = manifests(folder)
+  const total = (): number => kept.reduce((sum, manifest) => sum + manifest.bytes, 0)
+  while (kept.length > 1 && (kept.length > MAX_VERSIONS || total() > MAX_BYTES)) {
+    const oldest = kept[0]
+    const root = join(versionsFolder(folder), String(oldest.n))
+    // Removals first: a case-only rename (Hero.png → hero.png) is the same file on Windows.
+    for (const change of oldest.files) if (change.change === 'delete') await rm(toDisk(baselineFolder(folder), change.path), { force: true })
+    for (const change of oldest.files) {
+      if (change.change !== 'write') continue
+      const source = storedFile(folder, join(root, 'files'), change.path)
+      if (!source) return // A damaged version stays as it is; going back refuses rather than guess.
+      await copyInto(source, toDisk(baselineFolder(folder), change.path))
+    }
+    // The manifest goes first, so a removal cut short leaves a folder that isn't a version, never a version without its files.
+    try {
+      await rm(join(root, 'manifest.json'), { force: true, maxRetries: 3 })
+    } catch {
+      return
+    }
+    await rm(root, { recursive: true, force: true, maxRetries: 3 }).catch(() => {})
+    const index = readIndex(folder)
+    if (index) writeJsonAtomic(indexPath(folder), { ...index, baselineAt: oldest.at })
+    kept = kept.slice(1)
+  }
+}
+
+/**
+ * Refuses before anything changes when the saved versions can't rebuild a state: the starting copy is
+ * gone, a numbered folder has no readable manifest, or a version lists a file it doesn't hold. Going
+ * back would otherwise take a missing file for a removed one, and delete the real file.
+ */
+function assertIntact(folder: string): void {
+  const damaged = (what: string): Error => new Error(`The saved versions are damaged (${what}), so going back would lose files. Nothing was changed. Copy the style folder somewhere safe before anything else.`)
+  try {
+    if (!lstatSync(baselineFolder(folder)).isDirectory()) throw damaged('the starting copy is missing')
+  } catch (error) {
+    throw error instanceof Error && error.message.startsWith('The saved versions') ? error : damaged('the starting copy is missing')
+  }
+  let names: string[] = []
+  try { names = readdirSync(versionsFolder(folder)).filter((name) => /^\d{1,7}$/.test(name)) } catch { names = [] }
+  const kept = manifests(folder)
+  if (kept.length !== names.length) {
+    // A folder left by a removal cut short (no manifest at all) is harmless; one with a broken manifest isn't.
+    for (const name of names) {
+      if (!kept.some((manifest) => String(manifest.n) === name) && existsSync(join(versionsFolder(folder), name, 'manifest.json'))) throw damaged(`v${name} can’t be read`)
+    }
+  }
+  for (const manifest of kept) {
+    const root = join(versionsFolder(folder), String(manifest.n), 'files')
+    for (const change of manifest.files) {
+      if (change.change === 'write' && !storedFile(folder, root, change.path)) throw damaged(`v${manifest.n} is missing ${change.path}`)
+    }
+  }
+}
+
+/** Which stored file (or none) each path has at version n: the starting copy with versions up to n over it. */
+function stateAt(folder: string, n: number): Map<string, string | null> {
+  const state = new Map<string, string | null>()
+  const base = baselineFolder(folder)
+  const walk = (dir: string, prefix: string): void => {
+    let entries
+    try { entries = readdirSync(dir, { withFileTypes: true }) } catch { return }
+    for (const entry of entries) {
+      const path = prefix ? `${prefix}/${entry.name}` : entry.name
+      if (entry.isDirectory()) walk(join(dir, entry.name), path)
+      else if (entry.isFile() && SAFE_PATH.test(path)) state.set(path, join(dir, entry.name))
+    }
+  }
+  walk(base, '')
+  for (const manifest of manifests(folder)) {
+    if (manifest.n > n) break
+    const root = join(versionsFolder(folder), String(manifest.n), 'files')
+    for (const change of manifest.files) {
+      if (change.change === 'delete') {
+        state.set(change.path, null)
+        continue
+      }
+      const stored = storedFile(folder, root, change.path)
+      if (!stored) throw new Error(`The saved versions are damaged (v${manifest.n} is missing ${change.path}), so going back would lose files. Nothing was changed.`)
+      state.set(change.path, stored)
+    }
+  }
+  return state
+}
+
+/** True when the file's nearest existing folder really is inside the style: a link inside it never leads a restore elsewhere. */
+function landsInside(file: string, folder: string): boolean {
+  if (!file.startsWith(folder + sep)) return false
+  let dir = dirname(file)
+  while (dir.length > folder.length && !existsSync(dir)) dir = dirname(dir)
+  return isWithinDirectory(dir, folder)
+}
+
+async function sameContent(a: string, b: string): Promise<boolean> {
+  try {
+    if (statSync(a).size !== statSync(b).size) return false
+    return (await readFile(a)).equals(await readFile(b))
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Makes the style look as it did at version n (0 is the starting point) and records that as a new
+ * version. Changes made outside the chat are recorded first. Returns the new version, or null when
+ * the style already looked like that.
+ */
+export async function restoreVersion(folder: string, n: number): Promise<number | null> {
+  if (readIndex(folder)) assertIntact(folder)
+  await recordVersion(folder, 'Changed outside the chat')
+  assertIntact(folder)
+  const kept = manifests(folder)
+  if (n !== 0 && !kept.some((manifest) => manifest.n === n)) throw new Error('That version is no longer kept.')
+  const target = stateAt(folder, n)
+  const current = trackedFiles(folder)
+  for (const path of new Set([...current.keys(), ...target.keys()])) {
+    const source = target.get(path) ?? null
+    const file = toDisk(folder, path)
+    if (!landsInside(file, folder)) continue
+    if (source === null) {
+      if (current.has(path)) await rm(file, { force: true })
+    } else if (!current.has(path) || !(await sameContent(source, file))) {
+      await copyInto(source, file)
+    }
+  }
+  return recordVersion(folder, n === 0 ? 'Went back to the starting point' : `Went back to v${n}`)
+}
+
+export function styleVersions(folder: string): StyleVersionsView {
+  const index = readIndex(folder)
+  const kept = manifests(folder)
+  const versions: StyleVersion[] = [
+    { n: 0, at: index?.baselineAt ?? new Date(0).toISOString(), message: 'Starting point', files: [], bytes: 0 },
+    ...kept.map(({ n, at, message, files, bytes }) => ({ n, at, message, files: files.map((file) => `${file.change === 'delete' ? '− ' : ''}${file.path}`).slice(0, 200), bytes }))
+  ]
+  return { versions, current: kept.length ? kept[kept.length - 1].n : 0 }
+}
+
+/**
+ * A change BridgeClip makes to a style (a picture, a kit, a 3D look), as one version that can be undone:
+ * the starting copy is made first when the style has none, and any change made outside the chat is
+ * recorded before it. When versions can't be recorded (a style over the file limit, a damaged copy) the
+ * change still happens, without a version, and the reason is logged.
+ */
+export async function asVersion(folder: string, message: string, write: () => void | Promise<void>): Promise<void> {
+  const record = async (what: string): Promise<boolean> => {
+    try {
+      await recordVersion(folder, what)
+      return true
+    } catch (error) {
+      logger.warn('longform.style_versions.not_recorded', errorSummary(error))
+      return false
+    }
+  }
+  const versioned = await record('Changed outside the chat')
+  await write()
+  if (versioned) await record(message)
+}
+
+/**
+ * The saved copy of one file as it was at version n (0 is the starting point), inside `.versions`, or
+ * null when the style had no such file then. Throws when the version isn't kept or the store is damaged.
+ */
+export function fileAtVersion(folder: string, n: number, path: string): string | null {
+  if (!Number.isInteger(n) || n < 0) throw new Error('Invalid version')
+  if (n !== 0 && !manifests(folder).some((manifest) => manifest.n === n)) throw new Error('That version is no longer kept.')
+  assertIntact(folder)
+  return stateAt(folder, n).get(path) ?? null
+}
+
+/** True once the style has a starting copy (it was opened in the workspace). */
+export function hasVersions(folder: string): boolean {
+  return existsSync(indexPath(folder))
+}

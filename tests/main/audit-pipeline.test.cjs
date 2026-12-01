@@ -42,7 +42,7 @@ function fakeChild() {
   return child
 }
 
-function startRunner({ child, env = process.env, onSpawn = () => {}, settings: settingsOverride = {} }) {
+function startRunner({ child, env = process.env, onSpawn = () => {}, settings: settingsOverride = {}, clock = null }) {
   const sent = []
   const signals = []
   const settings = { openrouterApiKey: SECRET, outputDirectory: WORK_HOME, pythonPath: '/opt/python3', enginePath: WORK_HOME, ...settingsOverride }
@@ -53,15 +53,20 @@ function startRunner({ child, env = process.env, onSpawn = () => {}, settings: s
     './settings-store': { loadSettings: () => settings, getSettingsForBridge: () => ({ OPENROUTER_API_KEY: SECRET, LOCAL_MODE: 'true', LOCAL_OUTPUT_DIR: WORK_HOME }), vocabularyTerms: () => [] },
     './job-gates': jobGates,
     './claude-plan/runner': { claudePlanEnvironment: () => ({}) },
+    './agy-plan/runner': { agyPlanEnvironment: () => ({}) },
     './logger': { logger: { info() {}, error() {}, warn() {} } },
     '../shared/job-output': jobOutput,
     '../shared/run-diagnostics': loadShared('run-diagnostics.ts'),
     '../shared/job-progress': loadShared('job-progress.ts'),
     './run-history': runHistory,
     '../shared/job-contract': jobContract,
-    './tools': { resolveBinary: () => '/staged/engine-bin/ffmpeg' }
+    './tools': { resolveBinary: () => '/staged/engine-bin/ffmpeg' },
+    // The output window's steady clock reads the test clock when one is given.
+    perf_hooks: clock ? { performance: { now: () => clock.now } } : require('node:perf_hooks')
   }, {
-    process: { ...process, platform: 'darwin', env, kill: (pid, signal) => { signals.push({ pid, signal }) } }
+    process: { ...process, platform: 'darwin', env, kill: (pid, signal) => { signals.push({ pid, signal }) } },
+    // A test clock: Date.now() reads `clock.now` when one is given.
+    ...(clock ? { Date: Object.assign(class extends Date {}, { now: () => clock.now }) } : {})
   })
   const window = { isDestroyed: () => false, webContents: { isDestroyed: () => false, send: (channel, data) => sent.push({ channel, data }) } }
   return { runner, window, sent, signals, settings }
@@ -104,6 +109,44 @@ test('the worker gets a minimal environment: no proxies, interpreter hooks or in
   assert.equal(env.PYTHONDONTWRITEBYTECODE, '1')
   assert.ok(env.BRIDGECLIP_WORK_ROOT.startsWith(WORK_HOME))
   child.emit('close', 1, null)
+})
+
+test('a three-hour job’s ordinary progress keeps running, while a real flood is still stopped (BUG-004)', async () => {
+  // A rendering line with stage rows and a usage table, about 2 KB, as the engine sends them.
+  const stages = Array.from({ length: 8 }, (_, i) => ({ key: `stage-${i}`, label: `Stage ${i}`, state: 'running', percent: 40, detail: 'x'.repeat(60) }))
+  const diagnostics = { models: Array.from({ length: 5 }, (_, i) => ({ stage: 'planning', model: `model-${i}`, requests: 3, input_tokens: 12000, output_tokens: 900, cost_usd: 0.0123 })) }
+  const line = JSON.stringify({ type: 'progress', status: 'rendering', step: 'Rendering clip 3 of 9', percent: 55, clips_done: 2, clips_total: 9, stages, diagnostics }) + '\n'
+  assert.ok(line.length > 1500, String(line.length))
+
+  const clock = { now: 1_000_000 }
+  const child = fakeChild()
+  const { runner, window, sent, signals } = startRunner({ child, clock })
+  runner.startClipJob('long-job', { videoUrl: path.join(WORK_HOME, 'video.mp4') }, window)
+  // Five lines a second for three hours of the test clock: about 100 MiB in all, far over the old 32 MiB.
+  for (let second = 0; second < 3 * 3600; second++) {
+    clock.now += 1000
+    child.stdout.write(line.repeat(5))
+    if (second % 600 === 0) await tick()
+  }
+  await tick()
+  assert.equal(sent.filter((event) => event.channel === 'job:error').length, 0)
+  assert.deepEqual(signals, [])
+
+  // 17 MiB inside one minute is still a flood.
+  const floodClock = { now: 5_000_000 }
+  const flooding = fakeChild()
+  const flood = startRunner({ child: flooding, clock: floodClock })
+  flood.runner.startClipJob('flood-job', { videoUrl: path.join(WORK_HOME, 'video.mp4') }, flood.window)
+  const raw = 'x'.repeat(64 * 1024) + '\n'
+  for (let i = 0; i < 17 * 16; i++) {
+    floodClock.now += 100
+    flooding.stdout.write(raw)
+  }
+  await tick()
+  assert.deepEqual(flood.sent.map((event) => event.channel), ['job:error'])
+  assert.equal(flood.sent[0].data.message, 'The clipping engine produced too much output and was stopped.')
+  child.emit('close', 0, null)
+  flooding.emit('close', null, 'SIGKILL')
 })
 
 test('raw worker output never reaches the renderer, and an oversized line stops the worker', async () => {

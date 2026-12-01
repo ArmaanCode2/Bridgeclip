@@ -237,7 +237,8 @@ def request(service, monkeypatch, tmp_path, *, status=200, body=None, headers=No
         calls.append(json.loads(req.content))
         return httpx.Response(status, stream=body, headers=headers)
 
-    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: real_client(transport=httpx.MockTransport(handle), **kwargs))
+    # The mock replaces the client's own direct transport.
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: real_client(**{**kwargs, "transport": httpx.MockTransport(handle)}))
     result = asyncio.run(service._request_transcript(str(audio), "en", ["BridgeClip"], WHISPER))
     return result, calls, body
 

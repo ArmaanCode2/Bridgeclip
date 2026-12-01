@@ -3,21 +3,22 @@ import { anyEditorOperation, editorCloseReady, freeEditorMedia, readEditorProgre
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import { existsSync, realpathSync } from 'fs'
 import {
-  deleteModelPreset, loadSettings, publicSettings, replaceApiKey, saveModelPreset, savePublicSettings, settingsWithModelPreset,
-  type ApiKeyName, type PublicSettings
+  deleteModelPreset, forgetUnreadableKeys, getSettingsPath, loadSettings, publicSettings, replaceApiKey, saveModelPreset, savePublicSettings, setAsideSettingsFile,
+  settingsFileProblem, settingsWithModelPreset, type ApiKeyName, type PublicSettings
 } from './settings-store'
 import { getJobHistory, getJobOutput, generateThumbnail } from './file-manager'
 import { measureOutputStorage } from './output-storage'
 import { inspectEdits } from './edit-inspector'
 import { getEnginePath, getBridgeRunnerPath, hasActiveJobs, resolvePythonPath, runtimeEnvironment, validatePython } from './pipeline-runner'
 import { checkLocalWhisper, testAiProvider } from './provider-checks'
+import { testTranscriptionEndpoint } from './transcription-endpoint'
 import { deleteWhisperModel, listWhisperModels } from './whisper-models'
 import { cancelWhisperSetup, downloadWhisperModel, enableWhisperGpu, whisperSetupRunning, whisperSetupState, type SetupDeps } from './whisper-setup'
 import type { WhisperSetupProgress } from '../shared/whisper-models'
 import { cancelTrackedJob, dismissJob, initJobManager, listJobs, liveJobIds } from './job-manager'
-import { resumeClipJobRequest, startClipJobRequest } from './job-start'
+import { rerunClipJobRequest, resumeClipJobRequest, startClipJobRequest } from './job-start'
 import { logger, getLogFilePath } from './logger'
-import { assertAbsolutePath, assertMediaPath, assertTrustedSender, authorizeMedia, isTrustedExternalUrl, isWebUrl, isWithinDirectory, openAuthorizedMedia } from './security'
+import { assertAbsolutePath, assertMediaPath, assertTrustedSender, authorizeChatFile, authorizeMedia, isTrustedExternalUrl, isWebUrl, isWithinDirectory, openAuthorizedMedia } from './security'
 import { getModelCatalog } from './openrouter-models'
 import { getYouTubePreview } from './youtube-preview'
 import { resolveBinary, supportsCaptionFilter } from './tools'
@@ -52,6 +53,7 @@ import {
   reschedulePost,
   retryPost
 } from './zernio/posts'
+import { registerLongformIpc } from './longform/ipc'
 
 export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): void {
   const selectedOutputDirectories = new Set<string>()
@@ -60,9 +62,16 @@ export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): 
     assertTrustedSender(event, getMainWindow())
     return listener(event, ...args)
   })
+  registerLongformIpc(handle, getMainWindow)
   handle('settings:load', () => {
     return publicSettings(loadSettings())
   })
+  // The start screen's way out when the settings file itself can't be read (BUG-009). No input:
+  // the file is main's own, and setting it aside is refused while it loads.
+  handle('settings:fileProblem', () => settingsFileProblem())
+  handle('settings:showFile', () => { shell.showItemInFolder(getSettingsPath()) })
+  handle('settings:setAside', () => { setAsideSettingsFile() })
+  handle('settings:forgetUnreadableKeys', () => forgetUnreadableKeys())
   handle('settings:storageUsage', (_event, fresh: unknown = false) => measureOutputStorage(loadSettings().outputDirectory, { fresh: fresh === true }))
   handle('models:list', (_event, refresh: unknown = false) => getModelCatalog(refresh))
   handle('source:youtubePreview', (_event, source: unknown, details: unknown = false) => getYouTubePreview(source, details))
@@ -106,6 +115,8 @@ export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): 
     })
   }
   handle('settings:checkLocalWhisper', checkWhisper)
+  // Speech to text → Your endpoint: the saved URL, key and model; only fixed sentences come back.
+  handle('settings:testTranscriptionEndpoint', () => testTranscriptionEndpoint(loadSettings()))
 
   // Local Whisper model manager. The page names a model; main alone builds paths, from the
   // same cache locations the engine downloads to (runtimeEnvironment passes them through).
@@ -211,6 +222,8 @@ export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): 
 
   handle('job:start', (_event, config: unknown) => startClipJobRequest(config))
   handle('job:resume', (_event, jobId: unknown) => resumeClipJobRequest(jobId))
+  // A run from an earlier session, started again with the options its folder saved (BUG-006).
+  handle('job:rerun', (_event, jobId: unknown) => rerunClipJobRequest(jobId))
 
   handle('job:cancel', (_event, jobId: unknown) => {
     if (typeof jobId !== 'string') return false
@@ -318,6 +331,20 @@ export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): 
 
     if (result.canceled || result.filePaths.length === 0) return null
     return authorizeMedia(result.filePaths[0])
+  })
+
+  handle('dialog:selectChat', async () => {
+    const window = getMainWindow()
+    if (!window) return null
+
+    const result = await dialog.showOpenDialog(window, {
+      properties: ['openFile'],
+      title: 'Choose a Twitch Chat File',
+      filters: [{ name: 'Twitch chat (TwitchDownloader JSON)', extensions: ['json', 'gz'] }]
+    })
+
+    if (result.canceled || result.filePaths.length === 0) return null
+    return authorizeChatFile(result.filePaths[0])
   })
 
   handle('clips:bulkExport', async (_event, clips: { path: string; name: string }[]) => {

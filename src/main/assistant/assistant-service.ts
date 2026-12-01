@@ -27,6 +27,7 @@ import { AssistantToolError, type AssistantToolSpec } from './tool-types'
 const FIRST_OUTPUT_TIMEOUT_MS = 3 * 60 * 1000
 const SILENCE_TIMEOUT_MS = 30 * 60 * 1000
 const APPROVAL_TIMEOUT_MS = 15 * 60 * 1000
+const STOPPED_TOOL = 'This reply was stopped, so the tool did not run.'
 const MAX_ACTIVE_TURNS = 3
 const STDERR_TAIL_BYTES = 16 * 1024
 const TOOL_RESULT_MAX_CHARS = 60000
@@ -159,7 +160,8 @@ export class AssistantService {
     const pending = this.approvals.get(requestId)
     if (!pending) return
     this.approvals.delete(requestId)
-    pending.resolve(allowed)
+    // Allow on a card whose reply has ended (stopped, failed or finished) runs nothing (BUG-015).
+    pending.resolve(allowed && this.turns.has(pending.conversationId))
     this.options.emit({ type: 'approval-resolved', conversationId: pending.conversationId, requestId })
   }
 
@@ -483,7 +485,14 @@ export class AssistantService {
     }))
   }
 
+  /** The reply this call belongs to was stopped or has ended: nothing more may run or ask (BUG-015). */
+  private stopped(turn: ActiveTurn, signal: AbortSignal): boolean {
+    return signal.aborted || turn.stopReason !== null || this.turns.get(turn.conversation.id) !== turn
+  }
+
   private requestApproval(turn: ActiveTurn, call: AssistantToolCall, details: string[], signal: AbortSignal): Promise<boolean> {
+    // An abort listener never fires for a signal that is already aborted.
+    if (this.stopped(turn, signal)) return Promise.resolve(false)
     const request: AssistantApprovalRequest = {
       id: randomUUID(),
       conversationId: turn.conversation.id,
@@ -509,6 +518,7 @@ export class AssistantService {
   private async callTool(turn: ActiveTurn, name: string, rawArgs: Record<string, unknown>, signal: AbortSignal): Promise<McpToolResult> {
     const spec = this.toolsFor(turn.conversation.provider).find((tool) => tool.name === name)
     if (!spec) return { text: `Unknown tool: ${name}`, isError: true }
+    if (this.stopped(turn, signal)) return { text: STOPPED_TOOL, isError: true }
     const call: AssistantToolCall = { id: randomUUID(), name, title: spec.title, input: rawArgs, status: 'running', summary: null }
     turn.busy += 1
     try {
@@ -519,7 +529,11 @@ export class AssistantService {
         return { text: error instanceof Error ? error.message : 'Invalid input', isError: true }
       }
       call.title = spec.describe?.(input) ?? spec.title
+      // Read before confirm(), which reads the same state synchronously before any await (BUG-012).
+      const shown = spec.confirm && spec.fingerprint ? spec.fingerprint(input) : null
       const details = spec.confirm ? await spec.confirm(input) : null
+      // A confirm() that looks something up can finish after Stop: no card, and nothing runs.
+      if (this.stopped(turn, signal)) return { text: STOPPED_TOOL, isError: true }
       if (details) {
         call.status = 'awaiting-approval'
         this.upsertTool(turn, call)
@@ -530,8 +544,15 @@ export class AssistantService {
           this.upsertTool(turn, call)
           return { text: 'The user did not approve this action. Do not retry it unless they ask you to.', isError: true }
         }
+        if (shown !== null && spec.fingerprint?.(input) !== shown) {
+          call.status = 'error'
+          call.summary = 'Changed before it ran'
+          this.upsertTool(turn, call)
+          return { text: 'What the approval card showed changed before the user allowed it, so nothing was done. Read the current state and ask again.', isError: true }
+        }
         call.status = 'running'
       }
+      if (this.stopped(turn, signal)) return { text: STOPPED_TOOL, isError: true }
       this.upsertTool(turn, call)
       const result = await spec.run(input, { conversationId: turn.conversation.id, signal })
       call.status = 'done'

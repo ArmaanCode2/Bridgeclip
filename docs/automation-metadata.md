@@ -74,7 +74,7 @@ Select a connected TikTok account and save the automation, then use **Review Tik
 
 Creator permissions and media limits are checked again during publishing. Choosing **Send to your TikTok inbox** automates inbox delivery only; finish publishing in TikTok. Posted and uncertain submissions retain the existing duplicate-prevention and review behavior.
 
-Reopening **Edit TikTok** suspends approval immediately and preserves the last reviewed caption, including after cancel/reopen or restart. Saving unchanged clip details keeps approval; changes to the clip or its TikTok targets require a new review. The content bank separates **Ready** clips from **TikTok review** clips. A review completed during the five-minute scheduling grace period can still use that slot if no posting attempt has started. Every automated run refreshes creator permissions before uploading.
+Reopening **Edit TikTok** suspends approval immediately and preserves the last reviewed caption, including after cancel/reopen or restart. Saving unchanged clip details keeps approval; changes to the clip or its TikTok targets require a new review. The content bank separates **Ready** clips from **TikTok review** clips. A review completed during the five-minute scheduling grace period can still use that slot if no posting attempt has started. The grace period is for a time missed while the computer slept or BridgeClip was closed: switching an automation on, adding a time or changing its time zone a few minutes after a time does not post that time until the next day, and a time that finds no queued clips is used up, so a clip added a minute later waits for the next time. Every automated run refreshes creator permissions before uploading.
 
 ## Contextual enhancements in the content bank
 

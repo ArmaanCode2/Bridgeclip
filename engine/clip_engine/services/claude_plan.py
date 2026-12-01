@@ -66,8 +66,10 @@ _FAILURES = (
     (set(), re.compile(r"prompt is too long", re.IGNORECASE), "too_long"),
     (set(), re.compile(r"unknown option|unknown argument", re.IGNORECASE), "outdated"),
 )
-# Every later request of the job would fail the same way, or should not be sent at all.
-_STOPS_THE_JOB = frozenset({"claude_auth", "claude_billing", "not_installed", "outdated", "plan_limit"})
+# Every later request of the job would fail the same way, or should not be sent at all. The Google
+# plan (agy_plan) records its own such failures here too, so one check covers both plans.
+_STOPS_THE_JOB = frozenset({"claude_auth", "claude_billing", "not_installed", "outdated", "plan_limit",
+                            "agy_auth", "agy_limit", "agy_model", "agy_not_installed"})
 
 _stopped_by: Optional[str] = None
 _slots: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore]" = weakref.WeakKeyDictionary()
@@ -79,9 +81,18 @@ def _error(reason: str, detail: str = "") -> AiClientError:
 
 
 def raise_if_stopped() -> None:
-    """Fail the job if the plan stopped answering, whichever step first met it."""
+    """Fail the job if the plan (Claude or Google) stopped answering, whichever step first met it."""
     if _stopped_by is not None:
         raise _error(_stopped_by)
+
+
+_near_limit = False
+
+
+def near_limit() -> bool:
+    """Claude Code said the plan is close to its usage limit (a warning, not yet a refusal) during this job.
+    Optional requests stop here, so they never push the job's own steps past the limit."""
+    return _near_limit
 
 
 def _stop_job(reason: str) -> None:
@@ -344,6 +355,9 @@ async def _ask(settings: Any, payload: dict[str, Any], timeout: float) -> dict[s
     # Paid overflow past the plan's limit. This answer is kept; nothing more is sent.
     if any(limit.get("isUsingOverage") for limit in _limits(events)):
         _stop_job("plan_limit")
+    if any(limit.get("status") == "allowed_warning" for limit in _limits(events)):
+        global _near_limit
+        _near_limit = True
     return _answer(result, str(payload.get("model", "")))
 
 

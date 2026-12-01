@@ -30,8 +30,8 @@ const REQUEST = {
 }
 
 /** job-start with every outside effect recorded; `resumable` stands in for the job list. */
-function setup(settingsPatch = {}, resumable = {}, claude = { state: 'connected', plan: 'max' }) {
-  const calls = { enqueued: [], validated: [], whisperChecks: 0, advanced: [] }
+function setup(settingsPatch = {}, resumable = {}, claude = { state: 'connected', plan: 'max' }, saved = {}) {
+  const calls = { enqueued: [], validated: [], whisperChecks: 0, advanced: [], savedRequests: [], setupTask: 'gpu' }
   const settings = { ...READY, ...settingsPatch }
   const mod = loadJobStart({
     electron: { app: { isPackaged: false } },
@@ -43,13 +43,16 @@ function setup(settingsPatch = {}, resumable = {}, claude = { state: 'connected'
     },
     './provider-checks': { checkLocalWhisper: async () => { calls.whisperChecks++; return { available: true, modelCached: false } } },
     './assistant/providers': { checkProvider: async () => { calls.claudeChecks = (calls.claudeChecks ?? 0) + 1; return claude } },
-    './run-history': { createRunRecord: () => {}, finishRunRecord: () => {} },
+    './agy-plan/status': { agyPlanStartBlock: async () => null },
+    './run-history': { createRunRecord: () => {}, finishRunRecord: () => {}, saveRunRequest: (...args) => calls.savedRequests.push(args), savedRun: (_dir, jobId) => saved[jobId] ?? null },
     './job-manager': {
       enqueueJob: (jobId, config, outputDirectory, request) => {
         calls.enqueued.push({ config, request })
         return { id: jobId, status: 'pending' }
       },
-      resumableJob: (jobId) => resumable[jobId] ?? null
+      resumableJob: (jobId) => resumable[jobId] ?? null,
+      getJob: (jobId) => (Object.hasOwn(resumable, jobId) ? { id: jobId } : null),
+      isPartialTranscript: (file) => file.endsWith('transcript.partial.json')
     },
     './logger': { logger: { info() {}, warn() {}, error() {} } },
     './security': { assertMediaPath: () => {}, isWebUrl: () => false },
@@ -57,7 +60,7 @@ function setup(settingsPatch = {}, resumable = {}, claude = { state: 'connected'
     // Only known fields continue, as in the real validator.
     './validation': { validateJobConfig: (value, options) => { calls.validated.push(options); return { ...value } } },
     './job-gates': gates,
-    './whisper-setup': { whisperSetupState: () => ({ task: 'gpu' }) },
+    './whisper-setup': { whisperSetupState: () => (calls.setupTask ? { task: calls.setupTask } : null) },
     './openrouter-models': { resolveAdvancedModels: async (planner, transcription) => { calls.advanced.push([planner, transcription]); return { maxOutputTokens: 32000 } } },
     './tools': { supportsCaptionFilter: async () => true }
   })
@@ -83,6 +86,19 @@ test('continuing skips the transcription checks but keeps the submitted options 
     assert.equal(config.resumeTranscript, '/clips/earlier/transcript.json')
     assert.equal(request.resumeTranscript, undefined, 'Run again on the new job transcribes again')
   }
+})
+
+test('continuing from a partial transcript still checks and keeps what transcription needs (BUG-029)', async () => {
+  // A run that stopped mid-transcription transcribes the rest, so a missing OpenRouter key still blocks it.
+  const blocked = setup()
+  assert.match((await blocked.mod.startClipJobRequest(REQUEST, { resumeTranscript: '/clips/earlier/transcript.partial.json' })).error, /Cloud transcription uses OpenRouter/)
+  // Advanced on OpenRouter keeps its transcription model for the rest.
+  const advanced = { ...REQUEST, clippingMode: 'advanced', plannerModel: 'vendor/planner', transcriptionModel: 'openai/whisper-large-v3' }
+  const { mod, calls } = setup({ aiProvider: 'openrouter', openrouterApiKey: 'sk-or' })
+  // It transcribes, so like a fresh start it waits for Enable GPU, which this setup always has running.
+  assert.match((await mod.startClipJobRequest(advanced, { resumeTranscript: '/clips/earlier/transcript.partial.json' })).error, /Enable GPU/)
+  assert.deepEqual(calls.advanced.map((call) => [...call]), [['vendor/planner', 'openai/whisper-large-v3']])
+  assert.equal(calls.validated[0].transcriptionOptional, false)
 })
 
 test('the planner still has to be ready when continuing', async () => {
@@ -160,4 +176,119 @@ test('a failed job continues on the Claude plan from its saved transcript, after
   assert.equal(config.plannerModel, undefined)
   // Frames stay off until the image switch is on.
   assert.equal(config.layoutVision, false)
+})
+
+// ---- BUG-006: a run stopped by a quit, a crash or an update can run again or continue after a restart ----
+
+test('every new run saves its submitted options in its folder (BUG-006)', async () => {
+  const { mod, calls } = setup({ openrouterApiKey: 'sk-or-test' }, { stopped: { request: REQUEST, transcript: '/clips/stopped/transcript.json' } })
+  calls.setupTask = null
+  assert.equal((await mod.startClipJobRequest(REQUEST)).error, undefined)
+  assert.equal(calls.savedRequests.length, 1)
+  assert.equal(calls.savedRequests[0][2].request.videoUrl, REQUEST.videoUrl)
+  assert.equal(calls.savedRequests[0][2].resumeTranscript, null)
+  await mod.resumeClipJobRequest('stopped')
+  assert.equal(calls.savedRequests[1][2].resumeTranscript, '/clips/stopped/transcript.json', 'a continued run remembers what it continued from')
+})
+
+test('a run from before a restart continues from its saved transcript, or runs again with its saved options (BUG-006)', async () => {
+  const { mod, calls } = setup({ openrouterApiKey: 'sk-or-test' }, {}, undefined, {
+    'run-a': { request: REQUEST, transcript: '/clips/run-a/transcript.json' },
+    'run-b': { request: { ...REQUEST, videoUrl: '/videos/b.mp4' }, transcript: null }
+  })
+  assert.equal((await mod.resumeClipJobRequest('run-a')).error, undefined)
+  assert.equal(calls.enqueued[0].config.resumeTranscript, '/clips/run-a/transcript.json')
+  assert.match((await mod.resumeClipJobRequest('run-b')).error, /no saved transcript/)
+  calls.setupTask = null
+  assert.equal((await mod.rerunClipJobRequest('run-b')).error, undefined)
+  assert.equal(calls.enqueued[1].config.videoUrl, '/videos/b.mp4')
+  assert.equal(calls.enqueued[1].config.resumeTranscript, undefined)
+  assert.match((await mod.rerunClipJobRequest('unknown')).error, /weren’t saved/)
+})
+
+test('a run whose video was picked from outside the Library says to choose it again after a restart (BUG-006)', async () => {
+  const { mod, calls } = setup({ openrouterApiKey: 'sk-or-test' }, {}, undefined, {
+    picked: { request: REQUEST, transcript: '/clips/picked/transcript.json', pickedFile: true }
+  })
+  calls.setupTask = null
+  assert.match((await mod.resumeClipJobRequest('picked')).error, /chosen from outside the Library/)
+  assert.match((await mod.rerunClipJobRequest('picked')).error, /chosen from outside the Library/)
+  assert.equal(calls.enqueued.length, 0)
+})
+
+test('a job this session still knows is never started again from its folder (BUG-006)', async () => {
+  // 'live' is tracked (running); its folder also has saved options and a transcript.
+  const { mod, calls } = setup({}, { live: null }, undefined, { live: { request: REQUEST, transcript: '/clips/live/transcript.json' } })
+  assert.match((await mod.resumeClipJobRequest('live')).error, /no saved transcript/)
+  assert.match((await mod.rerunClipJobRequest('live')).error, /weren’t saved/)
+  assert.equal(calls.enqueued.length, 0)
+})
+
+test('run folders keep the options they were started with, read back safely (BUG-006)', (t) => {
+  const os = require('node:os')
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bridgeclip-saved-run-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const history = loadMain("export * from './src/main/run-history'")
+  const id = '6f1c2b3a-4d5e-4f60-8a7b-9c0d1e2f3a4b'
+  history.createRunRecord(root, id, '/videos/talk.mp4')
+  history.saveRunRequest(root, id, { request: REQUEST, resumeTranscript: null })
+
+  let saved = history.savedRun(root, id)
+  assert.deepEqual(saved.request, REQUEST, 'interrupted before transcription: it can run again')
+  assert.equal(saved.pickedFile, true, '/videos/talk.mp4 was picked from outside the Library')
+  assert.equal(saved.transcript, null, 'but not continue')
+  fs.writeFileSync(path.join(root, id, 'transcript.json'), '{"segments":[]}')
+  assert.equal(history.savedRun(root, id).transcript, path.join(root, id, 'transcript.json'))
+
+  // A continued run that stopped before saving its own transcript continues from the earlier one,
+  // but only from a transcript inside the Library.
+  const next = '7a2b3c4d-5e6f-4a70-8b9c-0d1e2f3a4b5c'
+  history.createRunRecord(root, next, '/videos/talk.mp4')
+  history.saveRunRequest(root, next, { request: REQUEST, resumeTranscript: path.join(root, id, 'transcript.json') })
+  assert.equal(history.savedRun(root, next).transcript, path.join(root, id, 'transcript.json'))
+  const outside = path.join(os.tmpdir(), `bridgeclip-elsewhere-${process.pid}.json`)
+  fs.writeFileSync(outside, '{}')
+  t.after(() => fs.rmSync(outside, { force: true }))
+  history.saveRunRequest(root, next, { request: REQUEST, resumeTranscript: outside })
+  assert.equal(history.savedRun(root, next).transcript, null)
+
+  // A finished run is not offered again, and nor is one saved before runs kept their options.
+  history.finishRunRecord(root, id, 'completed')
+  assert.equal(history.savedRun(root, id), null)
+  const old = '8b3c4d5e-6f7a-4b80-9cad-1e2f3a4b5c6d'
+  history.createRunRecord(root, old, '/videos/old.mp4')
+  assert.equal(history.savedRun(root, old), null)
+  fs.writeFileSync(path.join(root, old, 'job-request.json'), 'x'.repeat(70 * 1024))
+  assert.equal(history.savedRun(root, old), null, 'an oversized file is not read')
+})
+
+test('Jobs offers Run again and Continue for an interrupted run that saved its options (BUG-006)', async (t) => {
+  const os = require('node:os')
+  const { fakeElectron } = require('../zernio/support/load-main.cjs')
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bridgeclip-history-flags-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const main = loadMain("export * as files from './src/main/file-manager'; export * as history from './src/main/run-history'", { electron: fakeElectron(root).electron })
+  const id = '9c4d5e6f-7a8b-4c90-8dbe-2f3a4b5c6d7e'
+  const link = { ...REQUEST, videoUrl: 'https://www.youtube.com/watch?v=hqP9fivmBqI' }
+  main.history.createRunRecord(root, id, link.videoUrl)
+  main.history.saveRunRequest(root, id, { request: link, resumeTranscript: null })
+  let [entry] = await main.files.getJobHistory(root, new Set())
+  assert.equal(entry.status, 'interrupted')
+  assert.equal(entry.canRunAgain, true)
+  assert.equal(entry.canContinue, false)
+  fs.writeFileSync(path.join(root, id, 'transcript.json'), '{"segments":[]}')
+  ;[entry] = await main.files.getJobHistory(root, new Set())
+  assert.equal(entry.canContinue, true)
+  ;[entry] = await main.files.getJobHistory(root, new Set([id]))
+  assert.equal(entry.status, 'running')
+  assert.equal(entry.canRunAgain, undefined, 'a live run offers neither')
+
+  // A video picked from outside the Library can't be opened again after a restart, so neither is offered.
+  const picked = 'ad5e6f7a-8b9c-4da0-9ecf-3a4b5c6d7e8f'
+  main.history.createRunRecord(root, picked, '/videos/talk.mp4')
+  main.history.saveRunRequest(root, picked, { request: REQUEST, resumeTranscript: null })
+  fs.writeFileSync(path.join(root, picked, 'transcript.json'), '{"segments":[]}')
+  const pickedEntry = (await main.files.getJobHistory(root, new Set())).find((item) => item.jobId === picked)
+  assert.equal(pickedEntry.canRunAgain, false)
+  assert.equal(pickedEntry.canContinue, false)
 })

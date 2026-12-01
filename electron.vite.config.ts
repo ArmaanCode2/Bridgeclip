@@ -50,7 +50,9 @@ export default defineConfig({
     build: {
       rollupOptions: {
         input: {
-          index: resolve(__dirname, 'src/preload/index.ts')
+          index: resolve(__dirname, 'src/preload/index.ts'),
+          // Director review's player view (Long-form): its drawing layer, nothing exposed to the page.
+          reviewPlayer: resolve(__dirname, 'src/preload/review-player.ts')
         }
       }
     }

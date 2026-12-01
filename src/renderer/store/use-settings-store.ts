@@ -1,5 +1,5 @@
 import { JEV_DEFAULTS, JEV_FEATURE_DEFAULTS } from '../../shared/jev-settings'
-import { DEFAULT_CLAUDE_PLAN_EFFORT, DEFAULT_CLAUDE_PLAN_MODEL, DEFAULT_GEMINI_MODEL, DEFAULT_LOCAL_WHISPER_MODEL, DEFAULT_OPENAI_COMPATIBLE_TIMEOUT, describeGaps, metadataWriterGap, setupGaps, type SetupGap } from '../../shared/providers'
+import { DEFAULT_AGY_PLAN_MODEL, DEFAULT_CLAUDE_PLAN_EFFORT, DEFAULT_CLAUDE_PLAN_MODEL, DEFAULT_GEMINI_MODEL, DEFAULT_LOCAL_WHISPER_MODEL, DEFAULT_OPENAI_COMPATIBLE_TIMEOUT, describeGaps, metadataWriterGap, setupGaps, type SetupGap } from '../../shared/providers'
 import { DEFAULT_SCREEN_FRAMING, DEFAULT_WEBCAM_LOCATION, DEFAULT_WEBCAM_POSITION } from '../../shared/framing'
 import { DEFAULT_VIDEO_ENCODER } from '../../shared/video-encoder'
 import { create } from 'zustand'
@@ -19,7 +19,7 @@ interface SettingsState extends ClipSettings {
    * change that depends on current values (like moving to a model that fits) is never based on a stale read.
    */
   save: (settings: SettingsPatch) => Promise<void>
-  replaceApiKey: (key: 'openrouterApiKey' | 'zernioApiKey' | 'geminiApiKey' | 'openaiCompatibleApiKey', value: string) => Promise<void>
+  replaceApiKey: (key: 'openrouterApiKey' | 'zernioApiKey' | 'geminiApiKey' | 'openaiCompatibleApiKey' | 'transcriptionEndpointApiKey', value: string) => Promise<void>
   /** Creates or edits a saved model card, in the save queue. Rejects with main's reason. */
   saveModelPreset: (input: ModelPresetInput) => Promise<void>
   deleteModelPreset: (id: string) => Promise<void>
@@ -49,7 +49,12 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   claudePlanModel: DEFAULT_CLAUDE_PLAN_MODEL,
   claudePlanEffort: DEFAULT_CLAUDE_PLAN_EFFORT,
   claudePlanVision: 'off',
+  agyPlanModel: DEFAULT_AGY_PLAN_MODEL,
   transcriptionSource: 'cloud',
+  transcriptionEndpointUrl: '',
+  transcriptionEndpointModel: '',
+  transcriptionEndpointConfigured: false,
+  unreadableKeys: [],
   localWhisperMode: 'builtin',
   localWhisperUrl: '',
   localWhisperModel: DEFAULT_LOCAL_WHISPER_MODEL,
@@ -60,6 +65,8 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   screenFraming: DEFAULT_SCREEN_FRAMING,
   videoEncoder: DEFAULT_VIDEO_ENCODER,
   clipJudge: 'on',
+  chatMomentChecks: 'on',
+  listenForReactions: 'on',
   ...JEV_DEFAULTS,
   ...JEV_FEATURE_DEFAULTS,
   outputDirectory: '',
@@ -157,7 +164,12 @@ function pickSettings(s: ClipSettings): ClipSettings {
     claudePlanModel: s.claudePlanModel ?? DEFAULT_CLAUDE_PLAN_MODEL,
     claudePlanEffort: s.claudePlanEffort ?? DEFAULT_CLAUDE_PLAN_EFFORT,
     claudePlanVision: s.claudePlanVision ?? 'off',
+    agyPlanModel: s.agyPlanModel ?? DEFAULT_AGY_PLAN_MODEL,
     transcriptionSource: s.transcriptionSource ?? 'cloud',
+    transcriptionEndpointUrl: s.transcriptionEndpointUrl ?? '',
+    transcriptionEndpointModel: s.transcriptionEndpointModel ?? '',
+    transcriptionEndpointConfigured: s.transcriptionEndpointConfigured ?? false,
+    unreadableKeys: Array.isArray(s.unreadableKeys) ? s.unreadableKeys.filter((name): name is string => typeof name === 'string') : [],
     localWhisperMode: s.localWhisperMode ?? 'builtin',
     localWhisperUrl: s.localWhisperUrl ?? '',
     localWhisperModel: s.localWhisperModel ?? DEFAULT_LOCAL_WHISPER_MODEL,
@@ -168,6 +180,8 @@ function pickSettings(s: ClipSettings): ClipSettings {
     screenFraming: s.screenFraming ?? DEFAULT_SCREEN_FRAMING,
     videoEncoder: s.videoEncoder ?? DEFAULT_VIDEO_ENCODER,
     clipJudge: s.clipJudge ?? 'on',
+    chatMomentChecks: s.chatMomentChecks ?? 'on',
+    listenForReactions: s.listenForReactions ?? 'on',
     jevEnabled: s.jevEnabled ?? JEV_FEATURE_DEFAULTS.jevEnabled,
     jevVisualContext: s.jevVisualContext ?? JEV_FEATURE_DEFAULTS.jevVisualContext,
     sourceContextWebResearch: s.sourceContextWebResearch ?? JEV_FEATURE_DEFAULTS.sourceContextWebResearch,
@@ -199,13 +213,15 @@ export function useSetupState(): SetupState {
   const transcriptionSource = useSettingsStore((s) => s.transcriptionSource)
   const localWhisperMode = useSettingsStore((s) => s.localWhisperMode)
   const localWhisperUrl = useSettingsStore((s) => s.localWhisperUrl)
+  const transcriptionEndpointUrl = useSettingsStore((s) => s.transcriptionEndpointUrl)
+  const transcriptionEndpointModel = useSettingsStore((s) => s.transcriptionEndpointModel)
   const tools = useSettingsStore((s) => s.toolStatus)
   const toolError = useSettingsStore((s) => s.toolError)
   const checkingTools = useSettingsStore((s) => s.checkingTools)
 
   const gaps = setupGaps({
     aiProvider, openrouterConfigured, geminiConfigured, openaiCompatibleUrl, openaiCompatibleModel,
-    transcriptionSource, localWhisperMode, localWhisperUrl
+    transcriptionSource, localWhisperMode, localWhisperUrl, transcriptionEndpointUrl, transcriptionEndpointModel
   })
   const toolsOk = toolError ? false : tools
     ? tools.python && tools.pythonDeps && tools.ffmpeg && tools.ffprobe && tools.ytdlp && tools.engine && tools.bridgeRunner
@@ -224,7 +240,8 @@ export function useMetadataWriterGap(): string | null {
   return useSettingsStore((s) => metadataWriterGap({
     aiProvider: s.aiProvider, openrouterConfigured: s.openrouterConfigured, geminiConfigured: s.geminiConfigured,
     openaiCompatibleUrl: s.openaiCompatibleUrl, openaiCompatibleModel: s.openaiCompatibleModel,
-    transcriptionSource: s.transcriptionSource, localWhisperMode: s.localWhisperMode, localWhisperUrl: s.localWhisperUrl
+    transcriptionSource: s.transcriptionSource, localWhisperMode: s.localWhisperMode, localWhisperUrl: s.localWhisperUrl,
+    transcriptionEndpointUrl: s.transcriptionEndpointUrl, transcriptionEndpointModel: s.transcriptionEndpointModel
   }))
 }
 

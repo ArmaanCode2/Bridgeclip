@@ -654,3 +654,73 @@ def test_desktop_bridge_maps_each_no_clip_diagnosis_to_its_own_message():
     assert credits['message'] == 'OpenRouter ran out of credits during Jev review; no clips were exported.'
     for failure in (unavailable, credits):
         assert 'Settings → TypeSafe Jev' in failure['hint']
+
+
+# ---- BUG-010: long and non-Latin candidates are reviewed, and an unreadable one is named ----
+
+def spoken(sentence, minutes):
+    """One segment every 10 seconds for `minutes`, each saying `sentence`."""
+    return [TranscriptSegment(i * 10000, i * 10000 + 9000, sentence, words=[TranscriptWord(sentence, i * 10000, i * 10000 + 9000)])
+            for i in range(minutes * 6)]
+
+
+def long_reviewer(segments):
+    def handler(request):
+        return httpx.Response(200, json=response(json.loads(request.content)['questions']))
+    client = JevService('fixture', transport=httpx.MockTransport(handler))
+    settings = SimpleNamespace(editorial_repair_model='fixture/cheap', openrouter_api_key='fixture')
+    return CoherenceReviewer(client, settings, segments, segments[-1].end_time_ms + 1000)
+
+
+ENGLISH = 'We kept testing the release every single night until the numbers finally matched what the customers were seeing in production, and then we shipped.'
+RUSSIAN = 'Мы проверяли выпуск каждую ночь, пока цифры наконец не совпали с тем, что видели клиенты, и только потом выпустили обновление для всех.'
+
+
+@pytest.mark.parametrize('sentence,minutes', [(ENGLISH, 15), (RUSSIAN, 9)], ids=['english-15-min', 'russian-9-min'])
+def test_long_and_non_latin_candidates_get_a_judgment(sentence, minutes):
+    segments = spoken(sentence, minutes)
+    r = long_reviewer(segments)
+    audit = report()
+    asyncio.run(r.judge('Long clip', [(0, segments[-1].end_time_ms)], audit, 'candidate'))
+    attempt = audit['coherence']['attempts'][-1]
+    assert len(attempt['evidence']['retained_dialogue'].encode()) > 12000, 'the old byte cap would have refused this excerpt'
+    assert attempt['judgment']['status'] == 'success', 'Jev was asked'
+    assert attempt['reason'] not in {'evidence_limit', 'request_size_limit'}
+
+
+def test_a_candidate_too_long_to_review_is_named_as_such():
+    from clip_engine.services.coherence_review import no_approved_clips_message
+    segments = spoken(RUSSIAN, 60)
+    r = long_reviewer(segments)
+    audit = report()
+    assert not asyncio.run(r.prepare(ClipPlanSegment(0, segments[-1].end_time_ms, .9, summary='An hour of speech'), audit))
+    assert audit['coherence']['attempts'][-1]['reason'] == 'request_size_limit'
+    message = no_approved_clips_message([audit])
+    assert not message.startswith('No clips passed the coherence review'), message
+    assert 'too long for the review to read' in message
+    assert 'does not establish' in message
+
+
+def test_a_candidate_with_no_speech_is_named_as_such():
+    from clip_engine.services.coherence_review import no_approved_clips_message
+    r, calls = reviewer()
+    audit = report()
+    # 2000-3000 ms falls between the fixture's spoken segments.
+    assert not asyncio.run(r.prepare(ClipPlanSegment(2100, 2900, .9, summary='Silence'), audit))
+    assert audit['coherence']['attempts'][-1]['reason'] == 'missing_transcript'
+    assert calls == [], 'nothing to send'
+    message = no_approved_clips_message([audit])
+    assert not message.startswith('No clips passed the coherence review'), message
+    assert 'had no speech to review' in message
+
+
+def test_one_unreadable_candidate_among_judged_ones_does_not_take_the_blame():
+    from clip_engine.services.coherence_review import no_approved_clips_message
+    silent, _ = reviewer()
+    quiet = report()
+    asyncio.run(silent.prepare(ClipPlanSegment(2100, 2900, .9, summary='Silence'), quiet))
+    judged, _ = reviewer(lambda state, q: False)
+    failed = report()
+    asyncio.run(judged.judge('Result', [(3000, 8000)], failed, 'final'))
+    message = no_approved_clips_message([failed, quiet])
+    assert message.startswith('No clips passed the coherence review.'), message

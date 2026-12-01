@@ -599,7 +599,7 @@ class Settings(BaseSettings):
     jev_cut_threshold: float = Field(default=0.95, ge=0, le=1, allow_inf_nan=False)
     # Which service plans clips. Gemini, OpenAI-compatible endpoints and the
     # Claude plan are reached through clip_engine.services.ai_client.
-    ai_provider: Literal["openrouter", "gemini", "openai-compatible", "claude-plan"] = "openrouter"
+    ai_provider: Literal["openrouter", "gemini", "openai-compatible", "claude-plan", "agy-plan"] = "openrouter"
     gemini_api_key: Optional[str] = None
     gemini_model: str = "gemini-3.8-flash"
     openai_compatible_url: Optional[str] = None
@@ -618,9 +618,19 @@ class Settings(BaseSettings):
     claude_plan_vision: bool = False
     # JSON from the main process: the command, environment and folder for a run.
     claude_plan_runner: Optional[str] = None
-    # Where speech is transcribed. "local" runs Whisper on this computer, either
-    # inside the engine ("builtin") or on an OpenAI-compatible server.
-    transcription_source: Literal["cloud", "local"] = "cloud"
+    # The person's Google plan, reached through the Antigravity CLI (agy) on this computer. The model is
+    # any id `agy models` lists (Long-form's default here); the id carries its thinking level.
+    agy_plan_model: str = "gemini-3.8-flash-high"
+    # JSON from the main process, as for the Claude plan (src/main/agy-plan/runner.ts).
+    agy_plan_runner: Optional[str] = None
+    # Where speech is transcribed. "cloud" is OpenRouter; "endpoint" is the person's
+    # own OpenAI-compatible /audio/transcriptions service; "local" runs Whisper on
+    # this computer, either inside the engine ("builtin") or on a local server.
+    transcription_source: Literal["cloud", "endpoint", "local"] = "cloud"
+    # "endpoint" only. The key may be empty for a service that needs none.
+    transcription_endpoint_url: str = ""
+    transcription_endpoint_api_key: Optional[str] = None
+    transcription_endpoint_model: str = ""
     local_whisper_mode: Literal["builtin", "server"] = "builtin"
     local_whisper_url: str = ""
     local_whisper_model: str = "small"
@@ -721,6 +731,12 @@ class Settings(BaseSettings):
     # Automatic picks: the planner offers up to 3x the clips, and separate
     # requests score every candidate blind before ranking (clip_judge.py).
     clip_judge: bool = True
+    # With a Twitch chat file: after selection, look for clips where chat reacted and no clip is
+    # (one planner request per reaction). On for every provider, the Claude plan included.
+    chat_moment_checks: bool = True
+    # Listen to the job's sound for reactions (laughs, screams, shouts, gasps) with the bundled CED-Mini
+    # model on the CPU, and tell the picker about them (docs/CLIP_PICKING_PLAN.md Phase 3).
+    listen_for_reactions: bool = True
 
     # Layout vision: classifies each shot's framing and locates webcam/screen
     # overlays from one keyframe per distinct setup. Gemini 3.8 Flash has the
@@ -771,6 +787,14 @@ class Settings(BaseSettings):
             return 0.6
         # 60 means 60/100, as the app writes scores.
         return min(max(score / 100 if score > 1 else score, 0.0), 1.0)
+
+    @field_validator("agy_plan_model")
+    @classmethod
+    def _validate_agy_plan_model(cls, value: str) -> str:
+        # An agy model id, as `agy models` prints them; never a flag or anything with spaces.
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,79}", value or ""):
+            raise ValueError("AGY_PLAN_MODEL must be an agy model id")
+        return value
 
     @field_validator("openai_compatible_timeout_seconds", mode="before")
     @classmethod
@@ -922,13 +946,18 @@ class Settings(BaseSettings):
     def max_download_duration_seconds(self) -> int:
         return 21600  # 6 hours max (credit-guarded in API)
 
-    # Transcription uses OpenRouter or Whisper running on this computer.
+    # Transcription uses OpenRouter, the person's own endpoint, or Whisper running on this computer.
     @property
     def transcription_provider(self) -> str:
-        return "local" if self.transcription_source == "local" else "openrouter"
+        return {"local": "local", "endpoint": "endpoint"}.get(self.transcription_source, "openrouter")
 
     @property
     def transcription_model(self) -> str:
+        # The person's endpoint takes the model they named, in every clipping mode.
+        if self.transcription_source == "endpoint":
+            if not self.transcription_endpoint_model:
+                raise ValueError("Enter the model name for your transcription endpoint in Settings")
+            return self.transcription_endpoint_model
         if self.clipping_mode == "advanced":
             if not self.advanced_transcription_model:
                 raise ValueError("Choose a transcription model in Advanced mode")

@@ -20,7 +20,7 @@ from clip_engine.services.layout_analyzer import ClipLayoutPlan, ShotLayout, Lay
 from clip_engine.services.layout_renderer import fills_screen, shot_views
 from clip_engine.services.rendering_service import RenderRequest, RenderingService
 from clip_engine.services.transcription_service import TranscriptSegment, TranscriptWord
-from clip_engine.services.media_process import MEDIA_INPUT_OPTIONS, PROBE_TIMEOUT_SECONDS, run_media, validate_video_dimensions
+from clip_engine.services.media_process import MEDIA_INPUT_OPTIONS, PROBE_TIMEOUT_SECONDS, display_dimensions, run_media, validate_video_dimensions
 
 
 # Fixed failure codes; the only failure detail that crosses the bridge.
@@ -76,7 +76,8 @@ def source_info(path):
                             '-of', 'json', str(path)], timeout=PROBE_TIMEOUT_SECONDS, check=True)
         data = json.loads(result.stdout)
         video = next(s for s in data['streams'] if s['codec_type'] == 'video')
-        width, height = int(video['width']), int(video['height'])
+        # As shown: a rotated phone video's stored width and height are swapped (FFmpeg turns its frames).
+        width, height = display_dimensions(video)
         validate_video_dimensions(width, height)
         if min(width, height) < 2:
             raise ValueError('Invalid editor dimensions')
@@ -240,6 +241,9 @@ async def prepare_project(request, segments, transcript, download, renderer, rev
         if plan is not None and getattr(plan, 'camera_scan', None):
             c['camera_scan'] = plan.camera_scan
             c['dismissed_camera_markers'] = []
+        # The Twitch chat reaction in this candidate, or the one the chat check found it from.
+        if getattr(segment, 'chat', None):
+            c['chat'] = segment.chat
         if diagnostics:
             diagnostics.phase('jev')
         with_jev = uses_openrouter(getattr(reviewer, 'settings', None))
@@ -571,7 +575,8 @@ async def export_clip(run, project, c, output, source, transcript):
     output['clips'].append({'clip_index': index, 's3_url': str(path), 'duration_ms': result.duration_ms,
         'start_time_ms': a, 'end_time_ms': b, 'virality_score': c['score'], 'layout_type': result.layout_type,
         'summary': c['title'], 'tags': [], 'render_fallback': None,
-        'editor_candidate': c['id'], 'editor_revision': project['revision']})
+        'editor_candidate': c['id'], 'editor_revision': project['revision'],
+        **({'chat': c['chat']} if c.get('chat') else {})})
     output['total_clips'] = len(output['clips'])
     atomic_json(run / 'job_output.json', output)
     return index

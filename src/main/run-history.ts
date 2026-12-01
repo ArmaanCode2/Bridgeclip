@@ -117,3 +117,83 @@ export function finishRunRecord(baseDir: string, jobId: string, status: Exclude<
   if (!previous || previous.status !== 'running') return
   writeRunRecord(baseDir, { ...previous, status, finishedAt: new Date().toISOString(), errorMessage, ...details })
 }
+
+const REQUEST_FILE = 'job-request.json'
+const MAX_REQUEST_FILE_BYTES = 64 * 1024
+
+/**
+ * Saves the options a run was submitted with in its folder, so Run again and Continue still work
+ * after BridgeClip quits, crashes or restarts to update (BUG-006). `resumeTranscript` is the earlier
+ * run's transcript that a continued run started from.
+ */
+export function saveRunRequest(baseDir: string, jobId: string, saved: { request: object; resumeTranscript: string | null }): void {
+  const dir = checkedDirectory(baseDir, jobId)
+  const temp = join(dir, `${REQUEST_FILE}.${randomUUID()}.tmp`)
+  try {
+    writeFileSync(temp, JSON.stringify(saved), { encoding: 'utf8', mode: 0o600, flag: 'wx' })
+    renameSync(temp, join(dir, REQUEST_FILE))
+  } finally {
+    try { unlinkSync(temp) } catch { /* The rename already moved it. */ }
+  }
+}
+
+function readRunRequest(baseDir: string, jobId: string): { request: object; resumeTranscript: string | null } | null {
+  let fd: number | null = null
+  try {
+    const file = join(checkedDirectory(baseDir, jobId), REQUEST_FILE)
+    fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+    const stat = fstatSync(fd)
+    if (!stat.isFile() || stat.size > MAX_REQUEST_FILE_BYTES) return null
+    const fileStat = lstatSync(file)
+    if (fileStat.isSymbolicLink() || fileStat.dev !== stat.dev || fileStat.ino !== stat.ino) return null
+    const data: unknown = JSON.parse(readFileSync(fd, 'utf8'))
+    if (!data || typeof data !== 'object') return null
+    const { request, resumeTranscript } = data as { request?: unknown; resumeTranscript?: unknown }
+    if (!request || typeof request !== 'object' || Array.isArray(request)) return null
+    return { request, resumeTranscript: typeof resumeTranscript === 'string' ? resumeTranscript : null }
+  } catch {
+    return null
+  } finally {
+    if (fd !== null) closeSync(fd)
+  }
+}
+
+function regularFile(path: string): string | null {
+  try { return lstatSync(path).isFile() ? path : null } catch { return null }
+}
+
+function insideLibrary(baseDir: string, path: string): boolean {
+  const rel = relative(baseDir, path)
+  return isAbsolute(path) && rel !== '' && !isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`)
+}
+
+/** The transcript a continued run was given: only another run's transcript inside the Library. */
+function earlierTranscript(baseDir: string, path: string | null): string | null {
+  if (!path || !['transcript.json', 'transcript.partial.json'].includes(basename(path)) || !insideLibrary(baseDir, path)) return null
+  return regularFile(path)
+}
+
+/**
+ * A run stopped by a failure, Cancel, a quit, a crash or an update, as its folder records it: the
+ * options it was submitted with, and the transcript it can continue from, if any. Null for a
+ * finished run and for a run saved before runs kept their options. The caller makes sure this
+ * session is not still running it.
+ *
+ * `pickedFile`: its video is a file chosen in the picker from outside the Library. That choice
+ * allows the file for the session that made it only (security.ts), so after a restart the job
+ * can't open it again by itself.
+ */
+export function savedRun(baseDir: string, jobId: string): { request: object; transcript: string | null; pickedFile: boolean } | null {
+  const record = readRunRecord(baseDir, jobId)
+  if (!record || record.status === 'completed') return null
+  const saved = readRunRequest(baseDir, jobId)
+  if (!saved) return null
+  const dir = join(baseDir, jobId)
+  // The whole transcript, else the part saved mid-transcription (job-manager's PARTIAL_TRANSCRIPT),
+  // else the one a continued run was given.
+  const transcript = regularFile(join(dir, 'transcript.json')) ?? regularFile(join(dir, 'transcript.partial.json')) ??
+    earlierTranscript(baseDir, saved.resumeTranscript)
+  const source = (saved.request as { videoUrl?: unknown }).videoUrl
+  const pickedFile = typeof source === 'string' && !/^https?:\/\//i.test(source) && !insideLibrary(baseDir, source)
+  return { request: saved.request, transcript, pickedFile }
+}

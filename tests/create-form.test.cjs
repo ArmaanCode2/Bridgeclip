@@ -415,11 +415,11 @@ function chosenModel(patch = {}) {
   }
 }
 
-test('the Claude plan is the first card, and needs no key', () => {
+test('the Claude plan is the first card, then the Google plan, and neither needs a key', () => {
   for (const compact of [false, true]) {
     const html = withSettings({}, () => render(form.exports.ProviderPicker, { commit: async () => null, compact }))
     const titles = [...html.matchAll(/<button[^>]*role="radio"[^>]*>.*?font-semibold[^>]*>([^<]+)</gs)].map((match) => match[1])
-    assert.deepEqual(titles, ['Claude plan', 'OpenRouter', 'Google Gemini'])
+    assert.deepEqual(titles, ['Claude plan', 'Google plan', 'OpenRouter', 'Google Gemini'])
     const needsKey = html.match(/Needs a key/g) ?? []
     assert.equal(needsKey.length, 2, 'only OpenRouter and Gemini ask for a key')
   }
@@ -452,9 +452,25 @@ test('choosing the Claude plan offers its model, effort and image reading, and n
   assert.doesNotMatch(html, /API key/)
 })
 
+test('choosing the Google plan offers the model and its level from the saved agy id, says it reads text only, and asks for no key', () => {
+  const { ProviderFields, useApiKeyDrafts } = form.exports
+  const Fields = () => React.createElement(ProviderFields, { commit: async () => null, keys: useApiKeyDrafts() })
+  const html = withSettings({ aiProvider: 'agy-plan', agyPlanModel: 'gemini-4-hydrogen-xhigh' }, () => render(Fields))
+  assert.match(html, />Model</)
+  // Before agy has listed its models, the saved one is still shown.
+  assert.match(html, /gemini-4-hydrogen-xhigh/)
+  assert.match(html, />Effort</)
+  assert.match(html, />Extra high</)
+  assert.match(html, /agy reads text only/)
+  assert.match(html, /Checking agy/)
+  assert.match(html, /Test connection/)
+  assert.match(html, /use this model in place of Jev/)
+  assert.doesNotMatch(html, /API key/)
+})
+
 test('the provider choice is one radio group of cards: one tab stop and exactly the chosen card ticked', () => {
   const cases = [
-    ['openrouter', {}, 'OpenRouter'], ['gemini', {}, 'Google Gemini'], ['claude-plan', {}, 'Claude plan'],
+    ['openrouter', {}, 'OpenRouter'], ['gemini', {}, 'Google Gemini'], ['claude-plan', {}, 'Claude plan'], ['agy-plan', {}, 'Google plan'],
     ['openai-compatible', chosenModel(), 'llama3.1 · localhost:11434'],
     ['openrouter', chosenModel(), 'OpenRouter']   // saved models stay listed, unticked
   ]
@@ -463,7 +479,7 @@ test('the provider choice is one radio group of cards: one tab stop and exactly 
       const html = withSettings({ aiProvider, ...patch }, () => render(form.exports.ProviderPicker, { commit: async () => null, compact }))
       assert.match(html, /role="radiogroup"[^>]*aria-label="AI provider"|aria-label="AI provider"[^>]*role="radiogroup"/)
       const radios = html.match(/<button[^>]*role="radio"[^>]*>/g) ?? []
-      assert.equal(radios.length, 3 + (patch.modelPresets?.length ?? 0))
+      assert.equal(radios.length, 4 + (patch.modelPresets?.length ?? 0))
       assert.equal(radios.filter((radio) => radio.includes('aria-checked="true"')).length, 1)
       assert.equal(radios.filter((radio) => radio.includes('tabindex="0"')).length, 1)
       const checked = radios.find((radio) => radio.includes('aria-checked="true"'))

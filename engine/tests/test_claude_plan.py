@@ -74,6 +74,7 @@ INIT = {"type": "system", "subtype": "init", "model": "claude-sonnet-5-5", "apiK
 def fresh_job(monkeypatch):
     """One process runs one job, so a stopped job would otherwise carry into the next test."""
     monkeypatch.setattr(claude_plan, "_stopped_by", None)
+    monkeypatch.setattr(claude_plan, "_near_limit", False)
 
 
 def result_line(**fields):
@@ -435,6 +436,14 @@ class TestStoppingTheJob:
         with pytest.raises(AiClientError) as caught:
             claude_plan.raise_if_stopped()
         assert caught.value.reason == "plan_limit"
+
+    def test_a_warning_that_the_plan_is_near_its_limit_is_noted_without_stopping_the_job(self, claude, monkeypatch):
+        # Optional requests (chat-moment checks) stop at this; the job's own steps go on.
+        monkeypatch.setattr(claude_plan, "_near_limit", False)
+        claude.answers([INIT, limit_event(status="allowed_warning"), result_line(structured_output={"answer": "yes"})])
+        ask(claude.settings())
+        assert claude_plan.near_limit() is True
+        claude_plan.raise_if_stopped()
 
     def test_a_run_billed_to_an_api_key_stops_the_job(self, claude):
         claude.answers([{**INIT, "apiKeySource": "ANTHROPIC_API_KEY"}, result_line(structured_output={"answer": "yes"})])

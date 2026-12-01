@@ -1,7 +1,8 @@
-import { normalizeVideoSource, twitchSourceError } from '../../shared/video-source'
-import { useEffect, useMemo, type ReactNode } from 'react'
+import { normalizeVideoSource, twitchSourceError, twitchVodId } from '../../shared/video-source'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { ArrowLeft, ArrowRight, Check, CheckCircle2, Clock3, ListVideo, Minus, Plus, Sparkles } from 'lucide-react'
 import { cn, MOD_KEY, parseTimecode, sourceLabel } from '../lib/utils'
+import { getApi } from '../lib/ipc'
 import { useDraftStore, type ClipDraft, type WizardStep } from '../store/use-draft-store'
 import { useActiveJobs } from '../store/use-job-store'
 import type { ClipJobRequest } from '../../shared/jobs'
@@ -17,7 +18,7 @@ import { SettingRow } from './ui/SettingRow'
 import { onRadioKeyDown } from './ui/Segmented'
 import { CLIP_REQUEST_MAX_CHARS, DURATION_OPTIONS, VIDEO_SPEED_OPTIONS } from '../../shared/job-contract'
 import { isModelId } from '../../shared/openrouter-models'
-import { AI_PROVIDER_LABELS, CLAUDE_PLAN_EFFORT_LABELS, CLAUDE_PLAN_MODEL_LABELS, providerReadsImages, type AiProvider, type TranscriptionSource } from '../../shared/providers'
+import { AI_PROVIDER_LABELS, CLAUDE_PLAN_EFFORT_LABELS, CLAUDE_PLAN_MODEL_LABELS, agyPlanLabel, providerReadsImages, type AiProvider, type TranscriptionSource } from '../../shared/providers'
 import { useModelStore } from '../store/use-model-store'
 import { useSettingsStore } from '../store/use-settings-store'
 import { ModelPicker } from './ModelPicker'
@@ -73,9 +74,10 @@ export function buildJobRequest(
     videoUrl: normalizeVideoSource(draft.source),
     workflow: draft.workflow,
     clippingMode,
-    // Local Whisper does the transcribing, so there is no cloud transcription model to send.
-    ...(clippingMode === 'advanced' ? { plannerModel: draft.plannerModel, ...(transcriptionSource === 'local' ? {} : { transcriptionModel: draft.transcriptionModel }) } : {}),
+    // Local Whisper or Your endpoint does the transcribing, so there is no OpenRouter transcription model to send.
+    ...(clippingMode === 'advanced' ? { plannerModel: draft.plannerModel, ...(transcriptionSource !== 'cloud' ? {} : { transcriptionModel: draft.transcriptionModel }) } : {}),
     ...(draft.clipRequest?.trim() ? { clipRequest: draft.clipRequest.trim() } : {}),
+    ...(draft.chatPath ? { chatPath: draft.chatPath } : {}),
     maxClips: draft.autoClipCount ? null : draft.maxClips,
     autoClipCount: draft.autoClipCount,
     durationRanges: draft.durations.length > 0 ? draft.durations : null,
@@ -130,7 +132,7 @@ export function JobForm({ onSubmit, onViewJob, blockedReason, submitting, classN
   const modelsValid =
     aiProvider !== 'openrouter' ||
     draft.clippingMode !== 'advanced' ||
-    (isModelId(draft.plannerModel) && (transcriptionSource === 'local' || isModelId(draft.transcriptionModel)))
+    (isModelId(draft.plannerModel) && (transcriptionSource !== 'cloud' || isModelId(draft.transcriptionModel)))
   const stepValid = videoValid && (step !== 'clips' || modelsValid)
   const canSubmit = videoValid && modelsValid && !blockedReason && !submitting && !draft.started
 
@@ -270,8 +272,12 @@ function VideoStep({ draft, update, trimError, disabled }: { draft: ClipDraft; u
           <h2 id="video-source-heading" className="text-sm font-semibold text-ink">{WIZARD_STEPS[0].title}</h2>
           <p className="mt-0.5 text-xs text-ink-muted">{WIZARD_STEPS[0].description}</p>
         </div>
-        <SourcePicker value={draft.source} onChange={(source) => update({ source })} disabled={disabled} />
+        {/* A chat belongs to one VOD: a new or cleared video drops it. */}
+        <SourcePicker value={draft.source} onChange={(source) => update(source === draft.source ? { source } : { source, chatPath: '' })} disabled={disabled} />
       </section>
+      {/* Chat lines up only with a Twitch VOD link or a local file of that VOD. */}
+      {(twitchVodId(draft.source) || (draft.source && !/^https?:\/\//i.test(draft.source.trim()))) &&
+        <ChatFileRow value={draft.chatPath} onChange={(chatPath) => update({ chatPath })} disabled={disabled} />}
       <SettingRow
         title="Preferred part of the video"
         description="Suggest where to find clips. The full source is transcribed; boundaries may expand to preserve complete ideas."
@@ -304,6 +310,42 @@ function VideoStep({ draft, update, trimError, disabled }: { draft: ClipDraft; u
           </p>
         </div>
       )}
+    </div>
+  )
+}
+
+const fileName = (path: string): string => path.split(/[\\/]/).pop() || path
+
+/** Optional Twitch chat file. Clips chat reacted to get a badge, and tight pacing keeps those moments. */
+function ChatFileRow({ value, onChange, disabled }: { value: string; onChange: (chatPath: string) => void; disabled?: boolean }): React.JSX.Element {
+  const [error, setError] = useState<string | null>(null)
+  const browse = async (): Promise<void> => {
+    try {
+      // The native picker in main grants access; a typed path could not.
+      const file = await getApi().dialog.selectChat()
+      if (file) {
+        setError(null)
+        onChange(file)
+      }
+    } catch {
+      setError('Choose a TwitchDownloader chat .json or .json.gz file of 2 GB or less.')
+    }
+  }
+  return (
+    <div>
+      <SettingRow
+        title="Twitch chat (optional)"
+        description={value
+          ? <span className="block truncate" title={value}>{fileName(value)}</span>
+          : 'A TwitchDownloader chat .json for this VOD, or for the same part of it as your video. The picker sees chat’s big reactions, and clips chat reacted to get a badge.'}
+        control={value
+          ? <div className="flex shrink-0 gap-1">
+              <Button size="sm" variant="ghost" onClick={browse} disabled={disabled}>Replace</Button>
+              <Button size="sm" variant="ghost" onClick={() => { setError(null); onChange('') }} disabled={disabled}>Remove</Button>
+            </div>
+          : <Button size="sm" onClick={browse} disabled={disabled}>Choose file</Button>}
+      />
+      {error && <p role="alert" className="mt-1.5 text-2xs text-danger">{error}</p>}
     </div>
   )
 }
@@ -614,18 +656,20 @@ function ReviewStep({ draft, trim, onEdit }: {
   if (draft.workflow !== 'review') rows.push({ step: 'captions', label: 'Title', value: draft.includeTitle ? 'Shown at the top' : 'Off' })
   if (provider.aiProvider === 'openrouter' && draft.clippingMode === 'advanced') {
     rows.splice(5, 0,
-      // With local Whisper there is no cloud transcription model to show or to choose.
-      provider.transcriptionSource === 'local'
+      // With local Whisper or Your endpoint there is no OpenRouter transcription model to show or to choose.
+      provider.transcriptionSource !== 'cloud'
         ? { step: 'clips', label: 'Transcribe', value: provider.transcriptionLabel }
         : { step: 'clips', label: 'Transcribe', value: draft.transcriptionModel || 'Choose a model' },
       { step: 'clips', label: 'Plan', value: draft.plannerModel || 'Choose a model' }
     )
-  } else if (provider.aiProvider !== 'openrouter' || provider.transcriptionSource === 'local') {
+  } else if (provider.aiProvider !== 'openrouter' || provider.transcriptionSource !== 'cloud') {
     rows.splice(5, 0,
       { step: 'clips', label: 'Transcribe', value: provider.transcriptionLabel },
       { step: 'clips', label: 'Plan', value: provider.aiProvider === 'openrouter' ? 'OpenRouter' : provider.plannerModel }
     )
   }
+  // Last, so the fixed positions above stay put.
+  if (draft.chatPath) rows.splice(2, 0, { step: 'video', label: 'Twitch chat', value: fileName(draft.chatPath) })
 
   const billingHint = provider.billingHint
 
@@ -766,32 +810,37 @@ function useProviderView(): {
   const claudePlanModel = useSettingsStore((s) => s.claudePlanModel)
   const claudePlanEffort = useSettingsStore((s) => s.claudePlanEffort)
   const claudePlanVision = useSettingsStore((s) => s.claudePlanVision)
+  const agyPlanModel = useSettingsStore((s) => s.agyPlanModel)
   const transcriptionSource = useSettingsStore((s) => s.transcriptionSource)
   const localWhisperMode = useSettingsStore((s) => s.localWhisperMode)
   const localWhisperModel = useSettingsStore((s) => s.localWhisperModel)
 
   const plannerModel = aiProvider === 'gemini' ? geminiModel : aiProvider === 'openai-compatible' ? (openaiCompatibleModel || 'No model set')
-    : aiProvider === 'claude-plan' ? `${CLAUDE_PLAN_MODEL_LABELS[claudePlanModel]} · ${CLAUDE_PLAN_EFFORT_LABELS[claudePlanEffort]} effort` : ''
+    : aiProvider === 'claude-plan' ? `${CLAUDE_PLAN_MODEL_LABELS[claudePlanModel]} · ${CLAUDE_PLAN_EFFORT_LABELS[claudePlanEffort]} effort`
+      : aiProvider === 'agy-plan' ? agyPlanLabel(agyPlanModel) : ''
   const canSeeFrames = providerReadsImages({ aiProvider, openaiCompatibleVision, claudePlanVision })
+  const transcriptionEndpointModel = useSettingsStore((s) => s.transcriptionEndpointModel)
   const transcriptionLabel = transcriptionSource === 'local'
     ? (localWhisperMode === 'server' ? 'Local Whisper server' : `Local Whisper · ${localWhisperModel}`)
-    : 'Cloud transcription'
+    : transcriptionSource === 'endpoint' ? `Your endpoint · ${transcriptionEndpointModel || 'no model set'}` : 'Cloud transcription'
   const transcriptionNote = transcriptionSource === 'local'
     ? 'Transcription runs on this computer at no cost.'
-    : 'Transcription uses your OpenRouter account.'
+    : transcriptionSource === 'endpoint' ? 'Transcription uses your own endpoint.' : 'Transcription uses your OpenRouter account.'
   const visionHint = aiProvider === 'openrouter'
     ? 'Checks uncertain shots. May add OpenRouter charges.'
     : aiProvider === 'gemini'
       ? 'Checks uncertain shots with Gemini. Uses your Gemini quota.'
       : aiProvider === 'claude-plan'
         ? canSeeFrames ? 'Checks uncertain shots with your Claude plan. Uses more of your plan.' : 'Read images is off for your Claude plan, so framing uses built-in face tracking. Turn it on in Settings to change that.'
+        : aiProvider === 'agy-plan' ? 'agy reads text only, so framing uses built-in face tracking.'
         : canSeeFrames
         ? 'Checks uncertain shots with your model. Uses its usage.'
         : 'Your model is set as text-only, so framing uses built-in face tracking. Turn on “This model can read images” in Settings to change that.'
   const planning = aiProvider === 'openrouter'
     ? `Clip planning${transcriptionSource === 'cloud' ? ' and transcription bill' : ' bills'} your OpenRouter account.`
     : aiProvider === 'gemini' ? 'Clip planning uses your Gemini key.'
-      : aiProvider === 'claude-plan' ? 'Clip planning uses your Claude plan.' : 'Clip planning uses your own endpoint.'
+      : aiProvider === 'claude-plan' ? 'Clip planning uses your Claude plan.'
+        : aiProvider === 'agy-plan' ? 'Clip planning uses your Google plan.' : 'Clip planning uses your own endpoint.'
   const billingHint = `Runs on this computer. ${planning}${aiProvider === 'openrouter' && transcriptionSource === 'cloud' ? '' : ` ${transcriptionNote}`}`
   return {
     aiProvider, plannerModel, transcriptionSource, transcriptionLabel, transcriptionNote, canSeeFrames, visionHint, billingHint,

@@ -10,8 +10,23 @@ import { StatusDot } from './ui/Badge'
 import { STAGE_LABELS } from './JobProgress'
 import { SidebarUpdateButton } from './Updates'
 import { useAssistantStore } from '../store/use-assistant-store'
+import { useModeStore, type AppMode } from '../store/use-mode-store'
+import { LONGFORM_NAV_ITEMS, type LongformPage } from '../longform/nav'
+import { LongformStatus } from '../longform/LongformStatus'
+import { LongformRunningCard } from '../longform/LongformRunningCard'
+import { ModeSwitch } from './ModeSwitch'
 
 export type Page = 'clip' | 'library' | 'jobs' | 'assistant' | 'accounts' | 'posts' | 'automations' | 'settings'
+
+/** Every page the sidebar can show: Clips pages and Long-form pages. */
+export type AppPage = Page | LongformPage
+
+interface NavItem {
+  id: AppPage
+  label: string
+  icon: LucideIcon
+  shortcut: string
+}
 
 export const NAV_ITEMS: { id: Page; label: string; icon: LucideIcon; shortcut: string; group: 'studio' | 'app' }[] = [
   { id: 'clip', label: 'Create', icon: WandSparkles, shortcut: '1', group: 'studio' },
@@ -25,8 +40,9 @@ export const NAV_ITEMS: { id: Page; label: string; icon: LucideIcon; shortcut: s
 ]
 
 interface SidebarProps {
-  currentPage: Page
-  onNavigate: (page: Page) => void
+  currentPage: AppPage
+  onNavigate: (page: AppPage) => void
+  onModeChange: (mode: AppMode) => void
 }
 
 /** Shortcut that collapses and expands the sidebar (⌘\ on macOS, Ctrl+\ elsewhere). */
@@ -37,8 +53,10 @@ export const SIDEBAR_SHORTCUT_KEY = '\\'
  * window is narrower than 1024px. Labels stay available to screen readers and
  * as tooltips in the rail.
  */
-export function Sidebar({ currentPage, onNavigate }: SidebarProps): React.JSX.Element {
+export function Sidebar({ currentPage, onNavigate, onModeChange }: SidebarProps): React.JSX.Element {
   const expanded = useSidebarExpanded()
+  const mode = useModeStore((s) => s.mode)
+  const clips = mode === 'clips'
   return (
     <aside
       id="sidebar"
@@ -61,24 +79,41 @@ export function Sidebar({ currentPage, onNavigate }: SidebarProps): React.JSX.El
         )}
       </div>
 
-      <nav className={expanded ? 'px-2.5' : 'px-3'} aria-label="Main">
-        <NavGroup label="Studio" expanded={expanded}>
-          {NAV_ITEMS.filter((item) => item.group === 'studio').map((item) => (
-            <NavButton key={item.id} item={item} expanded={expanded} active={currentPage === item.id} onNavigate={onNavigate} />
-          ))}
-        </NavGroup>
-        <NavGroup label="Workspace" expanded={expanded} className={cn('mt-4', !expanded && 'mx-2 border-t border-white/[0.06] pt-3 [&>div]:-mx-2')}>
-          {NAV_ITEMS.filter((item) => item.group === 'app').map((item) => (
-            <NavButton key={item.id} item={item} expanded={expanded} active={currentPage === item.id} onNavigate={onNavigate} />
-          ))}
-        </NavGroup>
+      <div className={cn('pb-3', expanded ? 'px-2.5' : 'px-3')}>
+        <ModeSwitch mode={mode} expanded={expanded} onChange={onModeChange} />
+      </div>
+
+      <nav className={expanded ? 'px-2.5' : 'px-3'} aria-label={clips ? 'Main' : 'Long-form'}>
+        {clips ? (
+          <>
+            <NavGroup label="Studio" expanded={expanded}>
+              {NAV_ITEMS.filter((item) => item.group === 'studio').map((item) => (
+                <NavButton key={item.id} item={item} expanded={expanded} active={currentPage === item.id} onNavigate={onNavigate} />
+              ))}
+            </NavGroup>
+            <NavGroup label="Workspace" expanded={expanded} className={cn('mt-4', !expanded && 'mx-2 border-t border-white/[0.06] pt-3 [&>div]:-mx-2')}>
+              {NAV_ITEMS.filter((item) => item.group === 'app').map((item) => (
+                <NavButton key={item.id} item={item} expanded={expanded} active={currentPage === item.id} onNavigate={onNavigate} />
+              ))}
+            </NavGroup>
+          </>
+        ) : (
+          <NavGroup label="Long-form" expanded={expanded}>
+            {LONGFORM_NAV_ITEMS.map((item) => (
+              <NavButton key={item.id} item={item} expanded={expanded} active={currentPage === item.id} onNavigate={onNavigate} />
+            ))}
+          </NavGroup>
+        )}
       </nav>
 
       <div className={cn('mt-auto space-y-1.5', expanded ? 'p-2.5' : 'p-2')}>
-        {currentPage !== 'jobs' && <ActiveJobsCard expanded={expanded} onOpen={() => onNavigate('jobs')} />}
+        {clips && currentPage !== 'jobs' && <ActiveJobsCard expanded={expanded} onOpen={() => onNavigate('jobs')} />}
+        {!clips && currentPage !== 'lf-activity' && <LongformRunningCard expanded={expanded} onOpen={() => onNavigate('lf-activity')} />}
         <SidebarUpdateButton expanded={expanded} />
         <div className={cn('flex items-center gap-1', !expanded && 'justify-center')}>
-          <SetupStatus expanded={expanded} onOpenSettings={() => onNavigate('settings')} />
+          {clips
+            ? <SetupStatus expanded={expanded} onOpenSettings={() => onNavigate('settings')} />
+            : <LongformStatus expanded={expanded} onOpenSettings={() => onNavigate('lf-settings')} />}
           {expanded && <span className="shrink-0 pr-2 font-mono text-[10px] tabular text-ink-faint">v{APP_VERSION}</span>}
         </div>
       </div>
@@ -134,10 +169,10 @@ function NavGroup({ label, expanded, className, children }: { label: string; exp
 }
 
 function NavButton({ item, expanded, active, onNavigate }: {
-  item: (typeof NAV_ITEMS)[number]
+  item: NavItem
   expanded: boolean
   active: boolean
-  onNavigate: (page: Page) => void
+  onNavigate: (page: AppPage) => void
 }): React.JSX.Element {
   const Icon = item.icon
   const liveJobs = useActiveJobs().length

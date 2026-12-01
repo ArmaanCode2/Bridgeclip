@@ -1,0 +1,97 @@
+'use strict'
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
+const { randomUUID } = require('node:crypto')
+const { loadMain, tempDir, fakeElectron } = require('../zernio/support/load-main.cjs')
+
+// BUG-019: Long-form Claude tasks get the web tools only where the skill needs them, and agy runs a
+// task starts itself (past the Bash(agy:*) prefix rule) are found afterwards and counted against the
+// agy pacing limits.
+
+function workspace() {
+  const { dir, cleanup } = tempDir('bridgeclip-agy-untracked-')
+  const before = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE }
+  // agy keeps its conversations under ~/.gemini/antigravity-cli/brain; point the home folder here.
+  process.env.HOME = dir
+  process.env.USERPROFILE = dir
+  const { electron } = fakeElectron(dir)
+  const app = loadMain(`
+    export * as gate from './src/main/longform/agy-gate'
+    export * as task from './src/main/longform/claude-task'
+    export { longformDataFolder } from './src/main/longform/settings'
+  `, { electron })
+  const brain = path.join(dir, '.gemini', 'antigravity-cli', 'brain')
+  fs.mkdirSync(brain, { recursive: true })
+  const conversation = () => {
+    const id = randomUUID()
+    fs.mkdirSync(path.join(brain, id))
+    return id
+  }
+  const writeGate = (runs) => fs.writeFileSync(path.join(app.longformDataFolder(), 'agy-runs.json'), JSON.stringify({ runs, blockedUntil: null }))
+  return {
+    app, conversation, writeGate,
+    cleanup: () => {
+      for (const [key, value] of Object.entries(before)) {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
+      cleanup()
+    }
+  }
+}
+
+const iso = (ms) => new Date(ms).toISOString()
+
+test('only research and fact-check get web search and fetch; every task keeps the agy prefix rule', () => {
+  const { app, cleanup } = workspace()
+  try {
+    const args = (task) => app.task.claudeTaskArgs({ task, prompt: 'p', model: 'sonnet', effort: 'medium', storageFolder: 'S', mcpUrl: 'http://127.0.0.1:1/mcp', resumeSession: null })
+    const allowed = (task) => args(task)[args(task).indexOf('--allowedTools') + 1].split(',')
+    for (const task of ['research', 'factcheck']) {
+      assert.ok(allowed(task).includes('WebSearch') && allowed(task).includes('WebFetch'), task)
+    }
+    for (const task of ['style', 'script', 'storyboard', 'voice', 'images', 'sound', 'animate', 'review', 'youtube']) {
+      assert.ok(!allowed(task).includes('WebSearch') && !allowed(task).includes('WebFetch'), task)
+      assert.ok(allowed(task).includes('Bash') && allowed(task).includes('Read'), task)
+      assert.deepEqual(args(task).slice(args(task).indexOf('--disallowedTools') + 1, args(task).indexOf('--disallowedTools') + 3), ['Bash(agy:*)', 'Bash(agy.exe:*)'])
+    }
+  } finally { cleanup() }
+})
+
+test('an agy conversation no gate run started is found, counted against the limits, and not counted twice', () => {
+  const { app, conversation, writeGate, cleanup } = workspace()
+  try {
+    const now = Date.now()
+    // A run BridgeClip let through an hour ago, long finished.
+    writeGate([{ id: 'old', startedAt: iso(now - 3_600_000), endedAt: iso(now - 3_590_000), images: 2, videoId: 'v', conversationId: null, result: 'ok' }])
+    const before = app.gate.agyPacingState().runsToday
+    const outside = conversation()
+    const found = app.gate.untrackedAgyConversations(now - 60_000)
+    assert.deepEqual(found.map((entry) => entry.id), [outside])
+    app.gate.recordUntrackedAgyRuns(found, 'video-1')
+    assert.equal(app.gate.agyPacingState().runsToday, before + 1)
+    // Recorded now, so the next check doesn't find it again.
+    assert.deepEqual(app.gate.untrackedAgyConversations(now - 60_000), [])
+    app.gate.recordUntrackedAgyRuns(found, 'video-1')
+    assert.equal(app.gate.agyPacingState().runsToday, before + 1)
+  } finally { cleanup() }
+})
+
+test('conversations of BridgeClip’s own runs, finished or still going, are not counted', () => {
+  const { app, conversation, writeGate, cleanup } = workspace()
+  try {
+    const now = Date.now()
+    const own = conversation()
+    const subAgent = conversation()
+    // One run recorded with its conversation; one still going (no conversation yet), whose window covers the sub-agent.
+    writeGate([
+      { id: 'a', startedAt: iso(now - 20_000), endedAt: iso(now - 15_000), images: 1, videoId: 'v', conversationId: own, result: 'ok' },
+      { id: 'b', startedAt: iso(now - 3_000), endedAt: null, images: 1, videoId: 'v', conversationId: null, result: 'running' }
+    ])
+    assert.deepEqual(app.gate.untrackedAgyConversations(now - 60_000).map((entry) => entry.id).filter((id) => id === own || id === subAgent), [])
+    // Older than the task: not the task's.
+    assert.deepEqual(app.gate.untrackedAgyConversations(Date.now() + 60_000), [])
+  } finally { cleanup() }
+})

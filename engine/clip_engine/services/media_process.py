@@ -27,6 +27,33 @@ class MediaProcessError(subprocess.SubprocessError):
     """A media tool failed or exceeded its resource budget."""
 
 
+def stream_rotation(stream: dict) -> float:
+    """A video stream's rotation in degrees from ffprobe JSON: the display matrix, else the older rotate tag."""
+    for side in stream.get("side_data_list") or []:
+        if isinstance(side, dict) and side.get("rotation") is not None:
+            try:
+                return float(side["rotation"])
+            except (TypeError, ValueError):
+                break
+    try:
+        return float((stream.get("tags") or {}).get("rotate") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def display_dimensions(stream: dict) -> tuple[int, int]:
+    """Width and height as the video is shown.
+
+    ffprobe reports the stored size, while FFmpeg turns each frame by the stream's rotation
+    when decoding (a phone's portrait video is often stored landscape with a 90 degree
+    rotation), so a quarter turn swaps the two.
+    """
+    width, height = int(stream.get("width") or 0), int(stream.get("height") or 0)
+    if round(abs(stream_rotation(stream))) % 180 == 90:
+        return height, width
+    return width, height
+
+
 def validate_video_dimensions(width: int, height: int) -> None:
     if (width <= 0 or height <= 0 or max(width, height) > MAX_VIDEO_EDGE
             or width * height > MAX_VIDEO_PIXELS

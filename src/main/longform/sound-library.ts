@@ -1,0 +1,582 @@
+import { copyFileSync, existsSync, lstatSync, readdirSync, renameSync, rmSync, statSync, unlinkSync } from 'fs'
+import { basename, extname, join } from 'path'
+import { randomUUID } from 'crypto'
+import { execFile } from 'child_process'
+import { promisify } from 'util'
+import { dialog, type BrowserWindow, type OpenDialogOptions } from 'electron'
+import { authorizeAudio, isAudioPath } from '../security'
+import { resolveBinary } from '../tools'
+import type { FreesoundResult, LibrarySound, MusicEdit, MusicTrack, SoundLibraryView } from '../../shared/longform-look'
+import { downloadSound, safeKindFolder, searchSounds, withIndexLock } from './freesound'
+import { readJson, writeJsonAtomic } from './json-file'
+import { runnerSnapshot } from './runner'
+import { freesoundKey, loadLongformSettings } from './settings'
+
+/**
+ * The shared sound library (`<storage>/library`): sound effects from Freesound (CC0 only) and the
+ * user's own music. The index files are the skill's (contract § 7), so unknown fields in an entry
+ * are kept when BridgeClip rewrites one. Names only come from the renderer, never paths, and every
+ * file it can play is authorized with the library folder as its only allowed place.
+ */
+
+const execFileAsync = promisify(execFile)
+
+const MAX_MUSIC_BYTES = 200 * 1024 * 1024
+const MAX_MUSIC_PICKED = 50
+const MAX_TEXT = 200
+const MAX_MOOD_TAGS = 12
+const MAX_MOOD_LENGTH = 30
+const MAX_PROBLEMS = 12
+const ENTRY_ID = /^[\w.-]{1,60}$/
+const RESERVED_NAME = /^(con|prn|aux|nul|com\d|lpt\d)$/i
+const MUSIC_EXTENSIONS = ['mp3', 'wav', 'm4a', 'ogg', 'flac']
+const NO_STORAGE = 'Choose the Long-form storage folder in Long-form Settings first.'
+const NO_KEY = 'Enter your Freesound key in Long-form Settings → Freesound.'
+const MUSIC_EDIT_FIELDS = ['title', 'author', 'source', 'license', 'mood', 'bpm']
+
+type Kind = 'sfx' | 'music'
+type Raw = Record<string, unknown>
+
+// ---- Small checks ----------------------------------------------------------------------------------
+
+function record(value: unknown): Raw | null {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Raw : null
+}
+
+function cleanText(value: unknown, max: number): string {
+  return typeof value === 'string' ? value.replace(/\p{Cc}/gu, ' ').trim().slice(0, max) : ''
+}
+
+function numberOrNull(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
+function textList(value: unknown, count: number, max: number): string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string').map((item) => cleanText(item, max)).filter(Boolean).slice(0, count) : []
+}
+
+/** A plain file name inside a library folder: no folder part, no characters Windows refuses. */
+export function safeFileName(value: unknown): string | null {
+  if (typeof value !== 'string' || value.length === 0 || value.length > MAX_TEXT) return null
+  if (value !== basename(value) || value === '.' || value === '..' || /[\\/:*?"<>|\p{Cc}]/u.test(value)) return null
+  return value
+}
+
+function sameName(a: string, b: string): boolean {
+  return a.toLowerCase() === b.toLowerCase()
+}
+
+function stemOf(file: string): string {
+  return file.slice(0, file.length - extname(file).length)
+}
+
+function addProblem(problems: string[], text: string): void {
+  if (problems.length < MAX_PROBLEMS) problems.push(text)
+  else if (problems.length === MAX_PROBLEMS) problems.push('There are more problems than are listed here.')
+}
+
+// ---- Folders and index files -------------------------------------------------------------------------
+
+function storageFolder(): string {
+  const folder = loadLongformSettings().storageFolder
+  if (!folder) throw new Error(NO_STORAGE)
+  return folder
+}
+
+function libraryFolder(storage: string): string {
+  return join(storage, 'library')
+}
+
+function kindFolder(storage: string, kind: Kind): string {
+  return join(libraryFolder(storage), kind)
+}
+
+function indexPath(storage: string, kind: Kind): string {
+  return join(kindFolder(storage, kind), 'index.json')
+}
+
+/** The index file inside the checked, real kind folder: the one place a change may read, write or lock. */
+function indexFileForWrite(storage: string, kind: Kind): string {
+  return join(safeKindFolder(storage, kind), 'index.json')
+}
+
+/** For showing the library: a missing index is an empty list, an unreadable one is a problem. */
+function readIndexForView(storage: string, kind: Kind, problems: string[]): unknown[] {
+  const path = indexPath(storage, kind)
+  if (!existsSync(path)) return []
+  const parsed = readJson(path)
+  if (!Array.isArray(parsed)) {
+    addProblem(problems, `library/${kind}/index.json can’t be read (it may be damaged), so its ${kind === 'sfx' ? 'sounds' : 'tracks'} are not listed.`)
+    return []
+  }
+  return parsed
+}
+
+/** For changing the library: an unreadable index is never replaced, because that would drop every entry. */
+function readIndexForWrite(storage: string, kind: Kind): unknown[] {
+  const path = indexFileForWrite(storage, kind)
+  if (!existsSync(path)) return []
+  const parsed = readJson(path)
+  if (!Array.isArray(parsed)) {
+    throw new Error(`library/${kind}/index.json can’t be read, so it was left alone. Fix or remove that file, then try again.`)
+  }
+  return parsed
+}
+
+function writeIndex(storage: string, kind: Kind, entries: unknown[]): void {
+  writeJsonAtomic(indexFileForWrite(storage, kind), entries)
+}
+
+function authorized(path: string, folder: string): string | null {
+  try {
+    return authorizeAudio(path, folder)
+  } catch {
+    return null
+  }
+}
+
+// ---- Reading the library ------------------------------------------------------------------------------
+
+interface SfxEntry {
+  file: string
+  sound: Omit<LibrarySound, 'file'>
+}
+
+function parseSfx(raw: unknown): SfxEntry | null {
+  const entry = record(raw)
+  if (!entry) return null
+  const file = safeFileName(entry.file)
+  if (!file || !isAudioPath(file)) return null
+  const id = typeof entry.id === 'string' && ENTRY_ID.test(entry.id) ? entry.id : stemOf(file)
+  const duration = numberOrNull(entry.duration)
+  return {
+    file,
+    sound: {
+      id,
+      name: cleanText(entry.name, MAX_TEXT) || file,
+      tags: textList(entry.tags, 30, 40),
+      duration: duration !== null && duration >= 0 ? duration : null,
+      license: cleanText(entry.license, MAX_TEXT) || 'unknown',
+      author: cleanText(entry.author, MAX_TEXT),
+      source: cleanText(entry.source, 500),
+      query: cleanText(entry.query, MAX_TEXT),
+      addedAt: cleanText(entry.addedAt, 40) || null
+    }
+  }
+}
+
+interface MusicEntry {
+  file: string
+  track: Omit<MusicTrack, 'file'>
+}
+
+function parseMusic(raw: unknown): MusicEntry | null {
+  const entry = record(raw)
+  if (!entry) return null
+  const file = safeFileName(entry.file)
+  if (!file || !isAudioPath(file)) return null
+  const bpm = numberOrNull(entry.bpm)
+  const duration = numberOrNull(entry.duration)
+  return {
+    file,
+    track: {
+      name: file,
+      title: cleanText(entry.title, MAX_TEXT) || titleFromFile(file),
+      author: cleanText(entry.author, MAX_TEXT),
+      source: cleanText(entry.source, 500),
+      license: cleanText(entry.license, MAX_TEXT) || 'unknown',
+      mood: textList(entry.mood, MAX_MOOD_TAGS, MAX_MOOD_LENGTH),
+      bpm: bpm !== null && bpm >= 20 && bpm <= 300 ? bpm : null,
+      duration: duration !== null && duration >= 0 ? duration : null
+    }
+  }
+}
+
+function titleFromFile(file: string): string {
+  return cleanText(stemOf(file).replace(/_+/g, ' ').replace(/\s+/g, ' '), MAX_TEXT) || file
+}
+
+function isPlainFile(path: string): boolean {
+  try {
+    const info = lstatSync(path)
+    return info.isFile() && !info.isSymbolicLink()
+  } catch {
+    return false
+  }
+}
+
+/** Audio files in library/music that no index entry lists. */
+function untrackedMusic(folder: string, listed: Set<string>): string[] {
+  try {
+    return readdirSync(folder, { withFileTypes: true })
+      .filter((item) => item.isFile() && isAudioPath(item.name) && !listed.has(item.name.toLowerCase()))
+      .map((item) => item.name)
+      .sort((a, b) => a.localeCompare(b))
+  } catch {
+    return []
+  }
+}
+
+function emptyView(problems: string[], freesoundKeySaved: boolean, folder = ''): SoundLibraryView {
+  return { folder, sfx: [], music: [], freesoundKeySaved, problems }
+}
+
+export function soundLibraryView(): SoundLibraryView {
+  let storage: string
+  let keySaved: boolean
+  try {
+    const settings = loadLongformSettings()
+    storage = settings.storageFolder
+    keySaved = settings.freesoundKey.length > 0
+  } catch (error) {
+    return emptyView([error instanceof Error ? error.message : 'Could not read the Long-form settings.'], false)
+  }
+  if (!storage) return emptyView([NO_STORAGE], keySaved)
+
+  const library = libraryFolder(storage)
+  const problems: string[] = []
+  const sfx: LibrarySound[] = []
+  const seenSfx = new Set<string>()
+  for (const raw of readIndexForView(storage, 'sfx', problems)) {
+    const entry = parseSfx(raw)
+    if (!entry || seenSfx.has(entry.file.toLowerCase())) continue
+    seenSfx.add(entry.file.toLowerCase())
+    const path = join(kindFolder(storage, 'sfx'), entry.file)
+    const file = existsSync(path) ? authorized(path, library) : null
+    if (!file) addProblem(problems, `The sound file ${entry.file} is missing from library/sfx, so “${entry.sound.name}” can’t be played.`)
+    sfx.push({ ...entry.sound, file })
+  }
+
+  const musicFolder = kindFolder(storage, 'music')
+  const music: MusicTrack[] = []
+  const seenMusic = new Set<string>()
+  for (const raw of readIndexForView(storage, 'music', problems)) {
+    const entry = parseMusic(raw)
+    if (!entry || seenMusic.has(entry.file.toLowerCase())) continue
+    seenMusic.add(entry.file.toLowerCase())
+    const path = join(musicFolder, entry.file)
+    const file = existsSync(path) ? authorized(path, library) : null
+    if (!file) addProblem(problems, `The music file ${entry.file} is missing from library/music, so “${entry.track.title}” can’t be played.`)
+    music.push({ ...entry.track, file })
+  }
+  for (const name of untrackedMusic(musicFolder, seenMusic)) {
+    music.push({
+      name, file: authorized(join(musicFolder, name), library), title: titleFromFile(name), author: '', source: '',
+      license: 'unknown', mood: [], bpm: null, duration: null
+    })
+  }
+  return { folder: library, sfx, music, freesoundKeySaved: keySaved, problems }
+}
+
+/** For a video's sound view: library names by file stem, without authorizing any file. */
+export function libraryNames(): { sfx: Map<string, string>; music: Map<string, string> } {
+  const names = { sfx: new Map<string, string>(), music: new Map<string, string>() }
+  let storage = ''
+  try { storage = loadLongformSettings().storageFolder } catch { /* no names then */ }
+  if (!storage) return names
+  const ignored: string[] = []
+  for (const raw of readIndexForView(storage, 'sfx', ignored)) {
+    const entry = parseSfx(raw)
+    if (entry) names.sfx.set(stemOf(entry.file).toLowerCase(), entry.sound.name)
+  }
+  for (const raw of readIndexForView(storage, 'music', ignored)) {
+    const entry = parseMusic(raw)
+    if (entry) names.music.set(stemOf(entry.file).toLowerCase(), entry.track.title)
+  }
+  return names
+}
+
+// ---- Freesound ---------------------------------------------------------------------------------------
+
+function seconds(value: unknown, label: string): number | undefined {
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 3600) {
+    throw new Error(`${label} must be a number of seconds between 0 and 3600.`)
+  }
+  return value
+}
+
+function inLibraryIds(storage: string): Set<string> {
+  const ids = new Set<string>()
+  if (!storage) return ids
+  const ignored: string[] = []
+  for (const raw of readIndexForView(storage, 'sfx', ignored)) {
+    const entry = parseSfx(raw)
+    if (entry) {
+      ids.add(entry.sound.id)
+      ids.add(stemOf(entry.file))
+    }
+  }
+  for (const raw of readIndexForView(storage, 'music', ignored)) {
+    const entry = parseMusic(raw)
+    if (entry) ids.add(stemOf(entry.file))
+  }
+  return ids
+}
+
+export async function searchLibraryFreesound(query: unknown, minDuration: unknown, maxDuration: unknown): Promise<FreesoundResult[]> {
+  const text = typeof query === 'string' ? query.replace(/\p{Cc}/gu, ' ').trim() : ''
+  if (text.length < 1 || text.length > 100) throw new Error('Type a search of 1–100 characters.')
+  const min = seconds(minDuration, 'The shortest length')
+  const max = seconds(maxDuration, 'The longest length')
+  if (min !== undefined && max !== undefined && max < min) throw new Error('The longest length can’t be shorter than the shortest.')
+  const settings = loadLongformSettings()
+  if (!settings.freesoundKey) throw new Error(NO_KEY)
+
+  const found = await searchSounds({ query: text, minDuration: min, maxDuration: max, limit: 15 })
+  const known = inLibraryIds(settings.storageFolder)
+  return found.results.map((sound) => ({
+    id: sound.id,
+    name: sound.name,
+    duration: sound.duration,
+    tags: sound.tags,
+    author: sound.author,
+    url: sound.url,
+    license: sound.license,
+    inLibrary: known.has(`fs-${sound.id}`)
+  }))
+}
+
+function checkedKind(kind: unknown): Kind {
+  if (kind !== 'sfx' && kind !== 'music') throw new Error('Choose sound effects or music.')
+  return kind
+}
+
+export async function addFreesound(id: unknown, kind: unknown): Promise<SoundLibraryView> {
+  if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1) throw new Error('That is not a Freesound sound number.')
+  const checked = checkedKind(kind)
+  const storage = storageFolder()
+  if (!freesoundKey()) throw new Error(NO_KEY)
+  await downloadSound({ id, kind: checked, storageFolder: storage })
+  return soundLibraryView()
+}
+
+// ---- The user's music -----------------------------------------------------------------------------------
+
+async function probeDuration(path: string): Promise<number | null> {
+  try {
+    const { stdout } = await execFileAsync(resolveBinary('ffprobe'), ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', path], {
+      timeout: 10_000, maxBuffer: 64 * 1024, windowsHide: true
+    })
+    const value = Number.parseFloat(stdout.trim())
+    return Number.isFinite(value) && value > 0 ? Math.round(value * 1000) / 1000 : null
+  } catch {
+    return null
+  }
+}
+
+/** A name that is safe on Windows and in the index: letters, digits and a few marks, never starting with a dot or dash. */
+function cleanFileName(base: string): string {
+  const ext = extname(base).toLowerCase()
+  let stem = base.slice(0, base.length - extname(base).length)
+    .replace(/[^\p{L}\p{N} ._()+&'-]+/gu, '-')
+    .replace(/^[\s.-]+|[\s.]+$/g, '')
+    .slice(0, 80)
+    .trim()
+  if (!stem) stem = 'track'
+  else if (RESERVED_NAME.test(stem)) stem = `track-${stem}`
+  return `${stem}${ext}`
+}
+
+function uniqueName(folder: string, wanted: string, taken: Set<string>): string {
+  const ext = extname(wanted)
+  const stem = stemOf(wanted)
+  for (let number = 1; number <= 99; number += 1) {
+    const candidate = number === 1 ? wanted : `${stem} (${number})${ext}`
+    if (!taken.has(candidate.toLowerCase()) && !existsSync(join(folder, candidate))) return candidate
+  }
+  throw new Error(`There are too many tracks named “${wanted}” in the library. Rename the file, then add it again.`)
+}
+
+function checkedSource(path: unknown): { path: string; size: number } {
+  if (typeof path !== 'string') throw new Error('Choose music files with the file picker.')
+  const name = basename(path)
+  const ext = extname(name).slice(1).toLowerCase()
+  if (!MUSIC_EXTENSIONS.includes(ext)) throw new Error(`“${name}” is not a music file. Add MP3, WAV, M4A, OGG or FLAC files.`)
+  let info
+  try { info = statSync(path) } catch { throw new Error(`“${name}” could not be read. Pick it again.`) }
+  if (!info.isFile()) throw new Error(`“${name}” is a folder, not a file.`)
+  if (info.size === 0) throw new Error(`“${name}” is empty.`)
+  if (info.size > MAX_MUSIC_BYTES) throw new Error(`“${name}” is over 200 MB. Add a smaller file.`)
+  return { path, size: info.size }
+}
+
+/** Copies (never links) the picked files into library/music and lists them with the license “unknown”. Null when cancelled. */
+export async function addMusic(window: BrowserWindow | null): Promise<SoundLibraryView | null> {
+  const storage = storageFolder()
+  const options: OpenDialogOptions = {
+    title: 'Add music to the library',
+    properties: ['openFile', 'multiSelections'],
+    filters: [{ name: 'Music', extensions: MUSIC_EXTENSIONS }]
+  }
+  const picked = window && !window.isDestroyed() ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options)
+  if (picked.canceled || picked.filePaths.length === 0) return null
+  if (picked.filePaths.length > MAX_MUSIC_PICKED) throw new Error(`Add up to ${MAX_MUSIC_PICKED} tracks at a time.`)
+  const sources = picked.filePaths.map(checkedSource)
+
+  const folder = safeKindFolder(storage, 'music')
+  // Read now only to fail early on a damaged index and to avoid names it lists. The index is read again, fresh, when the tracks are added.
+  const taken = new Set<string>()
+  for (const raw of readIndexForWrite(storage, 'music')) {
+    const file = record(raw)?.file
+    if (typeof file === 'string') taken.add(file.toLowerCase())
+  }
+  const added: Raw[] = []
+  try {
+    for (const source of sources) {
+      const base = basename(source.path)
+      const name = uniqueName(folder, cleanFileName(base), taken)
+      taken.add(name.toLowerCase())
+      const target = join(folder, name)
+      const temp = `${target}.${randomUUID()}.tmp`
+      try {
+        copyFileSync(source.path, temp)
+        renameSync(temp, target)
+      } catch (error) {
+        rmSync(temp, { force: true })
+        throw new Error(`“${base}” could not be copied into the library (${(error as NodeJS.ErrnoException).code ?? 'unknown error'}).`, { cause: error })
+      }
+      added.push({
+        file: name, title: titleFromFile(name), author: '', source: '', license: 'unknown',
+        mood: [], bpm: null, duration: await probeDuration(target)
+      })
+    }
+  } finally {
+    // Probing is slow, so the index is read and written in one step here, after it: nothing another change wrote meanwhile is lost.
+    if (added.length > 0) {
+      await withIndexLock(indexFileForWrite(storage, 'music'), () => writeIndex(storage, 'music', [...readIndexForWrite(storage, 'music'), ...added]))
+    }
+  }
+  return soundLibraryView()
+}
+
+function checkedMusicEdit(raw: unknown): MusicEdit {
+  const edit = record(raw)
+  if (!edit) throw new Error('Invalid track details.')
+  for (const key of Object.keys(edit)) {
+    if (!MUSIC_EDIT_FIELDS.includes(key)) throw new Error(`“${key}” is not something a track can change.`)
+  }
+  const result: MusicEdit = {}
+  const text = (key: 'title' | 'author' | 'source' | 'license', label: string): void => {
+    const value = edit[key]
+    if (value === undefined) return
+    if (typeof value !== 'string' || value.length > MAX_TEXT) throw new Error(`The ${label} can be up to ${MAX_TEXT} characters.`)
+    result[key] = value.replace(/\p{Cc}/gu, ' ').trim()
+  }
+  text('title', 'title')
+  text('author', 'author')
+  text('source', 'source')
+  text('license', 'license')
+  if (result.title === '') throw new Error('Give the track a title.')
+  if (result.license === '') result.license = 'unknown'
+  if (edit.mood !== undefined) {
+    if (!Array.isArray(edit.mood)) throw new Error('The mood tags must be a list.')
+    const mood: string[] = []
+    for (const tag of edit.mood) {
+      const value = typeof tag === 'string' ? tag.replace(/\p{Cc}/gu, ' ').trim() : null
+      if (value === null || value.length > MAX_MOOD_LENGTH) throw new Error(`Each mood tag can be up to ${MAX_MOOD_LENGTH} characters.`)
+      if (value && !mood.some((existing) => sameName(existing, value))) mood.push(value)
+    }
+    if (mood.length > MAX_MOOD_TAGS) throw new Error(`A track can have up to ${MAX_MOOD_TAGS} mood tags.`)
+    result.mood = mood
+  }
+  if (edit.bpm !== undefined) {
+    if (edit.bpm !== null && (typeof edit.bpm !== 'number' || !Number.isFinite(edit.bpm) || edit.bpm < 20 || edit.bpm > 300)) {
+      throw new Error('The tempo must be between 20 and 300 beats per minute, or empty.')
+    }
+    result.bpm = edit.bpm
+  }
+  return result
+}
+
+function checkedMusicName(name: unknown): string {
+  const file = safeFileName(name)
+  if (!file || !isAudioPath(file)) throw new Error('Invalid track.')
+  return file
+}
+
+export async function updateMusic(name: unknown, edit: unknown): Promise<SoundLibraryView> {
+  const file = checkedMusicName(name)
+  const changes = checkedMusicEdit(edit)
+  const storage = storageFolder()
+  await withIndexLock(indexFileForWrite(storage, 'music'), () => {
+    const entries = readIndexForWrite(storage, 'music')
+    const at = entries.findIndex((raw) => {
+      const listed = record(raw)?.file
+      return typeof listed === 'string' && sameName(listed, file)
+    })
+    if (at < 0 && !isPlainFile(join(kindFolder(storage, 'music'), file))) throw new Error('That track is no longer in the library.')
+    const current = at >= 0 ? record(entries[at]) ?? {} : {}
+    const base: Raw = at >= 0 ? { ...current } : {
+      file, title: titleFromFile(file), author: '', source: '', license: 'unknown', mood: [], bpm: null, duration: null
+    }
+    const next = { ...base, ...changes }
+    if (at >= 0) entries[at] = next
+    else entries.push(next)
+    writeIndex(storage, 'music', entries)
+  })
+  return soundLibraryView()
+}
+
+// ---- Removing ---------------------------------------------------------------------------------------------
+
+function assertNoSoundPhase(): void {
+  const snapshot = runnerSnapshot()
+  if ([...snapshot.running, ...snapshot.queued].some((entry) => entry.phaseId === 'sound')) {
+    throw new Error('A video’s Sound phase is running or waiting. Wait for it to finish or stop it, then remove the sound.')
+  }
+}
+
+/** Deletes one plain file. A link is refused, a file already gone is fine. */
+function removeFile(path: string, name: string): void {
+  let info
+  try {
+    info = lstatSync(path)
+  } catch {
+    return
+  }
+  if (!info.isFile() || info.isSymbolicLink()) throw new Error(`“${name}” is a link or a folder, not a sound file, so it was not removed.`)
+  try {
+    unlinkSync(path)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ENOENT') return
+    if (code === 'EBUSY' || code === 'EPERM' || code === 'EACCES') throw new Error(`“${name}” is in use. Stop playing it, then try again.`, { cause: error })
+    throw error
+  }
+}
+
+export async function removeLibrarySound(kind: unknown, id: unknown): Promise<SoundLibraryView> {
+  const checked = checkedKind(kind)
+  const storage = storageFolder()
+  // The id the view shows: the entry's own, or the file's stem when it has none.
+  if (checked === 'sfx' && !(typeof id === 'string' && ENTRY_ID.test(id))) throw new Error('Invalid sound.')
+  const musicFile = checked === 'music' ? checkedMusicName(id) : null
+  assertNoSoundPhase()
+
+  await withIndexLock(indexFileForWrite(storage, checked), () => {
+    const folder = safeKindFolder(storage, checked)
+    const entries = readIndexForWrite(storage, checked)
+    const matches = (raw: unknown): boolean => {
+      if (checked === 'sfx') return parseSfx(raw)?.sound.id === id
+      const listed = record(raw)?.file
+      return typeof listed === 'string' && sameName(listed, musicFile as string)
+    }
+    const kept = entries.filter((raw) => !matches(raw))
+    const listed = entries.find(matches)
+
+    const file = checked === 'sfx' ? parseSfx(listed)?.file ?? `${id as string}.mp3` : musicFile as string
+    if (!safeFileName(file) || !isAudioPath(file)) throw new Error('Invalid sound.')
+    // A file another entry still lists stays.
+    const shared = kept.some((raw) => {
+      const other = record(raw)?.file
+      return typeof other === 'string' && sameName(other, file)
+    })
+    const onDisk = isPlainFile(join(folder, file))
+    if (!listed && !onDisk) throw new Error('That sound is no longer in the library.')
+
+    if (!shared) removeFile(join(folder, file), file)
+    if (kept.length !== entries.length) writeIndex(storage, checked, kept)
+  })
+  return soundLibraryView()
+}

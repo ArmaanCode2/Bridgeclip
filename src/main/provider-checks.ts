@@ -6,12 +6,14 @@ import {
   startingSettings, tokenField, type Reply, type RequestSettings
 } from './ai-chat'
 import {
-  AI_PROVIDERS, DEFAULT_GEMINI_MODEL, GEMINI_OPENAI_BASE_URL, checkEndpointUrl, checkLocalWhisperUrl, isLocalEndpoint, testSubject,
+  AI_PROVIDERS, DEFAULT_GEMINI_MODEL, agyPlanBlock, GEMINI_OPENAI_BASE_URL, checkEndpointUrl, checkLocalWhisperUrl, isLocalEndpoint, testSubject,
   type AiProvider, type ProviderCheck, type ProviderTestResult
 } from '../shared/providers'
 import type { AppSettings } from './settings-store'
 import { checkProvider } from './assistant/providers'
 import { askClaudePlan } from './claude-plan/chat'
+import { askAgyPlan } from './agy-plan/chat'
+import type { checkAgy } from './longform/agy'
 import { claudePlanBlock } from './job-gates'
 import type { AssistantProviderStatus } from '../shared/assistant'
 import type { LocalWhisperStatus } from '../shared/whisper-models'
@@ -46,6 +48,8 @@ export interface ProviderCheckDeps {
   random?: () => number
   claudeStatus?: () => Promise<AssistantProviderStatus>
   askClaudePlan?: typeof askClaudePlan
+  agyStatus?: typeof checkAgy
+  askAgyPlan?: typeof askAgyPlan
 }
 
 const TEST_TIMEOUT_MS = 10_000
@@ -443,6 +447,42 @@ async function testClaudePlan(settings: Pick<AppSettings, 'claudePlanModel' | 'c
   return finish(checks, [], true, subject)
 }
 
+/**
+ * agy, its sign-in (the check lists agy's models and reads the account), the chosen model among those
+ * models, then one small JSON question on that model as chosen (its id carries its thinking level, and
+ * agy refuses a separate effort that disagrees). agy's print mode takes text only, so there is
+ * no image test: a job on the Google plan frames with face tracking.
+ */
+async function testAgyPlan(settings: Pick<AppSettings, 'agyPlanModel'>, subject: string, deps: ProviderCheckDeps): Promise<ProviderTestResult> {
+  // Loaded only here: Long-form's agy module brings its settings, which nothing else in this file needs.
+  const status = await (deps.agyStatus ?? (await import('./longform/agy')).checkAgy)()
+  if (!status.installed) {
+    return finish([{ id: 'server', state: 'failed', message: 'The Antigravity CLI (agy) is not installed on this computer.' }], [], null, subject)
+  }
+  const checks: ProviderCheck[] = [{ id: 'server', state: 'ok', message: 'agy is installed.' }]
+  const blocked = agyPlanBlock(status)
+  // agy's own fixed sentence says why, for example that a Long-form run is using it.
+  if (blocked) return finish([...checks, { id: 'key', state: 'failed', message: status.detail ?? blocked }], [], null, subject)
+  checks.push({ id: 'key', state: 'ok', message: 'agy is signed in with your Google account.' })
+  const models = status.models.map((model) => model.id).slice(0, 200)
+  if (models.length > 0 && !models.includes(settings.agyPlanModel)) {
+    return finish([...checks, { id: 'model', state: 'failed', message: `agy does not offer ${settings.agyPlanModel}. Pick one of its models.` }], models, null, subject)
+  }
+  const answer = await (deps.askAgyPlan ?? askAgyPlan)({
+    system: 'Answer by filling in the JSON schema.', prompt: 'Set ok to true and word to "clip".', schema: JSON_SCHEMA,
+    model: settings.agyPlanModel, timeoutMs: MAX_CHAT_TIMEOUT_MS
+  })
+  if (!answer.ok) return finish([...checks, { id: 'model', state: 'failed', message: answer.message }], models, null, subject)
+  checks.push({ id: 'model', state: 'ok', message: 'The model answered.' })
+  const parsed = extractJson(answer.content) as { ok?: unknown } | undefined
+  checks.push(parsed?.ok === true
+    ? { id: 'json', state: 'ok', message: 'The model follows JSON instructions.' }
+    : { id: 'json', state: 'failed', message: 'The model did not answer with JSON. Try another model.' })
+  if (parsed?.ok !== true) return finish(checks, models, null, subject)
+  checks.push({ id: 'images', state: 'skipped', message: 'agy takes text only, so framing uses face tracking.' })
+  return finish(checks, models, null, subject)
+}
+
 /** Runs Test connection for one provider, with its saved settings. */
 export async function testAiProvider(provider: unknown, settings: AppSettings, deps: ProviderCheckDeps = {}): Promise<ProviderTestResult> {
   if (typeof provider !== 'string' || !AI_PROVIDERS.includes(provider as AiProvider)) throw new Error('Unknown AI provider')
@@ -454,6 +494,7 @@ export async function testAiProvider(provider: unknown, settings: AppSettings, d
     return settings.openrouterApiKey ? testOpenRouter(settings.openrouterApiKey, deps) : missing('Add your OpenRouter API key first.', 'key')
   }
   if (provider === 'claude-plan') return testClaudePlan(settings, subject, deps)
+  if (provider === 'agy-plan') return testAgyPlan(settings, subject, deps)
   if (provider === 'gemini') {
     if (!settings.geminiApiKey) return missing(RESULT_MESSAGES.noGeminiKey, 'key')
     return testChatProvider({

@@ -37,14 +37,32 @@ import type {
   AssistantSignInState
 } from '../shared/assistant'
 
-import type { AiProvider, LocalWhisperMode, ModelPresetInput, ClaudePlanEffort, ClaudePlanModel, OpenaiCompatibleTimeout, ProviderTestResult, PublicModelPreset, TranscriptionSource } from '../shared/providers'
+import type {
+  AgyAccountAction, AgyStatus, LongformSettingsUpdate, LongformSettingsView, LongformSkillCheck, LongformSkillInfo, LongformTaskChoice, LongformTaskId, QwenCheck
+} from '../shared/longform'
+import type {
+  ActivityEntry, ApprovalId, DeletePreview, DeleteResult, NewVideoRequest, RunMode, RunnerSnapshot, SkillTask, VideoDetail, VideoSummary
+} from '../shared/longform-videos'
+import type { NarrationView, ResearchView, ScriptEdit, ScriptView } from '../shared/longform-content'
+import type {
+  FreesoundResult, ImagesView, MusicEdit, SoundLibraryView, StoryboardView, StyleSummary, VideoSoundView
+} from '../shared/longform-look'
+import type { ChapterRenderView, LibraryEntry, ReviewView, YouTubeView } from '../shared/longform-final'
+import type {
+  ChapterDraft, NewReviewNote, ReviewEvent, ReviewNoteChange, ReviewNotesView, ReviewPlayerState, ReviewPointing, ReviewSession, ReviewShape
+} from '../shared/longform-review'
+import type {
+  ApplyStyleChoice, ApplyStylePreview, SkillImportReview, StyleBoardView, StyleChatEvent, StyleChatSend, StyleChatView, StyleKitView, StyleSkill, StyleSkillsView, StyleVersionLook, StyleVersionsView
+} from '../shared/longform-style-chat'
+import type { DesignVoiceRequest, SaveVoiceRequest, SavedVoice, TestVoiceRequest, VoiceLabState } from '../shared/longform-voices'
+import type { AiProvider, LocalWhisperMode, ModelPresetInput, ClaudePlanEffort, ClaudePlanModel, OpenaiCompatibleTimeout, ProviderTestResult, PublicModelPreset, TranscriptionTestResult, TranscriptionSource } from '../shared/providers'
 import type { LocalWhisperDevice, LocalWhisperLanguage, LocalWhisperStatus, WhisperDeleteRequest, WhisperDeleteResult, WhisperListing, WhisperSetupProgress, WhisperSetupResult } from '../shared/whisper-models'
 import type { ScreenFraming, WebcamLocation, WebcamPosition } from '../shared/framing'
 import type { VideoEncoder } from '../shared/video-encoder'
 export type { ScreenFraming, VideoEncoder, WebcamLocation, WebcamPosition }
 export type { AiProvider, ClaudePlanEffort, ClaudePlanModel, LocalWhisperDevice, LocalWhisperLanguage, LocalWhisperMode, LocalWhisperStatus, TranscriptionSource, WhisperDeleteRequest, WhisperDeleteResult, WhisperListing, WhisperSetupProgress, WhisperSetupResult }
 
-export type { ModelPresetInput, ProviderCheck, ProviderTestResult, PublicModelPreset } from '../shared/providers'
+export type { ModelPresetInput, ProviderCheck, ProviderTestResult, PublicModelPreset, TranscriptionTestResult } from '../shared/providers'
 
 export interface ClipSettings extends JevThresholdSettings {
   openrouterConfigured: boolean
@@ -66,7 +84,15 @@ export interface ClipSettings extends JevThresholdSettings {
   claudePlanEffort: ClaudePlanEffort
   /** 'on' when the Claude plan is sent video frames. */
   claudePlanVision: string
+  /** The Google plan's agy model id, its thinking level included (gemini-4-hydrogen-xhigh). */
+  agyPlanModel: string
   transcriptionSource: TranscriptionSource
+  /** Your endpoint under Speech to text; the key never leaves main (transcriptionEndpointConfigured says one is saved). */
+  transcriptionEndpointUrl: string
+  transcriptionEndpointModel: string
+  transcriptionEndpointConfigured: boolean
+  /** Saved keys this computer could not decrypt, by name; they need entering again. */
+  unreadableKeys: string[]
   localWhisperMode: LocalWhisperMode
   localWhisperUrl: string
   localWhisperModel: string
@@ -77,6 +103,8 @@ export interface ClipSettings extends JevThresholdSettings {
   screenFraming: ScreenFraming
   videoEncoder: VideoEncoder
   clipJudge: string
+  chatMomentChecks: string
+  listenForReactions: string
   jevEnabled: string
   jevVisualContext: string
   sourceContextWebResearch: string
@@ -101,6 +129,10 @@ export interface HistoryEntry {
   finishedAt: string | null
   durationMs: number | null
   errorMessage: string | null
+  /** A stopped run from an earlier session that saved its options: it can run again. */
+  canRunAgain?: boolean
+  /** ...and it saved a transcript to continue from. */
+  canContinue?: boolean
 }
 
 export interface ToolStatus {
@@ -198,7 +230,7 @@ export interface BridgeClipAPI {
     /** Pass true to count again instead of reusing a result from the last few seconds. */
     storageUsage: (fresh?: boolean) => Promise<OutputStorageUsage>
     save: (settings: ClipSettings) => Promise<ClipSettings>
-    replaceApiKey: (key: 'openrouterApiKey' | 'zernioApiKey' | 'geminiApiKey' | 'openaiCompatibleApiKey', value: string) => Promise<ClipSettings>
+    replaceApiKey: (key: 'openrouterApiKey' | 'zernioApiKey' | 'geminiApiKey' | 'openaiCompatibleApiKey' | 'transcriptionEndpointApiKey', value: string) => Promise<ClipSettings>
     /** Creates (no id) or edits a saved model card. Its key goes to main and never comes back. */
     saveModelPreset: (input: ModelPresetInput) => Promise<ClipSettings>
     deleteModelPreset: (id: string) => Promise<ClipSettings>
@@ -210,6 +242,15 @@ export interface BridgeClipAPI {
     testAiProvider: (provider: AiProvider, presetId?: string) => Promise<ProviderTestResult>
     /** Whether the saved Whisper choice can run: built-in Whisper importable, or a server that answers. */
     checkLocalWhisper: () => Promise<LocalWhisperStatus>
+    /** Sends the 6-second speech clip to the saved transcription endpoint and checks every word comes back timed. */
+    testTranscriptionEndpoint: () => Promise<TranscriptionTestResult>
+    /** Why the settings file can't be loaded, with where it is; null when it loads. */
+    fileProblem: () => Promise<{ path: string; problem: string } | null>
+    showFile: () => Promise<void>
+    /** Renames an unreadable settings file aside (nothing is deleted) so BridgeClip starts with default settings. */
+    setAside: () => Promise<void>
+    /** Drops the saved keys this computer could not decrypt. */
+    forgetUnreadableKeys: () => Promise<ClipSettings>
   }
   whisper: {
     /** Which Whisper models are on disk, plus the detected engine, RAM and GPU. Reads caches only when called. */
@@ -270,6 +311,8 @@ export interface BridgeClipAPI {
     start: (config: ClipJobRequest) => Promise<{ jobId?: string; queued?: boolean; job?: JobSnapshot; error?: string }>
     /** Queues a failed or cancelled job again from its saved transcript, with the current Settings. */
     resume: (jobId: string) => Promise<{ jobId?: string; queued?: boolean; job?: JobSnapshot; error?: string }>
+    /** Starts a run from an earlier session again with the options its folder saved. */
+    rerun: (jobId: string) => Promise<{ jobId?: string; queued?: boolean; job?: JobSnapshot; error?: string }>
     cancel: (jobId: string) => Promise<boolean>
     /** Every job the main process knows about this session, newest first. */
     list: () => Promise<JobSnapshot[]>
@@ -301,6 +344,7 @@ export interface BridgeClipAPI {
   }
   dialog: {
     selectVideo: () => Promise<string | null>
+    selectChat: () => Promise<string | null>
   }
   clips: {
     bulkExport: (clips: { path: string; name: string }[]) => Promise<{ success: boolean; count: number; failedCount: number; destDir?: string }>
@@ -331,6 +375,191 @@ export interface BridgeClipAPI {
   changelog: {
     /** Help → Changelog asks the window to show the changelog. */
     onShow: (cb: () => void) => () => void
+  }
+  /** Long-form mode: its own settings, the armaan-longform skill, and the agy and Claude Code sign-ins. */
+  longform: {
+    settings: () => Promise<LongformSettingsView>
+    updateSettings: (update: LongformSettingsUpdate) => Promise<LongformSettingsView>
+    /** Opens the folder picker in main; null when cancelled. */
+    chooseFolder: (which: 'storage' | 'qwen') => Promise<LongformSettingsView | null>
+    setFreesoundKey: (key: string) => Promise<LongformSettingsView>
+    clearFreesoundKey: () => Promise<LongformSettingsView>
+    saveAccountLabel: (email: string, label: string) => Promise<LongformSettingsView>
+    skillInfo: () => Promise<LongformSkillInfo>
+    checkSkills: () => Promise<LongformSkillCheck>
+    openSkillFolder: () => Promise<boolean>
+    openTaskFile: (task: LongformTaskId) => Promise<boolean>
+    claudeStatus: () => Promise<AssistantProviderStatus>
+    qwenCheck: () => Promise<QwenCheck>
+    /** Pass true for a fresh check; otherwise this session's last one. */
+    agyStatus: (refresh?: boolean) => Promise<AgyStatus>
+    agyAccountAction: () => Promise<AgyAccountAction>
+    agyLogOut: () => Promise<AgyAccountAction>
+    agySignIn: () => Promise<AgyAccountAction>
+    agyCancelSignIn: () => Promise<void>
+    agyOpenSignInPage: () => Promise<boolean>
+    onAgyAccountAction: (cb: (state: AgyAccountAction) => void) => () => void
+    /** Videos: every video BridgeClip knows, newest first. */
+    videos: () => Promise<VideoSummary[]>
+    video: (id: string) => Promise<VideoDetail>
+    /** Existing channel styles in the storage folder. */
+    styles: () => Promise<string[]>
+    createVideo: (request: NewVideoRequest) => Promise<VideoDetail>
+    startPhase: (id: string, phaseId: string) => Promise<VideoDetail>
+    /** A Claude or voice task stops now; an agy run is always allowed to finish first. */
+    stopPhase: (id: string, phaseId: string) => Promise<VideoDetail>
+    continuePhase: (id: string, phaseId: string) => Promise<VideoDetail>
+    approve: (id: string, approval: ApprovalId, note?: string) => Promise<VideoDetail>
+    setRunMode: (id: string, mode: RunMode) => Promise<VideoDetail>
+    setPhaseChoice: (id: string, phaseId: string, task: SkillTask, choice: LongformTaskChoice) => Promise<VideoDetail>
+    deletePreview: (id: string) => Promise<DeletePreview>
+    deleteVideo: (id: string) => Promise<DeleteResult>
+    openVideoFolder: (id: string) => Promise<boolean>
+    runner: () => Promise<RunnerSnapshot>
+    activity: () => Promise<ActivityEntry[]>
+    onVideoChanged: (cb: (change: { videoId: string }) => void) => () => void
+    onRunner: (cb: (snapshot: RunnerSnapshot) => void) => () => void
+    onActivity: (cb: (entry: ActivityEntry) => void) => () => void
+    /** Research: sources, notes, angles, attached reports and BridgeClip's quote check. */
+    research: (id: string) => Promise<ResearchView>
+    /** Opens the file picker in main and copies the report into research/imported/. Null when cancelled. */
+    attachReport: (id: string) => Promise<ResearchView | null>
+    removeReport: (id: string, name: string) => Promise<ResearchView>
+    chooseAngle: (id: string, index: number) => Promise<ResearchView>
+    /** Fetches each source page and looks for each quote, word for word. Can take a minute. */
+    checkQuotes: (id: string) => Promise<ResearchView>
+    script: (id: string) => Promise<ScriptView>
+    saveScript: (id: string, edit: ScriptEdit) => Promise<ScriptView>
+    /** Runs the fact-check again on the saved script (the Script phase continues at its fact-check). */
+    recheckScript: (id: string) => Promise<VideoDetail>
+    narration: (id: string) => Promise<NarrationView>
+    /** Opens a file inside the video folder (research, script, logs, audio) in its default app. */
+    openVideoFile: (id: string, relativePath: string) => Promise<boolean>
+    /** Styles: every channel style in the storage folder, with its images and voice authorized for viewing. */
+    styleLibrary: () => Promise<StyleSummary[]>
+    deleteStyle: (name: string) => Promise<StyleSummary[]>
+    openStyleFolder: (name: string) => Promise<boolean>
+    storyboard: (id: string) => Promise<StoryboardView>
+    images: (id: string) => Promise<ImagesView>
+    /** The shared sound library and music folder. */
+    soundLibrary: () => Promise<SoundLibraryView>
+    /** Freesound text search, CC0 only. Needs the key from Settings. */
+    searchFreesound: (query: string, minDuration?: number, maxDuration?: number) => Promise<FreesoundResult[]>
+    addFreesound: (id: number, kind: 'sfx' | 'music') => Promise<SoundLibraryView>
+    /** Opens the file picker in main and copies the tracks into library/music. Null when cancelled. */
+    addMusic: () => Promise<SoundLibraryView | null>
+    updateMusic: (name: string, edit: MusicEdit) => Promise<SoundLibraryView>
+    removeLibrarySound: (kind: 'sfx' | 'music', id: string) => Promise<SoundLibraryView>
+    videoSound: (id: string) => Promise<VideoSoundView>
+    /** A chapter's render, the animate task's report, the app's glitch scan and its contact sheets. */
+    chapterRender: (id: string, chapter: string) => Promise<ChapterRenderView>
+    /** Runs BridgeClip's all-frames scan on the chapter's render again. */
+    rescanChapter: (id: string, chapter: string) => Promise<ChapterRenderView>
+    /** Keeps a chapter's render that the frame scan blocked, after scanning it once more. */
+    keepChapterRender: (id: string, chapter: string) => Promise<VideoDetail>
+    /** Saves a chapter's note for its animate task; empty clears it. Refused while the chapter runs. */
+    setChapterNote: (id: string, chapter: string, text: string) => Promise<VideoDetail>
+    /** Director review: starts HyperFrames' player for the chapter and the view that shows it (one at a time). */
+    reviewOpen: (id: string, chapter: string) => Promise<ReviewSession>
+    reviewClose: () => Promise<void>
+    /** Where the player view goes, in CSS pixels; null hides it. */
+    reviewBounds: (bounds: { x: number; y: number; width: number; height: number } | null) => Promise<void>
+    reviewState: () => Promise<ReviewPlayerState | null>
+    reviewSeek: (time: number) => Promise<void>
+    reviewReload: () => Promise<void>
+    /** Turns pointing on (box, circle or click) or off. */
+    reviewPoint: (shape: ReviewShape | null) => Promise<void>
+    reviewClearMark: () => Promise<void>
+    onReviewPointed: (callback: (pointing: ReviewPointing) => void) => () => void
+    onReviewEvent: (callback: (event: ReviewEvent) => void) => () => void
+    reviewNotes: (id: string, chapter: string) => Promise<ReviewNotesView>
+    saveReviewNote: (id: string, chapter: string, note: NewReviewNote) => Promise<ReviewNotesView>
+    updateReviewNote: (id: string, chapter: string, noteId: string, change: ReviewNoteChange) => Promise<ReviewNotesView>
+    deleteReviewNote: (id: string, chapter: string, noteId: string) => Promise<ReviewNotesView>
+    /** A picture from this computer, through main's file picker; null when cancelled. */
+    addReviewImage: (id: string, chapter: string, noteId: string) => Promise<ReviewNotesView | null>
+    addReviewLink: (id: string, chapter: string, noteId: string, url: string) => Promise<ReviewNotesView>
+    /** Apply changes: one Claude fix run for the chapter's open review notes. */
+    applyReview: (id: string, chapter: string) => Promise<VideoDetail>
+    /** Render chapter: BridgeClip renders and scans the chapter itself, without a Claude run. */
+    renderChapter: (id: string, chapter: string) => Promise<VideoDetail>
+    /** Quick render: a fast draft to watch, kept in .work/review. */
+    quickRender: (id: string, chapter: string) => Promise<ChapterDraft>
+    stopQuickRender: (id: string, chapter: string) => Promise<void>
+    chapterDraft: (id: string, chapter: string) => Promise<ChapterDraft>
+    /** Style workspace: a new style folder with a starting style.json and an empty chat; returns its name. */
+    createStyle: (name: string, title: string) => Promise<string>
+    styleChat: (name: string) => Promise<StyleChatView>
+    /** Sends a message; the reply streams in through onStyleChat. */
+    sendStyleMessage: (name: string, message: StyleChatSend) => Promise<StyleChatView>
+    stopStyleMessage: (name: string) => Promise<void>
+    onStyleChat: (callback: (event: StyleChatEvent) => void) => () => void
+    styleSkills: (name: string) => Promise<StyleSkillsView>
+    setStyleSkills: (name: string, skills: string[]) => Promise<StyleSkillsView>
+    styleVersions: (name: string) => Promise<StyleVersionsView>
+    restoreStyleVersion: (name: string, version: number) => Promise<StyleVersionsView>
+    styleBoard: (name: string) => Promise<StyleBoardView>
+    /** Pictures through main's file picker; null when cancelled. */
+    addBoardPictures: (name: string) => Promise<StyleBoardView | null>
+    /** A pasted or dropped picture's bytes, checked in main. */
+    addBoardPictureBytes: (name: string, bytes: Uint8Array) => Promise<StyleBoardView>
+    addBoardLink: (name: string, url: string) => Promise<StyleBoardView>
+    /** A YouTube or video-file link being read for the board stops. */
+    stopBoardVideo: (name: string) => Promise<void>
+    /** Whether a video link is being read for this style's board, and whether Stop can still stop it. */
+    boardVideoState: (name: string) => Promise<{ running: boolean; stoppable: boolean }>
+    /** Apply this style to a video (Next plan, Phase 9): the videos, what it would do, and doing it. */
+    applyStyleChoices: (name: string) => Promise<ApplyStyleChoice[]>
+    applyStylePreview: (name: string, videoId: string) => Promise<ApplyStylePreview>
+    applyStyleToVideo: (name: string, videoId: string) => Promise<ApplyStylePreview>
+    starBoardRef: (name: string, id: string, starred: boolean) => Promise<StyleBoardView>
+    removeBoardRef: (name: string, id: string) => Promise<StyleBoardView>
+    /** The style's motion kit, the videos it can be filled from, and videos whose kit waits to be added. */
+    styleKit: (name: string) => Promise<StyleKitView>
+    fillStyleKit: (name: string, videoId: string, replace: boolean) => Promise<StyleKitView>
+    /** Replaces the style's kit with the video's; llowDrop once the person agreed to lose the pieces it lacks. */
+    addVideoKit: (name: string, videoId: string, allowDrop: boolean) => Promise<StyleKitView>
+    /** A starting 3D look from the style's palette (style.json look3d). */
+    addStyleLook3d: (name: string) => Promise<StyleSummary[]>
+    /** A picture of a 3D test scene in the style's 3D look, saved as refs/3d-test.png. */
+    makeStyleTest3d: (name: string) => Promise<StyleSummary[]>
+    /** A 16:9 picture picked in main's file picker becomes refs/style-sample.png; null when cancelled. */
+    setSamplePicture: (name: string) => Promise<StyleSummary[] | null>
+    /** One version's title, palette, fonts and sample (Compare versions). */
+    styleVersionLook: (name: string, version: number) => Promise<StyleVersionLook>
+    /** Add skill from zip: main's file picker, then the check; null when cancelled. Nothing in the zip runs. */
+    pickSkillZip: () => Promise<SkillImportReview | null>
+    installSkillImport: (stagingId: string, replace: boolean) => Promise<StyleSkill[]>
+    cancelSkillImport: (stagingId: string) => Promise<void>
+    removeImportedSkill: (name: string) => Promise<StyleSkill[]>
+    setImportedSkillScripts: (name: string, allow: boolean) => Promise<StyleSkill[]>
+    review: (id: string) => Promise<ReviewView>
+    /** Every video with a final render, newest first. */
+    library: () => Promise<LibraryEntry[]>
+    youtube: (id: string) => Promise<YouTubeView>
+    setYoutube: (id: string, enabled: boolean) => Promise<VideoDetail>
+    /** Saved narrator voices (docs/LONGFORM_PLAN.md § 12). */
+    voices: () => Promise<SavedVoice[]>
+    renameVoice: (name: string, title: string) => Promise<SavedVoice[]>
+    deleteVoice: (name: string) => Promise<SavedVoice[]>
+    openVoicesFolder: () => Promise<boolean>
+    /** Gives a style a saved voice; videos already made keep theirs. */
+    setStyleVoice: (style: string, voice: string) => Promise<StyleSummary[]>
+    /** Copies a style's own voice into the list. */
+    saveStyleVoice: (style: string, title: string) => Promise<SavedVoice[]>
+    /** A saved voice for one video, or null for the style's voice. */
+    setVideoVoice: (id: string, voice: string | null) => Promise<VideoDetail>
+    /** The voice lab. Its jobs run in the background and report through onVoiceLab. */
+    voiceLab: () => Promise<VoiceLabState>
+    onVoiceLab: (cb: (state: VoiceLabState) => void) => () => void
+    designVoice: (request: DesignVoiceRequest) => Promise<VoiceLabState>
+    /** Opens the file picker in main. The state is unchanged when cancelled. */
+    openVoiceFile: () => Promise<VoiceLabState>
+    cutVoiceClip: (start: number, end: number) => Promise<VoiceLabState>
+    testVoice: (request: TestVoiceRequest) => Promise<VoiceLabState>
+    saveVoice: (request: SaveVoiceRequest) => Promise<{ state: VoiceLabState; list: SavedVoice[] }>
+    discardVoiceDraft: () => Promise<VoiceLabState>
+    stopVoiceLab: () => Promise<VoiceLabState>
   }
 }
 
@@ -416,7 +645,12 @@ const api: BridgeClipAPI = {
     deleteModelPreset: (id) => ipcRenderer.invoke('settings:deleteModelPreset', id),
     selectOutputDir: () => ipcRenderer.invoke('settings:selectOutputDir'),
     testAiProvider: (provider, presetId) => ipcRenderer.invoke('settings:testAiProvider', provider, presetId),
-    checkLocalWhisper: () => ipcRenderer.invoke('settings:checkLocalWhisper')
+    checkLocalWhisper: () => ipcRenderer.invoke('settings:checkLocalWhisper'),
+    testTranscriptionEndpoint: () => ipcRenderer.invoke('settings:testTranscriptionEndpoint'),
+    fileProblem: () => ipcRenderer.invoke('settings:fileProblem'),
+    showFile: () => ipcRenderer.invoke('settings:showFile'),
+    setAside: () => ipcRenderer.invoke('settings:setAside'),
+    forgetUnreadableKeys: () => ipcRenderer.invoke('settings:forgetUnreadableKeys')
   },
   whisper: {
     listModels: () => ipcRenderer.invoke('whisper:listModels'),
@@ -458,6 +692,7 @@ const api: BridgeClipAPI = {
   job: {
     start: (config) => ipcRenderer.invoke('job:start', config),
     resume: (jobId) => ipcRenderer.invoke('job:resume', jobId),
+    rerun: (jobId) => ipcRenderer.invoke('job:rerun', jobId),
     cancel: (jobId) => ipcRenderer.invoke('job:cancel', jobId),
     list: () => ipcRenderer.invoke('jobs:list'),
     dismiss: (jobId) => ipcRenderer.invoke('jobs:dismiss', jobId),
@@ -483,7 +718,8 @@ const api: BridgeClipAPI = {
     showItemInFolder: (path) => ipcRenderer.invoke('shell:showItemInFolder', path)
   },
   dialog: {
-    selectVideo: () => ipcRenderer.invoke('dialog:selectVideo')
+    selectVideo: () => ipcRenderer.invoke('dialog:selectVideo'),
+    selectChat: () => ipcRenderer.invoke('dialog:selectChat')
   },
   clips: {
     bulkExport: (clips) => ipcRenderer.invoke('clips:bulkExport', clips)
@@ -507,6 +743,144 @@ const api: BridgeClipAPI = {
   },
   changelog: {
     onShow: (callback) => subscribe('changelog:show', () => callback())
+  },
+  longform: {
+    settings: () => ipcRenderer.invoke('longform:settings'),
+    updateSettings: (update) => ipcRenderer.invoke('longform:updateSettings', update),
+    chooseFolder: (which) => ipcRenderer.invoke('longform:chooseFolder', which),
+    setFreesoundKey: (key) => ipcRenderer.invoke('longform:setFreesoundKey', key),
+    clearFreesoundKey: () => ipcRenderer.invoke('longform:clearFreesoundKey'),
+    saveAccountLabel: (email, label) => ipcRenderer.invoke('longform:saveAccountLabel', email, label),
+    skillInfo: () => ipcRenderer.invoke('longform:skillInfo'),
+    checkSkills: () => ipcRenderer.invoke('longform:checkSkills'),
+    openSkillFolder: () => ipcRenderer.invoke('longform:openSkillFolder'),
+    openTaskFile: (task) => ipcRenderer.invoke('longform:openTaskFile', task),
+    claudeStatus: () => ipcRenderer.invoke('longform:claudeStatus'),
+    qwenCheck: () => ipcRenderer.invoke('longform:qwenCheck'),
+    agyStatus: (refresh = false) => ipcRenderer.invoke('longform:agyStatus', refresh),
+    agyAccountAction: () => ipcRenderer.invoke('longform:agyAccountAction'),
+    agyLogOut: () => ipcRenderer.invoke('longform:agyLogOut'),
+    agySignIn: () => ipcRenderer.invoke('longform:agySignIn'),
+    agyCancelSignIn: () => ipcRenderer.invoke('longform:agyCancelSignIn'),
+    agyOpenSignInPage: () => ipcRenderer.invoke('longform:agyOpenSignInPage'),
+    onAgyAccountAction: (callback) => subscribe('longform:agyAccountAction', callback),
+    videos: () => ipcRenderer.invoke('longform:videos'),
+    video: (id) => ipcRenderer.invoke('longform:video', id),
+    styles: () => ipcRenderer.invoke('longform:styles'),
+    createVideo: (request) => ipcRenderer.invoke('longform:createVideo', request),
+    startPhase: (id, phaseId) => ipcRenderer.invoke('longform:startPhase', id, phaseId),
+    stopPhase: (id, phaseId) => ipcRenderer.invoke('longform:stopPhase', id, phaseId),
+    continuePhase: (id, phaseId) => ipcRenderer.invoke('longform:continuePhase', id, phaseId),
+    approve: (id, approval, note) => ipcRenderer.invoke('longform:approve', id, approval, note),
+    setRunMode: (id, mode) => ipcRenderer.invoke('longform:setRunMode', id, mode),
+    setPhaseChoice: (id, phaseId, task, choice) => ipcRenderer.invoke('longform:setPhaseChoice', id, phaseId, task, choice),
+    deletePreview: (id) => ipcRenderer.invoke('longform:deletePreview', id),
+    deleteVideo: (id) => ipcRenderer.invoke('longform:deleteVideo', id),
+    openVideoFolder: (id) => ipcRenderer.invoke('longform:openVideoFolder', id),
+    runner: () => ipcRenderer.invoke('longform:runner'),
+    activity: () => ipcRenderer.invoke('longform:activity'),
+    onVideoChanged: (callback) => subscribe('longform:videoChanged', callback),
+    onRunner: (callback) => subscribe('longform:runner', callback),
+    onActivity: (callback) => subscribe('longform:activity', callback),
+    research: (id) => ipcRenderer.invoke('longform:research', id),
+    attachReport: (id) => ipcRenderer.invoke('longform:attachReport', id),
+    removeReport: (id, name) => ipcRenderer.invoke('longform:removeReport', id, name),
+    chooseAngle: (id, index) => ipcRenderer.invoke('longform:chooseAngle', id, index),
+    checkQuotes: (id) => ipcRenderer.invoke('longform:checkQuotes', id),
+    script: (id) => ipcRenderer.invoke('longform:script', id),
+    saveScript: (id, edit) => ipcRenderer.invoke('longform:saveScript', id, edit),
+    recheckScript: (id) => ipcRenderer.invoke('longform:recheckScript', id),
+    narration: (id) => ipcRenderer.invoke('longform:narration', id),
+    openVideoFile: (id, relativePath) => ipcRenderer.invoke('longform:openVideoFile', id, relativePath),
+    styleLibrary: () => ipcRenderer.invoke('longform:styleLibrary'),
+    deleteStyle: (name) => ipcRenderer.invoke('longform:deleteStyle', name),
+    openStyleFolder: (name) => ipcRenderer.invoke('longform:openStyleFolder', name),
+    storyboard: (id) => ipcRenderer.invoke('longform:storyboard', id),
+    images: (id) => ipcRenderer.invoke('longform:images', id),
+    soundLibrary: () => ipcRenderer.invoke('longform:soundLibrary'),
+    searchFreesound: (query, minDuration, maxDuration) => ipcRenderer.invoke('longform:searchFreesound', query, minDuration, maxDuration),
+    addFreesound: (id, kind) => ipcRenderer.invoke('longform:addFreesound', id, kind),
+    addMusic: () => ipcRenderer.invoke('longform:addMusic'),
+    updateMusic: (name, edit) => ipcRenderer.invoke('longform:updateMusic', name, edit),
+    removeLibrarySound: (kind, id) => ipcRenderer.invoke('longform:removeLibrarySound', kind, id),
+    videoSound: (id) => ipcRenderer.invoke('longform:videoSound', id),
+    chapterRender: (id, chapter) => ipcRenderer.invoke('longform:chapterRender', id, chapter),
+    rescanChapter: (id, chapter) => ipcRenderer.invoke('longform:rescanChapter', id, chapter),
+    keepChapterRender: (id, chapter) => ipcRenderer.invoke('longform:keepChapterRender', id, chapter),
+    setChapterNote: (id, chapter, text) => ipcRenderer.invoke('longform:setChapterNote', id, chapter, text),
+    reviewOpen: (id, chapter) => ipcRenderer.invoke('longform:reviewOpen', id, chapter),
+    reviewClose: () => ipcRenderer.invoke('longform:reviewClose'),
+    reviewBounds: (bounds) => ipcRenderer.invoke('longform:reviewBounds', bounds),
+    reviewState: () => ipcRenderer.invoke('longform:reviewState'),
+    reviewSeek: (time) => ipcRenderer.invoke('longform:reviewSeek', time),
+    reviewReload: () => ipcRenderer.invoke('longform:reviewReload'),
+    reviewPoint: (shape) => ipcRenderer.invoke('longform:reviewPoint', shape),
+    reviewClearMark: () => ipcRenderer.invoke('longform:reviewClearMark'),
+    onReviewPointed: (callback) => subscribe('longform:reviewPointed', callback),
+    onReviewEvent: (callback) => subscribe('longform:reviewEvent', callback),
+    reviewNotes: (id, chapter) => ipcRenderer.invoke('longform:reviewNotes', id, chapter),
+    saveReviewNote: (id, chapter, note) => ipcRenderer.invoke('longform:saveReviewNote', id, chapter, note),
+    updateReviewNote: (id, chapter, noteId, change) => ipcRenderer.invoke('longform:updateReviewNote', id, chapter, noteId, change),
+    deleteReviewNote: (id, chapter, noteId) => ipcRenderer.invoke('longform:deleteReviewNote', id, chapter, noteId),
+    addReviewImage: (id, chapter, noteId) => ipcRenderer.invoke('longform:addReviewImage', id, chapter, noteId),
+    addReviewLink: (id, chapter, noteId, url) => ipcRenderer.invoke('longform:addReviewLink', id, chapter, noteId, url),
+    applyReview: (id, chapter) => ipcRenderer.invoke('longform:applyReview', id, chapter),
+    renderChapter: (id, chapter) => ipcRenderer.invoke('longform:renderChapter', id, chapter),
+    quickRender: (id, chapter) => ipcRenderer.invoke('longform:quickRender', id, chapter),
+    stopQuickRender: (id, chapter) => ipcRenderer.invoke('longform:stopQuickRender', id, chapter),
+    chapterDraft: (id, chapter) => ipcRenderer.invoke('longform:chapterDraft', id, chapter),
+    createStyle: (name, title) => ipcRenderer.invoke('longform:createStyle', name, title),
+    styleChat: (name) => ipcRenderer.invoke('longform:styleChat', name),
+    sendStyleMessage: (name, message) => ipcRenderer.invoke('longform:sendStyleMessage', name, message),
+    stopStyleMessage: (name) => ipcRenderer.invoke('longform:stopStyleMessage', name),
+    onStyleChat: (callback) => subscribe('longform:styleChat', callback),
+    styleSkills: (name) => ipcRenderer.invoke('longform:styleSkills', name),
+    setStyleSkills: (name, skills) => ipcRenderer.invoke('longform:setStyleSkills', name, skills),
+    styleVersions: (name) => ipcRenderer.invoke('longform:styleVersions', name),
+    restoreStyleVersion: (name, version) => ipcRenderer.invoke('longform:restoreStyleVersion', name, version),
+    styleBoard: (name) => ipcRenderer.invoke('longform:styleBoard', name),
+    addBoardPictures: (name) => ipcRenderer.invoke('longform:addBoardPictures', name),
+    addBoardPictureBytes: (name, bytes) => ipcRenderer.invoke('longform:addBoardPictureBytes', name, bytes),
+    addBoardLink: (name, url) => ipcRenderer.invoke('longform:addBoardLink', name, url),
+    stopBoardVideo: (name) => ipcRenderer.invoke('longform:stopBoardVideo', name),
+    boardVideoState: (name) => ipcRenderer.invoke('longform:boardVideoState', name),
+    applyStyleChoices: (name) => ipcRenderer.invoke('longform:applyStyleChoices', name),
+    applyStylePreview: (name, videoId) => ipcRenderer.invoke('longform:applyStylePreview', name, videoId),
+    applyStyleToVideo: (name, videoId) => ipcRenderer.invoke('longform:applyStyleToVideo', name, videoId),
+    starBoardRef: (name, id, starred) => ipcRenderer.invoke('longform:starBoardRef', name, id, starred),
+    removeBoardRef: (name, id) => ipcRenderer.invoke('longform:removeBoardRef', name, id),
+    styleKit: (name) => ipcRenderer.invoke('longform:styleKit', name),
+    fillStyleKit: (name, videoId, replace) => ipcRenderer.invoke('longform:fillStyleKit', name, videoId, replace),
+    addVideoKit: (name, videoId, allowDrop) => ipcRenderer.invoke('longform:addVideoKit', name, videoId, allowDrop),
+    addStyleLook3d: (name) => ipcRenderer.invoke('longform:addStyleLook3d', name),
+    makeStyleTest3d: (name) => ipcRenderer.invoke('longform:makeStyleTest3d', name),
+    setSamplePicture: (name) => ipcRenderer.invoke('longform:setSamplePicture', name),
+    styleVersionLook: (name, version) => ipcRenderer.invoke('longform:styleVersionLook', name, version),
+    pickSkillZip: () => ipcRenderer.invoke('longform:pickSkillZip'),
+    installSkillImport: (stagingId, replace) => ipcRenderer.invoke('longform:installSkillImport', stagingId, replace),
+    cancelSkillImport: (stagingId) => ipcRenderer.invoke('longform:cancelSkillImport', stagingId),
+    removeImportedSkill: (name) => ipcRenderer.invoke('longform:removeImportedSkill', name),
+    setImportedSkillScripts: (name, allow) => ipcRenderer.invoke('longform:setImportedSkillScripts', name, allow),
+    review: (id) => ipcRenderer.invoke('longform:review', id),
+    library: () => ipcRenderer.invoke('longform:library'),
+    youtube: (id) => ipcRenderer.invoke('longform:youtube', id),
+    setYoutube: (id, enabled) => ipcRenderer.invoke('longform:setYoutube', id, enabled),
+    voices: () => ipcRenderer.invoke('longform:voices'),
+    renameVoice: (name, title) => ipcRenderer.invoke('longform:renameVoice', name, title),
+    deleteVoice: (name) => ipcRenderer.invoke('longform:deleteVoice', name),
+    openVoicesFolder: () => ipcRenderer.invoke('longform:openVoicesFolder'),
+    setStyleVoice: (style, voice) => ipcRenderer.invoke('longform:setStyleVoice', style, voice),
+    saveStyleVoice: (style, title) => ipcRenderer.invoke('longform:saveStyleVoice', style, title),
+    setVideoVoice: (id, voice) => ipcRenderer.invoke('longform:setVideoVoice', id, voice),
+    voiceLab: () => ipcRenderer.invoke('longform:voiceLab'),
+    onVoiceLab: (callback) => subscribe('longform:voiceLab', callback),
+    designVoice: (request) => ipcRenderer.invoke('longform:designVoice', request),
+    openVoiceFile: () => ipcRenderer.invoke('longform:openVoiceFile'),
+    cutVoiceClip: (start, end) => ipcRenderer.invoke('longform:cutVoiceClip', { start, end }),
+    testVoice: (request) => ipcRenderer.invoke('longform:testVoice', request),
+    saveVoice: (request) => ipcRenderer.invoke('longform:saveVoice', request),
+    discardVoiceDraft: () => ipcRenderer.invoke('longform:discardVoiceDraft'),
+    stopVoiceLab: () => ipcRenderer.invoke('longform:stopVoiceLab')
   }
 }
 

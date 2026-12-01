@@ -31,6 +31,8 @@ export interface ClipDraft {
   videoSpeed: number
   /** Optional description of the moments to clip; blank finds the best ones. */
   clipRequest: string
+  /** Optional TwitchDownloader chat file for this video, chosen in the native picker; blank for none. */
+  chatPath: string
   durations: string[]
   autoClipCount: boolean
   maxClips: number
@@ -67,6 +69,7 @@ export const useDraftStore = create<DraftState>((set) => ({
   pacing: 'tight',
   videoSpeed: 1,
   clipRequest: '',
+  chatPath: '',
   durations: ['short'],
   autoClipCount: true,
   maxClips: 5,
@@ -80,7 +83,7 @@ export const useDraftStore = create<DraftState>((set) => ({
   started: null,
   update: (patch) => set(patch),
   setStep: (step) => set({ step }),
-  clearSource: () => set({ source: '', trimStart: '', trimEnd: '' }),
+  clearSource: () => set({ source: '', chatPath: '', trimStart: '', trimEnd: '' }),
   markStarted: (started) => set({ started }),
-  startAnother: () => set({ workflow: null, source: '', clipRequest: '', trimOpen: false, trimStart: '', trimEnd: '', step: 'video', started: null })
+  startAnother: () => set({ workflow: null, source: '', clipRequest: '', chatPath: '', trimOpen: false, trimStart: '', trimEnd: '', step: 'video', started: null })
 }))

@@ -112,6 +112,16 @@ async function check(trigger: 'scheduled' | 'user' | 'resume' | 'menu'): Promise
   return checkInFlight
 }
 
+let installing = false
+
+/**
+ * Install update has started the installer, which closes BridgeClip whatever a prompt answers, so
+ * quit prompts must not hold this quit: the usual quit handlers then still stop clip jobs.
+ */
+export function installingUpdate(): boolean {
+  return installing
+}
+
 function registerIpc(): void {
   const handle: typeof ipcMain.handle = (channel, listener) => ipcMain.handle(channel, (event, ...args) => {
     assertTrustedSender(event, getWindow())
@@ -127,6 +137,7 @@ function registerIpc(): void {
     logger.info('update.install', { version: state.version })
     // Reply to the renderer before the app starts quitting. The usual quit
     // handlers still run and stop any clipping jobs.
+    installing = true
     setImmediate(() => autoUpdater.quitAndInstall(false, true))
     return true
   })

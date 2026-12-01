@@ -1,0 +1,471 @@
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'fs'
+import { homedir } from 'os'
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'path'
+import { randomUUID } from 'crypto'
+import { nativeImage } from 'electron'
+import { AssistantToolError } from '../assistant/tool-types'
+import { cliEnvironment, resolveCli, spawnCli } from '../assistant/cli-process'
+import { logger } from '../logger'
+import { isWithinDirectory } from '../security'
+import { DEFAULT_AGY_MODEL, MODEL_NAME } from '../../shared/longform'
+import { acquireAgyRun } from './agy-gate'
+import { agyConversationFolder, agySubConversations, findAgyLimit, parseAgyOutput, readAgyLimit, type AgyLimitFound } from './agy-transcript'
+import type { AgyRunReport } from './task-common'
+import { checkAgy, parseAgyEmail } from './agy'
+import { skillFolder } from './skill'
+
+/**
+ * The `make_images` run (docs/LONGFORM_PHASE2.md, "make_images run"). BridgeClip runs `agy` under the
+ * pacing gate, then finds what agy made in its own folders, turns each file into a real PNG and saves
+ * it where the task asked. A run is never stopped partway: a cancelled tool call still lets agy finish,
+ * so the quota it spent is not wasted and the images are still saved.
+ */
+
+export const MIN_IMAGES = 2
+export const MAX_IMAGES = 6
+const MAX_REFS = 3
+const MAX_PROMPT_CHARS = 4000
+const MAX_WAIT_MS = 10 * 60 * 1000
+const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp'])
+const MIN_IMAGE_BYTES = 2048
+const MAX_OUTPUT_CHARS = 256 * 1024
+const MAX_TRANSCRIPT_BYTES = 16 * 1024 * 1024
+const HOUR_MS = 60 * 60 * 1000
+const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,59}$/
+
+export type ImageAspect = '16:9' | '1:1'
+
+export interface ImageRequest {
+  id: string
+  prompt: string
+  aspect: ImageAspect
+  /** Absolute paths of reference files inside the video folder. */
+  refs: string[]
+  /** The path as the task gave it (relative to the video folder, forward slashes). */
+  out: string
+  /** Absolute path to write. */
+  outFile: string
+}
+
+export interface ImagesContext {
+  videoId: string
+  videoFolder: string
+  /** Where the run's settings, log and temp files go; the folder itself when left out. A style keeps them out of its own folder. */
+  workFolder?: string
+  onAgyRun: (run: AgyRunReport) => void
+}
+
+export interface ImageOutcome {
+  id: string
+  status: 'done' | 'missing'
+  path: string | null
+  width: number | null
+  height: number | null
+  note?: string
+}
+
+export interface MakeImagesResult {
+  status: 'done' | 'partial' | 'paused' | 'error'
+  images: ImageOutcome[]
+  resumeAfter?: string
+  reason?: string
+  /** What to do next, in words for the Claude task. */
+  next?: string
+  model: string
+}
+
+// ---- Input -------------------------------------------------------------------------------------
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** Resolves a path the task gave. It must be relative and stay inside the video folder. */
+function insideVideo(videoFolder: string, given: string, what: string): string {
+  const text = given.trim().replace(/\\/g, '/')
+  if (!text || isAbsolute(text) || /^[A-Za-z]:/.test(text) || text.includes('\0')) {
+    throw new AssistantToolError(`${what} must be a path relative to the video folder, like assets/raw/bg-1.png.`)
+  }
+  const full = resolve(videoFolder, text)
+  const rel = relative(videoFolder, full)
+  if (rel === '' || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+    throw new AssistantToolError(`${what} (${given}) is outside the video folder. Use a path inside it.`)
+  }
+  return full
+}
+
+/** The deepest folder that exists on the way to a path that may not exist yet. */
+function nearestExisting(path: string): string {
+  let current = path
+  while (!existsSync(current)) {
+    const parent = dirname(current)
+    if (parent === current) break
+    current = parent
+  }
+  return current
+}
+
+/** Checks the `images` argument of make_images, after the schema check, and resolves every path. */
+export function parseImageRequests(videoFolder: string, value: unknown): ImageRequest[] {
+  if (!Array.isArray(value) || value.length < 1 || value.length > MAX_IMAGES) {
+    throw new AssistantToolError(`images needs ${MIN_IMAGES} to ${MAX_IMAGES} items (one only when it is the last image left to make).`)
+  }
+  const requests: ImageRequest[] = []
+  const ids = new Set<string>()
+  const outs = new Set<string>()
+  value.forEach((item, index) => {
+    const label = `images[${index}]`
+    if (!isRecord(item)) throw new AssistantToolError(`${label} must be an object with id, prompt, aspect and out.`)
+    const id = typeof item.id === 'string' ? item.id.trim() : ''
+    if (!ID_PATTERN.test(id)) throw new AssistantToolError(`${label}.id must be 1 to 60 letters, digits, - or _, starting with a letter or digit.`)
+    const key = normaliseName(id)
+    if (ids.has(key)) throw new AssistantToolError(`${label}.id (${id}) is the same as another id in this call. Every id must be different.`)
+    ids.add(key)
+    const prompt = typeof item.prompt === 'string' ? item.prompt.replace(/\0/g, '').trim() : ''
+    if (!prompt) throw new AssistantToolError(`${label}.prompt is required.`)
+    if (prompt.length > MAX_PROMPT_CHARS) throw new AssistantToolError(`${label}.prompt is longer than ${MAX_PROMPT_CHARS} characters. Shorten it.`)
+    if (item.aspect !== '16:9' && item.aspect !== '1:1') throw new AssistantToolError(`${label}.aspect must be "16:9" or "1:1". No other sizes exist.`)
+    const refsInput = item.refs === undefined ? [] : item.refs
+    if (!Array.isArray(refsInput) || refsInput.length > MAX_REFS) throw new AssistantToolError(`${label}.refs may list at most ${MAX_REFS} files.`)
+    const refs = refsInput.map((ref, refIndex) => {
+      if (typeof ref !== 'string') throw new AssistantToolError(`${label}.refs[${refIndex}] must be a string.`)
+      const file = insideVideo(videoFolder, ref, `${label}.refs[${refIndex}]`)
+      if (!IMAGE_EXTENSIONS.has(extname(file).toLowerCase())) throw new AssistantToolError(`${label}.refs[${refIndex}] (${ref}) must be a .png, .jpg, .jpeg or .webp file.`)
+      if (!existsSync(file) || !statSync(file).isFile()) throw new AssistantToolError(`Reference file ${ref} does not exist. Make it first, or leave it out only if the plan says so.`)
+      if (!isWithinDirectory(file, videoFolder)) throw new AssistantToolError(`${label}.refs[${refIndex}] (${ref}) points outside the video folder.`)
+      return file
+    })
+    if (typeof item.out !== 'string') throw new AssistantToolError(`${label}.out is required: the .png path to save the image at.`)
+    const out = item.out.trim().replace(/\\/g, '/')
+    const outFile = insideVideo(videoFolder, out, `${label}.out`)
+    if (extname(outFile).toLowerCase() !== '.png') throw new AssistantToolError(`${label}.out (${out}) must end in .png.`)
+    if (!isWithinDirectory(nearestExisting(outFile), videoFolder)) throw new AssistantToolError(`${label}.out (${out}) points outside the video folder.`)
+    if (existsSync(outFile) && lstatSync(outFile).isSymbolicLink()) throw new AssistantToolError(`${label}.out (${out}) is a link. Use a normal file path.`)
+    const outKey = outFile.toLowerCase()
+    if (outs.has(outKey)) throw new AssistantToolError(`${label}.out (${out}) is used twice in this call.`)
+    outs.add(outKey)
+    requests.push({ id, prompt, aspect: item.aspect, refs, out, outFile })
+  })
+  return requests
+}
+
+// ---- File names ----------------------------------------------------------------------------------
+
+/** Lowercase, every run of other characters becomes one `-`. */
+export function normaliseName(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
+}
+
+/** agy saves `<name>_<timestamp>.<ext>`; the timestamp is ten digits or more. */
+export function imageKey(fileName: string): string {
+  return normaliseName(basename(fileName, extname(fileName))).replace(/-\d{10,}$/, '')
+}
+
+interface FoundImage {
+  file: string
+  modified: number
+  key: string
+}
+
+/** Image files at the top of each conversation folder (the run's and its sub-agents'). */
+function findImages(conversationId: string): FoundImage[] {
+  const found: FoundImage[] = []
+  for (const id of [conversationId, ...agySubConversations(conversationId)]) {
+    const folder = agyConversationFolder(id)
+    if (!folder) continue
+    let entries: string[]
+    try { entries = readdirSync(folder) } catch { continue }
+    for (const name of entries) {
+      if (!IMAGE_EXTENSIONS.has(extname(name).toLowerCase())) continue
+      const file = join(folder, name)
+      try {
+        const info = lstatSync(file)
+        if (info.isFile() && info.size > 0) found.push({ file, modified: info.mtimeMs, key: imageKey(name) })
+      } catch { /* a file that vanished is not there */ }
+    }
+  }
+  return found
+}
+
+/**
+ * Matches each request to the newest file whose name, without its timestamp, is the id. A second,
+ * looser pass (any trailing `-digits` dropped from both) only helps a request whose loose key no other
+ * request shares, so `bg-1` and `bg-2` are never mixed up.
+ */
+export function matchImages(ids: string[], found: FoundImage[]): Map<string, FoundImage> {
+  const matches = new Map<string, FoundImage>()
+  const newest = (list: FoundImage[]): FoundImage | undefined => [...list].sort((a, b) => b.modified - a.modified)[0]
+  for (const id of ids) {
+    const pick = newest(found.filter((image) => image.key === normaliseName(id)))
+    if (pick) matches.set(id, pick)
+  }
+  const loose = (text: string): string => text.replace(/-\d+$/, '')
+  for (const id of ids) {
+    if (matches.has(id)) continue
+    if (ids.filter((other) => loose(normaliseName(other)) === loose(normaliseName(id))).length !== 1) continue
+    const pick = newest(found.filter((image) => loose(image.key) === loose(normaliseName(id))))
+    if (pick) matches.set(id, pick)
+  }
+  return matches
+}
+
+// ---- Running agy ---------------------------------------------------------------------------------
+
+function forwardSlashes(path: string): string {
+  return path.replace(/\\/g, '/')
+}
+
+function folderRule(folder: string): string {
+  const text = forwardSlashes(folder)
+  return text.endsWith('/') ? text : `${text}/`
+}
+
+/** The model for the image run: the video's own agy choice for images, else the app default. */
+function imagesAgyModel(videoFolder: string): string {
+  try {
+    const project = JSON.parse(readFileSync(join(videoFolder, 'project.json'), 'utf8')) as { models?: { images?: Record<string, unknown> } }
+    const choice = project.models?.images ?? {}
+    for (const candidate of [choice.agyModel, choice.provider === 'antigravity' ? choice.model : undefined]) {
+      if (typeof candidate === 'string' && MODEL_NAME.test(candidate)) return candidate
+    }
+  } catch { /* no project.json, or it does not say */ }
+  return DEFAULT_AGY_MODEL
+}
+
+function settingsFor(videoFolder: string): { permissions: { allow: string[] } } {
+  const skill = skillFolder()
+  const gemini = join(homedir(), '.gemini')
+  const name = basename(skill)
+  return {
+    permissions: {
+      allow: [
+        'generate_image',
+        'invoke_subagent',
+        `read_file(${folderRule(videoFolder)})`,
+        `read_file(${folderRule(skill)})`,
+        `read_file(${folderRule(join(gemini, 'skills', name))})`,
+        `read_file(${folderRule(join(gemini, 'antigravity', 'skills', name))})`
+      ]
+    }
+  }
+}
+
+export function buildImagesPrompt(requests: ImageRequest[]): string {
+  const lines = [
+    `Make exactly ${requests.length} image${requests.length === 1 ? '' : 's'}, in the order listed, with one generate_image call each.`,
+    '',
+    'Rules:',
+    '- Name each image exactly its id (the name you give the image tool is the id and nothing else).',
+    '- For each image, read its reference files first and pass every one of them to the image tool as a reference. Never drop a reference.',
+    '- Make no test images, no sample images and no extra images. Do not copy images anywhere. Never use write_file.',
+    '- If the image tool reports a quota, rate limit or "limit reached" message, stop at once, make no more attempts, and quote the message with any reset time.',
+    '- Finish right after the last image. Do nothing else.',
+    '- Hex colour codes in a prompt are colour guidance only; never draw them or any text in an image.',
+    '- In your final answer, give one line per image (its id and "made" or why not) and name the image model if the tool reports one.',
+    ''
+  ]
+  requests.forEach((request, index) => {
+    lines.push(`IMAGE ${index + 1}`)
+    lines.push(`id: ${request.id}`)
+    lines.push(`aspect ratio: ${request.aspect}`)
+    lines.push(request.refs.length ? `reference files: ${request.refs.map(forwardSlashes).join(' ; ')}` : 'reference files: none')
+    lines.push('prompt:')
+    lines.push(request.prompt)
+    lines.push('')
+  })
+  return lines.join('\n').trim()
+}
+
+
+/** The image model agy reported, if any. The first line of a transcript is the prompt we sent, so it is skipped. */
+function reportedModel(conversationId: string | null, stdout: string): string {
+  const pattern = /gemini-[A-Za-z0-9._-]*image[A-Za-z0-9._-]*/i
+  const fromOutput = stdout.match(pattern)?.[0]
+  if (fromOutput) return fromOutput
+  if (!conversationId) return 'not reported'
+  for (const id of [conversationId, ...agySubConversations(conversationId)]) {
+    const folder = agyConversationFolder(id)
+    if (!folder) continue
+    try {
+      const file = join(folder, '.system_generated', 'logs', 'transcript.jsonl')
+      if (!existsSync(file) || statSync(file).size > MAX_TRANSCRIPT_BYTES) continue
+      for (const line of readFileSync(file, 'utf8').split('\n')) {
+        if (line.includes('"type":"USER_INPUT"')) continue
+        const found = line.match(pattern)?.[0]
+        if (found) return found
+      }
+    } catch { /* an unreadable transcript reports nothing */ }
+  }
+  return 'not reported'
+}
+
+function writePngAtomic(file: string, png: Buffer): void {
+  mkdirSync(dirname(file), { recursive: true })
+  const temp = `${file}.${randomUUID()}.tmp`
+  try {
+    writeFileSync(temp, png)
+    renameSync(temp, file)
+  } catch (error) {
+    rmSync(temp, { force: true })
+    throw error
+  }
+}
+
+/** A real PNG from whatever agy saved (often a JPEG named .png), or why it could not be made. */
+function convertToPng(source: string, outFile: string): { width: number; height: number } | string {
+  try {
+    if (statSync(source).size < MIN_IMAGE_BYTES) return 'agy saved a file that is only a few bytes, not an image'
+    let image = nativeImage.createFromPath(source)
+    if (image.isEmpty()) image = nativeImage.createFromBuffer(readFileSync(source))
+    if (image.isEmpty()) return 'agy saved a file that could not be opened as an image'
+    const png = image.toPNG()
+    const size = image.getSize()
+    writePngAtomic(outFile, png)
+    return { width: size.width, height: size.height }
+  } catch {
+    return 'the image could not be saved at the path given'
+  }
+}
+
+function readLog(file: string): string {
+  try { return readFileSync(file, 'utf8') } catch { return '' }
+}
+
+function stamp(): string {
+  return new Date().toISOString().replace(/[:.]/g, '-')
+}
+
+function failure(reason: string, next?: string, extra: Partial<MakeImagesResult> = {}): MakeImagesResult {
+  return { status: 'error', images: [], reason, next, model: 'not reported', ...extra }
+}
+
+export async function makeImages(context: ImagesContext, requests: ImageRequest[], signal?: AbortSignal): Promise<MakeImagesResult> {
+  const { videoFolder } = context
+  // 1. The account.
+  const before = await checkAgy()
+  if (!before.email) {
+    return failure(
+      before.installed ? 'agy is not signed in. The user signs in under Long-form Settings → Accounts.' : 'agy is not installed. The user installs it, then signs in under Long-form Settings → Accounts.',
+      'Stop and write blocked in your log with this reason. Do not try again.'
+    )
+  }
+  const account = before.label ?? before.email
+
+  // 2. The gate.
+  const gate = await acquireAgyRun({ videoId: context.videoId, images: requests.length, maxWaitMs: MAX_WAIT_MS, signal })
+  if (!gate.ok) {
+    if (!gate.resumeAfter) return failure(gate.reason)
+    return {
+      status: 'paused', images: [], resumeAfter: gate.resumeAfter, reason: gate.reason, model: 'not reported',
+      next: 'Write paused with this resume time in your log and stop. Do not call again in a loop.'
+    }
+  }
+  const ticket = gate.ticket
+  const startedAt = new Date().toISOString()
+  let finished = false
+  const finish = (outcome: Parameters<typeof ticket.finish>[0]): void => {
+    if (finished) return
+    finished = true
+    ticket.finish(outcome)
+  }
+
+  try {
+    // 3. The settings file and 4. the prompt.
+    const stampText = stamp()
+    const workFolder = context.workFolder ? join(context.workFolder, '.work') : join(videoFolder, '.work')
+    const runnerFolder = context.workFolder ? join(context.workFolder, 'runner') : join(videoFolder, 'runner')
+    const tempFolder = join(workFolder, 'tmp')
+    mkdirSync(tempFolder, { recursive: true })
+    mkdirSync(runnerFolder, { recursive: true })
+    const settingsFile = join(runnerFolder, `images-${stampText}.agy.json`)
+    writeFileSync(settingsFile, JSON.stringify(settingsFor(videoFolder), null, 2), 'utf8')
+    const logFile = join(workFolder, `agy-images-${stampText}.log`)
+    const cli = await resolveCli('agy')
+    if (!cli) {
+      finish({ result: 'error', images: 0 })
+      return failure('agy is not installed.', 'Stop and write blocked in your log with this reason.')
+    }
+    const args = [
+      '-p', buildImagesPrompt(requests), '--model', imagesAgyModel(videoFolder), '--output-format', 'json',
+      '--settings', settingsFile, '--log-file', logFile
+    ]
+    const run = spawnCli(cli, args, { cwd: videoFolder, env: cliEnvironment(cli.pathValue, { TEMP: tempFolder, TMP: tempFolder, TMPDIR: tempFolder }) })
+    let stdout = ''
+    let stderr = ''
+    run.child.stdout?.on('data', (chunk: Buffer) => { stdout = (stdout + chunk.toString('utf8')).slice(-MAX_OUTPUT_CHARS) })
+    run.child.stderr?.on('data', (chunk: Buffer) => { stderr = (stderr + chunk.toString('utf8')).slice(-MAX_OUTPUT_CHARS) })
+    run.child.stdin?.on('error', () => {})
+    run.child.stdin?.end()
+    // Never stopped partway: `signal` is not wired to the run, so a cancelled call still lets it finish.
+    const exit = await run.exited
+    const endedAt = new Date().toISOString()
+    const output = parseAgyOutput(stdout) ?? { conversationId: null, status: null, tokens: 0, error: null }
+    logger.info('longform.images.agy_exit', { code: exit.code, conversation: output.conversationId, status: output.status })
+
+    // 5. and 6. Find, match and convert.
+    const conversationId = output.conversationId
+    const found = conversationId ? findImages(conversationId) : []
+    const matches = matchImages(requests.map((request) => request.id), found)
+    const images: ImageOutcome[] = requests.map((request) => {
+      const match = matches.get(request.id)
+      if (!match) return { id: request.id, status: 'missing', path: null, width: null, height: null, note: 'agy did not save an image with this id' }
+      const converted = convertToPng(match.file, request.outFile)
+      if (typeof converted === 'string') return { id: request.id, status: 'missing', path: null, width: null, height: null, note: converted }
+      return { id: request.id, status: 'done', path: request.out, width: converted.width, height: converted.height }
+    })
+    const made = images.filter((image) => image.status === 'done').length
+    const model = reportedModel(conversationId, stdout)
+
+    // 7. The limit. It only matters when something is missing: a 429 that agy got past is not a block.
+    let limit: AgyLimitFound = conversationId ? readAgyLimit(conversationId) : { limited: false, resetAt: null, message: null }
+    if (!limit.limited && made === 0) limit = findAgyLimit(`${stdout}\n${stderr}`)
+    const limited = limit.limited && made < requests.length
+
+    // The account the run really used.
+    const after = parseAgyEmail(readLog(logFile))
+    const switched = after !== null && after.toLowerCase() !== before.email.toLowerCase()
+
+    const result: 'ok' | 'limit' | 'error' = limited ? 'limit' : made === 0 ? 'error' : 'ok'
+    finish({ result, conversationId, images: made, blockedUntil: limited ? limit.resetAt : undefined })
+    const detail = limited
+      ? limit.message
+      : made === requests.length ? `${made} image${made === 1 ? '' : 's'} made`
+        : `${made} of ${requests.length} images made${output.error ? `: ${output.error.slice(0, 200)}` : ''}`
+    context.onAgyRun({ conversationId, images: made, result, account, startedAt, endedAt, detail })
+
+    // 9. What to tell the task.
+    if (switched) {
+      return {
+        status: 'error', images, model,
+        reason: 'The Google account changed during the task, so the run is not trusted.',
+        next: 'Stop and write blocked in your log: "account changed during the task". Images already saved are listed above.'
+      }
+    }
+    if (limited) {
+      const resumeAfter = limit.resetAt ?? new Date(Date.now() + HOUR_MS).toISOString()
+      return {
+        status: 'paused', images, model, resumeAfter,
+        reason: limit.message ?? 'agy reported a quota or rate limit.',
+        next: 'Keep what was made. Write paused with this resume time in your log and stop. Do not call again in a loop.'
+      }
+    }
+    if (made === requests.length) return { status: 'done', images, model }
+    if (made > 0) {
+      return {
+        status: 'partial', images, model,
+        reason: `${requests.length - made} image${requests.length - made === 1 ? '' : 's'} not made.`,
+        next: 'Keep what was made. Ask again only for the missing ids, in a new call, after you have checked the made images.'
+      }
+    }
+    return {
+      status: 'error', images, model,
+      reason: output.error ?? (conversationId ? 'agy finished without saving any of the images.' : 'agy did not report a conversation, so no images could be found.'),
+      next: 'Do not retry at once: a retry spends quota. Write blocked in your log with this reason, or ask again later for one image to test.'
+    }
+  } catch (error) {
+    // Anything unexpected still frees the gate.
+    finish({ result: 'error', images: 0 })
+    logger.error('longform.images.failed', { message: error instanceof Error ? error.message.slice(0, 200) : 'unknown' })
+    return failure('The image run failed inside BridgeClip before it could finish.', 'Stop and write blocked in your log with this reason.')
+  }
+}

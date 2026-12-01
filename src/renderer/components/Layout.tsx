@@ -1,10 +1,12 @@
 import type { ReactNode } from 'react'
-import { Sidebar, type Page } from './Sidebar'
+import { Sidebar, type AppPage } from './Sidebar'
+import type { AppMode } from '../store/use-mode-store'
 
 interface LayoutProps {
   children: ReactNode
-  currentPage: Page
-  onNavigate: (page: Page) => void
+  currentPage: AppPage
+  onNavigate: (page: AppPage) => void
+  onModeChange: (mode: AppMode) => void
 }
 
 /**
@@ -12,10 +14,10 @@ interface LayoutProps {
  * beneath a solid 40px title-bar strip. The backdrop and title-bar strip are
  * window drag handles; everything interactive opts out.
  */
-export function Layout({ children, currentPage, onNavigate }: LayoutProps): React.JSX.Element {
+export function Layout({ children, currentPage, onNavigate, onModeChange }: LayoutProps): React.JSX.Element {
   return (
     <div className="app-backdrop drag relative flex h-screen w-screen overflow-hidden">
-      <Sidebar currentPage={currentPage} onNavigate={onNavigate} />
+      <Sidebar currentPage={currentPage} onNavigate={onNavigate} onModeChange={onModeChange} />
       <main className="relative min-w-0 flex-1">
         <div id="page-scroll" className="no-drag h-full overflow-y-auto pt-10">
           {children}

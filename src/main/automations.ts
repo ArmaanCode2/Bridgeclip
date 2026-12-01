@@ -476,6 +476,13 @@ export async function updateAutomation(id: unknown, raw: unknown): Promise<Autom
       for (const item of automation.content) if (item.status !== 'posted') clearTikTokReview(item)
     }
     Object.assign(automation, update, { lastSlots: Object.fromEntries(Object.entries(automation.lastSlots).filter(([time]) => update.times.includes(time))) })
+    // The grace period is for a slot missed while asleep or closed, not for a time that passed
+    // minutes before it was switched on, added or moved to a new time zone (BUG-011).
+    for (const slot of dueSlots(automation.times, automation.timezone, Date.now())) {
+      if ((automation.enabled && !previous.enabled) || !previous.times.includes(slot.time) || previous.timezone !== automation.timezone) {
+        automation.lastSlots[slot.time] = slot.date
+      }
+    }
     save(workspace)
   } catch (error) {
     Object.assign(automation, previous)
@@ -1145,6 +1152,12 @@ export async function runAutomation(id: unknown, slot?: { time: string; date: st
       automation.lastError = message
       automation.lastErrorAcknowledged = false
       if (key) blockedSlots.set(automation.id, key)
+      save(workspace)
+    }
+    // An empty queue uses the slot up: a clip added a minute later waits for the next time
+    // (BUG-011). A clip waiting for its TikTok review or draft keeps the grace period.
+    if (slot && queued.length === 0) {
+      automation.lastSlots[slot.time] = slot.date
       save(workspace)
     }
     return listAutomations()

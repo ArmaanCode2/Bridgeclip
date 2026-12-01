@@ -1,0 +1,523 @@
+import { ipcMain, session, WebContentsView, type BrowserWindow } from 'electron'
+import { watch, type FSWatcher } from 'fs'
+import { createServer } from 'net'
+import { join } from 'path'
+import { randomUUID } from 'crypto'
+import type { CliRun } from '../assistant/cli-process'
+import { logger, errorSummary } from '../logger'
+import { longformWindow, sendToWindow } from './events'
+import { chapterSource, outputTail, startHyperframes } from './hyperframes-cli'
+import { checkedBox, checkedShape, checkedShot, checkedTargets, forgetPointing, rememberPointing } from './review-notes'
+import { storageOf } from './runner'
+import { findVideo } from './videos'
+import type { ReviewBox, ReviewPlayerState, ReviewPointing, ReviewSession, ReviewShape } from '../../shared/longform-review'
+
+/**
+ * Director review's live player (docs/LONGFORM_NEXT_PLAN.md Phase 2). HyperFrames' own player
+ * (`npx hyperframes play`) serves the chapter on a free local port, and a sandboxed view of its own,
+ * placed over the Chapter view, shows it: no Node, its own session with every permission refused,
+ * and no way to navigate away from the player. BridgeClip's window keeps refusing webviews and frames.
+ * One review at a time; it stops when the view closes, the video is deleted or BridgeClip quits.
+ */
+
+const CHAPTER_ID = /^ch\d{2}$/
+const PARTITION = 'longform-review'
+const START_TIMEOUT_MS = 2 * 60 * 1000
+const RELOAD_QUIET_MS = 1500
+const OUTPUT_LIMIT = 8 * 1024
+/** Files whose change shows in the player; everything under these folders is the CLI's or a render's. */
+const WATCHED = /\.(html|js|css|json|png|jpe?g|webp|svg|gif|wav|mp3|m4a|woff2?|ttf|otf)$/i
+const IGNORED = /^(\.hyperframes|node_modules|renders|\.work|tools)([\\/]|$)/
+const PLAYER = "document.querySelector('hyperframes-player')"
+const PLAYER_TIMEOUT_MS = 1500
+
+interface Review {
+  videoId: string
+  chapter: string
+  videoFolder: string
+  folder: string
+  origin: string
+  server: CliRun
+  view: WebContentsView
+  /** The window the view sits in; a new window (after a close) never reuses this review. */
+  window: BrowserWindow
+  /** Removes the listeners this review put on its window. */
+  detach: () => void
+  watcher: FSWatcher | null
+  reloadTimer: NodeJS.Timeout | null
+  mode: ReviewShape | null
+  closed: boolean
+}
+
+let current: Review | null = null
+let chain: Promise<unknown> = Promise.resolve()
+
+/** Opening and closing one after another, so two quick clicks never start two players. */
+function serial<T>(task: () => Promise<T>): Promise<T> {
+  const next = chain.then(task, task)
+  chain = next.catch(() => undefined)
+  return next
+}
+
+function checkedChapter(raw: unknown): string {
+  if (typeof raw !== 'string' || !CHAPTER_ID.test(raw)) throw new Error('Invalid chapter')
+  return raw
+}
+
+function sessionView(review: Review): ReviewSession {
+  return { videoId: review.videoId, chapter: review.chapter, url: `${review.origin}/` }
+}
+
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = createServer()
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address()
+      server.close(() => (address && typeof address === 'object' ? resolve(address.port) : reject(new Error('No free port'))))
+    })
+  })
+}
+
+/** Waits until the player answers, or fails with what HyperFrames printed. */
+async function waitForPlayer(origin: string, server: CliRun, output: () => string): Promise<void> {
+  let exited = false
+  void server.exited.then(() => { exited = true })
+  const end = Date.now() + START_TIMEOUT_MS
+  while (Date.now() < end) {
+    if (exited) throw new Error(`HyperFrames’ player stopped before it was ready: ${outputTail(output()) || 'it printed nothing.'}`)
+    try {
+      const response = await fetch(`${origin}/`, { signal: AbortSignal.timeout(2000) })
+      await response.body?.cancel().catch(() => {})
+      if (response.ok) return
+    } catch { /* not listening yet */ }
+    await new Promise((resolve) => setTimeout(resolve, 500))
+  }
+  throw new Error(`HyperFrames’ player didn’t start within 2 minutes. ${outputTail(output())}`.trim())
+}
+
+let sessionReady = false
+
+function reviewSession(): Electron.Session {
+  const ses = session.fromPartition(PARTITION)
+  if (!sessionReady) {
+    ses.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
+    ses.setPermissionCheckHandler(() => false)
+    sessionReady = true
+  }
+  return ses
+}
+
+function createView(window: BrowserWindow, origin: string): WebContentsView {
+  const view = new WebContentsView({
+    webPreferences: {
+      preload: join(__dirname, '../preload/reviewPlayer.js'),
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      session: reviewSession(),
+      backgroundThrottling: false,
+      spellcheck: false
+    }
+  })
+  const contents = view.webContents
+  const sameOrigin = (url: string): boolean => {
+    try { return new URL(url).origin === origin } catch { return false }
+  }
+  contents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  contents.on('will-navigate', (event, url) => { if (!sameOrigin(url)) event.preventDefault() })
+  contents.on('will-frame-navigate', (event) => { if (!sameOrigin(event.url)) event.preventDefault() })
+  contents.on('will-redirect', (event, url) => { if (!sameOrigin(url)) event.preventDefault() })
+  contents.on('will-attach-webview', (event) => event.preventDefault())
+  contents.on('did-finish-load', () => {
+    // A reload runs the drawing layer's script again: give it back the pointing mode.
+    if (current?.view === view && current.mode) contents.send('review-player:mode', current.mode)
+  })
+  view.setBackgroundColor('#000000')
+  view.setVisible(false)
+  window.contentView.addChildView(view)
+  return view
+}
+
+function startWatcher(review: Review): FSWatcher | null {
+  try {
+    const watcher = watch(review.folder, { recursive: true }, (_event, name) => {
+      const file = typeof name === 'string' ? name : ''
+      if (!file || IGNORED.test(file) || !WATCHED.test(file)) return
+      scheduleReload()
+    })
+    // The chapter's folder renamed or removed: no more automatic reloads; Reload still works.
+    watcher.on('error', (error) => {
+      logger.warn('longform.review.watch_failed', errorSummary(error))
+      watcher.close()
+      if (review.watcher === watcher) review.watcher = null
+    })
+    return watcher
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The review ends with its window: closed, reloaded (the page's own cleanup never runs then), or its
+ * page crashed. Otherwise the player would keep running, painted over whatever comes next.
+ */
+function watchWindow(window: BrowserWindow, review: () => Review | null): () => void {
+  const end = (): void => { if (review() && current === review()) stopReview() }
+  const navigated = (details: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>): void => {
+    if (details.isMainFrame && !details.isSameDocument) end()
+  }
+  window.once('closed', end)
+  window.webContents.on('did-start-navigation', navigated)
+  window.webContents.on('render-process-gone', end)
+  return () => {
+    window.removeListener('closed', end)
+    if (window.isDestroyed()) return
+    window.webContents.removeListener('did-start-navigation', navigated)
+    window.webContents.removeListener('render-process-gone', end)
+  }
+}
+
+function scheduleReload(): void {
+  const review = current
+  if (!review) return
+  if (review.reloadTimer) clearTimeout(review.reloadTimer)
+  review.reloadTimer = setTimeout(() => {
+    review.reloadTimer = null
+    void reloadReview().catch((error) => logger.warn('longform.review.reload_failed', errorSummary(error)))
+  }, RELOAD_QUIET_MS)
+}
+
+/** Starts HyperFrames' player for the chapter and the view that shows it; a review open for another chapter closes first. */
+export function openReview(id: unknown, rawChapter: unknown): Promise<ReviewSession> {
+  const video = findVideo(id)
+  const chapter = checkedChapter(rawChapter)
+  return serial(async () => {
+    const window = longformWindow()
+    if (!window) throw new Error('BridgeClip’s window is not open.')
+    if (current && current.videoId === video.id && current.chapter === chapter && !current.closed && current.window === window) return sessionView(current)
+    stopReview()
+    const folder = chapterSource(video.folder, chapter)
+    if (!folder) throw new Error(`This chapter has no HyperFrames project yet (video/${chapter}/index.html). Run the chapter first.`)
+    const port = await freePort()
+    let output = ''
+    const server = startHyperframes({ videoFolder: video.folder, storageFolder: storageOf(video), chapter, args: ['play', '--no-open', '--port', String(port)] })
+    const collect = (chunk: Buffer): void => { output = (output + chunk.toString('utf8')).slice(-OUTPUT_LIMIT) }
+    server.child.stdout?.on('data', collect)
+    server.child.stderr?.on('data', collect)
+    const origin = `http://localhost:${port}`
+    try {
+      await waitForPlayer(origin, server, () => output)
+    } catch (error) {
+      server.stop()
+      throw error
+    }
+    if (window.isDestroyed()) {
+      server.stop()
+      throw new Error('BridgeClip’s window closed while the player started.')
+    }
+    let view: WebContentsView
+    try {
+      view = createView(window, origin)
+    } catch (error) {
+      server.stop()
+      throw error
+    }
+    let review: Review | null = null
+    const detach = watchWindow(window, () => review)
+    review = { videoId: video.id, chapter, videoFolder: video.folder, folder, origin, server, view, window, detach, watcher: null, reloadTimer: null, mode: null, closed: false }
+    const opened = review
+    current = opened
+    opened.watcher = startWatcher(opened)
+    void server.exited.then(() => {
+      if (current === opened && !opened.closed) {
+        stopReview()
+        sendToWindow('longform:reviewEvent', { type: 'closed', reason: `HyperFrames’ player stopped. ${outputTail(output, 3)}`.trim() })
+      }
+    })
+    try {
+      await view.webContents.loadURL(`${origin}/`)
+    } catch (error) {
+      // Never left half-open: the next open starts clean.
+      if (current === opened) stopReview()
+      throw new Error(`The player page didn’t load: ${error instanceof Error ? error.message : 'unknown error'}`)
+    }
+    return sessionView(opened)
+  })
+}
+
+/** Closes the view and stops the player. Safe to call when nothing is open. */
+function stopReview(): void {
+  const review = current
+  if (!review) return
+  current = null
+  review.closed = true
+  forgetPointing()
+  review.detach()
+  review.watcher?.close()
+  if (review.reloadTimer) clearTimeout(review.reloadTimer)
+  try { if (!review.window.isDestroyed()) review.window.contentView.removeChildView(review.view) } catch { /* the window is closing */ }
+  try { review.view.webContents.close() } catch { /* already closed */ }
+  review.server.stop()
+}
+
+export function closeReview(): Promise<void> {
+  return serial(async () => stopReview())
+}
+
+/** After a delete: a review of that video stops. */
+export function forgetReviewVideo(videoId: string): void {
+  if (current?.videoId === videoId) stopReview()
+}
+
+export function stopReviewForQuit(): void {
+  stopReview()
+}
+
+/** A run changed the chapter's files: an open review of it reloads. */
+export function reviewChanged(videoId: string, chapter: string): void {
+  if (current?.videoId === videoId && current.chapter === chapter) scheduleReload()
+}
+
+/** Where the Chapter view keeps room for the player, in its CSS pixels; null hides the view (a dialog is open, or it scrolled away). */
+export function setReviewBounds(raw: unknown): void {
+  const review = current
+  const window = review?.window
+  if (!review || !window || window.isDestroyed()) return
+  if (raw === null) {
+    review.view.setVisible(false)
+    return
+  }
+  const value = raw && typeof raw === 'object' ? raw as Record<string, unknown> : null
+  const number = (key: string): number | null => (typeof value?.[key] === 'number' && Number.isFinite(value[key]) ? value[key] as number : null)
+  const x = number('x')
+  const y = number('y')
+  const width = number('width')
+  const height = number('height')
+  if (x === null || y === null || width === null || height === null) throw new Error('Invalid bounds')
+  const zoom = window.webContents.getZoomFactor()
+  const [maxWidth, maxHeight] = window.getContentSize()
+  const left = Math.min(Math.max(0, Math.round(x * zoom)), maxWidth)
+  const top = Math.min(Math.max(0, Math.round(y * zoom)), maxHeight)
+  const bounds = { x: left, y: top, width: Math.min(Math.max(0, Math.round(width * zoom)), maxWidth - left), height: Math.min(Math.max(0, Math.round(height * zoom)), maxHeight - top) }
+  if (bounds.width < 16 || bounds.height < 16) {
+    review.view.setVisible(false)
+    return
+  }
+  review.view.setBounds(bounds)
+  review.view.setVisible(true)
+}
+
+/** Runs a fixed snippet in the player page; null when it fails or takes over 1.5 seconds (a page stuck or reloading). */
+async function inPlayer<T>(review: Review, code: string): Promise<T | null> {
+  let timer: NodeJS.Timeout | undefined
+  try {
+    return await Promise.race([
+      review.view.webContents.executeJavaScript(code) as Promise<T>,
+      new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), PLAYER_TIMEOUT_MS) })
+    ])
+  } catch {
+    return null
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+export async function reviewState(): Promise<ReviewPlayerState | null> {
+  const review = current
+  if (!review) return null
+  const raw = await inPlayer<Record<string, unknown>>(review, `(() => { const p = ${PLAYER}; return p ? { time: Number(p.currentTime), duration: Number(p.duration), paused: !!p.paused, ready: !!p.ready } : null })()`)
+  if (!raw) return null
+  const seconds = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0)
+  return { time: seconds(raw.time), duration: seconds(raw.duration), paused: raw.paused === true, ready: raw.ready === true }
+}
+
+/** Pauses at a time in seconds (a note's moment). */
+export async function seekReview(raw: unknown): Promise<void> {
+  const review = current
+  if (!review) throw new Error('The review is not open.')
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0 || raw > 36000) throw new Error('Invalid time')
+  await inPlayer(review, `(() => { const p = ${PLAYER}; if (!p) return false; p.pause(); p.seek(${raw.toFixed(3)}); return true })()`)
+}
+
+/** Loads the chapter again, back at the same moment. */
+export async function reloadReview(): Promise<void> {
+  const review = current
+  if (!review) return
+  const before = await reviewState()
+  const contents = review.view.webContents
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, 20_000)
+    contents.once('did-finish-load', () => { clearTimeout(timer); resolve() })
+    contents.reload()
+  })
+  if (current !== review) return
+  if (before && before.time > 0) {
+    for (let waited = 0; waited < 15_000; waited += 250) {
+      if ((await reviewState())?.ready) break
+      await new Promise((resolve) => setTimeout(resolve, 250))
+    }
+    await seekReview(before.time).catch(() => {})
+  }
+  sendToWindow('longform:reviewEvent', { type: 'reloaded' })
+}
+
+// ---- Pointing -------------------------------------------------------------------------------------------
+
+/** Turns the drawing layer on (box, circle or a click) or off. */
+export function setPointMode(raw: unknown): void {
+  const review = current
+  if (!review) throw new Error('The review is not open.')
+  review.mode = raw === null ? null : checkedShape(raw)
+  review.view.webContents.send('review-player:mode', review.mode)
+  // Keys go to the player only while pointing; afterwards typing belongs to BridgeClip's own page.
+  if (review.mode) review.view.webContents.focus()
+  else if (!review.window.isDestroyed()) review.window.webContents.focus()
+}
+
+/** Removes the drawn mark from the player (after a note is saved or the pointing dropped). */
+export function clearPointMark(): void {
+  current?.view.webContents.send('review-player:clear')
+}
+
+/**
+ * Runs in the chapter's own page (the player's same-origin frame). For each point of a grid inside the
+ * drawn shape, the nearest element with an id in a shot; the ones hit most and smallest come first, and
+ * full-frame layers only when nothing smaller was hit. Invisible elements (opacity 0) are skipped.
+ */
+const HIT_TEST = `(area) => {
+  const points = []
+  if (area.shape === 'point' || area.w < 4 || area.h < 4) points.push([area.x + area.w / 2, area.y + area.h / 2])
+  else {
+    for (let i = 0; i < 5; i++) for (let j = 0; j < 5; j++) {
+      const px = area.x + area.w * (i + 0.5) / 5
+      const py = area.y + area.h * (j + 0.5) / 5
+      if (area.shape === 'circle') {
+        const dx = (px - (area.x + area.w / 2)) / (area.w / 2)
+        const dy = (py - (area.y + area.h / 2)) / (area.h / 2)
+        if (dx * dx + dy * dy > 1) continue
+      }
+      points.push([px, py])
+    }
+  }
+  const visible = (node) => {
+    for (let at = node; at && at !== document.body; at = at.parentElement) {
+      if (Number(getComputedStyle(at).opacity) < 0.05) return false
+    }
+    return true
+  }
+  const hits = new Map()
+  let shot = null
+  for (const [px, py] of points) {
+    const seen = new Set()
+    for (const element of document.elementsFromPoint(px, py)) {
+      const host = element.closest('[data-composition-src]')
+      if (!host) continue
+      if (!shot) shot = host.getAttribute('data-composition-src')
+      let node = element
+      while (node && node !== host && !node.id) node = node.parentElement
+      if (!node || node === host || seen.has(node) || !visible(node)) continue
+      seen.add(node)
+      const entry = hits.get(node) || { node, host, count: 0 }
+      entry.count += 1
+      hits.set(node, entry)
+    }
+  }
+  const frame = 1920 * 1080
+  const list = [...hits.values()].map(({ node, host, count }) => {
+    const r = node.getBoundingClientRect()
+    return {
+      id: node.id, tag: node.tagName.toLowerCase(), classes: [...node.classList].slice(0, 4),
+      text: (node.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 120),
+      box: { x: r.left, y: r.top, w: r.width, h: r.height },
+      shot: host.getAttribute('data-composition-src'), count, area: r.width * r.height
+    }
+  })
+  const small = list.filter((target) => target.area < frame * 0.6)
+  return { shot, targets: (small.length ? small : list).sort((a, b) => b.count - a.count || a.area - b.area).slice(0, 8) }
+}`
+
+/** The drawing layer reports a finished shape, in the player page's CSS pixels. */
+async function pointAt(review: Review, raw: unknown): Promise<void> {
+  const value = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {}
+  const shape = checkedShape(value.shape)
+  const number = (key: string): number => {
+    const n = value[key]
+    if (typeof n !== 'number' || !Number.isFinite(n) || n < 0 || n > 20000) throw new Error('Invalid shape')
+    return n
+  }
+  const drawn = { x: number('x'), y: number('y'), w: number('w'), h: number('h') }
+  const frame = await inPlayer<Record<string, number>>(review, `(() => {
+    const p = ${PLAYER}
+    const f = p && p.shadowRoot && p.shadowRoot.querySelector('iframe')
+    const r = f && f.getBoundingClientRect()
+    return r && r.width > 0 ? { left: r.left, top: r.top, width: r.width, height: r.height, cw: Number(p.compositionWidth) || 1920, ch: Number(p.compositionHeight) || 1080, time: Number(p.currentTime) || 0 } : null
+  })()`)
+  // Numbers from the page are checked like any input: it runs the chapter's own scripts.
+  const finiteIn = (value: unknown, min: number, max: number): number | null => (typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max ? value : null)
+  const left = finiteIn(frame?.left, -20000, 20000)
+  const top = finiteIn(frame?.top, -20000, 20000)
+  const width = finiteIn(frame?.width, 1, 20000)
+  const height = finiteIn(frame?.height, 1, 20000)
+  const cw = finiteIn(frame?.cw, 16, 8000) ?? 1920
+  const ch = finiteIn(frame?.ch, 16, 8000) ?? 1080
+  if (left === null || top === null || width === null || height === null) throw new Error('The player isn’t showing the chapter yet.')
+  const time = finiteIn(frame?.time, 0, 36000) ?? 0
+  const sx = cw / width
+  const sy = ch / height
+  const box: ReviewBox | null = checkedBox({ x: (drawn.x - left) * sx, y: (drawn.y - top) * sy, w: drawn.w * sx, h: drawn.h * sy })
+  if (!box) throw new Error('That spot is outside the chapter’s picture.')
+  const composition = review.view.webContents.mainFrame.framesInSubtree.find((candidate) => {
+    try { return candidate.origin === review.origin && new URL(candidate.url).pathname.endsWith('/composition/index.html') } catch { return false }
+  })
+  type Found = { shot?: unknown; targets?: unknown } | null
+  let found: Found = null
+  if (composition) {
+    try {
+      found = await composition.executeJavaScript(`(${HIT_TEST})(${JSON.stringify({ ...box, shape })})`) as Found
+    } catch (error) {
+      logger.warn('longform.review.hit_test_failed', errorSummary(error))
+    }
+  }
+  const targets = checkedTargets(found?.targets)
+  // The area as drawn, a little larger so its edge shows; a click gets a 16:9 box around it.
+  const pad = 12
+  const area = shape === 'point' || drawn.w < 8 || drawn.h < 8
+    ? { x: drawn.x - 120, y: drawn.y - 68, width: 240, height: 136 }
+    : { x: drawn.x - pad, y: drawn.y - pad, width: drawn.w + pad * 2, height: drawn.h + pad * 2 }
+  let crop: Buffer | null = null
+  try {
+    const image = await review.view.webContents.capturePage({ x: Math.max(0, Math.round(area.x)), y: Math.max(0, Math.round(area.y)), width: Math.max(1, Math.round(area.width)), height: Math.max(1, Math.round(area.height)) })
+    const sized = image.getSize().width > 640 ? image.resize({ width: 640 }) : image
+    crop = image.isEmpty() ? null : sized.toPNG()
+  } catch (error) {
+    logger.warn('longform.review.capture_failed', errorSummary(error))
+  }
+  if (current !== review) return
+  if (!review.window.isDestroyed()) review.window.webContents.focus()
+  const pointing: Omit<ReviewPointing, 'crop'> = {
+    pointingId: randomUUID(),
+    time: Math.round(time * 1000) / 1000,
+    shot: targets[0]?.shot ?? checkedShot(found?.shot),
+    shape,
+    box,
+    targets
+  }
+  rememberPointing({ videoId: review.videoId, chapter: review.chapter, pointing, crop })
+  sendToWindow('longform:reviewPointed', { ...pointing, crop: crop ? `data:image/png;base64,${crop.toString('base64')}` : null } satisfies ReviewPointing)
+}
+
+let registered = false
+
+/** The drawing layer's one message. Only the open review's own view, from its top frame, is heard. */
+export function registerReviewPlayer(): void {
+  if (registered) return
+  registered = true
+  ipcMain.on('review-player:shape', (event, raw) => {
+    const review = current
+    if (!review || event.sender !== review.view.webContents || event.senderFrame !== review.view.webContents.mainFrame) return
+    void pointAt(review, raw).catch((error) => {
+      sendToWindow('longform:reviewEvent', { type: 'pointFailed', reason: error instanceof Error ? error.message : 'The pointing failed.' })
+    })
+  })
+}

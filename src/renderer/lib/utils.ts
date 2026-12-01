@@ -42,9 +42,12 @@ export function parseTimecode(input: string): number | null {
   return Number.isFinite(seconds) ? seconds : NaN
 }
 
-/** URL for a file on disk, served by the main process's local-file:// protocol. */
-export function localFileUrl(filePath: string): string {
-  return `local-file://media/${encodeURIComponent(filePath)}`
+/**
+ * URL for a file on disk, served by the main process's local-file:// protocol. `version` (Long-form
+ * files only) changes the address when the file may have changed, so the page shows it again.
+ */
+export function localFileUrl(filePath: string, version?: number): string {
+  return `local-file://media/${encodeURIComponent(filePath)}${version ? `?v=${Math.floor(version)}` : ''}`
 }
 
 /** Readable message from an IPC rejection (drops Electron's "Error invoking remote method" prefix). */

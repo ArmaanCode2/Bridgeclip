@@ -43,7 +43,8 @@ from clip_engine.services.editorial_context import window_protection, record_pre
 from clip_engine.services.editorial_review import review_retained_clip
 from clip_engine.services.jev_service import JevService
 from clip_engine.services.coherence_review import CoherenceReviewer, CoherenceRejected
-from clip_engine.services.media_process import MEDIA_INPUT_OPTIONS, PROBE_TIMEOUT_SECONDS, media_process, run_media, validate_video_dimensions
+from clip_engine.services.media_process import (MEDIA_INPUT_OPTIONS, PROBE_TIMEOUT_SECONDS, display_dimensions, media_process, run_media,
+                                                 validate_video_dimensions)
 from clip_engine.services.layout_renderer import (
     AUDIO_FORMAT,
     AUDIO_SYNC,
@@ -1124,13 +1125,13 @@ class RenderingService:
         return path, width, height
 
     async def _get_video_dimensions(self, video_path: str) -> tuple[int, int]:
-        """Get actual video dimensions using ffprobe."""
+        """The video's dimensions as shown: a rotated phone video's width and height are swapped."""
         cmd = [
             "ffprobe",
             "-v", "error",
             "-select_streams", "v:0",
-            "-show_entries", "stream=width,height",
-            "-of", "csv=s=x:p=0",
+            "-show_entries", "stream=width,height:stream_side_data=rotation:stream_tags=rotate",
+            "-of", "json",
             "-protocol_whitelist", "file,pipe,fd", "-format_whitelist", "mov,matroska,webm,avi,flv,mpegts",
             video_path,
         ]
@@ -1140,8 +1141,8 @@ class RenderingService:
                 None,
                 lambda: run_media(cmd, timeout=PROBE_TIMEOUT_SECONDS)
             )
-            dims = result.stdout.decode().strip().split("x")
-            width, height = int(dims[0]), int(dims[1])
+            streams = json.loads(result.stdout or b"{}").get("streams") or [{}]
+            width, height = display_dimensions(streams[0])
             validate_video_dimensions(width, height)
             return width, height
         except Exception as e:

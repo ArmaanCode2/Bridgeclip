@@ -108,7 +108,9 @@ export function RetryActions({ job, onRetry, onContinue, busy = false, iconClass
   return (
     <>
       {resumable && <Button variant="primary" icon={<StepForward className={iconClass} />} onClick={onContinue} disabled={busy}
-        tooltip="Skips transcription. Uses this job’s clip options with your current Settings: AI provider, endpoint, key and model.">
+        tooltip={job.transcriptPartial
+          ? 'Transcribes only the part after where this run stopped. Uses this job’s clip options with your current Settings.'
+          : 'Skips transcription. Uses this job’s clip options with your current Settings: AI provider, endpoint, key and model.'}>
         Continue from transcript
       </Button>}
       <Button variant={resumable ? 'secondary' : 'primary'} icon={<RotateCcw className={iconClass} />} onClick={onRetry} disabled={busy}
@@ -160,7 +162,9 @@ export function JobFailure({ job, onRetry, onContinue, busy, leading }: {
 
       {job.stages && <div className="mt-4"><StageBreakdown stages={job.stages} /></div>}
       {job.transcriptSaved && onContinue && <p className="mt-4 text-sm leading-relaxed text-ink-muted">
-        The transcript from this run is saved. Change the AI provider, endpoint, key or model in Settings if you need to, then continue without transcribing again.
+        {job.transcriptPartial
+          ? 'This run stopped during transcription, and the part it finished is saved. Continue transcribes only the rest.'
+          : 'The transcript from this run is saved. Change the AI provider, endpoint, key or model in Settings if you need to, then continue without transcribing again.'}
       </p>}
       <div className="mt-5 flex flex-wrap items-center gap-2">
         <RetryActions job={job} onRetry={onRetry} onContinue={onContinue} busy={busy} />

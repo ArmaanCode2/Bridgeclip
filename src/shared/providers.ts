@@ -9,7 +9,7 @@ import type { AssistantProviderStatus } from './assistant'
  * hidden default for a URL or a custom model name.
  */
 
-export const AI_PROVIDERS = ['openrouter', 'gemini', 'openai-compatible', 'claude-plan'] as const
+export const AI_PROVIDERS = ['openrouter', 'gemini', 'openai-compatible', 'claude-plan', 'agy-plan'] as const
 export type AiProvider = (typeof AI_PROVIDERS)[number]
 
 /**
@@ -44,7 +44,77 @@ export function claudePlanBlock(status: Pick<AssistantProviderStatus, 'state' | 
   return null
 }
 
-export const TRANSCRIPTION_SOURCES = ['cloud', 'local'] as const
+/**
+ * The Google plan: clip picking through the Antigravity CLI (`agy`) signed in with the person's Google
+ * account. Its models come from `agy models` when Settings opens, so new ones appear without an app
+ * update; a saved id only has to look like one.
+ *
+ * agy's model ids carry their thinking level (gemini-4-hydrogen-xhigh), and agy refuses a separate
+ * `--effort` that disagrees ("--model gemini-4-hydrogen-xhigh conflicts with --effort=low", agy 1.5.20).
+ * So the one saved value is the listed id, sent as it is, and Settings splits the list into a model
+ * and the levels agy offers for it.
+ */
+export const AGY_PLAN_MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$/
+export const DEFAULT_AGY_PLAN_MODEL = 'gemini-3.8-flash-high'
+
+/** The thinking levels that end agy's model ids, lowest first. */
+export const AGY_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
+export type AgyLevel = (typeof AGY_LEVELS)[number]
+export const AGY_LEVEL_LABELS: Record<AgyLevel, string> = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max' }
+
+/** A listed agy model id split into its model and thinking level; a model without a level has none. */
+export function agyModelParts(id: string): { base: string; level: AgyLevel | null } {
+  const match = /^(.+)-(low|medium|high|xhigh|max)$/.exec(id)
+  return match ? { base: match[1], level: match[2] as AgyLevel } : { base: id, level: null }
+}
+
+/** One model in the Google plan's Model picker, with the ids of the levels agy lists for it, lowest first. */
+export interface AgyModelGroup {
+  key: string
+  label: string
+  options: { level: AgyLevel | null; id: string }[]
+}
+
+/** agy's model list as models and their levels: "Gemini 4 Hydrogen (High)" and "(Low)" become one model with two levels. */
+export function agyModelGroups(models: readonly { id: string; label: string }[]): AgyModelGroup[] {
+  const groups: AgyModelGroup[] = []
+  for (const model of models) {
+    const { base, level } = agyModelParts(model.id)
+    let group = groups.find((item) => item.key === base)
+    if (!group) {
+      // The label without its level, when agy names one: "Gemini 4 Hydrogen (High)" -> "Gemini 4 Hydrogen".
+      const label = level ? model.label.replace(/\s*\((?:low|medium|high|x-?high|max)\)\s*$/i, '') : model.label
+      group = { key: base, label, options: [] }
+      groups.push(group)
+    }
+    if (!group.options.some((option) => option.id === model.id)) group.options.push({ level, id: model.id })
+  }
+  const rank = (level: AgyLevel | null): number => (level === null ? -1 : AGY_LEVELS.indexOf(level))
+  for (const group of groups) group.options.sort((a, b) => rank(a.level) - rank(b.level))
+  return groups
+}
+
+/** A saved agy model id as the Create page shows it: "gemini-4-hydrogen · Extra high effort". */
+export function agyPlanLabel(id: string): string {
+  const { base, level } = agyModelParts(id)
+  return level ? `${base} · ${AGY_LEVEL_LABELS[level]} effort` : id
+}
+
+/** The id to save when the person picks another model: the same level if it has one, else medium, else its first. */
+export function agyModelForGroup(group: AgyModelGroup, level: AgyLevel | null): string {
+  return (group.options.find((option) => option.level === level) ?? group.options.find((option) => option.level === 'medium') ?? group.options[0]).id
+}
+
+/** Why agy cannot pick clips right now, or null. `signedIn` is null when agy could not say (signed out or offline). */
+export function agyPlanBlock(status: { installed: boolean; signedIn: boolean | null }): string | null {
+  const fix = 'Or pick another AI provider in Settings → AI & transcription.'
+  if (!status.installed) return `The Antigravity CLI (agy) is not installed on this computer. Install it, run agy once in a terminal and sign in with your Google account. ${fix}`
+  if (status.signedIn !== true) return `agy did not show that it is signed in. Open a terminal, run agy and sign in with your Google account, and check that you are online. ${fix}`
+  return null
+}
+
+/** OpenRouter's cloud, the person's own OpenAI-compatible endpoint, or Whisper on this computer. */
+export const TRANSCRIPTION_SOURCES = ['cloud', 'endpoint', 'local'] as const
 export type TranscriptionSource = (typeof TRANSCRIPTION_SOURCES)[number]
 
 export const LOCAL_WHISPER_MODES = ['builtin', 'server'] as const
@@ -57,8 +127,8 @@ export const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash'
 export const GEMINI_MODEL_SUGGESTIONS: readonly string[] = ['gemini-3.8-flash', 'gemini-3.1-pro-preview', 'gemini-3.5-flash-lite']
 export const DEFAULT_LOCAL_WHISPER_MODEL = 'small'
 
-/** One line of a Test connection result. */
-export type ProviderCheckId = 'server' | 'key' | 'model' | 'json' | 'images'
+/** One line of a Test connection result. `words` and `heard` belong to the transcription endpoint's test. */
+export type ProviderCheckId = 'server' | 'key' | 'model' | 'json' | 'images' | 'words' | 'heard'
 export type ProviderCheckState = 'ok' | 'failed' | 'warning' | 'skipped'
 export interface ProviderCheck {
   id: ProviderCheckId
@@ -72,7 +142,37 @@ export const PROVIDER_CHECK_LABELS: Record<ProviderCheckId, string> = {
   key: 'Key',
   model: 'Model',
   json: 'JSON answers',
-  images: 'Images'
+  images: 'Images',
+  words: 'Word timings',
+  heard: 'Words heard'
+}
+
+/**
+ * What testing the transcription endpoint tells the Settings page. Never contains a key. Messages are fixed
+ * sentences; words is the endpoint's own transcript of the test clip, cut down to letters, digits and simple punctuation.
+ */
+export interface TranscriptionTestResult {
+  ok: boolean
+  message: string
+  checks: ProviderCheck[]
+  /** The words the endpoint sent back for the test clip, with their times in seconds. At most 40. */
+  words: { word: string; start: number; end: number }[]
+  /** What was tested (transcriptionTestSubject), so a result is not shown for settings changed since. */
+  subject: string
+}
+
+/** Which endpoint and model a transcription test result is about. */
+export function transcriptionTestSubject(settings: { transcriptionEndpointUrl: string; transcriptionEndpointModel: string }): string {
+  const checked = checkEndpointUrl(settings.transcriptionEndpointUrl)
+  return `endpoint|${checked.ok ? checked.url : ''}|${settings.transcriptionEndpointModel.trim()}`
+}
+
+/** The OpenAI-style transcription URL for an endpoint base such as https://api.openai.com/v1, as the engine builds it. */
+export function transcriptionEndpointUrl(base: string): string {
+  const raw = base.trim().replace(/\/+$/, '')
+  if (!raw) return ''
+  if (raw.endsWith('/audio/transcriptions')) return raw
+  return raw.endsWith('/v1') ? `${raw}/audio/transcriptions` : `${raw}/v1/audio/transcriptions`
 }
 
 /** What "Test connection" tells the Settings page. Never contains a key or a provider reply. */
@@ -92,9 +192,11 @@ export interface ProviderTestResult {
 export function testSubject(provider: AiProvider, settings: {
   openaiCompatibleUrl: string; openaiCompatibleModel: string; geminiModel: string
   claudePlanModel?: string; claudePlanEffort?: string; claudePlanVision?: string
+  agyPlanModel?: string
 }): string {
   if (provider === 'gemini') return `gemini|${(settings.geminiModel || DEFAULT_GEMINI_MODEL).trim()}`
   if (provider === 'claude-plan') return `claude-plan|${settings.claudePlanModel}|${settings.claudePlanEffort}|${settings.claudePlanVision}`
+  if (provider === 'agy-plan') return `agy-plan|${settings.agyPlanModel}`
   if (provider === 'openai-compatible') {
     const checked = checkEndpointUrl(settings.openaiCompatibleUrl)
     return `openai-compatible|${checked.ok ? checked.url : ''}|${settings.openaiCompatibleModel.trim()}`
@@ -109,6 +211,8 @@ export function testSubject(provider: AiProvider, settings: {
 export function providerReadsImages(settings: { aiProvider: AiProvider; openaiCompatibleVision: string; claudePlanVision: string }): boolean {
   if (settings.aiProvider === 'openai-compatible') return settings.openaiCompatibleVision === 'on'
   if (settings.aiProvider === 'claude-plan') return settings.claudePlanVision === 'on'
+  // agy's print mode takes text only, so the Google plan never gets frames.
+  if (settings.aiProvider === 'agy-plan') return false
   return true
 }
 
@@ -205,7 +309,8 @@ export const AI_PROVIDER_LABELS: Record<AiProvider, string> = {
   openrouter: 'OpenRouter',
   gemini: 'Google Gemini',
   'openai-compatible': 'OpenAI-compatible',
-  'claude-plan': 'Claude plan'
+  'claude-plan': 'Claude plan',
+  'agy-plan': 'Google plan'
 }
 
 export interface LocalWhisperModelInfo {
@@ -337,7 +442,7 @@ export function checkEndpointUrl(value: string): EndpointCheck {
 }
 
 export const LOCAL_WHISPER_URL_MESSAGE =
-  'Local Whisper must run on this computer or your private network. For a cloud service use Cloud transcription.'
+  'Local Whisper must run on this computer or your private network. For a cloud service, choose Your endpoint under Speech to text.'
 
 /**
  * Validates the URL of a Whisper server chosen under "Local Whisper". The privacy promise of that
@@ -380,9 +485,11 @@ export interface ProviderSetupInput {
   transcriptionSource: TranscriptionSource
   localWhisperMode: LocalWhisperMode
   localWhisperUrl: string
+  transcriptionEndpointUrl: string
+  transcriptionEndpointModel: string
 }
 
-export type SetupGapId = 'openrouter-key' | 'gemini-key' | 'openai-model' | 'whisper-url'
+export type SetupGapId = 'openrouter-key' | 'gemini-key' | 'openai-model' | 'whisper-url' | 'transcription-endpoint'
 
 export interface SetupGap {
   id: SetupGapId
@@ -398,14 +505,16 @@ export interface SetupGap {
 export function aiReady(input: ProviderSetupInput): boolean {
   if (input.aiProvider === 'openrouter') return input.openrouterConfigured
   if (input.aiProvider === 'gemini') return input.geminiConfigured
-  // Claude Code signs in on its own. Whether it is installed and signed in is checked when a job starts.
-  if (input.aiProvider === 'claude-plan') return true
+  // Claude Code and agy sign in on their own. Whether they are installed and signed in is checked when a job starts.
+  if (input.aiProvider === 'claude-plan' || input.aiProvider === 'agy-plan') return true
   return Boolean(input.openaiCompatibleUrl.trim() && input.openaiCompatibleModel.trim())
 }
 
 /** Whether the chosen way of turning speech into text has what it needs. */
 export function transcriptionReady(input: ProviderSetupInput): boolean {
   if (input.transcriptionSource === 'cloud') return input.openrouterConfigured
+  // The key is optional: a self-hosted service may need none.
+  if (input.transcriptionSource === 'endpoint') return Boolean(input.transcriptionEndpointUrl.trim() && input.transcriptionEndpointModel.trim())
   return input.localWhisperMode === 'builtin' || Boolean(input.localWhisperUrl.trim())
 }
 
@@ -437,6 +546,10 @@ export function setupGaps(input: ProviderSetupInput): SetupGap[] {
         message: 'Cloud transcription uses OpenRouter. Add an OpenRouter key, or switch transcription to Local Whisper.'
       })
     }
+  } else if (input.transcriptionSource === 'endpoint') {
+    if (!transcriptionReady(input)) {
+      gaps.push({ id: 'transcription-endpoint', label: 'a transcription endpoint', message: 'Enter your transcription endpoint’s URL and model name, or pick another Speech to text.' })
+    }
   } else if (input.localWhisperMode === 'server' && !input.localWhisperUrl.trim()) {
     gaps.push({ id: 'whisper-url', label: 'Whisper server URL', message: 'Enter your Whisper server URL, or use the built-in Whisper.' })
   }
@@ -445,7 +558,7 @@ export function setupGaps(input: ProviderSetupInput): SetupGap[] {
 
 /**
  * Why titles and captions cannot be written with the saved choices, or null. Writing needs the
- * chosen AI provider, and a way to transcribe the clip: OpenRouter's cloud, or Local Whisper.
+ * chosen AI provider, and a way to transcribe the clip: OpenRouter's cloud, the person's endpoint, or Local Whisper.
  */
 export function metadataWriterGap(input: ProviderSetupInput): string | null {
   if (!aiReady(input)) {
@@ -453,6 +566,9 @@ export function metadataWriterGap(input: ProviderSetupInput): string | null {
   }
   if (input.transcriptionSource === 'cloud' && !input.openrouterConfigured) {
     return 'Clips are transcribed with OpenRouter’s cloud for titles and captions. Add an OpenRouter key, or switch Speech to text to Local Whisper in Settings.'
+  }
+  if (input.transcriptionSource === 'endpoint' && !transcriptionReady(input)) {
+    return 'Enter your transcription endpoint’s URL and model name in Settings to transcribe clips for titles and captions.'
   }
   if (input.transcriptionSource === 'local' && input.localWhisperMode === 'server' && !input.localWhisperUrl.trim()) {
     return 'Enter your Whisper server URL in Settings, or use the built-in Whisper, to transcribe clips for titles and captions.'

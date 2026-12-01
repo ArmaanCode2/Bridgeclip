@@ -1,6 +1,6 @@
 import { JEV_DEFAULTS, JEV_FEATURE_DEFAULTS, type JevThresholdSettings } from '../shared/jev-settings'
 import {
-  AI_PROVIDERS, CLAUDE_PLAN_EFFORTS, CLAUDE_PLAN_MODELS, DEFAULT_CLAUDE_PLAN_EFFORT, DEFAULT_CLAUDE_PLAN_MODEL, DEFAULT_GEMINI_MODEL,
+  AGY_PLAN_MODEL_ID, AI_PROVIDERS, CLAUDE_PLAN_EFFORTS, CLAUDE_PLAN_MODELS, DEFAULT_AGY_PLAN_MODEL, DEFAULT_CLAUDE_PLAN_EFFORT, DEFAULT_CLAUDE_PLAN_MODEL, DEFAULT_GEMINI_MODEL,
   DEFAULT_LOCAL_WHISPER_MODEL, DEFAULT_OPENAI_COMPATIBLE_TIMEOUT, LOCAL_WHISPER_MODES,
   MAX_MODEL_PRESETS, OPENAI_COMPATIBLE_TIMEOUTS, TRANSCRIPTION_SOURCES,
   aiProviderChange, aiReady, checkEndpointUrl, checkLocalWhisperUrl, isBuiltinWhisperModel, isSafeModelName, modelPresetName, providerReadsImages,
@@ -11,7 +11,7 @@ import { DEFAULT_SCREEN_FRAMING, DEFAULT_WEBCAM_LOCATION, DEFAULT_WEBCAM_POSITIO
 import { DEFAULT_VIDEO_ENCODER, VIDEO_ENCODERS, type VideoEncoder } from '../shared/video-encoder'
 import { app, safeStorage } from 'electron'
 import { closeSync, existsSync, fchmodSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'fs'
-import { isAbsolute, join } from 'path'
+import { dirname, isAbsolute, join } from 'path'
 import { randomUUID } from 'crypto'
 
 /**
@@ -51,8 +51,14 @@ export interface AppSettings extends JevThresholdSettings {
   claudePlanEffort: ClaudePlanEffort
   /** 'on' sends video frames to the Claude plan. */
   claudePlanVision: string
-  /** Speech-to-text source: Cloud (OpenRouter) or Local Whisper. */
+  /** The agy model that plans clips on the person's Google plan: an id `agy models` lists, its thinking level included. */
+  agyPlanModel: string
+  /** Speech-to-text source: Cloud (OpenRouter), the person's own endpoint, or Local Whisper. */
   transcriptionSource: TranscriptionSource
+  /** Your endpoint: an OpenAI-compatible /audio/transcriptions service. The key may be empty (a self-hosted one may need none). */
+  transcriptionEndpointUrl: string
+  transcriptionEndpointApiKey: string
+  transcriptionEndpointModel: string
   /** Built-in runs Whisper inside the engine's Python; server calls an OpenAI-compatible /audio/transcriptions URL. */
   localWhisperMode: LocalWhisperMode
   /** Only used in server mode. Empty means not configured. */
@@ -72,6 +78,8 @@ export interface AppSettings extends JevThresholdSettings {
   videoEncoder: VideoEncoder
   /** 'on': automatic picks offer more candidates and a second AI request scores each one blind before ranking. */
   clipJudge: string
+  chatMomentChecks: string
+  listenForReactions: string
   /** Opt-in beta: Jev review of automatic clips via the existing OpenRouter key. Review & edit always uses Jev. */
   jevEnabled: string
   /** Additional OpenRouter frame observations, explicitly opt-in. */
@@ -89,19 +97,51 @@ export interface StoredModelPreset extends ModelPreset {
   apiKey: string
 }
 
-export type ApiKeyName = 'openrouterApiKey' | 'zernioApiKey' | 'geminiApiKey' | 'openaiCompatibleApiKey'
-export type PublicSettings = Pick<AppSettings, 'outputDirectory' | 'pythonPath' | 'customVocabulary' | 'jevEnabled' | 'jevVisualContext' | 'sourceContextWebResearch' | 'aiProvider' | 'claudePlanModel' | 'claudePlanEffort' | 'claudePlanVision' | 'geminiModel' | 'openaiCompatibleUrl' | 'openaiCompatibleModel' | 'openaiCompatibleVision' | 'openaiCompatibleTimeout' | 'transcriptionSource' | 'localWhisperMode' | 'localWhisperUrl' | 'localWhisperModel' | 'localWhisperDevice' | 'localWhisperLanguage' | 'webcamPosition' | 'webcamLocation' | 'screenFraming' | 'videoEncoder' | 'clipJudge' | keyof JevThresholdSettings> & {
+export type ApiKeyName = 'openrouterApiKey' | 'zernioApiKey' | 'geminiApiKey' | 'openaiCompatibleApiKey' | 'transcriptionEndpointApiKey'
+export type PublicSettings = Pick<AppSettings, 'outputDirectory' | 'pythonPath' | 'customVocabulary' | 'jevEnabled' | 'jevVisualContext' | 'sourceContextWebResearch' | 'aiProvider' | 'claudePlanModel' | 'claudePlanEffort' | 'claudePlanVision' | 'agyPlanModel' | 'geminiModel' | 'openaiCompatibleUrl' | 'openaiCompatibleModel' | 'openaiCompatibleVision' | 'openaiCompatibleTimeout' | 'transcriptionSource' | 'transcriptionEndpointUrl' | 'transcriptionEndpointModel' | 'localWhisperMode' | 'localWhisperUrl' | 'localWhisperModel' | 'localWhisperDevice' | 'localWhisperLanguage' | 'webcamPosition' | 'webcamLocation' | 'screenFraming' | 'videoEncoder' | 'clipJudge' | 'chatMomentChecks' | 'listenForReactions' | keyof JevThresholdSettings> & {
   openrouterConfigured: boolean
   zernioConfigured: boolean
   geminiConfigured: boolean
   openaiCompatibleConfigured: boolean
+  transcriptionEndpointConfigured: boolean
   /** Saved models without their keys. */
   modelPresets: PublicModelPreset[]
   activeModelPreset: string
+  /** Saved keys this computer could not decrypt, by name. They load as empty until entered again (BUG-009). */
+  unreadableKeys: string[]
 }
 
-const SECRET_KEYS = ['openrouterApiKey', 'zernioApiKey', 'geminiApiKey', 'openaiCompatibleApiKey'] as const
+const SECRET_KEYS = ['openrouterApiKey', 'zernioApiKey', 'geminiApiKey', 'openaiCompatibleApiKey', 'transcriptionEndpointApiKey'] as const
 type SecretKey = (typeof SECRET_KEYS)[number]
+const SECRET_LABELS: Record<SecretKey, string> = {
+  openrouterApiKey: 'OpenRouter', zernioApiKey: 'Zernio', geminiApiKey: 'Gemini',
+  openaiCompatibleApiKey: 'Your endpoint', transcriptionEndpointApiKey: 'Transcription endpoint'
+}
+
+/**
+ * Saved keys the last load could not decrypt, with the value the file holds, by key name (a saved
+ * model's key is `preset:<id>`). The Windows profile or keychain they were encrypted under may be
+ * gone (another PC, a restored backup, a password reset) or only locked. They load as empty so the
+ * rest of BridgeClip works, and their saved value is written back unchanged until the person enters
+ * or removes that key (BUG-009).
+ */
+const unreadable = new Map<string, PersistedSecret>()
+
+/** decodeSecret, except that a key this computer cannot decrypt loads as empty and is remembered. */
+function readSecret(name: string, value: unknown): { value: string; legacy: boolean } {
+  try {
+    return decodeSecret(value)
+  } catch {
+    unreadable.set(name, value as PersistedSecret)
+    return { value: '', legacy: false }
+  }
+}
+
+/** encodeSecret, except that an unreadable key nobody replaced keeps its saved value. */
+function keptSecret(name: string, value: string): PersistedSecret {
+  const saved = unreadable.get(name)
+  return !value && saved !== undefined ? saved : encodeSecret(value)
+}
 
 const DEFAULT_SETTINGS: AppSettings = {
   ...JEV_DEFAULTS,
@@ -121,7 +161,11 @@ const DEFAULT_SETTINGS: AppSettings = {
   claudePlanModel: DEFAULT_CLAUDE_PLAN_MODEL,
   claudePlanEffort: DEFAULT_CLAUDE_PLAN_EFFORT,
   claudePlanVision: 'off',
+  agyPlanModel: DEFAULT_AGY_PLAN_MODEL,
   transcriptionSource: 'cloud',
+  transcriptionEndpointUrl: '',
+  transcriptionEndpointApiKey: '',
+  transcriptionEndpointModel: '',
   localWhisperMode: 'builtin',
   localWhisperUrl: '',
   localWhisperModel: DEFAULT_LOCAL_WHISPER_MODEL,
@@ -132,13 +176,15 @@ const DEFAULT_SETTINGS: AppSettings = {
   screenFraming: DEFAULT_SCREEN_FRAMING,
   videoEncoder: DEFAULT_VIDEO_ENCODER,
   clipJudge: 'on',
+  chatMomentChecks: 'on',
+  listenForReactions: 'on',
   outputDirectory: join(app.getPath('home'), 'BridgeClip'),
   pythonPath: process.platform === 'win32' ? 'python' : 'python3',
   customVocabulary: ''
 }
 
-/** 14: the Claude plan's model, effort and image switch. 13: saved models (modelPresets); the endpoint fields are filled from the chosen one. */
-const SETTINGS_VERSION = 14
+/** 15: the Google plan's model and effort. 14: the Claude plan's model, effort and image switch. 13: saved models (modelPresets); the endpoint fields are filled from the chosen one. */
+const SETTINGS_VERSION = 15
 /**
  * Versions 9-11 (pre-release builds of this feature) saved Jev review and web
  * research as on by default, and older versions drop the fields entirely, so a
@@ -147,7 +193,7 @@ const SETTINGS_VERSION = 14
 const OPT_IN_BETA_VERSION = 12
 const SWITCHES = ['off', 'on']
 
-type PersistedSecret = { scheme: 'safeStorage' | 'base64'; value: string } | ''
+export type PersistedSecret = { scheme: 'safeStorage' | 'base64'; value: string } | ''
 
 interface PersistedModelPreset extends ModelPreset {
   apiKey: PersistedSecret
@@ -170,8 +216,12 @@ interface PersistedSettings extends JevThresholdSettings {
   claudePlanModel?: string
   claudePlanEffort?: string
   claudePlanVision?: string
+  agyPlanModel?: string
   openaiCompatibleTimeout?: string
   transcriptionSource?: string
+  transcriptionEndpointUrl?: string
+  transcriptionEndpointApiKey?: PersistedSecret
+  transcriptionEndpointModel?: string
   localWhisperMode?: string
   localWhisperUrl?: string
   localWhisperModel?: string
@@ -182,6 +232,8 @@ interface PersistedSettings extends JevThresholdSettings {
   screenFraming?: string
   videoEncoder?: string
   clipJudge?: string
+  chatMomentChecks?: string
+  listenForReactions?: string
   jevEnabled: string
   jevVisualContext: string
   sourceContextWebResearch: string
@@ -197,8 +249,36 @@ function ensureDir(dir: string): string {
   return dir
 }
 
-function getSettingsPath(): string {
+export function getSettingsPath(): string {
   return join(ensureDir(app.getPath('userData')), 'settings.json')
+}
+
+/** Why the settings file can't be loaded, for the start screen; null when it loads (BUG-009). */
+export function settingsFileProblem(): { path: string; problem: string } | null {
+  try {
+    loadSettings()
+    return null
+  } catch (error) {
+    const cause = error instanceof Error ? error.cause : null
+    const code = (cause as NodeJS.ErrnoException | null)?.code
+    const problem = cause instanceof SyntaxError ? 'BridgeClip’s settings file is damaged: it is not valid JSON.'
+      : code === 'EACCES' || code === 'EPERM' ? 'BridgeClip isn’t allowed to read its settings file. Check the file’s permissions.'
+        : code === 'EBUSY' ? 'Another program has BridgeClip’s settings file open. Close it, then choose Retry.'
+          : `BridgeClip couldn’t read its settings file${cause instanceof Error && cause.message ? ` (${cause.message.slice(0, 200)})` : ''}.`
+    return { path: getSettingsPath(), problem }
+  }
+}
+
+/**
+ * Renames a settings file that can't be loaded, next to where it was, so BridgeClip starts with
+ * default settings. Nothing is deleted. Refused while the file loads (BUG-009).
+ */
+export function setAsideSettingsFile(): string {
+  if (!settingsFileProblem()) throw new Error('The settings file loads, so there is nothing to reset.')
+  const path = getSettingsPath()
+  const aside = join(dirname(path), `settings.unreadable-${new Date().toISOString().replace(/[:.]/g, '-')}.json`)
+  renameSync(path, aside)
+  return aside
 }
 
 /** A provider choice or switch that must be one of `allowed`. A missing value takes the default. */
@@ -215,12 +295,26 @@ function whisperServerUrl(value: string | undefined): string {
   return checked.url
 }
 
+/** A provider URL (https outside this computer and your own network); empty means not configured. */
+function endpointUrl(value: string | undefined, label: string): string {
+  const checked = checkEndpointUrl(value ?? '')
+  if (!checked.ok) throw new Error(`${label}: ${checked.error}`)
+  return checked.url
+}
+
 /** A model name. `fallback` applies only to a missing or blank value. */
 function modelName(value: string | undefined, fallback: string, label: string): string {
   const trimmed = (value ?? '').trim()
   if (!trimmed) return fallback
   if (!isSafeModelName(trimmed)) throw new Error(`${label} can only contain letters, numbers and . _ : / @ + -`)
   return trimmed
+}
+
+/** An agy model id, as `agy models` prints them. A missing value takes the default. */
+function agyPlanModel(value: string | undefined): string {
+  if (value === undefined) return DEFAULT_SETTINGS.agyPlanModel
+  if (!AGY_PLAN_MODEL_ID.test(value)) throw new Error('Invalid Google plan model')
+  return value
 }
 
 function whisperModel(value: string | undefined, mode: LocalWhisperMode): string {
@@ -307,7 +401,11 @@ function normalizeSettings(settings: Partial<AppSettings>): AppSettings {
     claudePlanModel: oneOf(settings.claudePlanModel, CLAUDE_PLAN_MODELS, DEFAULT_SETTINGS.claudePlanModel, 'Claude plan model'),
     claudePlanEffort: oneOf(settings.claudePlanEffort, CLAUDE_PLAN_EFFORTS, DEFAULT_SETTINGS.claudePlanEffort, 'Claude plan effort'),
     claudePlanVision: settings.claudePlanVision ?? DEFAULT_SETTINGS.claudePlanVision,
+    agyPlanModel: agyPlanModel(settings.agyPlanModel),
     transcriptionSource: oneOf(settings.transcriptionSource, TRANSCRIPTION_SOURCES, DEFAULT_SETTINGS.transcriptionSource, 'transcription source'),
+    transcriptionEndpointUrl: endpointUrl(settings.transcriptionEndpointUrl, 'Transcription endpoint URL'),
+    transcriptionEndpointApiKey: (settings.transcriptionEndpointApiKey ?? DEFAULT_SETTINGS.transcriptionEndpointApiKey).trim(),
+    transcriptionEndpointModel: modelName(settings.transcriptionEndpointModel, '', 'Transcription model'),
     localWhisperMode,
     localWhisperUrl: whisperServerUrl(settings.localWhisperUrl),
     localWhisperModel: whisperModel(settings.localWhisperModel, localWhisperMode),
@@ -318,6 +416,8 @@ function normalizeSettings(settings: Partial<AppSettings>): AppSettings {
     screenFraming: oneOf(settings.screenFraming, SCREEN_FRAMINGS, DEFAULT_SETTINGS.screenFraming, 'screen framing'),
     videoEncoder: oneOf(settings.videoEncoder, VIDEO_ENCODERS, DEFAULT_SETTINGS.videoEncoder, 'video encoder'),
     clipJudge: settings.clipJudge ?? DEFAULT_SETTINGS.clipJudge,
+    chatMomentChecks: settings.chatMomentChecks ?? DEFAULT_SETTINGS.chatMomentChecks,
+    listenForReactions: settings.listenForReactions ?? DEFAULT_SETTINGS.listenForReactions,
     jevEnabled: settings.jevEnabled ?? DEFAULT_SETTINGS.jevEnabled,
     jevVisualContext: settings.jevVisualContext ?? DEFAULT_SETTINGS.jevVisualContext,
     sourceContextWebResearch: settings.sourceContextWebResearch ?? DEFAULT_SETTINGS.sourceContextWebResearch,
@@ -338,6 +438,8 @@ function normalizeSettings(settings: Partial<AppSettings>): AppSettings {
   if (!SWITCHES.includes(normalized.openaiCompatibleVision)) throw new Error('Invalid image analysis setting')
   if (!SWITCHES.includes(normalized.claudePlanVision)) throw new Error('Invalid Claude plan image reading setting')
   if (!SWITCHES.includes(normalized.clipJudge)) throw new Error('Invalid second opinion setting')
+  if (!SWITCHES.includes(normalized.chatMomentChecks)) throw new Error('Invalid chat moments setting')
+  if (!SWITCHES.includes(normalized.listenForReactions)) throw new Error('Invalid listen for reactions setting')
   if (!isAbsolute(normalized.outputDirectory)) throw new Error('Settings folders must be absolute paths')
   return normalized
 }
@@ -379,8 +481,9 @@ function savedJevSettings(raw: Record<string, unknown>): Pick<AppSettings, keyof
  */
 function savedProviderSettings(raw: Record<string, unknown>): Pick<AppSettings,
   'aiProvider' | 'geminiModel' | 'openaiCompatibleUrl' | 'openaiCompatibleModel' | 'openaiCompatibleVision' | 'openaiCompatibleTimeout' |
-  'claudePlanModel' | 'claudePlanEffort' | 'claudePlanVision' |
-  'transcriptionSource' | 'localWhisperMode' | 'localWhisperUrl' | 'localWhisperModel' | 'localWhisperDevice' | 'localWhisperLanguage'> {
+  'claudePlanModel' | 'claudePlanEffort' | 'claudePlanVision' | 'agyPlanModel' |
+  'transcriptionSource' | 'transcriptionEndpointUrl' | 'transcriptionEndpointModel' |
+  'localWhisperMode' | 'localWhisperUrl' | 'localWhisperModel' | 'localWhisperDevice' | 'localWhisperLanguage'> {
   const legacy = !Object.hasOwn(raw, 'localWhisperMode')
   const text = (value: unknown): string => typeof value === 'string' ? value.trim() : ''
   const pick = <T extends string>(value: unknown, allowed: readonly T[], fallback: T): T =>
@@ -427,7 +530,10 @@ function savedProviderSettings(raw: Record<string, unknown>): Pick<AppSettings,
     claudePlanModel: pick(raw.claudePlanModel, CLAUDE_PLAN_MODELS, DEFAULT_SETTINGS.claudePlanModel),
     claudePlanEffort: pick(raw.claudePlanEffort, CLAUDE_PLAN_EFFORTS, DEFAULT_SETTINGS.claudePlanEffort),
     claudePlanVision: pick(raw.claudePlanVision, SWITCHES, DEFAULT_SETTINGS.claudePlanVision),
+    agyPlanModel: typeof raw.agyPlanModel === 'string' && AGY_PLAN_MODEL_ID.test(raw.agyPlanModel) ? raw.agyPlanModel : DEFAULT_SETTINGS.agyPlanModel,
     transcriptionSource,
+    transcriptionEndpointUrl: urlOrEmpty(text(raw.transcriptionEndpointUrl)),
+    transcriptionEndpointModel: modelOrEmpty(text(raw.transcriptionEndpointModel)),
     localWhisperMode,
     localWhisperUrl: whisperUrlOrEmpty(localWhisperUrl),
     localWhisperModel: localModel,
@@ -439,8 +545,8 @@ function savedProviderSettings(raw: Record<string, unknown>): Pick<AppSettings,
 
 /**
  * Saved models, read leniently: one damaged entry is dropped instead of making the file (and
- * every key in it) unreadable. A key that cannot be decrypted still fails the load, as for other
- * keys. A file from before saved models existed turns its one endpoint into the first card, chosen.
+ * every key in it) unreadable. A key that cannot be decrypted loads as empty, as for other keys.
+ * A file from before saved models existed turns its one endpoint into the first card, chosen.
  */
 function savedModelPresets(raw: Record<string, unknown>, endpoint: Pick<AppSettings,
   'openaiCompatibleUrl' | 'openaiCompatibleModel' | 'openaiCompatibleVision' | 'openaiCompatibleTimeout'>, endpointKey: string
@@ -450,7 +556,7 @@ function savedModelPresets(raw: Record<string, unknown>, endpoint: Pick<AppSetti
     let rewrite = false
     for (const entry of raw.modelPresets.slice(0, MAX_MODEL_PRESETS)) {
       const fields = entry && typeof entry === 'object' ? entry as Record<string, unknown> : {}
-      const key = decodeSecret(fields.apiKey)
+      const key = readSecret(`preset:${String(fields.id)}`, fields.apiKey)
       if (key.legacy) rewrite = true
       const preset = checkedModelPreset({
         ...fields,
@@ -469,6 +575,10 @@ function savedModelPresets(raw: Record<string, unknown>, endpoint: Pick<AppSetti
     id: MIGRATED_PRESET_ID, name: '', url: endpoint.openaiCompatibleUrl, model: endpoint.openaiCompatibleModel,
     apiKey: endpointKey, vision: endpoint.openaiCompatibleVision, timeout: endpoint.openaiCompatibleTimeout
   })
+  // The endpoint key this computer could not decrypt moves into the card with its saved value, so it
+  // works again if the keychain comes back (BUG-009).
+  const unread = unreadable.get('openaiCompatibleApiKey')
+  if (preset && unread !== undefined) unreadable.set(`preset:${preset.id}`, unread)
   return preset
     ? { modelPresets: [preset], activeModelPreset: preset.id, rewrite: true }
     : { modelPresets: [], activeModelPreset: '', rewrite: false }
@@ -491,7 +601,7 @@ function canEncrypt(): boolean {
     (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text')
 }
 
-function encodeSecret(value: string): PersistedSecret {
+export function encodeSecret(value: string): PersistedSecret {
   if (!value) return ''
   if (canEncrypt()) {
     return { scheme: 'safeStorage', value: safeStorage.encryptString(value).toString('base64') }
@@ -507,7 +617,7 @@ const decrypted = new Map<string, string>()
  * plain base64 strings written by versions <= 0.1.16. `legacy` reports whether
  * the value should be re-encrypted.
  */
-function decodeSecret(value: unknown): { value: string; legacy: boolean } {
+export function decodeSecret(value: unknown): { value: string; legacy: boolean } {
   if (!value) return { value: '', legacy: false }
   if (typeof value === 'string') {
     if (!canEncrypt()) throw new Error('Secure key storage is unavailable')
@@ -544,6 +654,7 @@ function decodeSecret(value: unknown): { value: string; legacy: boolean } {
 
 export function loadSettings(): AppSettings {
   const path = getSettingsPath()
+  unreadable.clear()
   if (!existsSync(path)) return { ...DEFAULT_SETTINGS }
 
   try {
@@ -551,7 +662,7 @@ export function loadSettings(): AppSettings {
     let needsMigration = raw.version !== SETTINGS_VERSION || Object.hasOwn(raw, 'elevenLabsApiKey') || Object.hasOwn(raw, 'typesafeApiKey')
     const secrets = {} as Record<SecretKey, string>
     for (const key of SECRET_KEYS) {
-      const decoded = decodeSecret(raw[key])
+      const decoded = readSecret(key, raw[key])
       secrets[key] = decoded.value
       if (decoded.legacy) needsMigration = true
     }
@@ -568,6 +679,8 @@ export function loadSettings(): AppSettings {
       ...savedFramingSettings(raw),
       // Files saved before this setting existed have none, and so load as on.
       clipJudge: typeof raw.clipJudge === 'string' && SWITCHES.includes(raw.clipJudge) ? raw.clipJudge : DEFAULT_SETTINGS.clipJudge,
+      chatMomentChecks: typeof raw.chatMomentChecks === 'string' && SWITCHES.includes(raw.chatMomentChecks) ? raw.chatMomentChecks : DEFAULT_SETTINGS.chatMomentChecks,
+      listenForReactions: typeof raw.listenForReactions === 'string' && SWITCHES.includes(raw.listenForReactions) ? raw.listenForReactions : DEFAULT_SETTINGS.listenForReactions,
       outputDirectory: typeof raw.outputDirectory === 'string' ? raw.outputDirectory : DEFAULT_SETTINGS.outputDirectory,
       pythonPath: typeof raw.pythonPath === 'string' ? raw.pythonPath : DEFAULT_SETTINGS.pythonPath,
       customVocabulary: typeof raw.customVocabulary === 'string' ? raw.customVocabulary : DEFAULT_SETTINGS.customVocabulary
@@ -594,25 +707,29 @@ function writeSettings(settings: AppSettings): void {
     jevEvidenceThreshold: settings.jevEvidenceThreshold,
     jevCutThreshold: settings.jevCutThreshold,
 
-    openrouterApiKey: encodeSecret(settings.openrouterApiKey),
-    zernioApiKey: encodeSecret(settings.zernioApiKey),
+    openrouterApiKey: keptSecret('openrouterApiKey', settings.openrouterApiKey),
+    zernioApiKey: keptSecret('zernioApiKey', settings.zernioApiKey),
     aiProvider: settings.aiProvider,
-    geminiApiKey: encodeSecret(settings.geminiApiKey),
+    geminiApiKey: keptSecret('geminiApiKey', settings.geminiApiKey),
     geminiModel: settings.geminiModel,
     modelPresets: settings.modelPresets.map((preset) => ({
       id: preset.id, name: preset.name, url: preset.url, model: preset.model,
-      apiKey: encodeSecret(preset.apiKey), vision: preset.vision, timeout: preset.timeout
+      apiKey: keptSecret(`preset:${preset.id}`, preset.apiKey), vision: preset.vision, timeout: preset.timeout
     })),
     activeModelPreset: settings.activeModelPreset,
     openaiCompatibleUrl: settings.openaiCompatibleUrl,
-    openaiCompatibleApiKey: encodeSecret(settings.openaiCompatibleApiKey),
+    openaiCompatibleApiKey: keptSecret('openaiCompatibleApiKey', settings.openaiCompatibleApiKey),
     openaiCompatibleModel: settings.openaiCompatibleModel,
     openaiCompatibleVision: settings.openaiCompatibleVision,
     openaiCompatibleTimeout: settings.openaiCompatibleTimeout,
     claudePlanModel: settings.claudePlanModel,
     claudePlanEffort: settings.claudePlanEffort,
     claudePlanVision: settings.claudePlanVision,
+    agyPlanModel: settings.agyPlanModel,
     transcriptionSource: settings.transcriptionSource,
+    transcriptionEndpointUrl: settings.transcriptionEndpointUrl,
+    transcriptionEndpointApiKey: keptSecret('transcriptionEndpointApiKey', settings.transcriptionEndpointApiKey),
+    transcriptionEndpointModel: settings.transcriptionEndpointModel,
     localWhisperMode: settings.localWhisperMode,
     localWhisperUrl: settings.localWhisperUrl,
     localWhisperModel: settings.localWhisperModel,
@@ -623,6 +740,8 @@ function writeSettings(settings: AppSettings): void {
     screenFraming: settings.screenFraming,
     videoEncoder: settings.videoEncoder,
     clipJudge: settings.clipJudge,
+    chatMomentChecks: settings.chatMomentChecks,
+    listenForReactions: settings.listenForReactions,
     jevEnabled: settings.jevEnabled,
     jevVisualContext: settings.jevVisualContext,
     sourceContextWebResearch: settings.sourceContextWebResearch,
@@ -668,8 +787,13 @@ export function publicSettings(settings: AppSettings): PublicSettings {
     zernioConfigured: Boolean(settings.zernioApiKey),
     geminiConfigured: Boolean(settings.geminiApiKey),
     openaiCompatibleConfigured: Boolean(settings.openaiCompatibleApiKey),
+    transcriptionEndpointConfigured: Boolean(settings.transcriptionEndpointApiKey),
     modelPresets: settings.modelPresets.map(({ apiKey, ...preset }) => ({ ...preset, keySaved: Boolean(apiKey) })),
     activeModelPreset: settings.activeModelPreset,
+    // The top-level endpoint key is from before saved models; only its card's copy is used.
+    unreadableKeys: [...unreadable.keys()].filter((name) => name !== 'openaiCompatibleApiKey').map((name) => name.startsWith('preset:')
+      ? `Saved model “${settings.modelPresets.find((preset) => preset.id === name.slice('preset:'.length))?.name || 'endpoint'}”`
+      : SECRET_LABELS[name as SecretKey] ?? name),
     aiProvider: settings.aiProvider,
     geminiModel: settings.geminiModel,
     openaiCompatibleUrl: settings.openaiCompatibleUrl,
@@ -679,7 +803,10 @@ export function publicSettings(settings: AppSettings): PublicSettings {
     claudePlanModel: settings.claudePlanModel,
     claudePlanEffort: settings.claudePlanEffort,
     claudePlanVision: settings.claudePlanVision,
+    agyPlanModel: settings.agyPlanModel,
     transcriptionSource: settings.transcriptionSource,
+    transcriptionEndpointUrl: settings.transcriptionEndpointUrl,
+    transcriptionEndpointModel: settings.transcriptionEndpointModel,
     localWhisperMode: settings.localWhisperMode,
     localWhisperUrl: settings.localWhisperUrl,
     localWhisperModel: settings.localWhisperModel,
@@ -690,6 +817,8 @@ export function publicSettings(settings: AppSettings): PublicSettings {
     screenFraming: settings.screenFraming,
     videoEncoder: settings.videoEncoder,
     clipJudge: settings.clipJudge,
+    chatMomentChecks: settings.chatMomentChecks,
+    listenForReactions: settings.listenForReactions,
     jevEnabled: settings.jevEnabled,
     jevVisualContext: settings.jevVisualContext,
     sourceContextWebResearch: settings.sourceContextWebResearch
@@ -728,7 +857,10 @@ export function savePublicSettings(update: Partial<PublicSettings>): PublicSetti
     claudePlanModel: update.claudePlanModel ?? current.claudePlanModel,
     claudePlanEffort: update.claudePlanEffort ?? current.claudePlanEffort,
     claudePlanVision: update.claudePlanVision ?? current.claudePlanVision,
+    agyPlanModel: update.agyPlanModel ?? current.agyPlanModel,
     transcriptionSource: update.transcriptionSource ?? current.transcriptionSource,
+    ...endpointUpdate(current, update.transcriptionEndpointUrl),
+    transcriptionEndpointModel: update.transcriptionEndpointModel ?? current.transcriptionEndpointModel,
     localWhisperMode: update.localWhisperMode ?? current.localWhisperMode,
     localWhisperUrl: update.localWhisperUrl ?? current.localWhisperUrl,
     localWhisperModel: update.localWhisperModel ?? current.localWhisperModel,
@@ -739,10 +871,28 @@ export function savePublicSettings(update: Partial<PublicSettings>): PublicSetti
     screenFraming: update.screenFraming ?? current.screenFraming,
     videoEncoder: update.videoEncoder ?? current.videoEncoder,
     clipJudge: update.clipJudge ?? current.clipJudge,
+    chatMomentChecks: update.chatMomentChecks ?? current.chatMomentChecks,
+    listenForReactions: update.listenForReactions ?? current.listenForReactions,
     jevEnabled: update.jevEnabled ?? current.jevEnabled,
     jevVisualContext: update.jevVisualContext ?? current.jevVisualContext,
     sourceContextWebResearch: update.sourceContextWebResearch ?? current.sourceContextWebResearch
   }))
+}
+
+/**
+ * A new transcription endpoint URL. A key belongs to a server: moving the URL to another one drops the
+ * saved key, so it is never sent somewhere the person did not give it to.
+ */
+function endpointUpdate(current: AppSettings, url: string | undefined): Pick<AppSettings, 'transcriptionEndpointUrl' | 'transcriptionEndpointApiKey'> {
+  const unchanged = { transcriptionEndpointUrl: current.transcriptionEndpointUrl, transcriptionEndpointApiKey: current.transcriptionEndpointApiKey }
+  if (url === undefined) return unchanged
+  const next = endpointUrl(url, 'Transcription endpoint URL')
+  // Every save carries the URL: the same one changes nothing, and a key entered before the first URL stays.
+  if (next === current.transcriptionEndpointUrl) return unchanged
+  if (!current.transcriptionEndpointUrl) return { ...unchanged, transcriptionEndpointUrl: next }
+  const origin = (value: string): string => { try { return new URL(value).origin } catch { return '' } }
+  const sameServer = Boolean(next) && origin(next) === origin(current.transcriptionEndpointUrl)
+  return { transcriptionEndpointUrl: next, transcriptionEndpointApiKey: sameServer ? current.transcriptionEndpointApiKey : '' }
 }
 
 /**
@@ -768,6 +918,8 @@ export function vocabularyTerms(value: string): string[] {
 export function replaceApiKey(key: ApiKeyName, value: string): PublicSettings {
   if (!SECRET_KEYS.includes(key) || typeof value !== 'string' || value.length > 8192 || value.includes('\0')) throw new Error('Invalid API key update')
   const current = loadSettings()
+  // A key entered, or removed, replaces one this computer could not read (BUG-009).
+  unreadable.delete(key === 'openaiCompatibleApiKey' ? `preset:${current.activeModelPreset}` : key)
   if (key === 'openaiCompatibleApiKey') {
     // The endpoint key belongs to the chosen saved model.
     if (!current.activeModelPreset) throw new Error('Choose one of your saved models first.')
@@ -777,6 +929,16 @@ export function replaceApiKey(key: ApiKeyName, value: string): PublicSettings {
     }))
   }
   return publicSettings(saveSettings({ ...current, [key]: value.trim() }))
+}
+
+/**
+ * Drops every saved key this computer could not decrypt, for keys the person won't enter again
+ * here. Their saved values are removed from the file, so the notice about them goes away (BUG-009).
+ */
+export function forgetUnreadableKeys(): PublicSettings {
+  const current = loadSettings()
+  unreadable.clear()
+  return publicSettings(saveSettings(current))
 }
 
 /**
@@ -810,6 +972,8 @@ export function saveModelPreset(input: unknown): PublicSettings {
     if (typeof v.apiKey !== 'string' || v.apiKey.length > 8192 || v.apiKey.includes('\0')) throw new Error('Invalid API key')
     apiKey = v.apiKey.trim()
   }
+  // A new key, a removed one, or another server: an unreadable saved key is not kept (BUG-009).
+  if (existing && (!sameServer || (v.apiKey !== null && v.apiKey !== undefined))) unreadable.delete(`preset:${existing.id}`)
   const preset: StoredModelPreset = {
     id: existing?.id ?? randomUUID(), name: modelPresetName(typeof v.name === 'string' ? v.name : ''),
     url: url.url, model, apiKey, vision: v.vision, timeout
@@ -820,7 +984,8 @@ export function saveModelPreset(input: unknown): PublicSettings {
   const usable = aiReady({
     aiProvider: current.aiProvider, openrouterConfigured: Boolean(current.openrouterApiKey), geminiConfigured: Boolean(current.geminiApiKey),
     openaiCompatibleUrl: current.openaiCompatibleUrl, openaiCompatibleModel: current.openaiCompatibleModel,
-    transcriptionSource: current.transcriptionSource, localWhisperMode: current.localWhisperMode, localWhisperUrl: current.localWhisperUrl
+    transcriptionSource: current.transcriptionSource, localWhisperMode: current.localWhisperMode, localWhisperUrl: current.localWhisperUrl,
+    transcriptionEndpointUrl: current.transcriptionEndpointUrl, transcriptionEndpointModel: current.transcriptionEndpointModel
   })
   const choose = !existing && !usable
     ? { activeModelPreset: preset.id, ...aiProviderChange('openai-compatible', { openrouterConfigured: Boolean(current.openrouterApiKey), transcriptionSource: current.transcriptionSource }) }
@@ -872,7 +1037,12 @@ export function getSettingsForBridge(settings: AppSettings): Record<string, stri
     CLAUDE_PLAN_MODEL: settings.claudePlanModel,
     CLAUDE_PLAN_EFFORT: settings.claudePlanEffort,
     CLAUDE_PLAN_VISION: settings.claudePlanVision === 'on' ? 'true' : 'false',
+    AGY_PLAN_MODEL: settings.agyPlanModel,
     TRANSCRIPTION_SOURCE: settings.transcriptionSource,
+    // Your endpoint: sent only when it does the transcribing.
+    TRANSCRIPTION_ENDPOINT_URL: settings.transcriptionSource === 'endpoint' ? settings.transcriptionEndpointUrl : '',
+    TRANSCRIPTION_ENDPOINT_API_KEY: settings.transcriptionSource === 'endpoint' ? settings.transcriptionEndpointApiKey : '',
+    TRANSCRIPTION_ENDPOINT_MODEL: settings.transcriptionSource === 'endpoint' ? settings.transcriptionEndpointModel : '',
     LOCAL_WHISPER_MODE: settings.localWhisperMode,
     LOCAL_WHISPER_URL: settings.transcriptionSource === 'local' && settings.localWhisperMode === 'server' ? settings.localWhisperUrl : '',
     LOCAL_WHISPER_MODEL: settings.localWhisperModel,
@@ -884,6 +1054,8 @@ export function getSettingsForBridge(settings: AppSettings): Record<string, stri
     SCREEN_FILL: settings.screenFraming === 'fill' ? 'true' : 'false',
     VIDEO_ENCODER: settings.videoEncoder,
     CLIP_JUDGE: settings.clipJudge === 'off' ? 'false' : 'true',
+    CHAT_MOMENT_CHECKS: settings.chatMomentChecks === 'off' ? 'false' : 'true',
+    LISTEN_FOR_REACTIONS: settings.listenForReactions === 'off' ? 'false' : 'true',
     SOURCE_CONTEXT_WEB_RESEARCH: openrouterPlanning && settings.sourceContextWebResearch !== 'off' ? 'true' : 'false',
     JEV_THRESHOLD: settings.jevThreshold,
     JEV_SELF_CONTAINED_THRESHOLD: settings.jevSelfContainedThreshold,

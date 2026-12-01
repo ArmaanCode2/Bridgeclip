@@ -145,7 +145,7 @@ function writerSignature(settings: AppSettings): string {
     settings.aiProvider, settings.openrouterApiKey, settings.geminiApiKey, settings.geminiModel, settings.openaiCompatibleUrl,
     settings.openaiCompatibleApiKey, settings.openaiCompatibleModel, settings.transcriptionSource, settings.localWhisperMode,
     settings.localWhisperUrl, settings.localWhisperModel, settings.localWhisperDevice, settings.localWhisperLanguage,
-    settings.openaiCompatibleTimeout
+    settings.openaiCompatibleTimeout, settings.transcriptionEndpointUrl, settings.transcriptionEndpointApiKey, settings.transcriptionEndpointModel
   ])
 }
 

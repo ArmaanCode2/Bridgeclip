@@ -8,7 +8,7 @@ import { open, readdir } from 'fs/promises'
 import { isAbsolute, join, relative, sep } from 'path'
 import { resolveBinary } from './tools'
 import { parseJobOutput, shownRunCost, type JobOutput } from '../shared/job-output'
-import { readRunRecord } from './run-history'
+import { readRunRecord, savedRun } from './run-history'
 
 export interface JobHistoryEntry {
   editorProject?: boolean
@@ -24,6 +24,10 @@ export interface JobHistoryEntry {
   finishedAt: string | null
   durationMs: number | null
   errorMessage: string | null
+  /** A stopped run whose folder saved its options: Jobs can start it again after a restart (BUG-006). */
+  canRunAgain?: boolean
+  /** ...and it saved a transcript to continue from. */
+  canContinue?: boolean
 }
 
 export const LIBRARY_FAVORITE_FILE = '.bridgeclip-favorite'
@@ -123,11 +127,13 @@ export async function getJobHistory(baseDir: string, activeJobIds: ReadonlySet<s
                   ? (activeJobIds.has(dir.name) ? 'running' : 'interrupted')
                   : record?.status === 'failed' || record?.status === 'cancelled'
                     ? record.status : 'incomplete'
+                const saved = status === 'interrupted' || status === 'failed' || status === 'cancelled' ? savedRun(baseDir, dir.name) : null
                 entries.push({ jobId: dir.name, date: record?.startedAt ?? stat.mtime.toISOString(),
                   videoTitle: record?.sourceLabel ?? 'Unfinished run', clipCount: 0,
                   status, outputDir: runDir, totalCostUsd: null,
                   finishedAt: record?.finishedAt ?? null, durationMs,
-                  errorMessage: record?.errorMessage ?? null })
+                  errorMessage: record?.errorMessage ?? null,
+                  ...(saved ? { canRunAgain: !saved.pickedFile, canContinue: !saved.pickedFile && saved.transcript !== null } : {}) })
               }
             } catch { /* The run directory was removed during the scan. */ }
           }

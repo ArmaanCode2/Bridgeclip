@@ -20,7 +20,7 @@ import shutil
 import tempfile
 import time
 import uuid
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from enum import Enum
 from typing import Any, Callable, Optional
 
@@ -35,11 +35,31 @@ from clip_engine.services.coherence_review import CoherenceReviewer, CoherenceRe
 from clip_engine.services.editorial_context import analyze_reactions, empty_report, repair_context_boundaries
 from clip_engine.services.editorial_vision import EditorialVision
 from clip_engine.services.editorial_review import protect_acknowledgments, review_duplicate_candidates, editorial_summary
+from clip_engine.services.chat_signals import (
+    CLIP_GAP_MS,
+    MAX_FAILED_CHECKS_IN_A_ROW,
+    NOT_ON_SCREEN,
+    analyze_chat,
+    chat_summary,
+    chat_window,
+    check_limit,
+    clip_chat,
+    covers_moment,
+    fails_every_request,
+    frame_times,
+    match_spikes,
+    near_clip,
+    picker_reactions,
+    planner_moment,
+    protected_interval,
+    spikes_to_check,
+)
 from clip_engine.services.intelligence_planner import (
     MAX_CLIP_REQUEST_CHARS,
     ClipPlanResponse,
     ClipPlanSegment,
     IntelligencePlannerService,
+    PlanningApiCosts,
 )
 from clip_engine.services.memory_monitor import (
     force_gc,
@@ -50,6 +70,7 @@ from clip_engine.services.rendering_service import (
     RenderResult,
     RenderingService,
 )
+from clip_engine.services import claude_plan
 from clip_engine.services.claude_plan import raise_if_stopped
 from clip_engine.services.s3_upload_service import (
     ClipArtifact,
@@ -58,12 +79,19 @@ from clip_engine.services.s3_upload_service import (
     UploadResult,
 )
 from clip_engine.services.transcription_service import (
+    PARTIAL_TRANSCRIPT_NAME,
+    TRANSCRIPTION_CHUNK_SECONDS,
     NoAudioTrackError,
     TranscriptionResult,
     TranscriptionService,
+    is_partial_transcript,
+    join_after,
+    load_partial_transcript,
     load_saved_transcript,
 )
-from clip_engine.services.visual_clip_sampling import has_visual_change, sample_visual_planning_frames
+from clip_engine.services.picture_strips import StripMaker
+from clip_engine.services.sound_reactions import picker_sound_reactions, scan as listen_for_reactions, summary as sound_summary
+from clip_engine.services.visual_clip_sampling import has_visual_change, sample_frames_at, sample_visual_planning_frames
 from clip_engine.services.video_downloader import (
     DownloadResult,
     VideoDownloaderService,
@@ -74,6 +102,11 @@ from clip_engine.services.webhook_service import (
 )
 
 logger = logging.getLogger(__name__)
+
+# With Jev and a range, reactions are listened for this far past the range (its picks may reach past it).
+JEV_LISTEN_MARGIN_SECONDS = 300
+
+MAX_AUDIT_CANDIDATES = 128
 
 
 class JobStatus(str, Enum):
@@ -128,6 +161,8 @@ class ClippingJobRequest:
     caption_preset: str = 'pop'
     # transcript.json from an earlier run of the same video; when set, it replaces transcription.
     resume_transcript_path: Optional[str] = None
+    # A TwitchDownloader chat file for this VOD; when set, the chat check runs before rendering.
+    chat_path: Optional[str] = None
 
     def __post_init__(self):
         validate_video_speed(self.video_speed)
@@ -197,9 +232,9 @@ class AIClippingPipeline:
         self._current_owner_user_id: Optional[str] = None
 
     def _review_costs(self, clip_plan: ClipPlanResponse, total: float) -> dict:
-        """The costs of a Review & edit run. The Claude plan's section lets Run stats say it was included."""
+        """The costs of a Review & edit run. A plan's section (Claude or Google) lets Run stats say it was included."""
         costs = {'total_estimated_cost_usd': total, 'cost_incomplete': True}
-        if provider_of(self.settings) == 'claude-plan' and clip_plan.api_costs:
+        if provider_of(self.settings) in ('claude-plan', 'agy-plan') and clip_plan.api_costs:
             costs['planning'] = asdict(clip_plan.api_costs)
         return costs
 
@@ -335,18 +370,52 @@ class AIClippingPipeline:
                 job_id, JobStatus.TRANSCRIBING, 15 + 10 * done / total, f'Transcribing audio, part {done + 1} of {total}…',
                 stage_id='transcription', stage_percent=100 * done / total, completed=done, total=total, unit='chunks')
             try:
-                if request.resume_transcript_path:
+                if request.resume_transcript_path and not is_partial_transcript(request.resume_transcript_path):
                     # An earlier run of this video already transcribed it; only the later steps run again.
                     transcription_result, transcription_status, transcript_range = await asyncio.to_thread(
                         load_saved_transcript, request.resume_transcript_path, transcript_range, video_duration)
                 else:
-                    transcription_result = await self.transcription_service.transcribe(
-                        video_path=download_result.video_path,
-                        work_dir=work_dir,
-                        keyterms=transcription_terms(request.keyterms, source_context) if source_context else request.keyterms,
-                        start_seconds=transcript_range[0],
-                        end_seconds=transcript_range[1],
-                    )
+                    # A run that stopped part-way through transcription saved the words up to there:
+                    # only the rest is transcribed (BUG-029).
+                    prefix, prefix_language, start_at = [], None, transcript_range[0]
+                    resumed = bool(request.resume_transcript_path)
+                    if resumed:
+                        prefix, prefix_language, start_at = await asyncio.to_thread(
+                            load_partial_transcript, request.resume_transcript_path, transcript_range, video_duration)
+
+                    def joined(segments):
+                        # The continuation's audio starts a little before the stop: words already saved are dropped.
+                        return join_after(prefix, segments, start_at) if resumed else segments
+
+                    if self.local_mode:
+                        # After each chunk, what is transcribed so far, so a run that stops can continue from it.
+                        self.transcription_service.chunk_callback = lambda segments, language, until: self._save_partial_transcript(
+                            job_id, joined(segments), prefix_language or language, transcript_range, until, video_duration)
+                    end_at = video_duration if transcript_range[1] is None else transcript_range[1]
+                    if prefix and end_at - start_at <= 0.5:
+                        transcription_result = TranscriptionResult(
+                            segments=prefix, full_text=" ".join(s.text for s in prefix), language=prefix_language,
+                            provider="saved", model="saved")
+                    else:
+                        continuing = {
+                            # Local Whisper keeps the language the stopped run settled on.
+                            "language": prefix_language if self.settings.transcription_source == "local" else None,
+                            # Speaker labels of the continued chunks don't reuse the saved chunks' numbers.
+                            "chunk_offset": round((start_at - (transcript_range[0] or 0)) / TRANSCRIPTION_CHUNK_SECONDS),
+                        } if resumed else {}
+                        transcription_result = await self.transcription_service.transcribe(
+                            video_path=download_result.video_path,
+                            work_dir=work_dir,
+                            keyterms=transcription_terms(request.keyterms, source_context) if source_context else request.keyterms,
+                            start_seconds=start_at,
+                            end_seconds=transcript_range[1],
+                            **continuing,
+                        )
+                        if resumed:
+                            segments = joined(transcription_result.segments)
+                            transcription_result = replace(
+                                transcription_result, segments=segments, full_text=" ".join(s.text for s in segments),
+                                language=prefix_language or transcription_result.language)
             except NoAudioTrackError:
                 logger.info("Source has no audio track; trying visual-only planning")
                 transcription_result = TranscriptionResult(segments=[], full_text="", provider="no_audio")
@@ -357,6 +426,7 @@ class AIClippingPipeline:
             finally:
                 self.transcription_service.progress_callback = previous_transcription_progress
                 self.transcription_service.detail_callback = None
+                self.transcription_service.chunk_callback = None
             stage_timings["transcription"] = time.perf_counter() - stage_start
             logger.info(f"Transcription complete: {len(transcription_result.segments)} segments")
 
@@ -388,6 +458,13 @@ class AIClippingPipeline:
 
             if self.local_mode:
                 transcript_url = self._save_local_json(job_id, "transcript", transcript_data)
+                # The whole transcript is saved: the one saved chunk by chunk is no longer needed.
+                try:
+                    os.remove(os.path.join(self._get_local_output_dir(job_id), PARTIAL_TRANSCRIPT_NAME))
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    logger.warning("Could not remove the partial transcript", exc_info=True)
                 transcript_upload = UploadResult(
                     s3_url=transcript_url, bucket="local", key=transcript_url,
                     file_size_bytes=0, content_type="application/json",
@@ -420,6 +497,12 @@ class AIClippingPipeline:
                 if self.local_mode:
                     self._save_local_json(job_id, 'edit_audit', edit_audit)
             save_edit_audit()
+            # With a chat file, chat is read once before picking: the picker sees its reactions, and the
+            # check after selection marks the clips from the same reading (docs/CLIP_PICKING_PLAN.md Phase 1).
+            self._chat_report = await self._read_chat(job_id, request, video_duration) if request.chat_path else None
+            # Reactions heard in the sound (docs/CLIP_PICKING_PLAN.md Phase 3): on this computer, before picking.
+            self._sound_report = (await self._listen(job_id, request, download_result.video_path, video_duration, jev_enabled)
+                                  if getattr(self.settings, 'listen_for_reactions', True) else None)
             planning_args = dict(
                 transcript_result=transcription_result,
                 video_metadata=download_result.metadata,
@@ -440,6 +523,12 @@ class AIClippingPipeline:
                 jev_enabled=jev_enabled,
                 clip_request=request.clip_request,
                 progress=lambda message: self._update_progress(job_id, JobStatus.PLANNING, 30, message),
+                chat_reactions=picker_reactions(self._chat_report) if self._chat_report else None,
+                # When the model can read images, every picking request and the judge see the video too
+                # (docs/CLIP_PICKING_PLAN.md Phase 2). The planner uses it only with a transcript.
+                picture_strips=(StripMaker(download_result.video_path, work_dir, video_duration)
+                                if self.intelligence_planner.sees_images() else None),
+                sound_reactions=picker_sound_reactions(self._sound_report) or None,
             )
             clip_plan = await self.intelligence_planner.plan_clips(**planning_args)
             edit_audit['planner'] = getattr(self.intelligence_planner, 'audit', {'requests': []})
@@ -452,7 +541,9 @@ class AIClippingPipeline:
                 self._update_progress(job_id, JobStatus.PLANNING, 35,
                     f"Kept {found} clip{'s' if found != 1 else ''}; left out {skipped_weak} weaker "
                     f"moment{'s' if skipped_weak != 1 else ''}")
-            if not clip_plan.segments:
+            # With a chat file, chat's reactions can still hold clips; the chat check after selection decides.
+            checks_chat = bool(request.chat_path)
+            if not clip_plan.segments and not checks_chat:
                 edit_audit['outcome'] = 'no_candidates'
                 raise NoRequestedMomentsError() if request.clip_request else NoClipCandidatesError()
             reviewer = CoherenceReviewer(coherence_service, self.settings, transcription_result.segments, round(video_duration * 1000))
@@ -465,7 +556,24 @@ class AIClippingPipeline:
                 if not self.local_mode:
                     raise ValueError('Review projects require local mode')
                 from clip_engine.services.manual_editor import prepare_project
-                project = await prepare_project(request, clip_plan.segments, transcription_result.segments,
+                candidates = clip_plan.segments
+                if checks_chat:
+                    async def editor_reviews(segment: ClipPlanSegment) -> Optional[str]:
+                        # The editor project runs Jev on every candidate, chat ones included, and the person decides.
+                        return None
+
+                    await self._check_chat(job_id, request, candidates, video_duration, effective_end_time, edit_audit, "planning", self._chat_report)
+                    candidates = candidates + await self._find_chat_clips(
+                        job_id, edit_audit['chat'], candidates, planning_args, clip_plan, download_result.video_path, work_dir,
+                        video_duration, jev_enabled, "planning", editor_reviews)
+                    edit_audit['planner'] = getattr(self.intelligence_planner, 'audit', edit_audit['planner'])
+                    self._save_chat_report(job_id, edit_audit['chat'])
+                    save_edit_audit()
+                    if not candidates:
+                        edit_audit['outcome'] = 'no_candidates'
+                        save_edit_audit()
+                        raise NoRequestedMomentsError() if request.clip_request else NoClipCandidatesError()
+                project = await prepare_project(request, candidates, transcription_result.segments,
                     download_result, self.rendering_service, reviewer, self._get_local_output_dir(job_id),
                     lambda message, percent=None, stage='preparing': self._update_progress(job_id, JobStatus.PLANNING,
                         {'preparing': 40, 'saving': 80, 'preview': 85}[stage] + (percent or 0) * {'preparing': .4, 'saving': .05, 'preview': .1}[stage], message,
@@ -484,7 +592,8 @@ class AIClippingPipeline:
                     metrics={'planned_clip_count': len(project['candidates']),
                         'api_costs': self._review_costs(clip_plan, costs),
                         'diagnostics': self._diagnostics.snapshot(),
-                        'pipeline_stages': self._stage_progress.update('completed')})
+                        'pipeline_stages': self._stage_progress.update('completed'),
+                        **({'chat_check': chat_summary(edit_audit['chat'])} if edit_audit.get('chat') else {})})
                 self._save_local_json(job_id, 'job_output', asdict(output))
                 self._update_progress(job_id, JobStatus.COMPLETED, 100, 'Ready to edit')
                 return ClippingJobResult(job_id=job_id, status=JobStatus.COMPLETED, output=output,
@@ -553,12 +662,7 @@ class AIClippingPipeline:
                         if any(overlaps([c.start_time_ms, c.end_time_ms], span) for span in feedback['search_intervals'])
                         and not any(overlaps([c.start_time_ms, c.end_time_ms], old['interval']) for old in feedback['previous_candidates'])]
                     edit_audit['discovery']['status'] = 'completed'
-                    if extra.api_costs:
-                        if clip_plan.api_costs:
-                            for field in ('prompt_tokens', 'completion_tokens', 'total_tokens', 'estimated_cost_usd', 'attempts'):
-                                setattr(clip_plan.api_costs, field, getattr(clip_plan.api_costs, field) + getattr(extra.api_costs, field))
-                        else:
-                            clip_plan.api_costs = extra.api_costs
+                    self._add_planning_costs(clip_plan, extra)
                 except asyncio.CancelledError:
                     raise
                 except Exception:
@@ -570,6 +674,56 @@ class AIClippingPipeline:
                 if not pending:
                     break
             raise_if_stopped()
+            if checks_chat:
+                async def review_chat_clip(segment: ClipPlanSegment) -> Optional[str]:
+                    """A clip found from chat meets the same review as a planned one; returns why it failed, or None."""
+                    if not jev_enabled:
+                        segment.editorial = empty_report()
+                        reviewer.trace(segment.editorial).update(status='skipped', reason='disabled_by_user',
+                            original_interval=[segment.start_time_ms, segment.end_time_ms])
+                        return None
+                    # Half of Jev's budget stays for the final review of every selected clip.
+                    if coherence_service.enabled and (coherence_service.requests * 2 >= coherence_service.max_requests
+                            or coherence_service.reserved_tokens * 2 >= coherence_service.token_budget):
+                        return 'review_budget'
+                    segment.editorial = analyze_reactions(transcription_result.segments, segment.start_time_ms, segment.end_time_ms)
+                    segment.start_time_ms, segment.end_time_ms = repair_context_boundaries(
+                        segment.start_time_ms, segment.end_time_ms, segment.editorial, 0, round(video_duration * 1000), round(video_duration * 1000))
+                    if not await reviewer.prepare(segment, segment.editorial):
+                        return 'review_rejected'
+                    await protect_acknowledgments(editorial_service, transcription_result.segments,
+                                                  segment.start_time_ms, segment.end_time_ms, segment.editorial)
+                    return None
+
+                # The stage the selection loop reported, so the timeline gains no row.
+                stage = "reviewing" if jev_enabled else "planning"
+                await self._check_chat(job_id, request, accepted, video_duration, effective_end_time, edit_audit, stage,
+                                       self._chat_report)
+                # Turned down by the selection loop, or by the planner's score floor or judge.
+                judged = [tuple(entry['original_interval']) for entry in edit_audit['candidates'] if entry['status'] != 'accepted']
+                if not planning_args.get('chat_reactions') or planning_args.get('picture_strips') is not None:
+                    # When the picker saw chat but the judge saw only text, chat moments the judge, the score floor or
+                    # the ranking cap dropped are still looked at by the chat check (which sees frames). A judge that
+                    # saw pictures already looked: those aren't paid for twice.
+                    judged += list(getattr(self.intelligence_planner, 'dropped_intervals', []))
+                found = await self._find_chat_clips(
+                    job_id, edit_audit['chat'], accepted, planning_args, clip_plan, download_result.video_path, work_dir,
+                    video_duration, jev_enabled, stage, review_chat_clip, judged, speech_required=jev_enabled)
+                for segment in found:
+                    # The Edit Inspector and render bookkeeping follow every accepted clip, chat ones included.
+                    # The app reads at most MAX_AUDIT_CANDIDATES (src/shared/editorial.ts); more would hide the whole trace.
+                    if len(edit_audit['candidates']) >= MAX_AUDIT_CANDIDATES:
+                        break
+                    edit_audit['candidates'].append({'candidate_index': len(edit_audit['candidates']), 'title': segment.summary or '',
+                        'discovery_pass': 1, 'original_interval': [segment.start_time_ms, segment.end_time_ms],
+                        'clip_index': None, 'status': 'accepted', 'report': segment.editorial, 'source': 'chat'})
+                accepted.extend(found)
+                edit_audit['planner'] = getattr(self.intelligence_planner, 'audit', edit_audit['planner'])
+                self._save_chat_report(job_id, edit_audit['chat'])
+                save_edit_audit()
+                if not accepted and not edit_audit['candidates']:
+                    edit_audit['outcome'] = 'no_candidates'
+                    raise NoRequestedMomentsError() if request.clip_request else NoClipCandidatesError()
             clip_plan.segments = accepted
             clip_plan.total_clips = len(accepted)
             if not accepted:
@@ -899,6 +1053,7 @@ class AIClippingPipeline:
                         description=segment.description,
                         chapters=self._chapter_dicts(segment),
                         editorial=editorial_summary(segment.editorial),
+                        chat=segment.chat,
                     )
 
                 upload_tasks = [
@@ -999,7 +1154,7 @@ class AIClippingPipeline:
                     "planner_model": self.settings.planner_model if uses_openrouter(self.settings) else active_model(self.settings),
                     # A continued run transcribed nothing; Advanced mode then has no transcription model.
                     "transcription_model": (
-                        "saved transcript" if request.resume_transcript_path
+                        "saved transcript" if request.resume_transcript_path and not is_partial_transcript(request.resume_transcript_path)
                         else self.settings.local_whisper_model if self.settings.transcription_source == "local"
                         else self.settings.transcription_model),
                     "aspect_ratio": request.aspect_ratio,
@@ -1040,6 +1195,8 @@ class AIClippingPipeline:
                 },
                 "api_costs": api_costs,
             }
+            if edit_audit and edit_audit.get('chat'):
+                metrics["chat_check"] = chat_summary(edit_audit['chat'])
 
             job_output = JobOutput(
                 job_id=job_id,
@@ -1171,11 +1328,354 @@ class AIClippingPipeline:
             self._current_owner_user_id = None
 
 
+    async def _check_chat(
+        self,
+        job_id: str,
+        request: ClippingJobRequest,
+        clips: list[ClipPlanSegment],
+        video_duration: float,
+        end_time_seconds: Optional[float],
+        edit_audit: dict,
+        stage: str,
+        read: Optional[dict] = None,
+    ) -> None:
+        """Mark each selected clip that holds a big Twitch chat reaction and keep that moment out of pacing cuts.
+
+        Never fails the job and never removes, rescores or reorders a clip. The
+        report, with the reactions no clip covers, is saved as chat_signals.json.
+        `read` is the reading made before picking (_read_chat); without one, the file is read here.
+        """
+        self._update_progress(job_id, JobStatus.PLANNING, 36, "Checking Twitch chat...", stage_id=stage)
+        spans = [(clip.start_time_ms, clip.end_time_ms) for clip in clips]
+        if read is not None:
+            # The reading made before picking, matched to the clips now selected.
+            report = {**read, 'spikes': match_spikes(read.get('spikes', []), spans)} if read.get('status') == 'checked' else dict(read)
+        else:
+            try:
+                # The whole video: Jev picks can reach past a preferred range. Only the checks keep to it.
+                report = await asyncio.to_thread(analyze_chat, request.chat_path, request.video_url, video_duration, spans)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("Chat check failed; rendering the clips without it")
+                report = {'status': 'skipped', 'reason': 'error'}
+        for spike in report.get('spikes', []):
+            # Review & edit can hold alternatives with the same span; each gets the badge.
+            for clip in (c for c in clips if spike['clip_ms'] == [c.start_time_ms, c.end_time_ms]):
+                if clip.chat is None or spike['people'] > clip.chat['people']:
+                    clip.chat = clip_chat(spike)
+                # Chat answering the streamer (a poll, yes or no) points at nothing on screen.
+                if spike['label'] in NOT_ON_SCREEN:
+                    continue
+                # Chat reacted to something on screen, often without speech: tight pacing must not cut it.
+                if clip.editorial is None:
+                    clip.editorial = empty_report()
+                protected = protected_interval(spike, clip.start_time_ms, clip.end_time_ms)
+                if protected:
+                    clip.editorial.setdefault('protected_source', []).append(protected)
+        edit_audit['chat'] = report
+        # A skipped file is decided in milliseconds; its reason must not be lost to the progress rate limit.
+        self._last_progress_key = None
+        self._update_progress(job_id, JobStatus.PLANNING, 37, chat_summary(report), stage_id=stage)
+
+    async def _read_chat(self, job_id: str, request: ClippingJobRequest, video_duration: float) -> dict:
+        """The chat file read before picking: its reactions over the whole video, not yet matched to clips.
+        A problem with the file becomes a skip reason; it never fails the job."""
+        self._update_progress(job_id, JobStatus.PLANNING, 26, "Reading Twitch chat...")
+        try:
+            report = await asyncio.to_thread(analyze_chat, request.chat_path, request.video_url, video_duration, [])
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Reading the chat failed; picking clips without it")
+            report = {'status': 'skipped', 'reason': 'error'}
+        self._last_progress_key = None
+        if report.get('status') == 'checked':
+            count = len(picker_reactions(report))
+            line = (f"Twitch chat read: {count} big reaction{'s' if count != 1 else ''} for the picker to look at."
+                    + (f" {report['warning']}" if report.get('warning') else ''))
+        else:
+            line = chat_summary(report)
+        self._update_progress(job_id, JobStatus.PLANNING, 27, line)
+        return report
+
+    async def _listen(self, job_id: str, request: ClippingJobRequest, video_path: str, video_duration: float,
+                      jev_enabled: bool) -> dict:
+        """Reactions heard in the job's sound, saved as sound_reactions.json. Without Jev, only the chosen
+        range is listened to (clips come only from it); with Jev and a range, the range and 5 minutes either
+        side (its picks may reach past it). A job continued in the same folder reuses a saved scan of the same
+        video and range. It never fails the job."""
+        if jev_enabled:
+            start = None if request.start_time_seconds is None else max(0.0, request.start_time_seconds - JEV_LISTEN_MARGIN_SECONDS)
+            end = None if request.end_time_seconds is None else request.end_time_seconds + JEV_LISTEN_MARGIN_SECONDS
+        else:
+            start, end = request.start_time_seconds, request.end_time_seconds
+        try:
+            size = os.path.getsize(video_path)
+        except OSError:
+            size = None
+        saved = self._saved_sound_report(job_id, start, end, size) if self.local_mode else None
+        if saved is not None:
+            report = saved
+        else:
+            # The progress key is new, so this line isn't dropped by the rate limit after the one before.
+            self._last_progress_key = None
+            self._update_progress(job_id, JobStatus.PLANNING, 27, "Listening for reactions in the sound...")
+            loop = asyncio.get_running_loop()
+            total = round(((end if end is not None else video_duration) - (start or 0.0)) / 60)
+
+            def heard_so_far(seconds: float) -> None:
+                loop.call_soon_threadsafe(self._update_progress, job_id, JobStatus.PLANNING, 27,
+                                          f"Listening for reactions in the sound ({round(seconds / 60)} of {total} min)...")
+
+            try:
+                report = await asyncio.to_thread(listen_for_reactions, video_path, video_duration, start, end, None, heard_so_far)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("Listening for reactions failed; picking clips without it")
+                report = {'status': 'skipped', 'reason': 'error'}
+            report = {**report, 'video_bytes': size, 'requested': [start, end]}
+        self._last_progress_key = None
+        self._update_progress(job_id, JobStatus.PLANNING, 28, sound_summary(report))
+        if self.local_mode and saved is None:
+            try:
+                self._save_local_json(job_id, 'sound_reactions', report)
+            except Exception:
+                logger.warning("Could not save sound_reactions.json", exc_info=True)
+        return report
+
+    def _saved_sound_report(self, job_id: str, start: Optional[float], end: Optional[float], size: Optional[int]) -> Optional[dict]:
+        """A scan this job folder already holds for the same video and range (a continued job), or None."""
+        try:
+            path = os.path.join(self._get_local_output_dir(job_id), 'sound_reactions.json')
+            if not os.path.isfile(path) or os.path.getsize(path) > 2 * 1024 * 1024:
+                return None
+            with open(path, encoding='utf-8') as file:
+                report = json.load(file)
+        except (OSError, ValueError):
+            return None
+        if (isinstance(report, dict) and report.get('status') == 'checked' and size is not None
+                and report.get('video_bytes') == size and report.get('requested') == [start, end]
+                and isinstance(report.get('reactions'), list)):
+            return report
+        return None
+
+    def _save_chat_report(self, job_id: str, report: dict) -> None:
+        """chat_signals.json: every reaction, the clip it is in, and what each check found."""
+        if not self.local_mode:
+            return
+        try:
+            self._save_local_json(job_id, 'chat_signals', report)
+        except OSError:
+            logger.warning("Could not save chat_signals.json", exc_info=True)
+
+    async def _find_chat_clips(
+        self,
+        job_id: str,
+        report: dict,
+        clips: list[ClipPlanSegment],
+        planning_args: dict,
+        clip_plan: ClipPlanResponse,
+        video_path: str,
+        work_dir: str,
+        video_duration: float,
+        jev_enabled: bool,
+        stage: str,
+        review: Callable[[ClipPlanSegment], Any],
+        judged: list[tuple[int, int]] = (),
+        speech_required: bool = False,
+    ) -> list[ClipPlanSegment]:
+        """Clips found where chat reacted but no clip is, checked against the frames and transcript there.
+
+        Each check is one planner request on a short window around one reaction,
+        strongest first, 10 to 15 per job. A clip is kept only when it scores at
+        least min_clip_score, holds most of the moment chat reacted to, shares no
+        footage with another clip and, with Jev, passes review. There is no limit
+        on how many are kept. A failed check skips that reaction; an error that
+        would fail every check ends them. Selected clips are never touched.
+
+        `judged` are moments the planner or Jev already turned down; they are not
+        argued again. With `speech_required` (Jev review in Automatic, which needs
+        speech), reactions over silence are skipped instead of paid for.
+        """
+        min_seconds, max_seconds = resolve_clip_duration_bounds(
+            planning_args['duration_ranges'], planning_args['min_duration_seconds'], planning_args['max_duration_seconds'])
+        todo = spikes_to_check(report, check_limit(video_duration), judged,
+                               planning_args.get('start_time_seconds'), planning_args.get('end_time_seconds'))
+        if not todo:
+            return []
+        if not getattr(self.settings, 'chat_moment_checks', True):
+            # Settings: "Look at chat moments no clip covers" (on by default, the Claude plan included;
+            # each check is one more request, and the plan's limit stops them at once: fails_every_request).
+            report['checks'] = {'status': 'skipped', 'reason': 'turned_off'}
+            return []
+        if is_longform(planning_args['aspect_ratio'], min_seconds):
+            report['checks'] = {'status': 'skipped', 'reason': 'longform'}
+            return []
+        sees_images = self.intelligence_planner.sees_images()
+        transcript = getattr(planning_args.get('transcript_result'), 'segments', None) or []
+        # Without Jev, clips come only from the chosen part of the video; with it, the range is a preference.
+        range_start, range_end = (None, None) if jev_enabled else (planning_args.get('start_time_seconds'), planning_args.get('end_time_seconds'))
+        found: list[ClipPlanSegment] = []
+
+        def collides(candidate: ClipPlanSegment) -> bool:
+            # Chat clips share no footage with any other clip, render padding included.
+            return any(candidate.start_time_ms < c.end_time_ms + CLIP_GAP_MS and c.start_time_ms < candidate.end_time_ms + CLIP_GAP_MS
+                       for c in clips + found)
+
+        failures_in_a_row = 0
+        on_plan = provider_of(self.settings) == 'claude-plan'
+        near = False
+        for number, spike in enumerate(todo, 1):
+            if on_plan and claude_plan.near_limit():
+                # The plan warned it's close to its limit: these checks are optional, the rest of the job isn't.
+                near = True
+                break
+            if any(near_clip(spike, c.start_time_ms, c.end_time_ms) for c in found):
+                spike['check'] = {'status': 'skipped', 'reason': 'near_a_found_clip'}
+                continue
+            seconds = spike['time_ms'] // 1000
+            self._update_progress(job_id, JobStatus.PLANNING, 38,
+                f"Looking at chat moment {number} of {len(todo)} ({seconds // 3600}:{seconds // 60 % 60:02d}:{seconds % 60:02d})...",
+                stage_id=stage)
+            window = chat_window(spike, max_seconds, video_duration, range_start, range_end)
+            speech = any(window[0] * 1000 <= s.start_time_ms and s.end_time_ms <= window[1] * 1000 for s in transcript)
+            if window[1] - window[0] < min_seconds:
+                spike['check'] = {'status': 'no_clip', 'reason': 'outside_the_chosen_range'}
+                continue
+            if not speech and not sees_images:
+                spike['check'] = {'status': 'no_clip', 'reason': 'needs_a_model_that_sees_images'}
+                continue
+            if not speech and speech_required:
+                spike['check'] = {'status': 'no_clip', 'reason': 'jev_needs_speech'}
+                continue
+            audit_before = getattr(self.intelligence_planner, 'audit', None)
+            first_request = len(audit_before['requests']) if audit_before else 0
+            plan = None
+            try:
+                frames = await sample_frames_at(
+                    video_path, os.path.join(work_dir, 'chat_frames', str(spike['time_ms'])), frame_times(spike, window),
+                ) if sees_images else []
+                moment = planner_moment(spike, [(c.start_time_ms, c.end_time_ms, c.summary) for c in clips + found])
+                plan = await self.intelligence_planner.plan_clips(**{
+                    **planning_args, 'max_clips': 1, 'auto_clip_count': False, 'frames': frames,
+                    'start_time_seconds': window[0], 'end_time_seconds': window[1],
+                    'jev_enabled': False, 'chat_moment': moment, 'progress': None, 'chat_reactions': None, 'picture_strips': None,
+                    'sound_reactions': None,
+                })
+                self._add_planning_costs(clip_plan, plan)
+                failures_in_a_row = 0
+                segment = plan.segments[0] if plan.segments else None
+                if segment is None:
+                    reason = 'nothing_there'
+                elif getattr(segment, '_unscored', False) or segment.virality_score < self.settings.min_clip_score:
+                    reason = 'score_too_low'
+                elif not covers_moment(spike, segment.start_time_ms, segment.end_time_ms):
+                    reason = 'misses_the_moment'
+                elif collides(segment):
+                    reason = 'overlaps_a_clip'
+                else:
+                    # Review may move the clip's edges, so the moment and overlap are checked again after it.
+                    reason = await review(segment)
+                    if reason is None and not covers_moment(spike, segment.start_time_ms, segment.end_time_ms):
+                        reason = 'misses_the_moment'
+                    elif reason is None and collides(segment):
+                        reason = 'overlaps_a_clip'
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                logger.warning("Chat moment at %ss could not be checked: %s", seconds, type(error).__name__)
+                spike['check'] = {'status': 'failed'}
+                failures_in_a_row += 1
+                try:
+                    raise_if_stopped()
+                except Exception:
+                    # The Claude plan stopped answering: spend nothing more on optional checks.
+                    break
+                # A bad key, no credits or a missing model fails every check alike; one refused moment does not.
+                if fails_every_request(error) or failures_in_a_row >= MAX_FAILED_CHECKS_IN_A_ROW:
+                    break
+                continue
+            finally:
+                audit = getattr(self.intelligence_planner, 'audit', None)
+                if audit:
+                    # A planner that had no audit yet starts one with this request.
+                    new_records = audit['requests'][first_request if audit is audit_before else 0:]
+                    for record in new_records:
+                        record['kind'] = 'chat'
+                    if plan is None:
+                        # The planner bills each attempt before it fails; those calls still cost money.
+                        self._add_failed_request_costs(clip_plan, new_records)
+            if reason:
+                spike['check'] = {'status': 'no_clip', 'reason': reason}
+                if reason == 'review_budget':
+                    break
+                continue
+            segment.chat = clip_chat(spike, found=True)
+            protected = protected_interval(spike, segment.start_time_ms, segment.end_time_ms)
+            if protected:
+                if segment.editorial is None:
+                    segment.editorial = empty_report()
+                segment.editorial.setdefault('protected_source', []).append(protected)
+            spike['check'] = {'status': 'clip', 'clip_ms': [segment.start_time_ms, segment.end_time_ms],
+                              'score': round(segment.virality_score, 3), 'title': segment.summary}
+            found.append(segment)
+        report['checks'] = {'status': 'done', 'checked': sum(1 for s in todo if 'check' in s), 'clips_found': len(found),
+                            **({'reason': 'plan_near_limit'} if near else {})}
+        if found:
+            self._update_progress(job_id, JobStatus.PLANNING, 39,
+                f"Found {len(found)} more clip{'s' if len(found) != 1 else ''} from Twitch chat", stage_id=stage)
+        return sorted(found, key=lambda c: c.start_time_ms)
+
+    @staticmethod
+    def _add_planning_costs(clip_plan: ClipPlanResponse, extra: ClipPlanResponse) -> None:
+        """Count a follow-up planner request's usage in the run's planning costs."""
+        if not extra.api_costs:
+            return
+        if not clip_plan.api_costs:
+            clip_plan.api_costs = extra.api_costs
+            return
+        for name in ('prompt_tokens', 'completion_tokens', 'total_tokens', 'estimated_cost_usd', 'attempts'):
+            setattr(clip_plan.api_costs, name, getattr(clip_plan.api_costs, name) + getattr(extra.api_costs, name))
+        clip_plan.api_costs.cost_incomplete = clip_plan.api_costs.cost_incomplete or extra.api_costs.cost_incomplete
+
+    def _add_failed_request_costs(self, clip_plan: ClipPlanResponse, records: list[dict]) -> None:
+        """Count planner requests that were billed but ended in an error, from their audit records."""
+        used = [r['usage'] for r in records if isinstance(r.get('usage'), dict)]
+        if not used:
+            return
+        if not clip_plan.api_costs:
+            clip_plan.api_costs = PlanningApiCosts(provider=provider_of(self.settings))
+        costs = clip_plan.api_costs
+        for usage in used:
+            for name in ('prompt_tokens', 'completion_tokens', 'total_tokens'):
+                setattr(costs, name, getattr(costs, name) + (usage.get(name) or 0))
+            if usage.get('cost') is None:
+                costs.cost_incomplete = True
+            else:
+                costs.estimated_cost_usd += usage['cost']
+            costs.attempts += 1
+
     def _get_local_output_dir(self, job_id: str) -> str:
         """Get the local output directory for a job, creating it if needed."""
         output_dir = os.path.join(self.settings.local_output_dir, job_id)
         os.makedirs(output_dir, exist_ok=True)
         return output_dir
+
+    def _save_partial_transcript(self, job_id: str, segments: list, language: Optional[str],
+                                 transcript_range: tuple, until: float, duration: float) -> None:
+        """The words transcribed so far, so a run that stops can continue after them (BUG-029)."""
+        self._save_local_json(job_id, "transcript.partial", {
+            "segments": [asdict(segment) for segment in segments],
+            "full_text": " ".join(segment.text for segment in segments),
+            "language": language,
+            "status": "available",
+            "captions_available": bool(segments),
+            "source_range": [transcript_range[0], until],
+            "partial_until_seconds": until,
+            "source_duration_seconds": duration,
+        }, compact=True)
 
     def _save_local_json(self, job_id: str, name: str, data: dict, compact: bool = False) -> str:
         """Save a JSON artifact to the local output directory."""
@@ -1253,6 +1753,7 @@ class AIClippingPipeline:
                 chapters=self._chapter_dicts(segment),
                 subtitle_url=subtitle_url,
                 editorial=editorial_summary(segment.editorial),
+                chat=segment.chat,
             ))
 
             if progress: progress(i + 1, len(rendered_clips))

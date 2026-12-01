@@ -1,0 +1,165 @@
+/**
+ * What the Long-form screens read and edit inside a video: research and sources (Phase 3), the
+ * script with its claims and fact-check (Phase 3), and the narration (Phase 4). File formats follow
+ * the skill's references/project-contract.md.
+ */
+
+import type { VoiceUse } from './longform-voices'
+
+// ---- Research (Phase 3) ------------------------------------------------------------------------------
+
+export interface ResearchQuote {
+  text: string
+  where: string
+  /** The date the research task re-opened the page and compared the quote. Null: not checked. */
+  checked: string | null
+}
+
+export interface ResearchSource {
+  id: string
+  title: string
+  url: string | null
+  publisher: string
+  published: string
+  type: string
+  reliability: 'high' | 'medium' | 'low' | string
+  quotes: ResearchQuote[]
+}
+
+export interface QuoteCheckResult {
+  source: string
+  /** Index into that source's quotes. */
+  quote: number
+  status: 'found' | 'not-found' | 'unreadable' | 'no-url'
+  detail: string | null
+}
+
+export interface ResearchAngle {
+  index: number
+  title: string
+  /** The section's text below its heading, as written in angles.md. */
+  body: string
+}
+
+export interface ImportedReport {
+  name: string
+  bytes: number
+}
+
+export interface ResearchView {
+  sources: ResearchSource[]
+  notesMarkdown: string | null
+  /** Null when the research task wrote no angles (the brief had one). */
+  angles: ResearchAngle[] | null
+  /** project.json `angle`. */
+  chosenAngle: string
+  /** Which of `angles` that is, worked out by main, which wrote it; null when none matches. */
+  chosenAngleIndex: number | null
+  imported: ImportedReport[]
+  /** BridgeClip's own check of each quote against its page (research/quote-check.json). */
+  quoteCheck: { checkedAt: string; results: QuoteCheckResult[] } | null
+  /** Plain-words problems found reading the files, such as "sources.json is missing". */
+  problems: string[]
+}
+
+// ---- Script (Phase 3) --------------------------------------------------------------------------------
+
+export interface ScriptParagraph {
+  /** p01, p02, … Never changes. */
+  id: string
+  /** The spoken text with its [C#] tags, as in script.md. */
+  text: string
+  /** `> visual:` ideas under the paragraph, without the prefix. */
+  visuals: string[]
+}
+
+export interface ScriptChapter {
+  /** The `##` heading's text, without the hashes. */
+  heading: string
+  paragraphs: ScriptParagraph[]
+}
+
+export type ClaimVerdict = 'supported' | 'partly' | 'unsupported' | 'contradicted' | 'unverifiable'
+
+export interface ScriptClaim {
+  id: string
+  paragraph: string
+  text: string
+  sources: string[]
+  kind: string
+  onScreen: string | null
+  passage: { source: string; where: string; text: string }[]
+  /** From script/factcheck.json, when the claim was checked. */
+  verdict: ClaimVerdict | null
+  evidence: string | null
+  problem: string | null
+  rewrite: string | null
+}
+
+export interface ScriptView {
+  /** The `#` title. */
+  title: string
+  /** Lines between the title and the first `##` (for example "target: 7 min · …"). */
+  header: string
+  chapters: ScriptChapter[]
+  claims: ScriptClaim[]
+  /** factcheck.json `context` notes. */
+  context: { paragraph: string; problem: string; rewrite: string }[]
+  factcheck: { checkedBy: string | null; round: number | null; summary: Partial<Record<ClaimVerdict, number>> } | null
+  /** Spoken words, tags and visuals left out. */
+  words: number
+  /** At about 150 spoken words a minute. */
+  estimatedSeconds: number
+  targetMinutes: number
+  /** The script was saved by the user after the last fact-check. */
+  editedAfterCheck: boolean
+  approved: boolean
+  /** Changes when script.md changes; a save with an old revision is refused. */
+  revision: string
+}
+
+export interface ScriptEdit {
+  revision: string
+  /** Only the paragraphs that changed. Ids must exist; a paragraph can't be added or removed here. */
+  paragraphs: { id: string; text: string; visuals: string[] }[]
+}
+
+// ---- Narration (Phase 4) -----------------------------------------------------------------------------
+
+export type NarrationParagraphStatus = 'todo' | 'passed' | 'noted' | 'failed'
+
+export interface NarrationParagraph {
+  id: string
+  /** The chapter slug from audio/paragraphs.json, or the heading's slug. */
+  chapter: string
+  status: NarrationParagraphStatus
+  seconds: number | null
+  /** Words per second of speech. */
+  wps: number | null
+  /** Share of words the transcript heard as written, 0–1. */
+  match: number | null
+  seed: number | null
+  tries: number
+  note: string | null
+  /** Absolute path of audio/narration/pNN.wav, authorized for playback, or null. */
+  file: string | null
+}
+
+export interface NarrationView {
+  /** The narrator's reference clip: the video's saved voice (`voice/`) when one was picked, else the style's. */
+  ref: {
+    file: string | null
+    text: string | null
+    description: string | null
+    seconds: number | null
+    /** `broken`: its clip and words don't match, because a change of voice didn't finish. */
+    saved: (VoiceUse & { broken: boolean }) | null
+    /** The clip's modified time, so a player reloads a clip replaced at the same path. */
+    version: number | null
+  }
+  narration: { file: string; seconds: number; lufs: number | null } | null
+  paragraphs: NarrationParagraph[]
+  chapters: { id: string; title: string; start: number; end: number; frames: number }[] | null
+  /** logs/voice.md, for people. */
+  log: string | null
+}

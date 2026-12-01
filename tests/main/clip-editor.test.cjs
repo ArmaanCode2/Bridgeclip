@@ -220,6 +220,8 @@ test('a review on the Claude plan checks Claude Code first, and lists its runs i
   const started = new Promise((resolve) => { entered = resolve })
   const f = setup({
     './claude-plan/runner': { claudePlanEnvironment: (provider, deps) => { asked = { provider, runFolder: deps.runFolder }; return {} } },
+    './agy-plan/runner': { agyPlanEnvironment: () => ({}) },
+    './agy-plan/status': { agyPlanStartBlock: async () => null },
     './assistant/providers': { checkProvider: async () => status },
     child_process: { ...require('node:child_process'), spawn: () => {
       const child = new EventEmitter()

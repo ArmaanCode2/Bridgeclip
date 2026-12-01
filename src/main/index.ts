@@ -6,9 +6,9 @@ import { Readable } from 'stream'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { createMenu } from './menu'
 import { registerIpcHandlers } from './ipc-handlers'
-import { initAutoUpdater } from './auto-updater'
+import { initAutoUpdater, installingUpdate } from './auto-updater'
 import { logger, getLogFilePath, errorSummary } from './logger'
-import { authorizeMedia, isTrustedExternalUrl, openAuthorizedMedia } from './security'
+import { authorizeMedia, isAudioPath, isLongformAuthorized, isTrustedExternalUrl, openAuthorizedAudio, openAuthorizedMedia } from './security'
 import { loadSettings } from './settings-store'
 import { cleanStaleWorkspaces, stopAllJobsForQuit } from './pipeline-runner'
 import { cancelQueuedJobsForQuit } from './job-manager'
@@ -17,6 +17,9 @@ import { cancelWhisperSetup, stopLocalTranscriptions } from './whisper-setup'
 import { isAutomationMedia, startAutomationScheduler } from './automations'
 import { sweepDeletingRuns } from './library-management'
 import { registerAssistant, type AssistantRuntime } from './assistant/ipc'
+import { guardQuit, startLongformRunner, stopLongformForQuit } from './longform/runner'
+import { agyRunActive, holdAgyGateForQuit } from './longform/agy-gate'
+import { clipJobsHoldQuit, guardClipJobsQuit } from './clip-jobs-quit'
 
 // Catch crashes anywhere in the main process so we get a log line instead
 // of a silent exit. Without these, an unhandled rejection in an IPC handler
@@ -82,7 +85,15 @@ function refreshDevDockIcon(): void {
 
 // What a close blocked by unsaved editor changes should resume after saving.
 let closeIntent: 'quit' | 'close' | null = null
-app.on('before-quit', () => { closeIntent = 'quit' })
+// Long-form holds a quit while an agy run is going (it is never cut short), and running clip jobs
+// hold it until the person says they may be stopped (BUG-006; never in scripted test runs). The
+// quit handlers below do nothing until that quit really goes ahead.
+const quitHeld = (): boolean => agyRunActive() || (!hiddenForTests && !installingUpdate() && clipJobsHoldQuit())
+app.on('before-quit', () => {
+  if (quitHeld()) return
+  closeIntent = 'quit'
+  holdAgyGateForQuit()
+})
 
 function unsavedEditsChoice(window: BrowserWindow): 'save' | 'discard' | 'cancel' {
   if (hiddenForTests) {
@@ -191,6 +202,10 @@ protocol.registerSchemesAsPrivileged([
 ])
 
 app.whenReady().then(() => {
+  // A second launch only hands over to the copy already running (see the lock above). If Electron
+  // still emits ready after that quit, this start-up would sweep the running copy's job work
+  // folders and voice-lab draft and rewrite its Long-form state (BUG-001).
+  if (!gotTheLock) { app.quit(); return }
   cleanStaleWorkspaces()
   electronApp.setAppUserModelId('com.bridgemind.bridgeclip')
   if (hiddenForTests) app.dock?.hide()
@@ -216,16 +231,23 @@ app.whenReady().then(() => {
     try {
       if (request.method !== 'GET' && request.method !== 'HEAD') return new Response(null, { status: 405 })
       const url = new URL(request.url)
-      if (url.host !== 'media' || url.username || url.password || url.search || url.hash) {
+      // Long-form pictures may carry ?v=<number> so a changed file shows again; nothing else may have a query.
+      const versioned = /^\?v=\d{1,16}$/.test(url.search)
+      if (url.host !== 'media' || url.username || url.password || (url.search && !versioned) || url.hash) {
         return new Response('Media unavailable', { status: 403 })
       }
       const filePath = decodeURIComponent(url.pathname.slice(1))
+      if (versioned && !isLongformAuthorized(filePath)) return new Response('Media unavailable', { status: 403 })
       if (isAutomationMedia(filePath)) authorizeMedia(filePath)
-      media = await openAuthorizedMedia(filePath, loadSettings().outputDirectory)
+      // Long-form audio and images have their own check; Clips' video and images are served exactly as before.
+      media = isAudioPath(filePath) || isLongformAuthorized(filePath)
+        ? await openAuthorizedAudio(filePath)
+        : await openAuthorizedMedia(filePath, loadSettings().outputDirectory)
       const mimeType: Record<string, string> = {
         '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.mkv': 'video/x-matroska', '.webm': 'video/webm',
         '.avi': 'video/x-msvideo', '.mov': 'video/quicktime', '.flv': 'video/x-flv',
-        '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp'
+        '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp',
+        '.wav': 'audio/wav', '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.ogg': 'audio/ogg', '.flac': 'audio/flac'
       }
       const headers = new Headers({
         'Content-Type': mimeType[extname(media.canonical).toLowerCase()] ?? 'application/octet-stream',
@@ -278,9 +300,18 @@ app.whenReady().then(() => {
   assistant = registerAssistant(() => mainWindow)
   const stopAutomations = startAutomationScheduler()
   void sweepDeletingRuns()
-  app.on('before-quit', stopAutomations)
+  app.on('before-quit', () => { if (!quitHeld()) stopAutomations() })
   createWindow()
   initAutoUpdater(() => mainWindow)
+  // Long-form: recover what a quit cut short, re-arm waits for limits, and start queued phases.
+  startLongformRunner(() => mainWindow)
+  // An agy run is never cut short: with one going, quitting asks first.
+  app.on('before-quit', (event) => guardQuit(event, () => { if (!mainWindow) createWindow() }))
+  // Running or queued clip jobs are killed by a quit, so it asks first. An agy run asks on its own
+  // first; its quit, once the run ends, comes back here.
+  app.on('before-quit', (event) => {
+    if (!agyRunActive() && !hiddenForTests && !installingUpdate()) guardClipJobsQuit(event, mainWindow, () => { closeIntent = null; if (!mainWindow) createWindow() })
+  })
 
   app.on('activate', () => {
     // Local runs share Electron's bundle identity. Restore our artwork when
@@ -307,6 +338,8 @@ app.on('will-quit', () => {
   // A model download, GPU library install or Whisper run for captions would otherwise outlive the app.
   cancelWhisperSetup()
   stopLocalTranscriptions()
+  // Long-form's Claude and voice tasks stop; they show Interrupted on the next start.
+  stopLongformForQuit()
 })
 // A sign-in still waiting for its browser redirect must not hold the loopback port.
-app.on('before-quit', () => cancelZernioConnect())
+app.on('before-quit', () => { if (!quitHeld()) cancelZernioConnect() })

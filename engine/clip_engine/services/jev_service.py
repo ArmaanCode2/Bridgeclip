@@ -218,7 +218,9 @@ class JevService:
     async def _post(self, encoded):
         """One HTTP attempt inside its own timeout. Returns the parsed body."""
         async with asyncio.timeout(self.timeout):
-            async with httpx.AsyncClient(transport=self._transport, timeout=self.timeout, follow_redirects=False) as client:
+            # Without an injected (test) transport, an own one: direct, never a system proxy (BUG-003).
+            async with httpx.AsyncClient(transport=self._transport or httpx.AsyncHTTPTransport(), timeout=self.timeout,
+                                         follow_redirects=False) as client:
                 try:
                     async with client.stream('POST', ENDPOINT, headers={'Authorization': f'Bearer {self._api_key}',
                                               'Content-Type': 'application/json', 'Accept-Encoding': 'identity'}, content=encoded) as response:

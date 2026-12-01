@@ -393,6 +393,53 @@ def test_dropout_between_different_people_holds_only_the_first():
     assert shots[0].focus_path == [(0, .17, .35)]
 
 
+def test_dropout_bridge_keeps_each_shots_path_on_its_own_clock():
+    # BUG-008: the after-shot's keyframes were placed at the before-shot's start, giving two
+    # keyframes at t=0 (ZeroDivisionError, so the whole clip letterboxed) or a crop on the wrong clock.
+    from clip_engine.services.layout_analyzer import bridge_face_dropouts
+    before = ShotLayout(0, 8000, LayoutType.TALKING_HEAD, people=[Box(.43, .2, .14, .3)], focus_path=[(0, .50, .40), (7750, .50, .40)])
+    gap = ShotLayout(8000, 10000, LayoutType.SCREEN)
+    after = ShotLayout(10000, 20000, LayoutType.TALKING_HEAD, people=[Box(.49, .2, .14, .3)], focus_path=[(0, .56, .40), (9750, .56, .40)])
+    shots = bridge_face_dropouts([before, gap, after], {0, 20000})
+    assert [(s.start_ms, s.end_ms) for s in shots] == [(0, 20000)]
+    path = shots[0].focus_path
+    times = [t for t, _, _ in path]
+    assert times == sorted(set(times)), path
+    # Before the gap the crop follows the first position, after it the second.
+    assert all(abs(x - .50) < 1e-9 for t, x, _ in path if t <= 7750)
+    assert all(abs(x - .56) < 1e-9 for t, x, _ in path if t >= 10000)
+    assert module._path_at(path, 4000)[0] == pytest.approx(.50)
+    assert module._path_at(path, 15000)[0] == pytest.approx(.56)
+
+    # A shorter after-shot used to mix both paths on one clock without an exception.
+    short_after = ShotLayout(10000, 13000, LayoutType.TALKING_HEAD, people=[Box(.49, .2, .14, .3)], focus_path=[(0, .56, .40), (3000, .56, .40)])
+    path = bridge_face_dropouts([before, gap, short_after], {0, 13000})[0].focus_path
+    assert module._path_at(path, 2000)[0] == pytest.approx(.50)
+    assert module._path_at(path, 12000)[0] == pytest.approx(.56)
+
+
+def test_dropout_bridge_when_the_clip_starts_with_the_gap_or_the_after_shot_has_one_keyframe():
+    from clip_engine.services.layout_analyzer import bridge_face_dropouts
+    gap = ShotLayout(0, 2000, LayoutType.SCREEN)
+    after = ShotLayout(2000, 9000, LayoutType.TALKING_HEAD, people=[Box(.49, .2, .14, .3)], focus_path=[(0, .56, .40), (4000, .60, .40)])
+    path = bridge_face_dropouts([gap, after], {0, 9000})[0].focus_path
+    # The after-shot's motion starts when it does, not a gap's length early.
+    assert module._path_at(path, 2000)[0] == pytest.approx(.56)
+    assert module._path_at(path, 6000)[0] == pytest.approx(.60)
+    assert module._path_at(path, 1000)[0] == pytest.approx(.56)
+
+    before = ShotLayout(0, 4000, LayoutType.TALKING_HEAD, people=[Box(.43, .2, .14, .3)], focus_path=[(0, .50, .40), (3750, .50, .40)])
+    single = ShotLayout(6000, 9000, LayoutType.TALKING_HEAD, people=[Box(.49, .2, .14, .3)], focus_path=[(0, .56, .40)])
+    path = bridge_face_dropouts([before, ShotLayout(4000, 6000, LayoutType.SCREEN), single], {0, 9000})[0].focus_path
+    assert [t for t, _, _ in path] == sorted({t for t, _, _ in path})
+    assert module._path_at(path, 7000)[0] == pytest.approx(.56)
+
+
+def test_simplify_path_tolerates_two_keyframes_at_the_same_time():
+    from clip_engine.services.layout_analyzer import simplify_path
+    assert simplify_path([(0, .5, .4), (0, .52, .4), (100, .5, .4), (200, .6, .4)])[0] == (0, .5, .4)
+
+
 def test_exact_time_samples_at_25_fps_still_confirm_three_observation_changes():
     # Precise sampling labels each tick with its nearest real frame (40 ms
     # grid): 760, 1000, 1240 span 480 ms, still three sustained observations.

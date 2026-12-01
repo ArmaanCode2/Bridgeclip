@@ -61,12 +61,21 @@ function regularFile(path: string): string | null {
   try { return lstatSync(path).isFile() ? path : null } catch { return null }
 }
 
+/** Saved chunk by chunk by a run that stopped mid-transcription: Continue transcribes only the rest (BUG-029). */
+export const PARTIAL_TRANSCRIPT = 'transcript.partial.json'
+
+export function isPartialTranscript(path: string): boolean {
+  return path.endsWith(PARTIAL_TRANSCRIPT)
+}
+
 /**
- * The transcript a stopped run can continue from: the one it saved in its folder, or, for a
- * continued run that stopped before saving its own copy, the one it was given. Links do not count.
+ * The transcript a stopped run can continue from: the whole one it saved in its folder, else the part
+ * it saved before stopping mid-transcription, else, for a continued run that stopped before saving
+ * its own copy, the one it was given. Links do not count.
  */
 function savedTranscript(job: TrackedJob): string | null {
   return regularFile(join(job.snapshot.outputDir, 'transcript.json'))
+    ?? regularFile(join(job.snapshot.outputDir, PARTIAL_TRANSCRIPT))
     ?? (job.config.resumeTranscript ? regularFile(job.config.resumeTranscript) : null)
 }
 
@@ -78,9 +87,14 @@ function finish(jobId: string, status: Extract<JobStatus, 'completed' | 'failed'
     ...stage, state: status, percent: status === 'completed' ? 100 : stage.percent,
     elapsed_ms: stage.elapsed_ms + Math.max(0, now - (previous.progressAt ?? now))
   })
-  // A run stopped after transcription can continue from its transcript.
-  const transcriptSaved = status !== 'completed' && job !== undefined && savedTranscript(job) !== null
-  update(jobId, { ...patch, ...(stages ? { stages, progressAt: now } : {}), ...(transcriptSaved ? { transcriptSaved } : {}), status, finishedAt: new Date(now).toISOString() })
+  // A run stopped after transcription can continue from its transcript; one stopped part-way, from the part it saved.
+  const saved = status !== 'completed' && job !== undefined ? savedTranscript(job) : null
+  const transcriptSaved = saved !== null
+  const transcriptPartial = saved !== null && isPartialTranscript(saved)
+  update(jobId, {
+    ...patch, ...(stages ? { stages, progressAt: now } : {}), ...(transcriptSaved ? { transcriptSaved } : {}), ...(transcriptPartial ? { transcriptPartial } : {}),
+    status, finishedAt: new Date(now).toISOString()
+  })
   pruneFinished()
 }
 
@@ -147,8 +161,9 @@ function onExit(jobId: string): void {
   if (!running.delete(jobId)) return
   // A run cancelled just as transcription finished saves its transcript while stopping.
   const job = jobs.get(jobId)
-  if (job && (job.snapshot.status === 'failed' || job.snapshot.status === 'cancelled') && !job.snapshot.transcriptSaved && savedTranscript(job)) {
-    update(jobId, { transcriptSaved: true })
+  const saved = job && (job.snapshot.status === 'failed' || job.snapshot.status === 'cancelled') ? savedTranscript(job) : null
+  if (job && saved && (!job.snapshot.transcriptSaved || (job.snapshot.transcriptPartial && !isPartialTranscript(saved)))) {
+    update(jobId, { transcriptSaved: true, transcriptPartial: isPartialTranscript(saved) })
   }
   pump()
 }

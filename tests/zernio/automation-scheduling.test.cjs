@@ -58,7 +58,7 @@ async function scheduledBank(t, colors) {
   const profile = mock.state.profiles[0]; const account = mock.addAccount('youtube', profile._id)
   await main.automations.updateAutomation(created.id, { name: created.name, enabled: true, profileId: profile._id, metadataMode: 'manual', timezone: 'UTC', times: ['12:00'], youtubeVisibility: 'unlisted', youtubeMadeForKids: false, accounts: [{ platform: 'youtube', accountId: account._id }] })
   await main.automations.addLibraryClipsToAutomation(created.id, run, colors.map((_, index) => index))
-  return { main, electron, posting, chat, id: created.id, bank: () => main.automations.listAutomations()[0] }
+  return { main, electron, posting, chat, run, id: created.id, bank: () => main.automations.listAutomations()[0] }
 }
 
 test('a slot that comes due during a long enhancement posts when the lock frees, and a draft holds only its own clip', async (t) => {
@@ -141,4 +141,66 @@ test('each new blocked slot warns again after an acknowledgement, but repeat tic
     ;[automation] = await fresh.automations.runAutomation(created.id)
     assert.equal(automation.lastErrorAcknowledged, false, 'a manual run warns again')
   } finally { cleanup() }
+})
+
+// ---- BUG-011: a daily time that passed minutes ago does not post just because of a save ----
+
+/** Runs the scheduler's step for one moment: every slot dueSlots would return then. */
+async function tickAt(f, at, slot) {
+  const realNow = Date.now
+  Date.now = () => at
+  try { await f.main.automations.runAutomation(f.id, slot) } finally { Date.now = realNow }
+}
+
+async function saveAt(f, at, change) {
+  const current = f.bank()
+  const realNow = Date.now
+  Date.now = () => at
+  try {
+    await f.main.automations.updateAutomation(f.id, {
+      name: current.name, enabled: current.enabled, profileId: current.profileId, metadataMode: current.metadataMode, timezone: current.timezone,
+      times: current.times, youtubeVisibility: current.youtubeVisibility, youtubeMadeForKids: current.youtubeMadeForKids, accounts: current.accounts, ...change
+    })
+  } finally { Date.now = realNow }
+}
+
+test('adding a time, or switching on, three minutes after it does not post until the next day (BUG-011)', async (t) => {
+  const f = await scheduledBank(t, ['red'])
+  const at = Date.parse('2026-09-28T14:03:00Z')
+  const slot = { time: '14:00', date: '2026-09-28' }
+
+  await saveAt(f, at, { times: ['12:00', '14:00'] })
+  await tickAt(f, at, slot)
+  assert.equal(f.posting.state.uploads.length, 0, 'a time added at 14:03 for 14:00 does not post today')
+  assert.equal(f.bank().content[0].status, 'queued')
+
+  await saveAt(f, at + 60_000, { enabled: false })
+  await saveAt(f, at + 60_000, { enabled: true })
+  await tickAt(f, at + 60_000, slot)
+  assert.equal(f.posting.state.uploads.length, 0, 'switching on at 14:04 does not post the 14:00 slot')
+
+  await saveAt(f, at + 60_000, { timezone: 'Asia/Kolkata', times: ['19:30'] })
+  await tickAt(f, at + 60_000, { time: '19:30', date: '2026-09-28' })
+  assert.equal(f.posting.state.uploads.length, 0, 'a new time zone whose time just passed does not post')
+})
+
+test('a slot that found the queue empty is used up, so clips added a minute later wait (BUG-011)', async (t) => {
+  const f = await scheduledBank(t, ['red'])
+  const queued = f.bank().content[0]
+  f.main.automations.removeAutomationContent(f.id, queued.id)
+  const slot = { time: '12:00', date: '2026-09-28' }
+  await tickAt(f, Date.parse('2026-09-28T12:00:10Z'), slot)
+  assert.equal(f.bank().lastError, 'No queued clips are available.')
+
+  await f.main.automations.addLibraryClipsToAutomation(f.id, f.run, [0])
+  await tickAt(f, Date.parse('2026-09-28T12:02:00Z'), slot)
+  assert.equal(f.posting.state.uploads.length, 0, 'the clip added at 12:02 does not post in the 12:00 slot')
+  assert.equal(f.bank().content.at(-1).status, 'queued')
+})
+
+test('a slot missed while the app was closed still posts in its grace period (BUG-011 keeps this)', async (t) => {
+  const f = await scheduledBank(t, ['red'])
+  // Nothing was saved or attempted at 12:00; BridgeClip opens at 12:03.
+  await tickAt(f, Date.parse('2026-09-28T12:03:00Z'), { time: '12:00', date: '2026-09-28' })
+  await waitFor(() => f.posting.state.uploads.length === 1, 'the missed slot posts')
 })

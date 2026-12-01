@@ -1,0 +1,532 @@
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'fs'
+import { basename, isAbsolute, join, relative, sep } from 'path'
+import { randomUUID } from 'crypto'
+import { shell } from 'electron'
+import { readJson, writeJsonAtomic, writeJsonAtomicAsync } from './json-file'
+import { checkedChoice, loadLongformSettings, longformDataFolder } from './settings'
+import { skillInfo } from './skill'
+import { sendToWindow } from './events'
+import { VOICE_NAME, setVideoVoiceFiles, usableVoice } from './voices'
+import { voiceChanging } from './qwen-turn'
+import { readChapterNote } from './chapter-notes'
+import { styleChatBusy } from './style-busy'
+import { recordKitBase } from './style-kit'
+import { logger, errorSummary } from '../logger'
+import {
+  chapterAssetsReady, chaptersFromJson, chaptersFromScript, currentPhase, phaseDefs, phaseViews, videoStatus,
+  type Approval, type LivePhase, type PhaseDef, type PhaseInputs, type PhaseState, type ProjectFile, type SavedPhaseStatus
+} from './phases'
+import {
+  DEFAULT_LONGFORM_EFFORT, LONGFORM_TASKS, LONGFORM_TASK_INFO, defaultTaskChoice, type LongformTaskChoice, type LongformTaskId
+} from '../../shared/longform'
+import type {
+  PhaseProgress,
+  ApprovalId, NewVideoRequest, PhaseView, SkillTask, VideoDetail, VideoSummary
+} from '../../shared/longform-videos'
+
+/**
+ * Long-form videos on disk: the registry of every video's folder (`<userData>/longform/videos.json`),
+ * each video's project.json (schema 2), creating a video, and the list and detail views. Only the
+ * app writes project.json, one write at a time per video.
+ */
+
+/** Video ids, Claude session ids and agy conversation ids are all UUIDs. */
+export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+export const VIDEO_ID = UUID
+export const STYLE_NAME = /^[a-z0-9-]{1,40}$/
+export const APPROVAL_IDS: readonly ApprovalId[] = ['sources', 'style', 'script', 'storyboard', 'final']
+const PHASE_STATUSES: readonly SavedPhaseStatus[] = ['pending', 'running', 'stopping', 'done', 'paused', 'blocked', 'interrupted', 'skipped']
+export const SKILL_TASKS: readonly SkillTask[] = ['research', 'style', 'script', 'factcheck', 'storyboard', 'voice', 'images', 'sound', 'animate', 'review', 'youtube']
+const MAX_PROJECT_BYTES = 4 * 1024 * 1024
+const MAX_SCRIPT_BYTES = 2 * 1024 * 1024
+const VIDEO_FOLDERS = [
+  'research/imported', 'script', 'style', 'storyboard', 'assets/raw', 'assets/cut', 'audio/narration', 'audio/sfx', 'audio/music',
+  'video', 'renders/chapters', 'review/sheets', 'logs', 'runner', '.work/tmp', '.work/pycache'
+]
+const SHARED_FOLDERS = ['.cache/npm', 'styles', 'library/sfx', 'library/music']
+
+/** What the runner is doing for one video, phase by phase. */
+export type LiveLookup = (videoId: string) => ReadonlyMap<string, LivePhase>
+
+// ---- Registry -----------------------------------------------------------------------------------
+
+export interface VideoEntry {
+  id: string
+  folder: string
+  title: string
+  createdAt: string
+}
+
+function registryPath(): string {
+  return join(longformDataFolder(), 'videos.json')
+}
+
+/**
+ * Only a missing registry reads as empty. A busy or damaged one is an error, because reading it as
+ * empty would let the next save drop every video from the list.
+ */
+export function loadRegistry(): VideoEntry[] {
+  const path = registryPath()
+  if (!existsSync(path)) return []
+  const raw = readJson(path)
+  if (!Array.isArray(raw)) throw new Error(`Could not read the list of Long-form videos (${path}). Try again in a moment; if it keeps failing, the file is damaged.`)
+  return raw.filter((entry): entry is VideoEntry => !!entry && typeof entry === 'object'
+    && typeof entry.id === 'string' && VIDEO_ID.test(entry.id)
+    && typeof entry.folder === 'string' && isAbsolute(entry.folder)
+    && typeof entry.title === 'string' && typeof entry.createdAt === 'string')
+}
+
+function saveRegistry(entries: VideoEntry[]): void {
+  writeJsonAtomic(registryPath(), entries)
+}
+
+export function removeFromRegistry(id: string): void {
+  saveRegistry(loadRegistry().filter((entry) => entry.id !== id))
+}
+
+export function findVideo(id: unknown): VideoEntry {
+  if (typeof id !== 'string' || !VIDEO_ID.test(id)) throw new Error('Invalid video')
+  const entry = loadRegistry().find((video) => video.id === id)
+  if (!entry) throw new Error('That video is no longer in BridgeClip’s list.')
+  return entry
+}
+
+// ---- project.json ---------------------------------------------------------------------------------
+
+function projectPath(folder: string): string {
+  return join(folder, 'project.json')
+}
+
+function record(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null
+}
+
+function checkedApproval(raw: unknown): Approval | null {
+  const value = record(raw)
+  if (!value || typeof value.at !== 'string' || (value.by !== 'user' && value.by !== 'autonomous')) return null
+  return { at: value.at, by: value.by, note: typeof value.note === 'string' ? value.note : '' }
+}
+
+/** A choice saved without an effort (a hand-run project) gets the default effort. */
+function savedChoice(task: LongformTaskId, raw: unknown): LongformTaskChoice | null {
+  const value = record(raw)
+  return value ? checkedChoice(task, { effort: DEFAULT_LONGFORM_EFFORT, ...value }) : null
+}
+
+function normalizedPhase(raw: unknown): PhaseState {
+  const value = record(raw) ?? {}
+  const text = (key: string): string | null => (typeof value[key] === 'string' ? value[key] as string : null)
+  const phase = value as unknown as PhaseState
+  phase.status = PHASE_STATUSES.includes(value.status as SavedPhaseStatus) ? value.status as SavedPhaseStatus : 'pending'
+  phase.startedAt = text('startedAt')
+  phase.finishedAt = text('finishedAt')
+  phase.tokens = typeof value.tokens === 'number' && Number.isFinite(value.tokens) ? value.tokens : null
+  phase.reason = text('reason')
+  phase.resumeAfter = text('resumeAfter') && Number.isFinite(Date.parse(text('resumeAfter')!)) ? text('resumeAfter') : null
+  phase.outOfDate = value.outOfDate === true
+  phase.task = SKILL_TASKS.includes(value.task as SkillTask) ? value.task as SkillTask : null
+  phase.session = typeof value.session === 'string' && UUID.test(value.session) ? value.session : null
+  phase.rounds = typeof value.rounds === 'number' && value.rounds >= 0 ? Math.floor(value.rounds) : 0
+  if (typeof value.noteUpdatedAt !== 'string') delete phase.noteUpdatedAt
+  if (value.fixRun !== true) delete phase.fixRun
+  if (value.renderPending !== true) delete phase.renderPending
+  if (typeof value.noRenderRuns !== 'number' || !Number.isInteger(value.noRenderRuns) || value.noRenderRuns < 1) delete phase.noRenderRuns
+  if (value.restoredRender !== true) delete phase.restoredRender
+  if (value.styleRedo !== true) delete phase.styleRedo
+  const choices = record(value.choices)
+  if (choices) {
+    for (const key of Object.keys(choices)) {
+      const choice = LONGFORM_TASKS.includes(key as LongformTaskId) ? savedChoice(key as LongformTaskId, choices[key]) : null
+      if (choice) choices[key] = choice
+      else delete choices[key]
+    }
+  } else {
+    delete phase.choices
+  }
+  return phase
+}
+
+/**
+ * Fills what a hand-made or older project.json leaves out, in place, so a write keeps every field
+ * the app doesn't know. A task choice that isn't valid becomes the default.
+ */
+export function normalizeProject(raw: unknown): ProjectFile | null {
+  const project = record(raw)
+  if (!project) return null
+  const object = (key: string): Record<string, unknown> => {
+    if (!record(project[key])) project[key] = {}
+    return project[key] as Record<string, unknown>
+  }
+  for (const key of ['topic', 'slug', 'createdAt', 'style'] as const) if (typeof project[key] !== 'string') project[key] = ''
+  if (typeof project.targetMinutes !== 'number') project.targetMinutes = 0
+  project.newStyle = project.newStyle === true
+  project.autonomous = project.autonomous === true
+  if (project.runMode !== 'one-go') project.runMode = 'phases'
+  const youtube = object('youtube')
+  youtube.enabled = youtube.enabled === true
+  const models = object('models')
+  for (const task of LONGFORM_TASKS) {
+    const choice = savedChoice(task, models[task])
+    if (!choice) models[task] = defaultTaskChoice(task)
+    else if (record(models[task])!.effort === undefined) models[task] = { ...record(models[task]), effort: choice.effort }
+  }
+  const approvals = object('approvals')
+  for (const id of APPROVAL_IDS) approvals[id] = checkedApproval(approvals[id])
+  const tasks = object('tasks')
+  for (const key of Object.keys(tasks)) if (!record(tasks[key])) tasks[key] = {}
+  const phases = object('phases')
+  for (const key of Object.keys(phases)) phases[key] = normalizedPhase(phases[key])
+  return project as unknown as ProjectFile
+}
+
+export function readProject(folder: string): ProjectFile {
+  if (!existsSync(projectPath(folder))) throw new Error(`This video’s folder or its project.json is missing: ${folder}`)
+  const project = normalizeProject(readJson(projectPath(folder), MAX_PROJECT_BYTES))
+  if (!project) throw new Error('This video’s project.json could not be read. Fix or restore it, then try again.')
+  return project
+}
+
+export function tryReadProject(folder: string): ProjectFile | null {
+  try { return readProject(folder) } catch { return null }
+}
+
+/** `phases.<id>`, made when missing. */
+export function phaseState(project: ProjectFile, id: string): PhaseState {
+  project.phases[id] ??= normalizedPhase({})
+  return project.phases[id]
+}
+
+export function taskState(project: ProjectFile, task: SkillTask): ProjectFile['tasks'][string] {
+  project.tasks[task] ??= {}
+  return project.tasks[task]
+}
+
+/** Adds a value to a list field once. */
+export function addOnce(list: string[] | undefined, value: string): string[] {
+  const values = Array.isArray(list) ? list.filter((entry) => typeof entry === 'string') : []
+  return values.includes(value) ? values : [...values, value]
+}
+
+const writeQueues = new Map<string, Promise<unknown>>()
+
+/**
+ * Reads project.json fresh, changes it and writes it back atomically. Writes for one video run one
+ * after another, so two phases running at once (Voice and Images) never lose each other's changes.
+ */
+export function updateProject(video: VideoEntry, change: (project: ProjectFile) => void): Promise<ProjectFile> {
+  const previous = writeQueues.get(video.id) ?? Promise.resolve()
+  const next = previous.then(async () => {
+    const project = readProject(video.folder)
+    change(project)
+    await writeJsonAtomicAsync(projectPath(video.folder), project)
+    return project
+  })
+  const settled = next.then(() => undefined, () => undefined)
+  writeQueues.set(video.id, settled)
+  void settled.then(() => { if (writeQueues.get(video.id) === settled) writeQueues.delete(video.id) })
+  void next.then(() => sendToWindow('longform:videoChanged', { videoId: video.id }), () => {})
+  return next
+}
+
+// ---- Files the phase rules read ---------------------------------------------------------------------
+
+export function phaseInputs(folder: string): PhaseInputs {
+  let chapters = chaptersFromJson(readJson(join(folder, 'video', 'chapters.json')))
+  if (!chapters) {
+    try {
+      const script = join(folder, 'script', 'script.md')
+      if (statSync(script).size <= MAX_SCRIPT_BYTES) chapters = chaptersFromScript(readFileSync(script, 'utf8'))
+    } catch { /* no script yet */ }
+  }
+  let files: { storyboard: unknown; assets: unknown; manifest: unknown } | null = null
+  return {
+    chapters,
+    chapterAssetsReady: (chapterId) => {
+      files ??= {
+        storyboard: readJson(join(folder, 'storyboard', 'storyboard.json')),
+        assets: readJson(join(folder, 'storyboard', 'assets.json')),
+        manifest: readJson(join(folder, 'assets', 'manifest.json'))
+      }
+      return chapterAssetsReady(chapterId, files.storyboard, files.assets, files.manifest)
+    },
+    // A note that can't be read shows as none here; the run itself reports why (taskPrompt reads it again).
+    chapterNote: (chapterId) => {
+      try { return readChapterNote(folder, chapterId) || null } catch { return null }
+    }
+  }
+}
+
+export function readFactcheck(folder: string): unknown {
+  return readJson(join(folder, 'script', 'factcheck.json'))
+}
+
+/** The phase table and views for one video as it is now. */
+export function videoPhases(
+  video: VideoEntry, project: ProjectFile, live: ReadonlyMap<string, LivePhase>, progress: ReadonlyMap<string, PhaseProgress> = new Map()
+): { defs: PhaseDef[]; inputs: PhaseInputs; views: PhaseView[] } {
+  const inputs = phaseInputs(video.folder)
+  const defs = phaseDefs(project, inputs.chapters)
+  return { defs, inputs, views: phaseViews(project, defs, inputs, live, progress) }
+}
+
+// ---- Views ----------------------------------------------------------------------------------------------
+
+function summaryOf(video: VideoEntry, project: ProjectFile | null, views: PhaseView[]): VideoSummary {
+  const current = currentPhase(views)
+  return {
+    id: video.id,
+    title: project?.workingTitle || video.title,
+    topic: project?.topic || video.title,
+    slug: project?.slug || basename(video.folder),
+    folder: video.folder,
+    folderExists: existsSync(video.folder),
+    createdAt: video.createdAt,
+    runMode: project?.runMode ?? 'phases',
+    targetMinutes: project?.targetMinutes ?? 0,
+    status: views.length ? videoStatus(views) : 'idle',
+    phasesDone: views.filter((view) => view.status === 'done' || view.status === 'skipped').length,
+    phasesTotal: views.length,
+    current: current ? { phaseId: current.id, label: current.label, status: current.status } : null
+  }
+}
+
+export function videoSummaries(live: LiveLookup): VideoSummary[] {
+  return loadRegistry().map((video) => {
+    const project = tryReadProject(video.folder)
+    return summaryOf(video, project, project ? videoPhases(video, project, live(video.id)).views : [])
+  })
+}
+
+export function videoDetail(id: unknown, live: LiveLookup, progressFor: (videoId: string) => ReadonlyMap<string, PhaseProgress> = () => new Map()): VideoDetail {
+  const video = findVideo(id)
+  const project = readProject(video.folder)
+  const { views } = videoPhases(video, project, live(video.id), progressFor(video.id))
+  const accounts: VideoDetail['accounts'] = {}
+  for (const task of SKILL_TASKS) {
+    const account = project.tasks[task]?.account
+    if (typeof account === 'string' && account) accounts[task] = account
+  }
+  const models = Object.fromEntries(LONGFORM_TASKS.map((task) => [task, checkedChoice(task, project.models[task]) ?? defaultTaskChoice(task)])) as Record<LongformTaskId, LongformTaskChoice>
+  return {
+    ...summaryOf(video, project, views),
+    style: project.style,
+    newStyle: project.newStyle,
+    autonomous: project.autonomous,
+    youtube: project.youtube.enabled,
+    models,
+    phases: views,
+    accounts
+  }
+}
+
+// ---- Styles and the folder ----------------------------------------------------------------------------
+
+/** Folder names under `<storage>/styles` that hold a style.json. */
+export function styles(): string[] {
+  const storage = loadLongformSettings().storageFolder
+  if (!storage) return []
+  try {
+    return readdirSync(join(storage, 'styles'), { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && STYLE_NAME.test(entry.name) && existsSync(join(storage, 'styles', entry.name, 'style.json')))
+      .map((entry) => entry.name)
+      .sort()
+  } catch {
+    return []
+  }
+}
+
+export async function openVideoFolder(id: unknown): Promise<boolean> {
+  const video = findVideo(id)
+  if (!existsSync(video.folder)) return false
+  return (await shell.openPath(video.folder)) === ''
+}
+
+// ---- Creating a video -------------------------------------------------------------------------------------
+
+function text(raw: unknown, max: number, what: string): string {
+  if (raw === undefined || raw === null) return ''
+  if (typeof raw !== 'string') throw new Error(`Invalid ${what}`)
+  const value = raw.trim()
+  if (value.length > max) throw new Error(`Keep the ${what} under ${max} characters.`)
+  return value
+}
+
+/** Everything the New video form sends, checked. The renderer is not trusted. */
+export function checkedRequest(raw: unknown): NewVideoRequest {
+  const value = record(raw)
+  if (!value) throw new Error('Invalid video request')
+  const topic = text(value.topic, 200, 'topic')
+  if (topic.length < 3) throw new Error('Write a topic of at least 3 characters.')
+  const targetMinutes = value.targetMinutes
+  if (typeof targetMinutes !== 'number' || !Number.isInteger(targetMinutes) || targetMinutes < 5 || targetMinutes > 10) {
+    throw new Error('Choose a length between 5 and 10 minutes.')
+  }
+  const style = typeof value.style === 'string' ? value.style.trim() : ''
+  if (!STYLE_NAME.test(style)) throw new Error('Name the style with 1–40 lowercase letters, digits or dashes, for example “default”.')
+  const flag = (key: string): boolean => {
+    if (typeof value[key] !== 'boolean') throw new Error('Invalid video request')
+    return value[key] as boolean
+  }
+  // Missing means the style's voice, as before saved voices existed.
+  const voice = value.voice === undefined || value.voice === null ? null : value.voice
+  if (voice !== null && (typeof voice !== 'string' || !VOICE_NAME.test(voice))) throw new Error('Invalid voice')
+  if (value.researchMode !== 'auto' && value.researchMode !== 'imported' && value.researchMode !== 'both') throw new Error('Invalid research mode')
+  if (value.runMode !== 'one-go' && value.runMode !== 'phases') throw new Error('Invalid run mode')
+  const rawModels = record(value.models)
+  if (!rawModels) throw new Error('Invalid task models')
+  const models = {} as Record<LongformTaskId, LongformTaskChoice>
+  for (const task of LONGFORM_TASKS) {
+    const choice = checkedChoice(task, rawModels[task])
+    if (!choice) throw new Error(`That model, provider or effort is not allowed for ${LONGFORM_TASK_INFO.find((info) => info.id === task)!.label}.`)
+    models[task] = choice
+  }
+  return {
+    topic,
+    targetMinutes,
+    audience: text(value.audience, 300, 'audience'),
+    angle: text(value.angle, 1000, 'angle'),
+    notes: text(value.notes, 5000, 'notes'),
+    style,
+    newStyle: flag('newStyle'),
+    voice,
+    researchMode: value.researchMode,
+    runMode: value.runMode,
+    autonomous: flag('autonomous'),
+    youtube: flag('youtube'),
+    models
+  }
+}
+
+/** The topic in kebab-case, at most 60 characters. */
+export function slugify(topic: string): string {
+  const slug = topic.normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-').replace(/^-+/, '').slice(0, 60).replace(/-+$/, '')
+  return slug || 'video'
+}
+
+/** Claims `projects/<slug>`, or `-2`, `-3`… when it is taken. mkdir fails on an existing folder, so two creates can't share one. */
+function claimFolder(projects: string, slug: string): { folder: string; slug: string } {
+  for (let n = 1; n < 1000; n++) {
+    const name = n === 1 ? slug : `${slug}-${n}`
+    const folder = join(projects, name)
+    try {
+      mkdirSync(folder)
+      return { folder, slug: name }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+    }
+  }
+  throw new Error('Too many videos share this topic. Change the topic a little.')
+}
+
+function briefText(request: NewVideoRequest, voiceTitle: string | null): string {
+  const yes = (value: boolean): string => (value ? 'yes' : 'no')
+  const research = { auto: 'BridgeClip researches the topic', imported: 'only the reports you attach', both: 'your reports plus its own research' }[request.researchMode]
+  return [
+    `# ${request.topic}`,
+    '',
+    `- Length: about ${request.targetMinutes} minutes`,
+    `- Audience: ${request.audience || 'not given'}`,
+    `- Angle: ${request.angle || 'not given; the research suggests three'}`,
+    `- Style: ${request.style}${request.newStyle ? ' (a new style, made first)' : ''}`,
+    `- Voice: ${voiceTitle ? `the saved voice “${voiceTitle}” (voice/ref.wav), for this video only` : 'the style’s voice'}`,
+    `- Research: ${research}`,
+    `- YouTube files: ${yes(request.youtube)}`,
+    `- Runs: ${request.runMode === 'one-go' ? 'in one go' : 'one phase at a time'}`,
+    `- Stops for approvals: ${yes(!request.autonomous)}`,
+    '',
+    '## Notes',
+    '',
+    request.notes || 'None.',
+    ''
+  ].join('\n')
+}
+
+function projectFor(request: NewVideoRequest, slug: string, skillVersion: string | null, voiceTitle: string | null): Record<string, unknown> {
+  const qwen = loadLongformSettings().qwen
+  return {
+    schema: 2,
+    skill: 'armaan-longform',
+    skillVersion,
+    createdAt: new Date().toISOString(),
+    topic: request.topic,
+    slug,
+    targetMinutes: request.targetMinutes,
+    audience: request.audience,
+    language: 'English',
+    angle: request.angle,
+    notes: request.notes,
+    style: request.style,
+    newStyle: request.newStyle,
+    autonomous: request.autonomous,
+    runMode: request.runMode,
+    youtube: { enabled: request.youtube },
+    research: { mode: request.researchMode, imported: [] },
+    voice: {
+      engine: 'qwen3-tts', device: 'cpu', designModel: qwen.designModel, model: qwen.baseModel,
+      voice: request.voice ? 'voice/ref.wav' : 'style/voice/ref.wav', speed: qwen.speed, allowKokoroFallback: false,
+      preset: request.voice, presetTitle: voiceTitle
+    },
+    output: { width: 1920, height: 1080, fps: 30 },
+    models: { ...request.models, voice: { provider: 'local' } },
+    approvals: Object.fromEntries(APPROVAL_IDS.map((id) => [id, null])),
+    tasks: {},
+    phases: {}
+  }
+}
+
+/** Folders at a style's top that a video's copy of the style leaves out (Next plan, Phase 3). */
+const STYLE_APP_FOLDERS = new Set(['.chat', '.versions', '.work', 'runner'])
+
+/** True for what a video's style copy takes: everything but the Style workspace's own folders at the style's top. */
+export function styleCopyFilter(styleRoot: string, source: string): boolean {
+  const rel = relative(styleRoot, source)
+  if (!rel) return true
+  const parts = rel.split(sep)
+  // The reference board (refs/inputs) is the workspace's: no video task reads it, and it can be 900 MB.
+  return !STYLE_APP_FOLDERS.has(parts[0]) && !(parts[0] === 'refs' && parts[1] === 'inputs')
+}
+
+/** Makes the video's folder, project.json and brief.md, and adds it to the registry. Starts nothing. */
+export async function createVideoFiles(raw: unknown): Promise<VideoEntry> {
+  const request = checkedRequest(raw)
+  const storage = loadLongformSettings().storageFolder
+  if (!storage || !existsSync(storage) || !statSync(storage).isDirectory()) throw new Error('Choose a storage folder in Long-form Settings first.')
+  const skill = skillInfo()
+  if (!skill.found) throw new Error('The armaan-longform skill was not found. Install it in ~/.claude/skills/armaan-longform, then try again.')
+  const styleFolder = join(storage, 'styles', request.style)
+  const styleExists = existsSync(join(styleFolder, 'style.json'))
+  if (!request.newStyle && !styleExists) throw new Error('That style doesn’t exist yet. Tick New style to make it.')
+  if (request.newStyle && styleExists) throw new Error('A style with that name already exists. Pick it from the list, or give the new style another name.')
+  if (!request.newStyle && voiceChanging(`style:${request.style}`)) throw new Error('This style’s voice is being changed. Try again in a moment.')
+  if (styleChatBusy(request.style)) throw new Error('The Style workspace is changing this style right now. Start the video once it has finished.')
+  // Checked before the folder is made: the voice must still be in the list, with its clip and words.
+  const voiceTitle = request.voice ? usableVoice(request.voice).use.title : null
+
+  for (const folder of SHARED_FOLDERS) mkdirSync(join(storage, folder), { recursive: true })
+  const projects = join(storage, 'projects')
+  mkdirSync(projects, { recursive: true })
+  const claimed = claimFolder(projects, slugify(request.topic))
+  try {
+    for (const folder of VIDEO_FOLDERS) mkdirSync(join(claimed.folder, folder), { recursive: true })
+    // A real copy, never a link: changing the style later never changes this video. The Style
+    // workspace's chat and versions (and any scratch space) stay behind: a video needs only the look.
+    if (!request.newStyle) {
+      cpSync(styleFolder, join(claimed.folder, 'style'), { recursive: true, dereference: true, force: true, filter: (source) => styleCopyFilter(styleFolder, source) })
+      // Which motion kit the copy starts from, so pieces the chapters add can later go back into the style
+      // safely. Without the record a later copy only waits for the person, so a failure here isn't fatal.
+      try { recordKitBase(claimed.folder) } catch (error) { logger.warn('longform.style_kit.base_not_recorded', errorSummary(error)) }
+    }
+    // A saved voice is copied too: deleting it from the list later never changes this video.
+    if (request.voice) await setVideoVoiceFiles(claimed.folder, request.voice)
+    await writeJsonAtomicAsync(projectPath(claimed.folder), projectFor(request, claimed.slug, skill.version, voiceTitle))
+    writeFileSync(join(claimed.folder, 'brief.md'), briefText(request, voiceTitle), 'utf8')
+  } catch (error) {
+    // The folder was made a moment ago by this call, so nothing else is in it.
+    rmSync(claimed.folder, { recursive: true, force: true })
+    throw error
+  }
+  const entry: VideoEntry = { id: randomUUID(), folder: claimed.folder, title: request.topic, createdAt: new Date().toISOString() }
+  saveRegistry([entry, ...loadRegistry()])
+  return entry
+}

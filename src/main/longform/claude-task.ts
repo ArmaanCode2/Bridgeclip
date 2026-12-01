@@ -1,0 +1,182 @@
+import { createInterface } from 'readline'
+import { once } from 'events'
+import { resolveCli, spawnCli } from '../assistant/cli-process'
+import { MCP_SERVER_NAME, MCP_TOKEN_ENV } from '../assistant/providers'
+import { describeCliFailure } from '../assistant/stream-parsers'
+import { checkAgy, lastAgyStatus } from './agy'
+import { countUntrackedAgyRuns } from './agy-gate'
+import { logger, errorSummary } from '../logger'
+import { IMAGE_TASKS, openTaskTools } from './mcp-tools'
+import { accountLabel } from './settings'
+import { NO_LOG, clip, interruptedOutcome, outcome, readTaskLog, taskEnvironment, taskPrompt, type TaskContext, type TaskOutcome } from './task-common'
+import type { SkillTask } from '../../shared/longform-videos'
+
+/**
+ * Runs one skill task in Claude Code (docs/LONGFORM_PHASE2.md § Running a task). Write and Edit
+ * reach only the video folder and the storage folder, and the task asks for images and sounds
+ * through BridgeClip's own MCP tools. Bash can't be fenced: a task can run any command as the
+ * person, and `Bash(agy:*)` only stops a command that starts with agy. So only the tasks that need
+ * the web get WebSearch and WebFetch, and after each task any agy conversation BridgeClip didn't
+ * start is counted against the agy pacing limits and shown in Activity (BUG-019).
+ */
+
+/** A tool call (an image run waiting on the agy gate) may take this long. */
+const MCP_TOOL_TIMEOUT_MS = 3 * 60 * 60 * 1000
+const STDERR_LIMIT = 16 * 1024
+/** Claude Code's usage-limit wording (the same phrases describeCliFailure matches). */
+const USAGE_LIMIT = /rate limit|usage limit|session limit|you've hit your limit|you’ve hit your limit/i
+
+export const CLAUDE_TASK_TOOLS = ['Bash', 'Read', 'Glob', 'Grep', 'Skill', 'WebSearch', 'WebFetch', 'TodoWrite', 'Agent', `mcp__${MCP_SERVER_NAME}`]
+
+/** The tasks whose skill steps search and read the web (tasks/research.md, tasks/factcheck.md). */
+export const WEB_TASKS: readonly SkillTask[] = ['research', 'factcheck']
+
+/** A task's allowed tools: every task's, plus web search and fetch only where the task needs them. */
+export function claudeTaskTools(task: SkillTask): string[] {
+  return CLAUDE_TASK_TOOLS.filter((tool) => WEB_TASKS.includes(task) || (tool !== 'WebSearch' && tool !== 'WebFetch'))
+}
+
+export function claudeTaskArgs(options: { task: SkillTask; prompt: string; model: string; effort: string; storageFolder: string; mcpUrl: string; resumeSession: string | null }): string[] {
+  // The token stays out of argv: Claude Code reads it from the child's environment.
+  const mcpConfig = JSON.stringify({
+    mcpServers: {
+      [MCP_SERVER_NAME]: { type: 'http', url: options.mcpUrl, headers: { Authorization: `Bearer \${${MCP_TOKEN_ENV}}` } }
+    }
+  })
+  const args = [
+    '-p', options.prompt,
+    '--model', options.model,
+    '--effort', options.effort,
+    '--output-format', 'stream-json',
+    '--verbose',
+    '--permission-mode', 'acceptEdits',
+    '--add-dir', options.storageFolder,
+    '--allowedTools', claudeTaskTools(options.task).join(','),
+    // A prefix rule: it stops `agy …`, not a full path, a shell or a script. runClaudeTask counts those afterwards.
+    '--disallowedTools', 'Bash(agy:*)', 'Bash(agy.exe:*)',
+    '--setting-sources', 'user',
+    '--strict-mcp-config',
+    '--mcp-config', mcpConfig
+  ]
+  if (options.resumeSession) args.push('--resume', options.resumeSession)
+  return args
+}
+
+/** The account label for tasks that may make images. Uses this session's last agy check when there is one. */
+async function imageAccount(task: SkillTask): Promise<string | null> {
+  if (!IMAGE_TASKS.includes(task)) return null
+  const status = lastAgyStatus() ?? await checkAgy().catch(() => null)
+  return status?.email ? accountLabel(status.email) ?? status.email : null
+}
+
+function record(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null
+}
+
+/** Tokens a `result` line reports: input, output and cache writes (cache reads are left out). */
+function resultTokens(event: Record<string, unknown>): number {
+  const usage = record(event.usage)
+  if (!usage) return 0
+  const count = (key: string): number => (typeof usage[key] === 'number' && Number.isFinite(usage[key]) ? usage[key] as number : 0)
+  return count('input_tokens') + count('output_tokens') + count('cache_creation_input_tokens')
+}
+
+/**
+ * agy the task ran itself (a full path, a shell, a script), past the `Bash(agy:*)` rule: each agy
+ * conversation that no gate run started while the task ran is counted against the pacing limits and
+ * shown in Activity. It might be the person's own agy use, so it is not filed under the video.
+ */
+function countUntrackedAgy(context: TaskContext, startedAt: number): void {
+  try {
+    const found = countUntrackedAgyRuns(startedAt, context.videoId)
+    for (const conversation of found) {
+      const at = new Date(conversation.startedAt).toISOString()
+      // No conversation id: it may be the person's own agy use elsewhere, so it is never filed under the
+      // video (Delete video removes the video's conversations); it is only counted and shown.
+      context.onAgyRun({
+        conversationId: null, images: 0, result: 'ok', account: null, startedAt: at, endedAt: at,
+        detail: 'agy ran outside BridgeClip’s pacing while this task ran (by the task, or elsewhere on this computer). Counted against your agy limits.'
+      }, 'images')
+    }
+  } catch (error) {
+    logger.warn('longform.claude_task.untracked_agy_check_failed', errorSummary(error))
+  }
+}
+
+export async function runClaudeTask(context: TaskContext): Promise<TaskOutcome> {
+  const cli = await resolveCli('claude')
+  if (!cli) return outcome('blocked', 'Claude Code is not installed. Install it, sign in once in a terminal, then start the phase again.')
+  if (context.signal.aborted) return interruptedOutcome(context)
+  const account = await imageAccount(context.task)
+  const tools = await openTaskTools({
+    videoId: context.videoId,
+    videoFolder: context.videoFolder,
+    storageFolder: context.storageFolder,
+    task: context.task,
+    onAgyRun: (run) => context.onAgyRun(run, 'images')
+  })
+  try {
+    const args = claudeTaskArgs({
+      task: context.task,
+      prompt: taskPrompt(context, account),
+      model: context.choice.model,
+      effort: context.choice.effort,
+      storageFolder: context.storageFolder,
+      mcpUrl: tools.url,
+      resumeSession: context.resumeSession
+    })
+    const env = taskEnvironment(cli.pathValue, context, { [MCP_TOKEN_ENV]: tools.token, MCP_TOOL_TIMEOUT: String(MCP_TOOL_TIMEOUT_MS) })
+    const startedAt = Date.now()
+    const run = spawnCli(cli, args, { cwd: context.videoFolder, env })
+    run.child.stdin?.on('error', () => {})
+    run.child.stdin?.end()
+    const stop = (): void => run.stop()
+    context.signal.addEventListener('abort', stop, { once: true })
+    if (context.signal.aborted) run.stop()
+
+    let usageLimited = false
+    let resultError: string | null = null
+    let stderr = ''
+    run.child.stderr?.on('data', (chunk: Buffer) => { stderr = (stderr + chunk.toString('utf8')).slice(-STDERR_LIMIT) })
+    const lines = run.child.stdout ? createInterface({ input: run.child.stdout, crlfDelay: Infinity }) : null
+    lines?.on('line', (line) => {
+      const trimmed = line.trim()
+      if (!trimmed.startsWith('{')) return
+      let event: Record<string, unknown> | null
+      try { event = record(JSON.parse(trimmed)) } catch { return }
+      if (!event || typeof event.parent_tool_use_id === 'string') return
+      // Saved at once, so a crash right after still leaves a session to continue or delete.
+      if (event.type === 'system' && event.subtype === 'init' && typeof event.session_id === 'string') context.onSession(event.session_id)
+      if (event.type === 'result') {
+        if (typeof event.session_id === 'string') context.onSession(event.session_id)
+        const tokens = resultTokens(event)
+        if (tokens > 0) context.onTokens(tokens)
+        const isError = event.is_error === true || (typeof event.subtype === 'string' && event.subtype !== 'success')
+        if (isError) {
+          const message = typeof event.result === 'string' && event.result.trim() ? event.result : String(event.subtype ?? 'error').replace(/_/g, ' ')
+          resultError = clip(message, 400)
+          if (USAGE_LIMIT.test(message)) usageLimited = true
+        }
+      }
+    })
+    const linesDone = lines ? once(lines, 'close').catch(() => undefined) : Promise.resolve()
+    const { code } = await run.exited
+    // The last line may still be in the reader; a spawn failure may never close it.
+    await Promise.race([linesDone, new Promise((resolve) => setTimeout(resolve, 2000))])
+    context.signal.removeEventListener('abort', stop)
+    countUntrackedAgy(context, startedAt)
+
+    if (context.signal.aborted) return interruptedOutcome(context)
+    if (usageLimited || (!resultError && code !== 0 && USAGE_LIMIT.test(stderr))) {
+      return outcome('paused', 'Your Claude plan reached its usage limit. Continue this phase after it resets.', null, true)
+    }
+    const log = readTaskLog(context, startedAt)
+    if (log) return log
+    const reason = resultError
+      ? `Claude Code stopped: ${resultError}`
+      : code !== 0 && stderr.trim() ? describeCliFailure('claude', stderr, code) : NO_LOG
+    return outcome('blocked', reason, null, true)
+  } finally {
+    tools.close()
+  }
+}

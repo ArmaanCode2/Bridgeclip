@@ -1089,11 +1089,16 @@ def bridge_face_dropouts(
             i += 1
             continue
         first, last = before or gap, after or gap
-        points = [(first.start_ms + t, x, y) for part in (before, after) if part is not None
+        # Each part's keyframes are on its own clock: place them by that part's own start.
+        points = [(part.start_ms + t, x, y) for part in (before, after) if part is not None
                   for t, x, y in (part.focus_path or [(0, *(
                       (part.people[0].cx, part.people[0].cy) if part.people else (.5, .5)))])]
         start = first.start_ms
-        path = [(t - start, x, y) for t, x, y in points]
+        # In time order, one keyframe per time (a later part's keyframe wins a tie).
+        by_time: dict[float, tuple[float, float, float]] = {}
+        for t, x, y in points:
+            by_time[t - start] = (t - start, x, y)
+        path = [by_time[t] for t in sorted(by_time)]
         if path[0][0] > 0:
             path.insert(0, (0, *_path_at(path, 0)))
         merged = ShotLayout(
@@ -1578,7 +1583,8 @@ def simplify_path(path: list[tuple[float, float, float]]) -> list[tuple[float, f
             t1, x1, y1 = path[b]
             for i in range(a + 1, b):
                 t, x, y = path[i]
-                fraction = (t - t0) / (t1 - t0)
+                # Two keyframes at the same time must not divide by zero (as in _path_at).
+                fraction = (t - t0) / max(t1 - t0, 1e-3)
                 error = max(abs(x - (x0 + (x1 - x0) * fraction)),
                             abs(y - (y0 + (y1 - y0) * fraction)))
                 if error > worst_error:
@@ -1757,7 +1763,8 @@ VISION_SCHEMA: dict[str, Any] = {
 # limit still in force after the client waited, would hold up every later frame.
 VISION_FATAL_REASONS = ("auth", "model_not_found", "endpoint_not_found", "model_missing", "url_missing",
                         "timeout", "rate_limit", "quota", "plan_limit", "claude_auth", "claude_billing", "claude_model",
-                        "claude_timeout", "not_installed", "outdated")
+                        "claude_timeout", "not_installed", "outdated",
+                        "agy_auth", "agy_limit", "agy_model", "agy_timeout", "agy_not_installed")
 VISION_REJECTIONS_BEFORE_OFF = 2
 # Longest wait for one frame check from a custom endpoint, whatever the planner may wait.
 VISION_TIMEOUT_LIMIT_SECONDS = 300.0

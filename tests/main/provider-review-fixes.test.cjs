@@ -78,7 +78,7 @@ test('100.64.0.0/10 is blocked, and only that range', () => {
 // ---- local Whisper must be local ---------------------------------------------------------
 
 test('a Whisper server URL passes only if it is this computer or a private network, with the plain reason otherwise', () => {
-  assert.equal(LOCAL_WHISPER_URL_MESSAGE, 'Local Whisper must run on this computer or your private network. For a cloud service use Cloud transcription.')
+  assert.equal(LOCAL_WHISPER_URL_MESSAGE, 'Local Whisper must run on this computer or your private network. For a cloud service, choose Your endpoint under Speech to text.')
   assert.deepEqual(checkLocalWhisperUrl(''), { ok: true, url: '' })
   assert.deepEqual(checkLocalWhisperUrl('  '), { ok: true, url: '' })
   for (const url of ['http://localhost:8000/v1', 'http://127.0.0.1:8000/v1/', 'http://192.168.1.2:9000', 'https://10.0.0.7/v1', 'http://my-nas.local:8000/v1']) {

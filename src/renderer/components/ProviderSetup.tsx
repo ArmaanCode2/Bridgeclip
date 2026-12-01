@@ -8,13 +8,14 @@ import { PROVIDER_LINKS } from '../config/brand'
 import {
   AI_PROVIDER_LABELS, DEFAULT_GEMINI_MODEL, DEFAULT_OPENAI_COMPATIBLE_TIMEOUT, GEMINI_MODEL_SUGGESTIONS, MAX_MODEL_PRESETS, MAX_MODEL_PRESET_NAME,
   OPENAI_COMPATIBLE_TIMEOUTS, PROVIDER_CHECK_LABELS, aiProviderChange, modelPresetLabel,
-  testSubject, visionAdvice,
+  testSubject, transcriptionTestSubject, visionAdvice,
   checkEndpointUrl, checkLocalWhisperUrl, isLocalEndpoint, isSafeModelName, localWhisperModeChange, looksLikeOllama,
   type AiProvider, type OpenaiCompatibleTimeout, type ProviderCheck, type TranscriptionSource
 } from '../../shared/providers'
-import type { LocalWhisperStatus, ProviderTestResult, PublicModelPreset } from '../../preload/index'
+import type { LocalWhisperStatus, ProviderTestResult, PublicModelPreset, TranscriptionTestResult } from '../../preload/index'
 import { ApiKeyInput } from './ApiKeyInput'
 import { ClaudePlanFields } from './ClaudePlanFields'
+import { AgyPlanFields } from './AgyPlanFields'
 import { WhisperModelsPanel } from './WhisperModelsPanel'
 import { LOCAL_WHISPER_LANGUAGES, type LocalWhisperLanguage } from '../../shared/whisper-models'
 import { Select } from './ui/Select'
@@ -34,8 +35,9 @@ export type CommitSettings = (patch: SettingsPatch) => Promise<string | null>
 
 type Keys = ReturnType<typeof useApiKeyDrafts>
 
-const PROVIDER_CHOICES: { id: 'claude-plan' | 'openrouter' | 'gemini'; title: string; description: string }[] = [
+const PROVIDER_CHOICES: { id: 'claude-plan' | 'agy-plan' | 'openrouter' | 'gemini'; title: string; description: string }[] = [
   { id: 'claude-plan', title: AI_PROVIDER_LABELS['claude-plan'], description: 'Picks clips with your own plan, through Claude Code on this computer. No key needed.' },
+  { id: 'agy-plan', title: AI_PROVIDER_LABELS['agy-plan'], description: 'Picks clips with your Google plan, through agy on this computer. No key needed.' },
   { id: 'openrouter', title: AI_PROVIDER_LABELS.openrouter, description: 'One key for everything. Includes Jev review and automatic failover.' },
   { id: 'gemini', title: AI_PROVIDER_LABELS.gemini, description: 'Your own Google AI Studio key. Picks clips and frames the shots.' }
 ]
@@ -134,10 +136,10 @@ export function ProviderPicker({ commit, compact = false }: { commit: CommitSett
 
   return (
     <div>
-      <div role="radiogroup" aria-label="AI provider" className={cn('grid gap-2', compact ? 'grid-cols-2' : 'grid-cols-1 sm:grid-cols-3')}>
+      <div role="radiogroup" aria-label="AI provider" className={cn('grid gap-2', compact ? 'grid-cols-2' : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-4')}>
         {PROVIDER_CHOICES.map((choice, index) => {
           const chosen = aiProvider === choice.id
-          const ready = choice.id === 'claude-plan' || (choice.id === 'openrouter' ? openrouterConfigured : geminiConfigured)
+          const ready = choice.id === 'claude-plan' || choice.id === 'agy-plan' || (choice.id === 'openrouter' ? openrouterConfigured : geminiConfigured)
           return (
             <button
               key={choice.id}
@@ -386,7 +388,9 @@ function TestConnection({ provider, keys, onModels, preset }: {
         </Button>
         {testing && provider !== 'openrouter' && (
           <span role="status" className="text-2xs text-ink-subtle">
-            {provider === 'claude-plan' ? 'Asking Claude Code a short question, which uses a little of your plan.' : 'Sending short test requests. A local model can take a minute to load.'}
+            {provider === 'claude-plan' ? 'Asking Claude Code a short question, which uses a little of your plan.'
+              : provider === 'agy-plan' ? 'Asking agy a short question, which uses a little of your Google plan.'
+                : 'Sending short test requests. A local model can take a minute to load.'}
           </span>
         )}
         {!testing && current && <Outcome ok={current.ok}>{current.message}</Outcome>}
@@ -455,6 +459,10 @@ export function ProviderFields({ commit, keys, compact = false }: { commit: Comm
 
   if (aiProvider === 'claude-plan') {
     return <ClaudePlanFields commit={commit} test={<TestConnection provider="claude-plan" />}>{onlyOpenRouter}</ClaudePlanFields>
+  }
+
+  if (aiProvider === 'agy-plan') {
+    return <AgyPlanFields commit={commit} test={<TestConnection provider="agy-plan" />}>{onlyOpenRouter}</AgyPlanFields>
   }
 
   if (aiProvider === 'gemini') {
@@ -616,7 +624,7 @@ export function ModelPresetForm({ preset, onClose, onSaved, onMovedToLocal, just
       </div>
       <SettingRow
         title="This model can read images"
-        description="Lets smart framing look at video frames. Leave off for text-only models, or framing falls back to its built-in face tracking."
+        description="Lets clip picking, the second opinion and smart framing look at video frames. Leave off for text-only models: clips are then picked from the transcript alone, and framing uses its built-in face tracking."
         control={<Switch label="This model can read images" checked={vision === 'on'} onChange={(on) => setVision(on ? 'on' : 'off')} />}
       />
       <SettingRow
@@ -644,7 +652,105 @@ export function ModelPresetForm({ preset, onClose, onSaved, onMovedToLocal, just
   )
 }
 
-/** Where speech becomes text: OpenRouter's cloud, or Whisper on this computer. */
+/**
+ * Test for Your endpoint: the saved URL, key and model get a 6-second spoken clip, and every word must
+ * come back with its own start and end time. Shows each check and the timed words.
+ */
+function TestTranscription({ keys }: { keys: Keys }): React.JSX.Element {
+  const [testing, setTesting] = useState(false)
+  const [result, setResult] = useState<TranscriptionTestResult | null>(null)
+  // A result is about the URL and model it tested, and the key it sent. Once any changes, it no longer applies.
+  const subject = useSettingsStore((s) => transcriptionTestSubject(s))
+  const configured = useSettingsStore((s) => s.transcriptionEndpointConfigured)
+  useEffect(() => { setResult(null) }, [keys.savedAt, configured])
+  const current = result && (result.subject === subject || !result.subject) ? result : null
+
+  const run = async (): Promise<void> => {
+    setTesting(true)
+    try {
+      await keys.persist()
+      await whenSettingsSaved()
+      setResult(await getApi().settings.testTranscriptionEndpoint())
+    } catch (err) {
+      setResult({ ok: false, message: errorMessage(err, 'Could not run the test.'), checks: [], words: [], subject: '' })
+    } finally {
+      setTesting(false)
+    }
+  }
+
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center gap-3">
+        <Button size="sm" onClick={() => void run()} loading={testing} icon={<PlugZap className="h-3.5 w-3.5" />}>
+          Test transcription
+        </Button>
+        {testing && (
+          <span role="status" className="text-2xs text-ink-subtle">
+            Sending a 6-second spoken clip and checking each word’s timing. A self-hosted server can take a minute to load.
+          </span>
+        )}
+        {!testing && current && <Outcome ok={current.ok}>{current.message}</Outcome>}
+      </div>
+      {!testing && current && current.checks.length > 0 && <CheckList checks={current.checks} />}
+      {!testing && current && current.words.length > 0 && (
+        <ol aria-label="Words and their times" className="flex flex-wrap gap-1.5">
+          {current.words.map((word, index) => (
+            <li key={`${index}-${word.start}`} className="glass-tile rounded-lg px-1.5 py-0.5 text-2xs">
+              <span className="text-ink">{word.word}</span>{' '}
+              <span className="font-mono tabular-nums text-ink-subtle">{word.start.toFixed(2)}–{word.end.toFixed(2)}</span>
+            </li>
+          ))}
+        </ol>
+      )}
+    </div>
+  )
+}
+
+/** Speech to text → Your endpoint: an OpenAI-compatible transcription service's URL, key and model, and its Test. */
+function TranscriptionEndpointFields({ commit, keys }: { commit: CommitSettings; keys: Keys }): React.JSX.Element {
+  const url = useSettingsStore((s) => s.transcriptionEndpointUrl)
+  const model = useSettingsStore((s) => s.transcriptionEndpointModel)
+  const configured = useSettingsStore((s) => s.transcriptionEndpointConfigured)
+  return (
+    <div className="space-y-3">
+      <p className="text-xs text-ink-subtle">
+        Audio goes to your own OpenAI-compatible speech-to-text service, such as OpenAI (whisper-1), Groq, or a Whisper server you host.
+        It must send back a start and end time for every word, which Test transcription checks.
+      </p>
+      <TextSetting
+        label="Endpoint URL"
+        hint="Usually ends in /v1, such as https://api.openai.com/v1 or https://api.groq.com/openai/v1."
+        value={url}
+        placeholder="https://api.openai.com/v1"
+        validate={validateUrl}
+        commit={(value) => commit({ transcriptionEndpointUrl: value })}
+      />
+      <div className="glass-tile rounded-2xl px-3 py-2.5">
+        <ApiKeyInput
+          label="API key"
+          value={keys.drafts.transcriptionEndpointApiKey}
+          configured={configured}
+          onChange={(v) => keys.setDraft('transcriptionEndpointApiKey', v)}
+          onRemove={() => void keys.remove('transcriptionEndpointApiKey')}
+          onBlur={() => void keys.persist()}
+          placeholder="sk-…"
+          description="Leave it empty if your service needs no key. Moving the URL to another server removes the saved key."
+        />
+      </div>
+      <TextSetting
+        label="Model name"
+        hint="The service’s name for a model that gives word timestamps, such as whisper-1 or whisper-large-v3-turbo."
+        value={model}
+        placeholder="whisper-1"
+        validate={validateModel}
+        commit={(value) => commit({ transcriptionEndpointModel: value })}
+      />
+      <TestTranscription keys={keys} />
+    </div>
+  )
+}
+
+/** Where speech becomes text: OpenRouter's cloud, the person's own endpoint, or Whisper on this computer. */
 export function TranscriptionSettings({ commit, keys, compact = false }: { commit: CommitSettings; keys: Keys; compact?: boolean }): React.JSX.Element {
   const aiProvider = useSettingsStore((s) => s.aiProvider)
   const openrouterConfigured = useSettingsStore((s) => s.openrouterConfigured)
@@ -690,12 +796,14 @@ export function TranscriptionSettings({ commit, keys, compact = false }: { commi
           label="Transcription source"
           size="sm"
           value={transcriptionSource}
-          options={[{ value: 'cloud', label: 'Cloud (OpenRouter)' }, { value: 'local', label: 'Local Whisper' }]}
+          options={[{ value: 'cloud', label: 'Cloud (OpenRouter)' }, { value: 'endpoint', label: 'Your endpoint' }, { value: 'local', label: 'Local Whisper' }]}
           onChange={(value) => { transcriptionMovedByProvider = false; void apply({ transcriptionSource: value }) }}
         />
       </div>
 
-      {transcriptionSource === 'cloud' ? (
+      {transcriptionSource === 'endpoint' ? (
+        <TranscriptionEndpointFields commit={commit} keys={keys} />
+      ) : transcriptionSource === 'cloud' ? (
         <>
           <p className="text-xs text-ink-subtle">Audio is sent to OpenRouter and transcribed with MAI Transcribe 2, with word-level timestamps.</p>
           {aiProvider !== 'openrouter' && (
