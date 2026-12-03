@@ -20,6 +20,8 @@ const bundled = buildSync({
       export { SettingsLoadError, UnreadableKeysNotice } from './src/renderer/components/SettingsRecovery';
       export { AutomationAccountChips } from './src/renderer/components/AutomationAccountChips';
       export { PhaseRow, approveBlock } from './src/renderer/longform/PhaseRow';
+      export { ModelRow } from './src/renderer/components/WhisperModelsPanel';
+      export { canDeleteRun } from './src/renderer/pages/JobsPage';
       export { usePostsStore } from './src/renderer/store/use-posts-store';
       export { useAccountsStore } from './src/renderer/store/use-accounts-store';
       export { useSettingsStore } from './src/renderer/store/use-settings-store';
@@ -53,7 +55,7 @@ const mod = { exports: {} }
 new Function('module', 'exports', 'require', bundled)(mod, mod.exports, require)
 const {
   localFileUrl, youtubeId, sourceLabel, errorMessage, clipFilePath, SourcePicker, ClipList, PostsPage, AccountsPage, SettingsPage,
-  SettingsLoadError, UnreadableKeysNotice, AutomationAccountChips, PhaseRow, approveBlock,
+  SettingsLoadError, UnreadableKeysNotice, AutomationAccountChips, PhaseRow, approveBlock, ModelRow, canDeleteRun,
   usePostsStore, useAccountsStore, useSettingsStore, parseJobOutput
 } = mod.exports
 
@@ -370,4 +372,41 @@ test('the final video can’t be approved from the row while Review is out of da
   assert.equal(approveBlock({ approval: 'storyboard', outOfDate: true }), null)
   const current = [...phaseRow('waiting-approval', review).html.matchAll(/<button[^>]*>(?:(?!<\/button>).)*<\/button>/g)].map((match) => match[0]).find((button) => />Approve</.test(button))
   assert.doesNotMatch(current, /disabled=""/)
+})
+
+function whisperRow(entry, extra = {}) {
+  const listing = {
+    models: [entry], gpuSetup: false, system: { ramMB: 16384, gpu: null },
+    engine: { available: true, backend: 'openai-whisper', detail: 'test', device: 'cpu', modelCached: null }
+  }
+  const noop = () => {}
+  return render(React.createElement(ModelRow, {
+    entry, selected: false, tabbable: true, device: 'cpu', listing, anyJobRunning: false,
+    confirm: { pending: null, busy: false }, setup: null,
+    onSelect: noop, onAsk: noop, onCancel: noop, onDelete: noop, onInstall: noop, onStopSetup: noop, ...extra
+  }))
+}
+
+test('a model with an unfinished download shows its size and offers to remove it (BUG-035)', () => {
+  const entry = {
+    name: 'large-v3', installed: false, sizeOnDisk: null, backend: null,
+    approxMemoryMB: { cpu: 4500, gpu: 10000 }, partial: { bytes: 3 * 1024 ** 3, backend: 'openai-whisper' }
+  }
+  const html = whisperRow(entry)
+  assert.match(html, /Unfinished download · 3/)
+  const remove = html.match(/<button[^>]*aria-label="Remove the unfinished download of large-v3"[^>]*>/)
+  assert.ok(remove, 'a Remove button for the unfinished download')
+  assert.doesNotMatch(remove[0], /\sdisabled=""/)
+  assert.match(whisperRow(entry, { confirm: { pending: 'large-v3', busy: false } }), /Remove the unfinished download\?/)
+  // While a Whisper download runs it may still be writing those files.
+  const during = whisperRow(entry, { setup: { task: 'download', model: 'small', step: 'download', done: 1, total: 2 } })
+  assert.match(during.match(/<button[^>]*aria-label="Remove the unfinished download of large-v3"[^>]*>/)[0], /\sdisabled=""/)
+  // Nothing unfinished, nothing to remove.
+  assert.doesNotMatch(whisperRow({ ...entry, partial: null }), /Unfinished download/)
+})
+
+test('failed, cancelled and interrupted runs can be deleted from Jobs; completed, running and unrecorded ones cannot (BUG-032)', () => {
+  for (const status of ['failed', 'cancelled', 'interrupted']) assert.equal(canDeleteRun({ status }), true, status)
+  // Completed runs are deleted from Library; a running one is live; an unrecorded folder may not be BridgeClip's.
+  for (const status of ['completed', 'running', 'incomplete']) assert.equal(canDeleteRun({ status }), false, status)
 })

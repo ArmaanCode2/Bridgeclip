@@ -3,11 +3,12 @@
 BridgeClip Bridge Runner
 
 Thin bridge between Electron and BridgeClip clipping engine.
-Accepts a JSON config on stdin, runs the pipeline in LOCAL_MODE,
+Accepts a JSON config as one line on stdin, runs the pipeline in LOCAL_MODE,
 and streams structured JSON-line progress to stdout for Electron to consume.
+Electron keeps stdin open for the job's life: when it closes, the worker ends.
 
-Usage:
-    python bridge_runner.py < job-config.json
+Usage (by hand, the config as an argument):
+    python bridge_runner.py "$(cat job-config.json)"
 """
 
 import asyncio
@@ -17,6 +18,9 @@ import os
 import sys
 import time
 import re
+import signal
+import stat
+import threading
 from urllib.parse import urlsplit
 
 logging.basicConfig(
@@ -28,6 +32,9 @@ logger = logging.getLogger("bridge_runner")
 
 # Protocol stream set by reserve_stdout_for_protocol(); tests use sys.stdout.
 _protocol = None
+# Set once the worker is tied to the app (BUG-033). The Windows job handle stays open for the worker's life.
+_tied = False
+_job = None
 
 # Mirrors DURATION_OPTIONS in src/shared/job-contract.ts.
 DURATION_RANGE_IDS = ("xshort", "short", "medium", "long", "xlong", "extended", "feature")
@@ -287,6 +294,15 @@ FAILURES = (
     (("no moments matched the clip request",),
      "No moments matched what you asked to clip.",
      "Try describing it more broadly, or leave What to clip blank to get the best moments. Inspect transcript & edits in Jobs shows the planner's explanation."),
+    (("shorter than the shortest clip length",),
+     "This video is shorter than the clip length you chose.",
+     "Pick a shorter clip length. If you set a start and end time, widen the range."),
+    (("no speech and no visible change",),
+     "BridgeClip found no speech and no visible change in this video, or in the part you chose.",
+     "Clips are cut around what is said or shown. Check that the file has its sound track and is not a still picture."),
+    (("no speech and too few visual moments",),
+     "BridgeClip found no speech and too few visual moments in this video, or in the part you chose.",
+     "Clips are cut around what is said or shown. Check that the file has its sound track. If you set a start and end time, widen the range, or pick a shorter clip length."),
     (("the planner returned no clip candidates",),
      "The planner returned no clip candidates.",
      "Open Inspect transcript & edits in Jobs and check the planner response for its explanation. The video may still contain suitable clips; this is not a rendering or system-check failure."),
@@ -395,8 +411,70 @@ def reserve_stdout_for_protocol() -> None:
 def emit(msg: dict) -> None:
     """Write a JSON line to the protocol stream for Electron to read."""
     stream = _protocol or sys.stdout
-    stream.write(json.dumps(msg) + "\n")
-    stream.flush()
+    try:
+        stream.write(json.dumps(msg) + "\n")
+        stream.flush()
+    except OSError:
+        # Nobody reads the protocol any more: the app has gone. The pipeline would only log this
+        # and carry on spending (BUG-033).
+        if _tied:
+            _app_gone()
+        raise
+
+
+def stdin_stays_open(mode: int) -> bool:
+    """Electron's stdin: a pipe on Windows, one end of a socketpair on macOS and Linux (libuv).
+
+    A config file redirected to stdin is at its end already, and a terminal never closes like that.
+    """
+    return stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode)
+
+
+def tie_to_app() -> None:
+    """End this worker, and the processes it starts, when BridgeClip goes away (BUG-033).
+
+    Electron writes the config and keeps stdin open; the operating system closes it when the app
+    ends in any way, a crash or End task included. On Windows the worker also joins a job that ends
+    its ffmpeg and yt-dlp children when it ends. Children get an empty stdin, as before.
+    """
+    global _tied, _job
+    if sys.platform == "win32":
+        # A safety net: the job still runs, and still ends with the app, without it.
+        try:
+            from clip_engine.process_tie import kill_on_close_job
+            _job = kill_on_close_job()
+        except Exception:
+            _job = None
+        if _job is None:
+            logger.warning("Could not tie the worker's child processes to it")
+    watch = os.dup(0)
+    empty = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(empty, 0)
+    os.close(empty)
+    _tied = True
+    threading.Thread(target=_end_at_eof, args=(watch,), name="app-watch", daemon=True).start()
+
+
+def _end_at_eof(fd: int) -> None:
+    """Electron writes nothing after the config, so the read ends only when the app has gone."""
+    try:
+        while os.read(fd, 1024):
+            pass
+    except OSError:
+        pass
+    _app_gone()
+
+
+def _app_gone() -> None:
+    """End now: there is no one left to report to."""
+    logger.warning("BridgeClip closed while this job ran; stopping it")
+    if sys.platform != "win32" and os.getpgid(0) == os.getpid():
+        # Started detached, the worker leads its own process group: this ends its children with it.
+        try:
+            os.killpg(os.getpid(), signal.SIGKILL)
+        except OSError:
+            pass
+    os._exit(1)
 
 
 def progress_callback(progress) -> None:
@@ -561,7 +639,7 @@ def validate_config(config: object) -> dict:
     """Reject malformed bridge requests before loading the engine or writing files."""
     if not isinstance(config, dict):
         raise ValueError("Config must be a JSON object")
-    if type(config.get("contract_version")) is not int or config["contract_version"] != 3:
+    if type(config.get("contract_version")) is not int or config["contract_version"] != 4:
         raise ValueError("Unsupported clipping engine contract version")
     if type(config.get("layout_vision_enabled")) is not bool:
         raise ValueError("layout_vision_enabled must be a boolean")
@@ -653,22 +731,27 @@ def validate_config(config: object) -> dict:
     return config
 
 
-def main() -> int:
+def main(watch_app: bool = False) -> int:
+    """Run one job. watch_app: tie the worker to the app (serve() only; in-process callers never)."""
     if len(sys.argv) > 2:
         emit({"type": "error", "message": "Pass JSON config on stdin."})
         return 1
+    from_stdin = len(sys.argv) != 2
     try:
         # Legacy CLI argument remains accepted; Electron uses stdin to keep
         # private source URLs out of process listings. Bound either transport.
         # Electron writes UTF-8. Text-mode stdin would decode it with the Windows ANSI code
         # page (cp1252 on most systems), garbling non-ASCII file names and clip requests.
-        raw = sys.argv[1] if len(sys.argv) == 2 else sys.stdin.buffer.read(4 * 65536 + 4).decode("utf-8")
+        # One line: Electron keeps stdin open after it (BUG-033).
+        raw = sys.stdin.buffer.readline(4 * 65536 + 4).decode("utf-8") if from_stdin else sys.argv[1]
         if len(raw) > 65536:
             raise ValueError("Config too large")
         config = validate_config(json.loads(raw))
     except (ValueError, TypeError):
         emit({"type": "error", "message": "Invalid clipping configuration."})
         return 1
+    if watch_app and from_stdin and stdin_stays_open(os.fstat(0).st_mode):
+        tie_to_app()
     try:
         return 0 if asyncio.run(run(config)) else 1
     except KeyboardInterrupt:
@@ -681,6 +764,11 @@ def main() -> int:
         return 1
 
 
-if __name__ == "__main__":
+def serve() -> int:
+    """The worker as Electron starts it: stdout kept for the protocol, and tied to the app."""
     reserve_stdout_for_protocol()
-    sys.exit(main())
+    return main(watch_app=True)
+
+
+if __name__ == "__main__":
+    sys.exit(serve())

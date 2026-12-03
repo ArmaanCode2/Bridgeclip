@@ -31,6 +31,7 @@ export async function supportsCaptionFilter(): Promise<boolean> {
   try {
     const { stdout } = await execFileAsync(resolveBinary('ffmpeg'), ['-hide_banner', '-filters'], {
       timeout: 10000,
+      windowsHide: true,
       maxBuffer: 1024 * 1024
     })
     return stdout.split('\n').some((line) => /^\s*[A-Z.]{2,}\s+ass\s/.test(line))

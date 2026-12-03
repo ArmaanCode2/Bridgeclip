@@ -300,7 +300,8 @@ print(json.dumps(result))
         cwd: enginePath,
         env: { ...runtimeEnvironment(), PYTHONPATH: enginePath },
         // Loading the engine takes 8 to 10 seconds on a typical PC, longer while it is busy.
-        timeout: 30000
+        timeout: 30000,
+        windowsHide: true
       }
     )
     const result = JSON.parse(stdout.trim()) as { status?: string; module?: string }
@@ -555,7 +556,9 @@ export function startClipJob(
       cwd: enginePath,
       env: spawnEnv,
       stdio: ['pipe', 'pipe', 'pipe'],
-      detached: process.platform !== 'win32'
+      detached: process.platform !== 'win32',
+      // The packaged app has no console: without this Windows opens one for the worker (BUG-034).
+      windowsHide: true
     })
   } catch (err) {
     logger.error('job.spawn.threw', { jobId, errorType: err instanceof Error ? err.name : 'unknown' })
@@ -569,7 +572,9 @@ export function startClipJob(
   }
 
   child.stdin?.on('error', () => { /* Process close/error reports startup failures. */ })
-  child.stdin?.end(jobConfig)
+  // One line, then stdin stays open for the job's life. The operating system closes it when the app ends
+  // in any way, a crash or End task included, and the worker then ends itself and its children (BUG-033).
+  child.stdin?.write(`${jobConfig}\n`)
 
   logger.info('job.spawned', { jobId, pid: child.pid })
 
@@ -584,7 +589,8 @@ export function startClipJob(
   let pendingOutput: JobOutput | null = null
   const startedAt = Date.now()
 
-  const MAX_BRIDGE_LINE_BYTES = 1024 * 1024
+  // The result line carries every clip's layout shots and summaries: a run with many clips passes 1 MiB (BUG-036).
+  const MAX_BRIDGE_LINE_BYTES = 8 * 1024 * 1024
   // A flood guard per minute, not a budget for the job's whole life: a long job's ordinary progress
   // (a full line every second, more while rendering) grows with its length, about 0.5 MiB a minute.
   const BRIDGE_WINDOW_MS = 60_000
@@ -593,8 +599,13 @@ export function startClipJob(
   let bridgeWindowStart = performance.now()
   let bridgeBytes = 0
   let lineBytes = 0
-  let progressWindowStart = Date.now()
-  let progressInWindow = 0
+  // Progress is a flood guard too: 50 lines a second, with credit for quiet time up to 500 lines. The credit is
+  // earned on the steady clock between handled lines, so lines that queued in the pipe while the main process
+  // was busy (an open dialog, a long synchronous delete) arrive with credit for the time that passed (BUG-036).
+  const PROGRESS_PER_SECOND = 50
+  const PROGRESS_BURST = 500
+  let progressCredit = PROGRESS_PER_SECOND
+  let progressCheckedAt = performance.now()
   const failBridgeLimit = (): void => {
     if (errored || completed) return
     errored = true
@@ -630,9 +641,11 @@ export function startClipJob(
       try {
         const msg: BridgeMessage = JSON.parse(line)
         if (msg.type === 'progress') {
-          const now = Date.now()
-          if (now - progressWindowStart >= 1000) { progressWindowStart = now; progressInWindow = 0 }
-          if (++progressInWindow > 50) { failBridgeLimit(); return }
+          const now = performance.now()
+          progressCredit = Math.min(PROGRESS_BURST, progressCredit + (now - progressCheckedAt) * PROGRESS_PER_SECOND / 1000)
+          progressCheckedAt = now
+          if (progressCredit < 1) { failBridgeLimit(); return }
+          progressCredit -= 1
           send('job:progress', { type: 'progress', jobId, status: safeBridgeText(msg.status), step: safeBridgeText(msg.step),
             stages: parseStages(msg.stages), diagnostics: parseRunDiagnostics(msg.diagnostics),
             percent: Number.isFinite(msg.percent) ? msg.percent : 0,

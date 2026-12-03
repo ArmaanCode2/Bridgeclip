@@ -78,6 +78,19 @@ TURN_OFF_JEV = 'or turn off Jev review in Settings → TypeSafe Jev and re-run.'
 # Longest wait for one repair proposal from Gemini or a custom endpoint.
 REPAIR_TIMEOUT_LIMIT_SECONDS = 300.0
 
+def turned_down_unreachable(report) -> bool:
+    """The candidate was rejected only because the reviewer couldn't be reached (BUG-040).
+
+    Spent budgets, missing credit and oversized evidence aren't outages: those are not reviewed again.
+    """
+    trace = report.get('coherence') or {}
+    attempts = trace.get('attempts') or []
+    if trace.get('status') != 'rejected' or not attempts:
+        return False
+    last = attempts[-1]
+    return any((judgment or {}).get('status') == 'unavailable' for judgment in (last.get('judgment'), last.get('policy_judgment')))
+
+
 def no_approved_clips_message(reports):
     """Do not mistake incomplete review infrastructure for unsuitable content.
 
@@ -260,14 +273,16 @@ class CoherenceReviewer:
         # The planner's visual flag is a hint. Without opted-in visual context it is
         # advisory: Jev's own evidence check decides whether the dialogue suffices.
         visual_unreviewed = requires_visual and not state['visual_observations']
-        visual_missing = visual_unreviewed and self.visual_observer is not None
+        # The run's frame checks are spent: the flag is advisory again, as with visual context off (BUG-039).
+        budget_spent = any(v['result'].get('status') == 'budget_exhausted' for v in self.trace(report)['visual_reviews'])
+        visual_missing = visual_unreviewed and self.visual_observer is not None and not budget_spent
         accepted = bool(not visual_missing and judgment and policy and policy['status'] == 'success'
                         and approved({'status': judgment['status'], 'answers': {**judgment.get('answers', {}), **policy['answers']}}, [k for k in CLIP_QUESTIONS if k != 'evidence'], self.policy['threshold'], self.policy))
         attempt = {'stage': stage, 'keeps': [list(p) for p in keeps],
             'decision': 'accept' if accepted else 'reject', 'evidence': state if bounded else {'title': title or '', 'retained_dialogue': '[Evidence exceeds review limit]'},
             'judgment': judgment, 'policy_judgment': policy, 'reason': 'approved' if accepted else 'missing_transcript' if not has_speech else 'needs_visual_evidence' if visual_missing and bounded else self._unapproved_reason(judgment, policy)}
         if visual_unreviewed and not visual_missing:
-            attempt['advisory'] = 'visual_context_not_reviewed'
+            attempt['advisory'] = 'visual_context_budget_exhausted' if budget_spent else 'visual_context_not_reviewed'
         self.trace(report)['attempts'].append(attempt)
         return accepted
 

@@ -16,16 +16,16 @@ function fixture(extraMocks = {}) {
   fs.writeFileSync(clip, 'clip bytes')
   const output = { source_video_title: 'Test run', clips: [{ clip_index: 0, s3_url: `file://${clip}`, duration_ms: 1000, start_time_ms: 0, end_time_ms: 1000, summary: 'Clip', virality_score: 0.8 }] }
   fs.writeFileSync(path.join(run, 'job_output.json'), JSON.stringify(output))
-  const active = new Set(), dismissed = []
+  const active = new Set(), dismissed = [], resuming = new Set()
   const mocks = {
     electron: fakeElectron(temp.dir).electron,
-    './job-manager': { liveJobIds: () => active, dismissJob: (id) => dismissed.push(id) },
+    './job-manager': { liveJobIds: () => active, dismissJob: (id) => dismissed.push(id), liveResumeFolders: () => resuming },
     ...extraMocks
   }
   const source = "export * from './src/main/library-management'; export * as files from './src/main/file-manager'; export * as settings from './src/main/settings-store'"
   const main = loadMain(source, mocks)
   main.settings.savePublicSettings({ outputDirectory: library, pythonPath: 'python3' })
-  return { ...temp, library, run, clip, output, active, dismissed, main, reload: () => loadMain(source, mocks) }
+  return { ...temp, library, run, clip, output, active, dismissed, resuming, main, reload: () => loadMain(source, mocks) }
 }
 
 test('favorites persist across reloads and are returned in Library history', async () => {
@@ -145,6 +145,61 @@ test('deleting a run with no Claude sessions touches nothing of Claude’s', asy
     await f.main.deleteLibraryRun(f.run)
     assert.equal(fs.existsSync(path.join(f.dir, 'claude')), false)
     assert.equal(fs.existsSync(path.join(f.dir, 'userData', 'claude-plan')), false, 'no folder is made for a run on another provider')
+  } finally { f.cleanup() }
+})
+
+/** A run folder a job left without a result: its record says how it ended (BUG-032). */
+function unfinishedRun(f, jobId, status, files = {}) {
+  const run = path.join(f.library, jobId)
+  fs.mkdirSync(run, { recursive: true })
+  const finishedAt = status === 'running' ? null : '2026-12-01T10:05:00.000Z'
+  fs.writeFileSync(path.join(run, 'run-history.json'), JSON.stringify({
+    jobId, startedAt: '2026-12-01T10:00:00.000Z', finishedAt, sourceLabel: 'A video', status, errorMessage: null
+  }))
+  for (const [name, bytes] of Object.entries(files)) fs.writeFileSync(path.join(run, name), bytes)
+  return run
+}
+
+test('a failed, cancelled or interrupted run can be deleted, with everything it left (BUG-032)', async () => {
+  const f = fixture()
+  try {
+    const ids = { failed: '11111111-1111-4111-8111-111111111111', cancelled: '22222222-2222-4222-8222-222222222222', running: '33333333-3333-4333-8333-333333333333' }
+    for (const [status, jobId] of Object.entries(ids)) {
+      // A stopped Review & edit run can leave a multi-gigabyte editor-source.mp4 behind.
+      const run = unfinishedRun(f, jobId, status, { 'editor-source.mp4': 'big video', 'transcript.json': '{}' })
+      await f.main.deleteLibraryRun(run)
+      assert.equal(fs.existsSync(run), false, status)
+    }
+    // A record still saying 'running' for a job that isn't live is an interrupted run.
+    assert.deepEqual(f.dismissed, Object.values(ids))
+    assert.equal(fs.existsSync(f.run), true, 'other runs stay')
+  } finally { f.cleanup() }
+})
+
+test('an unfinished run that is still live, has no record, or is not a job folder is not deleted (BUG-032)', async () => {
+  const f = fixture()
+  try {
+    const live = unfinishedRun(f, '44444444-4444-4444-8444-444444444444', 'running')
+    f.active.add('44444444-4444-4444-8444-444444444444')
+    await assert.rejects(f.main.deleteLibraryRun(live), /Wait for this run to finish/)
+    assert.equal(fs.existsSync(live), true)
+    const unrecorded = path.join(f.library, '55555555-5555-4555-8555-555555555555')
+    fs.mkdirSync(unrecorded)
+    fs.writeFileSync(path.join(unrecorded, 'notes.txt'), 'keep')
+    await assert.rejects(f.main.deleteLibraryRun(unrecorded), /no longer available/)
+    assert.equal(fs.existsSync(path.join(unrecorded, 'notes.txt')), true)
+    // A job continuing from this run's transcript reads it after its download: the folder must stay.
+    const continued = unfinishedRun(f, '77777777-7777-4777-8777-777777777777', 'failed', { 'transcript.json': '{}' })
+    f.resuming.add(continued)
+    await assert.rejects(f.main.deleteLibraryRun(continued), /continuing from this run/)
+    assert.equal(fs.existsSync(path.join(continued, 'transcript.json')), true)
+    f.resuming.clear()
+    // A record copied into a folder that isn't named for its job is not one of BridgeClip's runs.
+    const misnamed = unfinishedRun(f, '66666666-6666-4666-8666-666666666666', 'failed')
+    const other = path.join(f.library, 'holiday-photos')
+    fs.renameSync(misnamed, other)
+    await assert.rejects(f.main.deleteLibraryRun(other), /no longer available/)
+    assert.equal(fs.existsSync(other), true)
   } finally { f.cleanup() }
 })
 
@@ -271,7 +326,9 @@ test('Library mutations reject the root, outside folders, nested folders, symlin
     assert.equal(fs.existsSync(f.clip), true)
     f.active.clear()
     fs.unlinkSync(path.join(f.run, 'job_output.json'))
-    await assert.rejects(f.main.deleteLibraryRun(f.run), /completed run/)
+    // No result and no run record of its own: not a run BridgeClip can delete (BUG-032 allows recorded unfinished runs).
+    await assert.rejects(f.main.deleteLibraryRun(f.run), /no longer available/)
+    await assert.rejects(f.main.setLibraryFavorite(f.run, true), /completed run/)
   } finally { f.cleanup() }
 })
 

@@ -155,6 +155,21 @@ test('live job ids cover queued and running jobs; quitting records queued jobs a
   assert.deepEqual(records, [{ dir: '/clips', jobId: 'c', status: 'cancelled' }])
 })
 
+test('a queued or running job that continues from an earlier run names that run’s folder until it ends (BUG-032)', () => {
+  const { manager, starts, enqueue } = setup()
+  const earlier = path.resolve('/clips/earlier-run')
+  manager.enqueueJob('a', { videoUrl: '/videos/a.mp4', resumeTranscript: path.join(earlier, 'transcript.json') }, '/clips')
+  enqueue('b')
+  manager.enqueueJob('c', { videoUrl: '/videos/c.mp4', resumeTranscript: path.join(earlier, 'transcript.partial.json') }, '/clips')
+  assert.deepEqual([...manager.liveResumeFolders()], [earlier], 'queued and running alike, once each')
+  for (let i = 0; i < 3; i++) {
+    starts[i].sink.webContents.send('job:error', { message: 'x' })
+    starts[i].onExit()
+  }
+  assert.deepEqual(starts.map((s) => s.jobId), ['a', 'b', 'c'])
+  assert.deepEqual([...manager.liveResumeFolders()], [], 'a finished job holds nothing')
+})
+
 test('a failed or cancelled job that saved its transcript can continue from it; others cannot', (t) => {
   const os = require('node:os')
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bridgeclip-resume-'))

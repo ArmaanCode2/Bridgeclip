@@ -166,7 +166,7 @@ async function getVideoDurationSeconds(videoPath: string): Promise<number | null
     const { stdout } = await execFileAsync(
       resolveBinary('ffprobe'),
       ['-v', 'error', '-protocol_whitelist', 'file,pipe,fd', '-format_whitelist', 'mov,matroska,webm,avi,flv', '-show_entries', 'format=duration', '-of', 'csv=p=0', videoPath],
-      { timeout: 10000, maxBuffer: 1024 * 1024 }
+      { timeout: 10000, maxBuffer: 1024 * 1024, windowsHide: true }
     )
     const raw = stdout.trim()
     const dur = parseFloat(raw)
@@ -219,7 +219,7 @@ export async function generateThumbnail(videoPath: string, seekSeconds?: number)
     await execFileAsync(
       ffmpeg,
       seekTo > 0 ? ['-n', '-ss', seekTo.toFixed(2), ...frameArgs] : ['-n', ...frameArgs],
-      { timeout: 15000 }
+      { timeout: 15000, windowsHide: true }
     )
     if (existsSync(tempPath) && sameSource()) {
       renameSync(tempPath, thumbPath)
@@ -229,7 +229,7 @@ export async function generateThumbnail(videoPath: string, seekSeconds?: number)
     // Fallback: grab first frame
     try { unlinkSync(tempPath) } catch { /* The first attempt may not have written a frame. */ }
     try {
-      await execFileAsync(ffmpeg, ['-n', ...frameArgs], { timeout: 15000 })
+      await execFileAsync(ffmpeg, ['-n', ...frameArgs], { timeout: 15000, windowsHide: true })
       if (existsSync(tempPath) && sameSource()) {
         renameSync(tempPath, thumbPath)
         return thumbPath

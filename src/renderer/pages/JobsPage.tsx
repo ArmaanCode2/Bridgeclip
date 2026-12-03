@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Ban, FileText, FolderOpen, ListVideo, Pencil, Play, Plus, RefreshCw, RotateCcw, Search, X } from 'lucide-react'
+import { Ban, FileText, FolderOpen, ListVideo, Pencil, Play, Plus, RefreshCw, RotateCcw, Search, Trash2, X } from 'lucide-react'
 import type { HistoryEntry } from '../../preload/index'
 import { MAX_PARALLEL_JOBS } from '../../shared/jobs'
 import { EditInspector, InspectEditsButton } from '../components/EditInspector'
@@ -9,6 +9,7 @@ import type { Page as AppPage } from '../components/Sidebar'
 import { StatusDot } from '../components/ui/Badge'
 import { Button } from '../components/ui/Button'
 import { ActionMenu } from '../components/ui/ActionMenu'
+import { ConfirmDialog, type ConfirmRequest } from '../components/ui/ConfirmDialog'
 import { Callout } from '../components/ui/Callout'
 import { EmptyState } from '../components/ui/EmptyState'
 import { TextInput } from '../components/ui/Field'
@@ -22,6 +23,15 @@ import { cn, errorMessage, formatDate, formatDuration, formatRelativeDate, forma
 import { isJobActive, useActiveJobs, useJobStore, type Job } from '../store/use-job-store'
 
 type Filter = 'all' | HistoryEntry['status']
+
+/**
+ * A run a job left without a result can be deleted here; its files (a saved transcript, a stopped
+ * Review & edit run's source copy) are otherwise only reachable in a file manager (BUG-032). Completed
+ * runs are deleted from Library.
+ */
+export function canDeleteRun(entry: Pick<HistoryEntry, 'status'>): boolean {
+  return entry.status === 'failed' || entry.status === 'cancelled' || entry.status === 'interrupted'
+}
 type StartResult = Awaited<ReturnType<ReturnType<typeof getApi>['job']['resume']>>
 
 const FILTERS: { id: Filter; label: string }[] = [
@@ -62,6 +72,7 @@ export function JobsPage({ onNavigate, onViewLibrary }: {
   const [refreshing, setRefreshing] = useState(false)
   const [jobsLoaded, setJobsLoaded] = useState(false)
   const [starting, setStarting] = useState(false)
+  const [confirm, setConfirm] = useState<ConfirmRequest | null>(null)
   // A double click lands before the state update renders; the ref stops the second start.
   const startingRef = useRef(false)
   const requestId = useRef(0)
@@ -178,7 +189,23 @@ export function JobsPage({ onNavigate, onViewLibrary }: {
       onRetry={() => { void runAgain(focused) }} onContinue={() => { void runAgain(focused, true) }} /></>
   }
 
+  const deleteRun = async (entry: HistoryEntry): Promise<void> => {
+    try {
+      await getApi().history.delete(entry.outputDir)
+      setEntries((current) => current?.filter((item) => item.outputDir !== entry.outputDir) ?? null)
+    } catch (cause) {
+      setError(errorMessage(cause, 'Could not delete this run. Refresh jobs to check its files.'))
+    }
+  }
+  const confirmDelete = (entry: HistoryEntry): void => setConfirm({
+    title: 'Delete this run?',
+    body: <>Permanently delete the files “{entry.videoTitle}” left in its run folder? This includes any saved transcript, source copy, previews and logs. This cannot be undone.<span className="mt-3 block break-all text-xs text-ink-subtle">{entry.outputDir}</span></>,
+    confirmLabel: 'Delete run files',
+    onConfirm: () => { void deleteRun(entry) }
+  })
+
   return (
+    <>
     <JobsList
       active={active}
       entries={entries}
@@ -201,11 +228,14 @@ export function JobsPage({ onNavigate, onViewLibrary }: {
       }}
       onOpenFolder={(dir) => { void openFolder(dir) }}
       onRunEntryAgain={(entry, fromTranscript) => { void runEntryAgain(entry, fromTranscript) }}
+      onDeleteEntry={confirmDelete}
     />
+    {confirm && <ConfirmDialog request={confirm} onClose={() => setConfirm(null)} />}
+    </>
   )
 }
 
-function JobsList({ active, entries, filter, query, error, refreshing, onFilter, onQuery, onDismissError, onRefresh, onNew, onOpenJob, onCancel, onOpenEntry, onOpenFolder, onRunEntryAgain }: {
+function JobsList({ active, entries, filter, query, error, refreshing, onFilter, onQuery, onDismissError, onRefresh, onNew, onOpenJob, onCancel, onOpenEntry, onOpenFolder, onRunEntryAgain, onDeleteEntry }: {
   active: Job[]
   entries: HistoryEntry[] | null
   filter: Filter
@@ -222,6 +252,7 @@ function JobsList({ active, entries, filter, query, error, refreshing, onFilter,
   onOpenEntry: (entry: HistoryEntry) => void
   onOpenFolder: (dir: string) => void
   onRunEntryAgain: (entry: HistoryEntry, fromTranscript: boolean) => void
+  onDeleteEntry: (entry: HistoryEntry) => void
 }): React.JSX.Element {
   const sessionJobs = useJobStore((s) => s.jobs)
   const liveIds = useMemo(() => new Set(active.map((job) => job.id)), [active])
@@ -352,7 +383,7 @@ function JobsList({ active, entries, filter, query, error, refreshing, onFilter,
                 <ul className="divide-y divide-white/[0.05]">
                   {visible.map((entry) => (
                     <PreviousJobRow key={entry.jobId} entry={entry} hasDetails={Boolean(sessionJobs[entry.jobId])} onOpen={() => onOpenEntry(entry)} onOpenFolder={() => onOpenFolder(entry.outputDir)}
-                      onRunAgain={() => onRunEntryAgain(entry, false)} onContinue={() => onRunEntryAgain(entry, true)} />
+                      onRunAgain={() => onRunEntryAgain(entry, false)} onContinue={() => onRunEntryAgain(entry, true)} onDelete={() => onDeleteEntry(entry)} />
                   ))}
                 </ul>
               )}
@@ -446,8 +477,8 @@ const STATUS_TEXT: Record<HistoryEntry['status'], string> = {
 }
 
 /** One line per run: status, title, then clips, run time, cost and date in aligned columns. */
-function PreviousJobRow({ entry, hasDetails, onOpen, onOpenFolder, onRunAgain, onContinue }: {
-  entry: HistoryEntry; hasDetails: boolean; onOpen: () => void; onOpenFolder: () => void; onRunAgain: () => void; onContinue: () => void
+function PreviousJobRow({ entry, hasDetails, onOpen, onOpenFolder, onRunAgain, onContinue, onDelete }: {
+  entry: HistoryEntry; hasDetails: boolean; onOpen: () => void; onOpenFolder: () => void; onRunAgain: () => void; onContinue: () => void; onDelete: () => void
 }): React.JSX.Element {
   const [inspecting, setInspecting] = useState(false)
   const [progress, setProgress] = useState<{ outputDir: string; remaining: number } | null>(null)
@@ -512,7 +543,8 @@ function PreviousJobRow({ entry, hasDetails, onOpen, onOpenFolder, onRunAgain, o
         ...(!hasDetails && entry.canRunAgain ? [{ label: 'Run again', icon: <RotateCcw className="h-3.5 w-3.5" />, onSelect: onRunAgain }] : []),
         ...(!hasDetails && entry.canContinue ? [{ label: 'Continue from transcript', icon: <Play className="h-3.5 w-3.5" />, onSelect: onContinue }] : []),
         { label: 'Open folder', icon: <FolderOpen className="h-3.5 w-3.5" />, onSelect: onOpenFolder },
-        { label: 'Details', icon: <FileText className="h-3.5 w-3.5" />, onSelect: () => setInspecting(true) }
+        { label: 'Details', icon: <FileText className="h-3.5 w-3.5" />, onSelect: () => setInspecting(true) },
+        ...(canDeleteRun(entry) ? [{ label: 'Delete run', icon: <Trash2 className="h-3.5 w-3.5" />, onSelect: onDelete }] : [])
       ]} />
       {inspecting && <EditInspector outputDir={entry.outputDir} onClose={closeInspector} />}
     </li>

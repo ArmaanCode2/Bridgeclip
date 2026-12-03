@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import types
 import unittest
 from contextlib import redirect_stdout
@@ -21,7 +22,7 @@ def stdin(text, encoding="utf-8"):
 
 class BridgeTests(unittest.TestCase):
     def config(self, **overrides):
-        return {"contract_version": 3, "layout_vision_enabled": True, "job_id": "job-123", "video_url": "https://example.com/video", **overrides}
+        return {"contract_version": 4, "layout_vision_enabled": True, "job_id": "job-123", "video_url": "https://example.com/video", **overrides}
 
     def test_openrouter_planning_failures_name_their_cause(self):
         # BUG-005: a rejected key, no credits, a rate limit, a missing model or an unreadable reply
@@ -125,6 +126,28 @@ class BridgeTests(unittest.TestCase):
         general = safe_processing_error(VideoDownloadError("raw text"))
         self.assertEqual(bridge.describe_failure(general)["message"], "The video could not be downloaded.")
 
+    def test_empty_plans_say_why(self):
+        # BUG-031: a run that ended with no candidates before any planner request said "The planner returned
+        # no clip candidates" and sent the user to a planner response that doesn't exist.
+        from clip_engine.error_policy import NoClipCandidatesError, NoRequestedMomentsError, safe_failure_code, safe_job_error_text, safe_processing_error
+        cases = [
+            ("range_too_short", "This video is shorter than the clip length you chose."),
+            ("no_content", "BridgeClip found no speech and no visible change in this video, or in the part you chose."),
+            ("sparse_frames", "BridgeClip found no speech and too few visual moments in this video, or in the part you chose."),
+        ]
+        for reason, message in cases:
+            with self.subTest(reason=reason):
+                for error in (NoClipCandidatesError(reason), NoRequestedMomentsError(reason)):
+                    public = safe_processing_error(error)
+                    self.assertEqual(bridge.describe_failure(public)["message"], message)
+                    self.assertEqual(safe_failure_code(error), f"planning.{reason}")
+                    self.assertEqual(safe_job_error_text(public), public)
+        # A planner that answered with no clips, or an unknown reason, keeps the general message.
+        for error in (NoClipCandidatesError(), NoClipCandidatesError("private provider text")):
+            self.assertEqual(safe_processing_error(error), "The planner returned no clip candidates")
+            self.assertEqual(safe_failure_code(error), "planning.no_candidates")
+        self.assertEqual(safe_processing_error(NoRequestedMomentsError()), "No moments matched the clip request")
+
     def test_real_subprocess_loads_in_repo_engine(self):
         repo_root = os.path.dirname(os.path.dirname(os.path.abspath(bridge.__file__)))
         venv_python = os.path.join(repo_root, "engine", ".venv", "Scripts" if os.name == "nt" else "bin", "python.exe" if os.name == "nt" else "python")
@@ -139,17 +162,25 @@ class BridgeTests(unittest.TestCase):
                 "OPENROUTER_API_KEY": "",
                 "PYTHONDONTWRITEBYTECODE": "1",
             }
-            done = subprocess.run(
-                [python, os.path.abspath(bridge.__file__)],
-                input=json.dumps(self.config()),
-                capture_output=True,
-                text=True,
-                cwd=work_root,
-                env=env,
-                timeout=30,
-            )
-        self.assertEqual(done.returncode, 1, done.stderr)
-        messages = [json.loads(line) for line in done.stdout.splitlines()]
+            with tempfile.TemporaryFile() as log:
+                worker = subprocess.Popen([python, os.path.abspath(bridge.__file__)], stdin=subprocess.PIPE,
+                                          stdout=subprocess.PIPE, stderr=log, text=True, cwd=work_root, env=env)
+                watchdog = threading.Timer(30, worker.kill)
+                watchdog.start()
+                try:
+                    # As Electron sends it: one line, and stdin stays open until the worker ends (BUG-033).
+                    worker.stdin.write(json.dumps(self.config()) + "\n")
+                    worker.stdin.flush()
+                    stdout = worker.stdout.read()
+                    returncode = worker.wait()
+                finally:
+                    watchdog.cancel()
+                    worker.stdin.close()
+                    worker.stdout.close()
+                log.seek(0)
+                stderr = log.read().decode("utf-8", "replace")
+        self.assertEqual(returncode, 1, stderr)
+        messages = [json.loads(line) for line in stdout.splitlines()]
         self.assertEqual(messages, [{"type": "error", "message": "Missing required API keys: OPENROUTER_API_KEY"}])
 
     def test_openrouter_key_alone_starts_the_pipeline(self):
@@ -165,7 +196,7 @@ class BridgeTests(unittest.TestCase):
             "clip_engine.config": types.SimpleNamespace(
                 get_settings=lambda: types.SimpleNamespace(openrouter_api_key="test-openrouter"),
                 get_caption_preset=lambda name: None),
-            "clip_engine.bridge_contract": types.SimpleNamespace(BRIDGE_CONTRACT_VERSION=3),
+            "clip_engine.bridge_contract": types.SimpleNamespace(BRIDGE_CONTRACT_VERSION=4),
             "clip_engine.logging_safety": types.SimpleNamespace(install_safe_logging=lambda: None),
             "clip_engine.services.ai_clipping_pipeline": types.SimpleNamespace(
                 AIClippingPipeline=Pipeline, ClippingJobRequest=lambda **kwargs: kwargs,
@@ -217,7 +248,7 @@ class BridgeTests(unittest.TestCase):
             return types.SimpleNamespace(openrouter_api_key=None)
         config_module = types.SimpleNamespace(get_settings=get_settings, get_caption_preset=lambda name: None)
         pipeline_module = types.SimpleNamespace(AIClippingPipeline=None, ClippingJobRequest=None, JobStatus=None)
-        with patch.dict(sys.modules, {"clip_engine.config": config_module, "clip_engine.bridge_contract": types.SimpleNamespace(BRIDGE_CONTRACT_VERSION=3), "clip_engine.logging_safety": types.SimpleNamespace(install_safe_logging=lambda: None), "clip_engine.services.ai_clipping_pipeline": pipeline_module}), patch.dict(os.environ, {"LOCAL_MODE": "false"}), redirect_stdout(io.StringIO()):
+        with patch.dict(sys.modules, {"clip_engine.config": config_module, "clip_engine.bridge_contract": types.SimpleNamespace(BRIDGE_CONTRACT_VERSION=4), "clip_engine.logging_safety": types.SimpleNamespace(install_safe_logging=lambda: None), "clip_engine.services.ai_clipping_pipeline": pipeline_module}), patch.dict(os.environ, {"LOCAL_MODE": "false"}), redirect_stdout(io.StringIO()):
             self.assertFalse(asyncio.run(bridge.run(self.config(output_dir=os.path.abspath("output")))))
         self.assertEqual(observed, [("true", os.path.abspath("output"), "true")])
 
@@ -228,7 +259,7 @@ class BridgeTests(unittest.TestCase):
             return types.SimpleNamespace(openrouter_api_key=None)
         config_module = types.SimpleNamespace(get_settings=get_settings, get_caption_preset=lambda name: None)
         pipeline_module = types.SimpleNamespace(AIClippingPipeline=None, ClippingJobRequest=None, JobStatus=None)
-        modules = {"clip_engine.config": config_module, "clip_engine.bridge_contract": types.SimpleNamespace(BRIDGE_CONTRACT_VERSION=3), "clip_engine.logging_safety": types.SimpleNamespace(install_safe_logging=lambda: None), "clip_engine.services.ai_clipping_pipeline": pipeline_module}
+        modules = {"clip_engine.config": config_module, "clip_engine.bridge_contract": types.SimpleNamespace(BRIDGE_CONTRACT_VERSION=4), "clip_engine.logging_safety": types.SimpleNamespace(install_safe_logging=lambda: None), "clip_engine.services.ai_clipping_pipeline": pipeline_module}
         with patch.dict(sys.modules, modules), redirect_stdout(io.StringIO()):
             self.assertFalse(asyncio.run(bridge.run(self.config(layout_vision_enabled=False))))
         self.assertEqual(observed, ["false"])
@@ -242,7 +273,7 @@ class BridgeTests(unittest.TestCase):
             return types.SimpleNamespace(openrouter_api_key=None)
         modules = {
             "clip_engine.config": types.SimpleNamespace(get_settings=get_settings, get_caption_preset=lambda name: None),
-            "clip_engine.bridge_contract": types.SimpleNamespace(BRIDGE_CONTRACT_VERSION=3),
+            "clip_engine.bridge_contract": types.SimpleNamespace(BRIDGE_CONTRACT_VERSION=4),
             "clip_engine.logging_safety": types.SimpleNamespace(install_safe_logging=lambda: None),
             "clip_engine.services.ai_clipping_pipeline": types.SimpleNamespace(AIClippingPipeline=None, ClippingJobRequest=None, JobStatus=None),
         }
@@ -268,7 +299,7 @@ class BridgeTests(unittest.TestCase):
             return types.SimpleNamespace(openrouter_api_key=None)
         modules = {
             "clip_engine.config": types.SimpleNamespace(get_settings=get_settings, get_caption_preset=lambda name: None),
-            "clip_engine.bridge_contract": types.SimpleNamespace(BRIDGE_CONTRACT_VERSION=3),
+            "clip_engine.bridge_contract": types.SimpleNamespace(BRIDGE_CONTRACT_VERSION=4),
             "clip_engine.logging_safety": types.SimpleNamespace(install_safe_logging=lambda: None),
             "clip_engine.services.ai_clipping_pipeline": types.SimpleNamespace(AIClippingPipeline=None, ClippingJobRequest=None, JobStatus=None),
         }
@@ -329,7 +360,7 @@ class BridgeTests(unittest.TestCase):
             return types.SimpleNamespace(openrouter_api_key=None)
         config_module = types.SimpleNamespace(get_settings=get_settings, get_caption_preset=lambda name: None)
         pipeline_module = types.SimpleNamespace(AIClippingPipeline=None, ClippingJobRequest=None, JobStatus=None)
-        with patch.dict(sys.modules, {"clip_engine.config": config_module, "clip_engine.bridge_contract": types.SimpleNamespace(BRIDGE_CONTRACT_VERSION=3), "clip_engine.logging_safety": types.SimpleNamespace(install_safe_logging=lambda: None), "clip_engine.services.ai_clipping_pipeline": pipeline_module}), patch.dict(os.environ, {"YTDLP_PROXIES": "socks5h://user:pass@proxy:1"}), redirect_stdout(io.StringIO()):
+        with patch.dict(sys.modules, {"clip_engine.config": config_module, "clip_engine.bridge_contract": types.SimpleNamespace(BRIDGE_CONTRACT_VERSION=4), "clip_engine.logging_safety": types.SimpleNamespace(install_safe_logging=lambda: None), "clip_engine.services.ai_clipping_pipeline": pipeline_module}), patch.dict(os.environ, {"YTDLP_PROXIES": "socks5h://user:pass@proxy:1"}), redirect_stdout(io.StringIO()):
             asyncio.run(bridge.run(self.config()))
         self.assertEqual(observed, [("", "")])
 
@@ -340,7 +371,7 @@ class BridgeTests(unittest.TestCase):
             return types.SimpleNamespace(openrouter_api_key=None)
         config_module = types.SimpleNamespace(get_settings=get_settings, get_caption_preset=lambda name: None)
         pipeline_module = types.SimpleNamespace(AIClippingPipeline=None, ClippingJobRequest=None, JobStatus=None)
-        with patch.dict(sys.modules, {"clip_engine.config": config_module, "clip_engine.bridge_contract": types.SimpleNamespace(BRIDGE_CONTRACT_VERSION=3), "clip_engine.logging_safety": types.SimpleNamespace(install_safe_logging=lambda: None), "clip_engine.services.ai_clipping_pipeline": pipeline_module}), patch.dict(os.environ, {}, clear=True), redirect_stdout(io.StringIO()):
+        with patch.dict(sys.modules, {"clip_engine.config": config_module, "clip_engine.bridge_contract": types.SimpleNamespace(BRIDGE_CONTRACT_VERSION=4), "clip_engine.logging_safety": types.SimpleNamespace(install_safe_logging=lambda: None), "clip_engine.services.ai_clipping_pipeline": pipeline_module}), patch.dict(os.environ, {}, clear=True), redirect_stdout(io.StringIO()):
             asyncio.run(bridge.run(self.config()))
         self.assertEqual(observed, ["1"])
 
@@ -424,7 +455,7 @@ class BridgeTests(unittest.TestCase):
 
 class AdvancedModeWithLocalWhisperTests(unittest.TestCase):
     def config(self, **overrides):
-        return {"contract_version": 3, "layout_vision_enabled": True, "job_id": "job-123",
+        return {"contract_version": 4, "layout_vision_enabled": True, "job_id": "job-123",
                 "video_url": "https://example.com/video", "clipping_mode": "advanced",
                 "planner_model": "vendor/planner", **overrides}
 
@@ -620,7 +651,7 @@ class ProviderConfigurationTests(unittest.TestCase):
 
 class ResumeTranscriptConfigTests(unittest.TestCase):
     def config(self, **overrides):
-        return {"contract_version": 3, "layout_vision_enabled": True, "job_id": "job-123",
+        return {"contract_version": 4, "layout_vision_enabled": True, "job_id": "job-123",
                 "video_url": "https://example.com/video", **overrides}
 
     def test_only_an_absolute_transcript_json_path_is_accepted(self):
@@ -654,7 +685,7 @@ class ResumeTranscriptConfigTests(unittest.TestCase):
                                          transcription_source="cloud")
         modules = {
             "clip_engine.config": types.SimpleNamespace(get_settings=lambda: settings, get_caption_preset=lambda name: None),
-            "clip_engine.bridge_contract": types.SimpleNamespace(BRIDGE_CONTRACT_VERSION=3),
+            "clip_engine.bridge_contract": types.SimpleNamespace(BRIDGE_CONTRACT_VERSION=4),
             "clip_engine.logging_safety": types.SimpleNamespace(install_safe_logging=lambda: None),
             "clip_engine.services.ai_clipping_pipeline": types.SimpleNamespace(
                 AIClippingPipeline=Pipeline, ClippingJobRequest=lambda **kwargs: kwargs,

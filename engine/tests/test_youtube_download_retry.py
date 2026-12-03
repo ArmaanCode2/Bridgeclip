@@ -44,6 +44,51 @@ def fake_youtube(monkeypatch, service, failures):
     return runs, sleeps
 
 
+def oversize_youtube(monkeypatch, service, too_large_runs):
+    """yt-dlp whose first runs report, through the progress hook, a file over the 20 GB limit."""
+    runs = []
+    monkeypatch.setattr(module, 'guarded_public_connections', nullcontext)
+    monkeypatch.setattr(module, 'guarded_ytdlp_children', lambda deadline: nullcontext())
+    metadata = module.VideoMetadata('Talk', 60, 1280, 720, 30, 'youtube', 'Channel')
+    service._get_video_info = AsyncMock(return_value=metadata)
+    service._get_video_metadata_ffprobe = AsyncMock(return_value=metadata)
+
+    class FakeYDL:
+        def __init__(self, options):
+            self.options = options
+        def __enter__(self): return self
+        def __exit__(self, *_): pass
+        def download(self, urls):
+            runs.append(self.options)
+            Path(self.options['outtmpl'] + '.part').write_bytes(b'partial')
+            if len(runs) <= too_large_runs:
+                for hook in self.options['progress_hooks']:
+                    hook({'status': 'downloading', 'downloaded_bytes': 1024, 'total_bytes': module.MAX_SOURCE_BYTES + 1})
+            Path(self.options['outtmpl']).write_bytes(b'media')
+    monkeypatch.setattr(module.yt_dlp, 'YoutubeDL', FakeYDL)
+    return runs
+
+
+def test_a_source_over_20_gb_falls_back_to_a_lower_resolution(service, monkeypatch, tmp_path):
+    """BUG-037: a best format over 20 GB failed the job instead of trying the next resolution down."""
+    runs = oversize_youtube(monkeypatch, service, too_large_runs=1)
+    asyncio.run(service.download_video(URL, str(tmp_path)))
+    assert [run['format_sort'] for run in runs] == [module.YOUTUBE_FORMAT_SORT, ['hdr:SDR', 'res:1440', 'fps']]
+    assert runs[1]['format'] == runs[0]['format']
+    # yt-dlp's own cap ends a run quietly with no file, so the progress hook is the one size check.
+    assert all('max_filesize' not in run for run in runs)
+    assert (tmp_path / 'source.mp4').read_bytes() == b'media'
+
+
+def test_a_source_over_20_gb_at_every_resolution_says_so(service, monkeypatch, tmp_path):
+    runs = oversize_youtube(monkeypatch, service, too_large_runs=99)
+    with pytest.raises(module.VideoDownloadError) as caught:
+        asyncio.run(service.download_video(URL, str(tmp_path)))
+    assert caught.value.reason == 'too_large'
+    assert [run['format_sort'][1] for run in runs] == ['res:2160', 'res:1440', 'res:1080', 'res:720']
+    assert not list(tmp_path.iterdir())
+
+
 def test_one_forbidden_media_url_is_retried_with_fresh_extraction(service, monkeypatch, tmp_path):
     runs, sleeps = fake_youtube(monkeypatch, service, [FORBIDDEN])
     asyncio.run(service.download_video(URL, str(tmp_path)))

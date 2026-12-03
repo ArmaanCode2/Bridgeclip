@@ -116,6 +116,21 @@ class TestJudge:
         statuses = [run(judge.evaluate({'n': i}, QUESTIONS))['status'] for i in range(6)]
         assert statuses == ['unavailable'] * 6 and len(calls) == 4
 
+    def test_after_a_cool_down_one_judgment_checks_whether_the_model_is_back(self, monkeypatch):
+        """BUG-040: four failures turned the judge off for the rest of the job."""
+        from clip_engine.services.jev_service import FAILURE_COOLDOWN_SECONDS
+        now = [1000.0]
+        monkeypatch.setattr(model_judge, '_clock', lambda: now[0])
+        bad = ({'model': 'x', 'choices': [{'message': {'content': 'I think it is fine.'}}]}, {})
+        judge, calls = self.judge(monkeypatch, [bad] * 4 + [reply(GOOD)])
+        statuses = [run(judge.evaluate({'n': i}, QUESTIONS))['status'] for i in range(5)]
+        assert statuses == ['unavailable'] * 5 and len(calls) == 4
+        assert judge.cooldown_remaining() == FAILURE_COOLDOWN_SECONDS
+        now[0] += FAILURE_COOLDOWN_SECONDS + 1
+        assert judge.cooldown_remaining() == 0
+        assert run(judge.evaluate({'n': 10}, QUESTIONS))['status'] == 'success' and len(calls) == 5
+        assert run(judge.evaluate({'n': 11}, QUESTIONS))['status'] == 'success' and len(calls) == 6
+
     def test_an_exhausted_quota_stops_the_judge(self, monkeypatch):
         judge, calls = self.judge(monkeypatch, [AiClientError('x', reason='quota')])
         assert run(judge.evaluate({'n': 1}, QUESTIONS))['status'] == 'out_of_credits'

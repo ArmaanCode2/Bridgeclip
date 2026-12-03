@@ -397,6 +397,50 @@ test('a model that is not installed is reported as such, for either backend', as
   } finally { l.cleanup() }
 })
 
+test('an unfinished download is listed with its size and can be removed (BUG-035)', async () => {
+  const l = layout()
+  try {
+    // Stopped part-way: openai-whisper's large-v3.pt.part, and a faster-whisper folder with only .incomplete blobs.
+    writeBytes(path.join(l.whisper, 'large-v3.pt.part'), 300)
+    writeBytes(path.join(l.hub, 'models--Systran--faster-whisper-medium', 'blobs', 'sha-model.incomplete'), 500)
+    const models = byName(await list(l, { checkEngine: engine(null) }))
+    assert.equal(models['large-v3'].installed, false)
+    assert.deepEqual(models['large-v3'].partial, { bytes: 300, backend: 'openai-whisper' })
+    assert.equal(models.medium.installed, false)
+    assert.deepEqual(models.medium.partial, { bytes: 500, backend: 'faster-whisper' })
+    assert.equal(models.small.partial, null)
+    // With the engine's Whisper known, only its own unfinished files are offered.
+    const faster = byName(await list(l))
+    assert.equal(faster['large-v3'].partial, null)
+    assert.deepEqual(faster.medium.partial, { bytes: 500, backend: 'faster-whisper' })
+
+    assert.deepEqual(await del(l, { name: 'large-v3', backend: 'openai-whisper', partial: true }), { ok: true, freedBytes: 300 })
+    assert.equal(fs.existsSync(path.join(l.whisper, 'large-v3.pt.part')), false)
+    assert.deepEqual(await del(l, { name: 'medium', backend: 'faster-whisper', partial: true }), { ok: true, freedBytes: 500 })
+    assert.equal(fs.existsSync(path.join(l.hub, 'models--Systran--faster-whisper-medium')), false)
+    assert.deepEqual(await del(l, { name: 'large-v3', backend: 'openai-whisper', partial: true }), { ok: false, message: WHISPER_MESSAGES.noPartial })
+  } finally { l.cleanup() }
+})
+
+test('removing an unfinished download never touches a finished model, and waits for jobs and setup (BUG-035)', async () => {
+  const l = layout()
+  try {
+    writeBytes(path.join(l.whisper, 'base.pt'), 100)
+    hubModel(l.hub, 'models--Systran--faster-whisper-base')
+    const models = byName(await list(l, { checkEngine: engine(null) }))
+    assert.equal(models.base.installed, true)
+    assert.equal(models.base.partial, null)
+    assert.deepEqual(await del(l, { name: 'base', backend: 'openai-whisper', partial: true }), { ok: false, message: WHISPER_MESSAGES.noPartial })
+    assert.deepEqual(await del(l, { name: 'base', backend: 'faster-whisper', partial: true }), { ok: false, message: WHISPER_MESSAGES.noPartial })
+    assert.equal(fs.existsSync(path.join(l.whisper, 'base.pt')), true)
+    assert.equal(fs.existsSync(path.join(l.hub, 'models--Systran--faster-whisper-base')), true)
+    // A clip job, or a Whisper download still writing the file, holds it.
+    writeBytes(path.join(l.whisper, 'small.pt.part'), 50)
+    assert.deepEqual(await del(l, { name: 'small', backend: 'openai-whisper', partial: true }, { isBusy: () => true }), { ok: false, message: WHISPER_MESSAGES.busy })
+    assert.equal(fs.existsSync(path.join(l.whisper, 'small.pt.part')), true)
+  } finally { l.cleanup() }
+})
+
 test('missing cache folders are "not installed", not an error', async () => {
   const l = layout()
   try {

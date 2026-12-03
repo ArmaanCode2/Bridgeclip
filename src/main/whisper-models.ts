@@ -164,57 +164,72 @@ interface Found {
   paths: { path: string; directory: boolean }[]
 }
 
+/** What one cache holds per model: finished downloads, and unfinished ones (BUG-035). */
+interface Scan {
+  complete: Map<WhisperModelName, Found>
+  partial: Map<WhisperModelName, Found>
+}
+
+/** openai-whisper writes `<model>.pt.part` while downloading and renames it when the checksum matches. */
+const PART_SUFFIX = '.part'
+
 /** The openai-whisper files on disk. A `whisper` folder that is a symlink is not read. */
-async function scanOpenai(roots: CacheRoots, fs: WhisperFs): Promise<Map<WhisperModelName, Found>> {
-  const found = new Map<WhisperModelName, Found>()
+async function scanOpenai(roots: CacheRoots, fs: WhisperFs): Promise<Scan> {
+  const scan: Scan = { complete: new Map(), partial: new Map() }
   const base = await safeRealpath(fs, roots.cacheBase)
-  if (!base) return found
+  if (!base) return scan
   const directory = join(base, 'whisper')
   const info = await exists(fs, directory)
-  if (!info || info.isSymbolicLink() || !info.isDirectory()) return found
+  if (!info || info.isSymbolicLink() || !info.isDirectory()) return scan
   let names: string[]
   try {
     names = await fs.readdir(directory)
   } catch {
-    return found
+    return scan
   }
   for (const name of WHISPER_MODEL_NAMES) {
-    const file = openaiWhisperFile(name)
-    if (!names.includes(file)) continue
-    const stat = await exists(fs, join(directory, file))
-    if (stat?.isFile()) found.set(name, { backend: 'openai-whisper', bytes: stat.size, paths: [{ path: join(directory, file), directory: false }] })
+    for (const [file, into] of [[openaiWhisperFile(name), scan.complete], [openaiWhisperFile(name) + PART_SUFFIX, scan.partial]] as const) {
+      if (!names.includes(file)) continue
+      const stat = await exists(fs, join(directory, file))
+      if (stat?.isFile()) into.set(name, { backend: 'openai-whisper', bytes: stat.size, paths: [{ path: join(directory, file), directory: false }] })
+    }
   }
-  return found
+  return scan
 }
 
-/** The faster-whisper folders in the Hugging Face cache that have a usable model. */
-async function scanHub(roots: CacheRoots, fs: WhisperFs): Promise<Map<WhisperModelName, Found>> {
-  const found = new Map<WhisperModelName, Found>()
+/**
+ * The faster-whisper folders in the Hugging Face cache. One with a usable model is complete; one
+ * without (blobs still `.incomplete`, a stopped or failed download) is an unfinished download.
+ */
+async function scanHub(roots: CacheRoots, fs: WhisperFs): Promise<Scan> {
+  const scan: Scan = { complete: new Map(), partial: new Map() }
   const hub = await safeRealpath(fs, roots.hub)
-  if (!hub) return found
+  if (!hub) return scan
   let entries: string[]
   try {
     entries = (await fs.readdir(hub)).filter((entry) => HUB_FOLDER.test(entry)).slice(0, MAX_SCANNED_ENTRIES)
   } catch {
-    return found
+    return scan
   }
   for (const entry of entries) {
     const path = join(hub, entry)
     const stat = await exists(fs, path)
     if (!stat || stat.isSymbolicLink() || !stat.isDirectory()) continue
-    if (!(await hubFolderComplete(fs, path))) continue
+    const into = (await hubFolderComplete(fs, path)) ? scan.complete : scan.partial
     const bytes = await hubFolderSize(fs, path)
+    // An empty folder is nothing to report or reclaim.
+    if (into === scan.partial && bytes === 0) continue
     for (const name of WHISPER_MODEL_NAMES) {
       if (!hubFolderHoldsModel(entry, name)) continue
-      const previous = found.get(name)
-      found.set(name, {
+      const previous = into.get(name)
+      into.set(name, {
         backend: 'faster-whisper',
         bytes: (previous?.bytes ?? 0) + bytes,
         paths: [...(previous?.paths ?? []), { path, directory: true }]
       })
     }
   }
-  return found
+  return scan
 }
 
 /**
@@ -228,7 +243,7 @@ export async function isModelDownloaded(
   const fs = options.fs ?? nodeWhisperFs
   const roots = resolveCacheRoots(env, options.home ?? homedir())
   const found = backend === 'openai-whisper' ? await scanOpenai(roots, fs) : await scanHub(roots, fs)
-  return found.has(name)
+  return found.complete.has(name)
 }
 
 export interface GpuProbe {
@@ -313,19 +328,22 @@ export async function listWhisperModels(deps: ListDeps): Promise<WhisperListing>
     (deps.gpu ?? (() => detectGpu({ env: deps.env })))().catch(() => null)
   ])
   const engineBackend = engine.backend === 'faster-whisper' || engine.backend === 'openai-whisper' ? engine.backend : null
+  // When the engine's Whisper is known, only its own files count: the other Whisper's copy of a
+  // model is useless to it, and a job would download the model again. Otherwise whichever exists.
+  const pick = (found: (Found | undefined)[]): Found | null => {
+    const candidates = found.filter((entry): entry is Found => Boolean(entry))
+    return engineBackend ? candidates.find((entry) => entry.backend === engineBackend) ?? null : candidates[0] ?? null
+  }
   const models: WhisperModelEntry[] = WHISPER_MODEL_NAMES.map((name) => {
-    const candidates = [openai.get(name), hub.get(name)].filter((found): found is Found => Boolean(found))
-    // When the engine's Whisper is known, only its own files count: the other Whisper's copy of a
-    // model is useless to it, and a job would download the model again. Otherwise whichever exists.
-    const chosen = engineBackend
-      ? candidates.find((found) => found.backend === engineBackend) ?? null
-      : candidates[0] ?? null
+    const chosen = pick([openai.complete.get(name), hub.complete.get(name)])
+    const unfinished = chosen ? null : pick([openai.partial.get(name), hub.partial.get(name)])
     return {
       name,
       installed: Boolean(chosen),
       sizeOnDisk: chosen ? chosen.bytes : null,
       approxMemoryMB: { ...WHISPER_APPROX_MEMORY_MB[name] },
-      backend: chosen ? chosen.backend : null
+      backend: chosen ? chosen.backend : null,
+      partial: unfinished ? { bytes: unfinished.bytes, backend: unfinished.backend } : null
     }
   })
   return {
@@ -353,22 +371,25 @@ function directlyInside(parent: string, child: string): boolean {
 const failed = (message: string): WhisperDeleteResult => ({ ok: false, message })
 
 /**
- * Deletes one downloaded model. Never throws: every failure is one of the fixed messages, so
- * no path or operating-system error text can reach the screen or a log.
+ * Deletes one downloaded model, or with `partial: true` its unfinished download (BUG-035). Never
+ * throws: every failure is one of the fixed messages, so no path or operating-system error text can
+ * reach the screen or a log.
  */
 export async function deleteWhisperModel(request: unknown, deps: DeleteDeps): Promise<WhisperDeleteResult> {
   try {
     if (!request || typeof request !== 'object') return failed(WHISPER_MESSAGES.unknownModel)
-    const { name, backend } = request as { name?: unknown; backend?: unknown }
+    const { name, backend, partial: partialRequest } = request as { name?: unknown; backend?: unknown; partial?: unknown }
     if (!isWhisperModelName(name) || !isWhisperBackend(backend)) return failed(WHISPER_MESSAGES.unknownModel)
+    const partial = partialRequest === true
+    // Also while a Whisper download runs (the caller's isBusy): it may still be writing the file.
     if (deps.isBusy()) return failed(WHISPER_MESSAGES.busy)
 
     const fs = deps.fs ?? nodeWhisperFs
     const roots = resolveCacheRoots(deps.env, deps.home ?? homedir())
     const targets = backend === 'openai-whisper'
-      ? await openaiTargets(roots, name, fs)
-      : await hubTargets(roots, name, fs)
-    if (targets === 'missing') return failed(WHISPER_MESSAGES.notInstalled)
+      ? await openaiTargets(roots, name, fs, partial)
+      : await hubTargets(roots, name, fs, partial)
+    if (targets === 'missing') return failed(partial ? WHISPER_MESSAGES.noPartial : WHISPER_MESSAGES.notInstalled)
     if (targets === 'refused') return failed(WHISPER_MESSAGES.failed)
 
     // Check again right before removing: the earlier look was a moment ago.
@@ -385,14 +406,14 @@ export async function deleteWhisperModel(request: unknown, deps: DeleteDeps): Pr
   }
 }
 
-async function openaiTargets(roots: CacheRoots, name: WhisperModelName, fs: WhisperFs): Promise<Found | 'missing' | 'refused'> {
+async function openaiTargets(roots: CacheRoots, name: WhisperModelName, fs: WhisperFs, partial = false): Promise<Found | 'missing' | 'refused'> {
   const base = await safeRealpath(fs, roots.cacheBase)
   if (!base) return 'missing'
   const directory = join(base, 'whisper')
   const folder = await exists(fs, directory)
   if (!folder) return 'missing'
   if (folder.isSymbolicLink() || !folder.isDirectory()) return 'refused'
-  const file = join(directory, openaiWhisperFile(name))
+  const file = join(directory, openaiWhisperFile(name) + (partial ? PART_SUFFIX : ''))
   if (!directlyInside(directory, file)) return 'refused'
   const stat = await exists(fs, file)
   if (!stat) return 'missing'
@@ -400,7 +421,7 @@ async function openaiTargets(roots: CacheRoots, name: WhisperModelName, fs: Whis
   return { backend: 'openai-whisper', bytes: stat.size, paths: [{ path: file, directory: false }] }
 }
 
-async function hubTargets(roots: CacheRoots, name: WhisperModelName, fs: WhisperFs): Promise<Found | 'missing' | 'refused'> {
+async function hubTargets(roots: CacheRoots, name: WhisperModelName, fs: WhisperFs, partial = false): Promise<Found | 'missing' | 'refused'> {
   const hub = await safeRealpath(fs, roots.hub)
   if (!hub) return 'missing'
   let entries: string[]
@@ -417,7 +438,8 @@ async function hubTargets(roots: CacheRoots, name: WhisperModelName, fs: Whisper
     if (!stat) continue
     // A linked model folder could lead anywhere. Refuse the whole request rather than skip it.
     if (stat.isSymbolicLink() || !stat.isDirectory()) return 'refused'
-    if (!(await hubFolderComplete(fs, path))) continue
+    // A finished model and an unfinished download are never removed for each other.
+    if ((await hubFolderComplete(fs, path)) === partial) continue
     found.bytes += await hubFolderSize(fs, path)
     found.paths.push({ path, directory: true })
   }

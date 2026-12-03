@@ -37,7 +37,7 @@ function onModelKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>): void {
   radios[next].click()
 }
 
-function ModelRow({ entry, selected, tabbable, device, listing, anyJobRunning, confirm, setup, onSelect, onAsk, onCancel, onDelete, onInstall, onStopSetup }: {
+export function ModelRow({ entry, selected, tabbable, device, listing, anyJobRunning, confirm, setup, onSelect, onAsk, onCancel, onDelete, onInstall, onStopSetup }: {
   entry: WhisperModelEntry
   selected: boolean
   /** The one radio in the group that Tab reaches. */
@@ -61,6 +61,9 @@ function ModelRow({ entry, selected, tabbable, device, listing, anyJobRunning, c
   const blocked = deleteBlockedReason({ jobRunning: anyJobRunning, busy: confirm.busy })
   const downloading = setup?.task === 'download' && setup.model === entry.name ? setup : null
   const installBlocked = !listing.engine.available ? WHISPER_SETUP_MESSAGES.noEngine : setup ? WHISPER_SETUP_MESSAGES.busy : null
+  // A stopped or failed download's files (BUG-035); a download may still be writing them while setup runs.
+  const unfinished = !entry.installed && !downloading ? entry.partial : null
+  const removeBlocked = setup ? WHISPER_SETUP_MESSAGES.busy : blocked
 
   return (
     <div className={cn('glass-tile flex flex-col gap-2 rounded-xl p-3 sm:flex-row sm:items-start sm:gap-3', selected && 'glass-selected')}>
@@ -122,6 +125,30 @@ function ModelRow({ entry, selected, tabbable, device, listing, anyJobRunning, c
               Install
             </Button>
           )}
+          {unfinished && (asking ? (
+            <span className="flex flex-wrap items-center gap-2 sm:justify-end">
+              <span className="text-xs text-ink-muted">Remove the unfinished download?</span>
+              <Button size="sm" variant="ghost" onClick={onCancel} disabled={confirm.busy}>Cancel</Button>
+              <Button size="sm" variant="danger" onClick={onDelete} loading={confirm.busy} icon={<Trash2 className="h-3.5 w-3.5" />}>
+                Remove
+              </Button>
+            </span>
+          ) : (
+            <span className="flex items-center justify-between gap-2 sm:justify-end">
+              <span className="text-2xs text-ink-subtle">Unfinished download · {formatBytes(unfinished.bytes)}</span>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={onAsk}
+                disabled={Boolean(removeBlocked)}
+                tooltip={removeBlocked ?? undefined}
+                aria-label={`Remove the unfinished download of ${entry.name}`}
+                icon={<Trash2 className="h-3.5 w-3.5" />}
+              >
+                Remove
+              </Button>
+            </span>
+          ))}
         </div>
       )}
 
@@ -242,13 +269,16 @@ export function WhisperModelsPanel({ commit }: { commit: CommitSettings }): Reac
   const stopSetup = (): void => { void getApi().whisper.cancelSetup() }
 
   const remove = async (entry: WhisperModelEntry): Promise<void> => {
-    if (!entry.backend) return
+    // A model that isn't installed can only have an unfinished download to remove (BUG-035).
+    const partial = !entry.installed && entry.partial ? entry.partial : null
+    const backend = partial ? partial.backend : entry.backend
+    if (!backend) return
     dispatch({ type: 'start' })
     setActionMessage(null)
     try {
-      const result = await getApi().whisper.deleteModel({ name: entry.name, backend: entry.backend })
+      const result = await getApi().whisper.deleteModel({ name: entry.name, backend, ...(partial ? { partial: true } : {}) })
       setActionMessage(result.ok
-        ? { ok: true, text: `Deleted ${entry.name}. Freed ${formatBytes(result.freedBytes)}.` }
+        ? { ok: true, text: `${partial ? `Removed the unfinished download of ${entry.name}` : `Deleted ${entry.name}`}. Freed ${formatBytes(result.freedBytes)}.` }
         : { ok: false, text: result.message })
     } catch (err) {
       setActionMessage({ ok: false, text: errorMessage(err, 'Could not delete the model.') })

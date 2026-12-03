@@ -73,6 +73,26 @@ def test_prepare_retains_rejected_candidates_and_does_not_render(tmp_path):
     assert json.loads((out / 'editor-project.json').read_text())['version'] == 1
 
 
+def test_a_review_run_that_fails_after_saving_the_source_leaves_no_copy(tmp_path):
+    """BUG-032: a Review & edit run that ended without a project left a multi-gigabyte editor-source.mp4."""
+    gate, _ = reviewer()
+    source = tmp_path / 'original.mov'
+    source.write_bytes(b'original source')
+    out = tmp_path / 'run'; out.mkdir()
+    async def preview(src, dest, **kwargs):
+        Path(dest).write_bytes(b'half a preview')
+        raise RuntimeError('preview failed')
+    renderer = SimpleNamespace(_get_video_dimensions=AsyncMock(return_value=(1920, 1080)),
+        capture_framing_source=AsyncMock(side_effect=preview), render_clip=AsyncMock())
+    request = SimpleNamespace(aspect_ratio='9:16', layout_style='fit', include_captions=True, caption_preset='pop', video_speed=1)
+    with pytest.raises(RuntimeError):
+        asyncio.run(prepare_project(request, [ClipPlanSegment(0, 5000, .9, summary='First')], transcript(),
+            SimpleNamespace(video_path=str(source), metadata=SimpleNamespace(title='Original', duration_seconds=12)),
+            renderer, gate, str(out), lambda *_: None))
+    assert sorted(p.name for p in out.iterdir()) == []
+    assert source.read_bytes() == b'original source', 'a local original is never touched'
+
+
 def test_manual_crop_geometry_and_layout_switches_survive_cut_mapping():
     c = candidate()
     p = manual_plan({'width': 1920, 'height': 1080}, c)

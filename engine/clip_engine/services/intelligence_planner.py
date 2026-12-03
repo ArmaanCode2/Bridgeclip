@@ -359,6 +359,8 @@ class ClipPlanResponse:
     total_clips: int = 0
     target_platform: str = "tiktok"
     insights: Optional[str] = None
+    # Why the plan is empty when it ended before any request: an EMPTY_PLAN_ERRORS key (BUG-031).
+    empty_reason: Optional[str] = None
     api_costs: Optional[PlanningApiCosts] = None
     # Clips left out for scoring below settings.min_clip_score.
     skipped_weak: int = 0
@@ -497,8 +499,8 @@ class IntelligencePlannerService:
             word_count += len(re.findall(r"\b\w+\b", seg.text))
         return word_count
 
+    @staticmethod
     def _resolve_effective_duration_seconds(
-        self,
         start_time_seconds: Optional[float],
         end_time_seconds: Optional[float],
         video_metadata: Any,
@@ -608,7 +610,8 @@ class IntelligencePlannerService:
 
         if not transcript and not frames:
             logger.warning("No transcript or frames provided for clip planning")
-            return ClipPlanResponse(segments=[], total_clips=0, target_platform=target_platform, insights="No content provided for analysis")
+            return ClipPlanResponse(segments=[], total_clips=0, target_platform=target_platform, insights="No content provided for analysis",
+                                    empty_reason="no_content")
 
         # Store time range for validation
         self._start_time_seconds = start_time_seconds
@@ -671,7 +674,7 @@ class IntelligencePlannerService:
         if not transcript and len(frames) < 3:
             return ClipPlanResponse(
                 segments=[], total_clips=0, target_platform=target_platform,
-                insights="Visual-only planning needs at least three sampled frames",
+                insights="Visual-only planning needs at least three sampled frames", empty_reason="sparse_frames",
             )
         # The prompts describe speaker labels and audio events only when the transcript has them.
         self._transcript_has_speakers = any(segment.speaker_label for segment in transcript)
@@ -756,7 +759,8 @@ class IntelligencePlannerService:
                 f"minimum clip length ({min_duration_seconds}s)"
             )
             logger.warning(f"{reason}; skipping clip planning")
-            return ClipPlanResponse(segments=[], total_clips=0, target_platform=target_platform, insights=reason)
+            return ClipPlanResponse(segments=[], total_clips=0, target_platform=target_platform, insights=reason,
+                                    empty_reason="range_too_short")
 
         self._current_target_platform = target_platform
         self._current_min_duration = min_duration_seconds
@@ -824,7 +828,7 @@ class IntelligencePlannerService:
         if not transcript and len(frame_images) < 3:
             return ClipPlanResponse(
                 segments=[], total_clips=0, target_platform=target_platform,
-                insights="Visual-only planning could not load enough sampled frames",
+                insights="Visual-only planning could not load enough sampled frames", empty_reason="sparse_frames",
             )
         self._current_visual_frame_times = (
             sorted(frame["timestamp_ms"] / 1000 for frame in frame_images)
@@ -836,7 +840,7 @@ class IntelligencePlannerService:
         ):
             return ClipPlanResponse(
                 segments=[], total_clips=0, target_platform=target_platform,
-                insights="Sampled visual frames are too far apart to support a short clip",
+                insights="Sampled visual frames are too far apart to support a short clip", empty_reason="sparse_frames",
             )
 
         logger.debug(
@@ -2684,3 +2688,17 @@ class _PartSkipped(Exception):
 
 class VisualPlanningUnsupportedError(IntelligencePlanningError):
     """The selected text-only planner cannot analyze a silent video."""
+
+
+def range_too_short(start_time_seconds: Optional[float], end_time_seconds: Optional[float], video_metadata: Any,
+                    duration_ranges: Optional[list[str]], min_duration_seconds: Optional[int],
+                    max_duration_seconds: Optional[int]) -> bool:
+    """The source, or the chosen range of it, is shorter than the shortest allowed clip.
+
+    plan_clips makes the same test before any request; the pipeline makes it right after download, before
+    transcription is paid for (BUG-031). An unknown length (no range, no duration) is never too short.
+    """
+    seconds, source = IntelligencePlannerService._resolve_effective_duration_seconds(
+        start_time_seconds, end_time_seconds, video_metadata, [])
+    shortest, _ = resolve_clip_duration_bounds(duration_ranges, min_duration_seconds, max_duration_seconds)
+    return source != "fallback" and seconds < shortest

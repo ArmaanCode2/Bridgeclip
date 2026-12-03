@@ -31,7 +31,7 @@ from clip_engine.error_policy import NoClipCandidatesError, NoRequestedMomentsEr
 from clip_engine.services.source_context import SourceContextService, context_for_prompt, transcription_terms
 from clip_engine.services.editorial_evidence import discovery_feedback, overlaps
 from clip_engine.services.model_judge import judge_for, judge_model
-from clip_engine.services.coherence_review import CoherenceReviewer, CoherenceRejected, no_approved_clips_message
+from clip_engine.services.coherence_review import CoherenceReviewer, CoherenceRejected, no_approved_clips_message, turned_down_unreachable
 from clip_engine.services.editorial_context import analyze_reactions, empty_report, repair_context_boundaries
 from clip_engine.services.editorial_vision import EditorialVision
 from clip_engine.services.editorial_review import protect_acknowledgments, review_duplicate_candidates, editorial_summary
@@ -60,6 +60,7 @@ from clip_engine.services.intelligence_planner import (
     ClipPlanSegment,
     IntelligencePlannerService,
     PlanningApiCosts,
+    range_too_short,
 )
 from clip_engine.services.memory_monitor import (
     force_gc,
@@ -203,6 +204,18 @@ class ClippingJobResult:
     http_status: Optional[int] = None
 
 
+# Waiting out the review breaker's cool-down before reviewing again (BUG-040); tests move a test clock instead.
+_cooldown_wait = asyncio.sleep
+
+
+def empty_plan_error(request: "ClippingJobRequest", plan: Optional[ClipPlanResponse]) -> NoClipCandidatesError:
+    """A run with no candidates: the planner's reason when it stopped before any request (BUG-031)."""
+    reason = getattr(plan, "empty_reason", None) if plan is not None and not plan.segments else None
+    if reason:
+        return NoClipCandidatesError(reason)
+    return NoRequestedMomentsError() if request.clip_request else NoClipCandidatesError()
+
+
 class AIClippingPipeline:
     """
     Pipeline for AI-powered video clipping.
@@ -336,6 +349,14 @@ class AIClippingPipeline:
                 request.end_time_seconds = effective_end_time
 
             capture_memory("after_download")
+
+            # A source or range shorter than the shortest clip can't give one. Say so now, with the planner's own
+            # test, rather than after paying for transcription (BUG-031). With Jev, length is a preference.
+            if not jev_enabled and range_too_short(
+                    request.start_time_seconds, request.end_time_seconds, download_result.metadata,
+                    request.duration_ranges, request.min_clip_duration_seconds, request.max_clip_duration_seconds):
+                current_stage = "planning"
+                raise NoClipCandidatesError("range_too_short")
 
             # Establish the source's background before hearing or interpreting its
             # speech. It is part of Jev review and of opt-in web research; with
@@ -545,7 +566,7 @@ class AIClippingPipeline:
             checks_chat = bool(request.chat_path)
             if not clip_plan.segments and not checks_chat:
                 edit_audit['outcome'] = 'no_candidates'
-                raise NoRequestedMomentsError() if request.clip_request else NoClipCandidatesError()
+                raise empty_plan_error(request, clip_plan)
             reviewer = CoherenceReviewer(coherence_service, self.settings, transcription_result.segments, round(video_duration * 1000))
             editorial_vision = EditorialVision(self.settings, download_result.video_path, work_dir, round(video_duration * 1000))
             reviewer.source_context = context_brief
@@ -572,7 +593,7 @@ class AIClippingPipeline:
                     if not candidates:
                         edit_audit['outcome'] = 'no_candidates'
                         save_edit_audit()
-                        raise NoRequestedMomentsError() if request.clip_request else NoClipCandidatesError()
+                        raise empty_plan_error(request, clip_plan)
                 project = await prepare_project(request, candidates, transcription_result.segments,
                     download_result, self.rendering_service, reviewer, self._get_local_output_dir(job_id),
                     lambda message, percent=None, stage='preparing': self._update_progress(job_id, JobStatus.PLANNING,
@@ -601,6 +622,21 @@ class AIClippingPipeline:
             accepted = []
             limit = getattr(self.intelligence_planner, 'discovery_limit', None) or request.max_clips or self.settings.max_clips_absolute
             pending = clip_plan.segments
+            # Candidates turned down only because the reviewer couldn't be reached: the entry, the segment, and the
+            # title and cuts it had before any repair (BUG-040).
+            unreachable = []
+
+            async def select(entry, segment):
+                """An approved candidate joins the clips unless it overlaps one already chosen."""
+                entry['title'] = segment.summary or ''
+                if any(overlaps([segment.start_time_ms, segment.end_time_ms], [c.start_time_ms, c.end_time_ms]) for c in accepted):
+                    entry['status'] = 'overlap_not_selected'
+                    return
+                entry['status'] = 'accepted'
+                accepted.append(segment)
+                if jev_enabled:
+                    await protect_acknowledgments(editorial_service, transcription_result.segments,
+                                                  segment.start_time_ms, segment.end_time_ms, segment.editorial)
             for discovery_pass in (1, 2):
                 for segment in pending:
                     i = len(edit_audit['candidates'])
@@ -628,18 +664,13 @@ class AIClippingPipeline:
                         # Explicit opt-out bypasses review; provider failures never do.
                         reviewer.trace(segment.editorial).update(status='skipped', reason='disabled_by_user',
                             original_interval=entry['original_interval'])
+                    planned = (segment.summary, list(segment.skip_ranges_ms))
                     if not jev_enabled or await reviewer.prepare(segment, segment.editorial):
-                        entry['title'] = segment.summary or ''
-                        if any(overlaps([segment.start_time_ms, segment.end_time_ms], [c.start_time_ms, c.end_time_ms]) for c in accepted):
-                            entry['status'] = 'overlap_not_selected'
-                        else:
-                            entry['status'] = 'accepted'
-                            accepted.append(segment)
-                            if jev_enabled:
-                                await protect_acknowledgments(editorial_service, transcription_result.segments,
-                                                              segment.start_time_ms, segment.end_time_ms, segment.editorial)
+                        await select(entry, segment)
                     else:
                         entry['status'] = 'rejected'
+                        if turned_down_unreachable(segment.editorial):
+                            unreachable.append((entry, segment, planned))
                     save_edit_audit()
                 # One bounded search for overlooked moments, not repeated attempts to fill a quota.
                 if (not jev_enabled or discovery_pass == 2 or len(accepted) >= limit or not coherence_service.enabled
@@ -673,6 +704,29 @@ class AIClippingPipeline:
                 save_edit_audit()
                 if not pending:
                     break
+            # The outage, not the clip, decided those: each gets one more review, as planned (BUG-040). A tripped
+            # breaker is waited out first (a minute at most), so the first of these asks whether the reviewer is back;
+            # if it still isn't, the rest are refused at once and stay rejected.
+            if unreachable:
+                cooldown = getattr(reviewer.service, 'cooldown_remaining', None)
+                while cooldown is not None and (remaining := cooldown()) > 0:
+                    raise_if_stopped()
+                    await _cooldown_wait(min(remaining, 5.0))
+                for entry, segment, (summary, skips) in unreachable:
+                    if len(accepted) >= limit:
+                        break
+                    raise_if_stopped()
+                    entry['unreachable_review'] = entry['report']
+                    segment.summary, segment.skip_ranges_ms = summary, skips
+                    segment.start_time_ms, segment.end_time_ms = entry['original_interval']
+                    segment.editorial = entry['report'] = analyze_reactions(
+                        transcription_result.segments, segment.start_time_ms, segment.end_time_ms)
+                    segment.start_time_ms, segment.end_time_ms = repair_context_boundaries(
+                        segment.start_time_ms, segment.end_time_ms, segment.editorial, 0, round(video_duration * 1000), round(video_duration * 1000))
+                    entry['rereviewed'] = True
+                    if await reviewer.prepare(segment, segment.editorial):
+                        await select(entry, segment)
+                    save_edit_audit()
             raise_if_stopped()
             if checks_chat:
                 async def review_chat_clip(segment: ClipPlanSegment) -> Optional[str]:
@@ -723,7 +777,7 @@ class AIClippingPipeline:
                 save_edit_audit()
                 if not accepted and not edit_audit['candidates']:
                     edit_audit['outcome'] = 'no_candidates'
-                    raise NoRequestedMomentsError() if request.clip_request else NoClipCandidatesError()
+                    raise empty_plan_error(request, clip_plan)
             clip_plan.segments = accepted
             clip_plan.total_clips = len(accepted)
             if not accepted:
@@ -1133,7 +1187,9 @@ class AIClippingPipeline:
             if editorial_vision.requests:
                 api_costs['editorial_vision'] = {'provider': provider_of(self.settings), 'model': editorial_vision._model(),
                     'cost_incomplete': not uses_openrouter(self.settings),
-                    'estimated_cost_usd': editorial_vision.cost_usd, 'attempts': editorial_vision.requests}
+                    'estimated_cost_usd': editorial_vision.cost_usd, 'attempts': editorial_vision.requests,
+                    # Later visual flags were advisory: no frame checks were left (BUG-039).
+                    'budget_exhausted': editorial_vision.budget_exhausted}
                 total_cost += editorial_vision.cost_usd
             api_costs["total_estimated_cost_usd"] = round(total_cost, 6)
             api_costs["cost_incomplete"] = any(section.get("cost_incomplete", False) for section in api_costs.values() if isinstance(section, dict))
@@ -1288,7 +1344,9 @@ class AIClippingPipeline:
             public_error = str(e) if isinstance(e, CoherenceRejected) else safe_processing_error(e)
             if edit_audit is not None:
                 edit_audit['planner'] = getattr(self.intelligence_planner, 'audit', {'requests': []})
-                if isinstance(e, NoClipCandidatesError): edit_audit['outcome'] = 'no_candidates'
+                if isinstance(e, NoClipCandidatesError):
+                    edit_audit['outcome'] = 'no_candidates'
+                    if e.reason: edit_audit['outcome_reason'] = e.reason
                 elif edit_audit['outcome'] == 'reviewing': edit_audit['outcome'] = 'review_failed'
                 try: save_edit_audit()
                 except Exception: logger.warning('Edit audit could not be saved')

@@ -396,11 +396,13 @@ class TestEmptyPlan:
         monkeypatch.setattr(pipeline.transcription_service, "transcribe", transcribe)
         result = asyncio.run(pipeline.process_video(ClippingJobRequest(video_url="x", job_id="j1", workflow=workflow)))
         assert result.status == JobStatus.FAILED
-        assert result.error == 'The planner returned no clip candidates'
-        assert result.failure_code == 'planning.no_candidates'
+        # BUG-031: it says why, instead of sending the user to a planner response that was never asked for.
+        assert result.error == 'Source has no speech and no visible change'
+        assert result.failure_code == 'planning.no_content'
         assert result.failure_stage == 'planning'
         audit = json.loads((tmp_path / 'out/j1/edit_audit.json').read_text())
         assert audit['outcome'] == 'no_candidates'
+        assert audit['outcome_reason'] == 'no_content'
 
     def test_range_shorter_than_min_clip_skips_the_paid_call(self, monkeypatch):
         from clip_engine.services import intelligence_planner as planner_module
@@ -419,6 +421,60 @@ class TestEmptyPlan:
         ))
         assert plan.segments == []
         assert "shorter than the minimum clip length" in plan.insights
+        assert plan.empty_reason == "range_too_short"
+
+    def test_empty_plans_before_any_request_carry_their_reason(self, monkeypatch):
+        """BUG-031: the reason travelled only in insights, which the pipeline drops."""
+        from clip_engine.services import intelligence_planner as planner_module
+
+        async def no_call(*args, **kwargs):
+            raise AssertionError("planner model must not be called")
+
+        monkeypatch.setattr(planner_module, "chat_completion", no_call)
+        planner = make_planner([])
+        silent = TranscriptionResult(segments=[], full_text="")
+        assert asyncio.run(planner.plan_clips(silent, frames=[])).empty_reason == "no_content"
+        two_frames = [SimpleNamespace(timestamp_ms=1000), SimpleNamespace(timestamp_ms=9000)]
+        assert asyncio.run(planner.plan_clips(silent, frames=two_frames)).empty_reason == "sparse_frames"
+        # Frames that load but sit more than 45 s apart, or that don't load, are sparse too.
+        frames = [SimpleNamespace(timestamp_ms=t) for t in (0, 60_000, 120_000)]
+        monkeypatch.setattr(planner, "sees_images", lambda: True)
+        async def load(sent):
+            return [{"timestamp_ms": frame.timestamp_ms, "data": "x"} for frame in sent]
+        monkeypatch.setattr(planner, "_load_frames_as_base64", load)
+        assert asyncio.run(planner.plan_clips(silent, frames=frames)).empty_reason == "sparse_frames"
+        async def load_none(sent):
+            return []
+        monkeypatch.setattr(planner, "_load_frames_as_base64", load_none)
+        assert asyncio.run(planner.plan_clips(silent, frames=frames)).empty_reason == "sparse_frames"
+
+    def test_a_source_shorter_than_the_clip_length_fails_before_transcription(self, monkeypatch, tmp_path):
+        """BUG-031: the length is known after download, so transcription isn't paid for first."""
+        from unittest.mock import AsyncMock
+        monkeypatch.setattr(RenderingService, "_verify_ffmpeg", lambda self: None)
+        settings = pipeline_module.get_settings()
+        monkeypatch.setattr(settings, "local_mode", True)
+        monkeypatch.setattr(settings, "local_output_dir", str(tmp_path / "out"))
+        monkeypatch.setattr(type(settings), "temp_directory", property(lambda self: str(tmp_path / "work")))
+        pipeline = AIClippingPipeline()
+        pipeline.local_mode = True
+        monkeypatch.setattr(pipeline.video_downloader, "download_video", AsyncMock(return_value=SimpleNamespace(
+            video_path="x.mp4", file_size_bytes=1, metadata=SimpleNamespace(title="T", duration_seconds=20.0, width=1920, height=1080))))
+        transcribe = AsyncMock()
+        monkeypatch.setattr(pipeline.transcription_service, "transcribe", transcribe)
+        result = asyncio.run(pipeline.process_video(ClippingJobRequest(video_url="x", job_id="short-source", duration_ranges=["short"])))
+        assert result.status == JobStatus.FAILED
+        assert result.error == "Source or range is shorter than the shortest clip length"
+        assert result.failure_code == "planning.range_too_short"
+        assert result.failure_stage == "planning"
+        transcribe.assert_not_awaited()
+        # A trimmed range of a long source gets the same answer.
+        monkeypatch.setattr(pipeline.video_downloader, "download_video", AsyncMock(return_value=SimpleNamespace(
+            video_path="x.mp4", file_size_bytes=1, metadata=SimpleNamespace(title="T", duration_seconds=600.0, width=1920, height=1080))))
+        result = asyncio.run(pipeline.process_video(ClippingJobRequest(
+            video_url="x", job_id="short-range", duration_ranges=["short"], start_time_seconds=100, end_time_seconds=120)))
+        assert result.failure_code == "planning.range_too_short"
+        transcribe.assert_not_awaited()
 
     def test_jev_short_preference_keeps_full_transcript_and_can_extend(self, monkeypatch):
         tr = make_transcript(10)

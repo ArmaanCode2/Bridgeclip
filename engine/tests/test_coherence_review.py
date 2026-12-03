@@ -574,6 +574,31 @@ def test_visual_flag_is_advisory_without_visual_context(observer):
         assert audit['coherence']['reason'] == 'needs_visual_evidence'
 
 
+@pytest.mark.parametrize('status,again', [('unavailable', True), ('budget_exhausted', False), ('out_of_credits', False),
+                                          ('evidence_limit', False), ('success', False)])
+def test_only_a_review_that_could_not_reach_the_reviewer_is_tried_again(status, again):
+    """BUG-040: an outage gets one more review once Jev answers; spent budgets, credit and size limits don't."""
+    from clip_engine.services.coherence_review import turned_down_unreachable
+    rejected = {'coherence': {'status': 'rejected', 'attempts': [{'judgment': {'status': status}, 'policy_judgment': {'status': 'success'}}]}}
+    assert turned_down_unreachable(rejected) is again
+    assert turned_down_unreachable({'coherence': {**rejected['coherence'], 'status': 'accepted'}}) is False
+    assert turned_down_unreachable({}) is False
+
+
+def test_a_spent_visual_budget_leaves_the_visual_flag_advisory():
+    """BUG-039: after eight frame checks every later candidate flagged as visual was rejected outright."""
+    r, _ = reviewer()
+    r.visual_observer = AsyncMock(return_value={'status': 'budget_exhausted', 'observations': []})
+    audit = report()
+    segment = ClipPlanSegment(0, 11000, .9, summary='Supported result')
+    segment.moment = {'topic': 'Result', 'requires_visual_context': True}
+    assert asyncio.run(r.prepare(segment, audit))
+    r.visual_observer.assert_awaited()
+    attempt = audit['coherence']['attempts'][-1]
+    assert attempt['reason'] == 'approved'
+    assert attempt['advisory'] == 'visual_context_budget_exhausted'
+
+
 @pytest.mark.parametrize('status,reason', [('evidence_limit', 'request_size_limit'), ('unavailable', 'review_unavailable'),
                                            ('out_of_credits', 'review_unavailable'), ('budget_exhausted', 'review_unavailable')])
 def test_failed_requests_are_not_labelled_as_content_rejections(status, reason):

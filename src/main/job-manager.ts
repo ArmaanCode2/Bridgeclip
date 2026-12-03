@@ -1,7 +1,7 @@
 import { parseRunDiagnostics } from '../shared/run-diagnostics'
 import { parseStages } from '../shared/job-progress'
 import { lstatSync } from 'fs'
-import { join } from 'path'
+import { dirname, join, resolve } from 'path'
 import { cancelJob as cancelRunningJob, startClipJob, type ClipJobConfig, type JobEventSink } from './pipeline-runner'
 import { finishRunRecord } from './run-history'
 import { logger } from './logger'
@@ -251,6 +251,16 @@ export function listJobs(): JobSnapshot[] {
 /** Queued and running job IDs, so run history can tell live runs from interrupted ones. */
 export function liveJobIds(): ReadonlySet<string> {
   return new Set([...jobs.values()].filter((job) => isActiveJobStatus(job.snapshot.status)).map((job) => job.snapshot.id))
+}
+
+/**
+ * Run folders a queued or running job continues from. The engine reads the saved transcript there only
+ * after its download, so deleting the folder meanwhile would fail that job (BUG-032).
+ */
+export function liveResumeFolders(): ReadonlySet<string> {
+  return new Set([...jobs.values()]
+    .filter((job) => isActiveJobStatus(job.snapshot.status) && job.config.resumeTranscript)
+    .map((job) => dirname(resolve(job.config.resumeTranscript as string))))
 }
 
 /** On quit, queued jobs will never start: record them as cancelled rather than interrupted. */

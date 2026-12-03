@@ -68,6 +68,8 @@ export interface WhisperModelEntry {
   approxMemoryMB: WhisperMemory
   /** Which Whisper has the files, or null when the model is not installed. */
   backend: WhisperBackend | null
+  /** A stopped or failed download's files and their size, when the model is not installed (BUG-035). */
+  partial: { bytes: number; backend: WhisperBackend } | null
 }
 
 export interface WhisperSystemInfo {
@@ -87,6 +89,8 @@ export interface WhisperListing {
 export interface WhisperDeleteRequest {
   name: string
   backend: string
+  /** Remove the model's unfinished download, not an installed model (BUG-035). */
+  partial?: boolean
 }
 
 export type WhisperDeleteResult = { ok: true; freedBytes: number } | { ok: false; message: string }
@@ -95,6 +99,7 @@ export type WhisperDeleteResult = { ok: true; freedBytes: number } | { ok: false
 export const WHISPER_MESSAGES = {
   unknownModel: 'Choose a model from the list.',
   notInstalled: 'That model is not installed.',
+  noPartial: 'There is no unfinished download of that model.',
   busy: 'A clip job is running. Try again when it finishes.',
   failed: 'Could not delete the model.'
 } as const

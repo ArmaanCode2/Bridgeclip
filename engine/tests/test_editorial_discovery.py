@@ -134,6 +134,134 @@ def test_pipeline_rediscovery_is_bounded_and_preserves_approved_clips(monkeypatc
         assert output['metrics']['api_costs']['planning']['estimated_cost_usd'] == .02
 
 
+def test_a_candidate_turned_down_during_a_review_outage_is_reviewed_again_once_jev_answers(monkeypatch, tmp_path):
+    """BUG-040: a clip refused only because the reviewer couldn't be reached gets one more review after it recovers."""
+    import httpx
+    from clip_engine.services import ai_clipping_pipeline as module
+    from clip_engine.services.ai_clipping_pipeline import AIClippingPipeline, ClippingJobRequest, JobStatus
+    from clip_engine.services.jev_service import JevService
+    from clip_engine.services.rendering_service import RenderingService, RenderResult
+    from clip_engine.services.transcription_service import TranscriptionResult, TranscriptSegment
+    from tests.test_coherence_review import reviewer
+    from tests.test_editorial_context import response
+    settings = module.get_settings()
+    monkeypatch.setattr(settings, 'local_mode', True)
+    monkeypatch.setattr(settings, 'jev_enabled', True)
+    monkeypatch.setattr(settings, 'openrouter_api_key', 'fixture')
+    monkeypatch.setattr(settings, 'local_output_dir', str(tmp_path / 'out'))
+    monkeypatch.setattr(settings.__class__, 'temp_directory', property(lambda self: str(tmp_path / 'work')))
+    monkeypatch.setattr(RenderingService, '_verify_ffmpeg', lambda self: None)
+    pipeline = AIClippingPipeline()
+    gate, _ = reviewer()
+    gate.segments = [TranscriptSegment(0, 11000, 'First supported idea.'), TranscriptSegment(100000, 111000, 'Second supported idea.')]
+    gate.duration_ms = 360000
+    gate.repair = AsyncMock(return_value=None)
+    # The first candidate's two requests meet an outage; everything after it is answered.
+    sent = []
+    def handler(request):
+        payload = json.loads(request.content)
+        sent.append(payload)
+        if len(sent) <= 2:
+            return httpx.Response(401, content=b'{}')
+        return httpx.Response(200, json=response(payload['questions']))
+    gate.service = JevService('fixture', transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(module, 'CoherenceReviewer', lambda *args: gate)
+    monkeypatch.setattr(module, 'protect_acknowledgments', AsyncMock())
+    monkeypatch.setattr(module, 'review_duplicate_candidates', AsyncMock())
+    monkeypatch.setattr(pipeline.video_downloader, 'download_video', AsyncMock(return_value=SimpleNamespace(
+        video_path=str(tmp_path / 'source.mp4'), file_size_bytes=1,
+        metadata=SimpleNamespace(title='Synthetic source', duration_seconds=360, width=1920, height=1080))))
+    monkeypatch.setattr(pipeline.transcription_service, 'transcribe',
+                        AsyncMock(return_value=TranscriptionResult(segments=gate.segments, full_text='Full source')))
+    async def plan(**kwargs):
+        segments = [] if kwargs.get('discovery_feedback') else [ClipPlanSegment(0, 11000, .9), ClipPlanSegment(100000, 111000, .8)]
+        return ClipPlanResponse(segments=segments, total_clips=len(segments),
+                                api_costs=PlanningApiCosts(provider='fixture', model='fixture', estimated_cost_usd=.01, attempts=1))
+    async def render(request):
+        Path(request.output_path).write_bytes(b'fixture')
+        return RenderResult(output_path=request.output_path, file_size_bytes=7, duration_ms=11000)
+    monkeypatch.setattr(pipeline.intelligence_planner, 'plan_clips', plan)
+    monkeypatch.setattr(pipeline.rendering_service, 'render_clip', AsyncMock(side_effect=render))
+    result = asyncio.run(pipeline.process_video(ClippingJobRequest(video_url='fixture.mp4', job_id='outage', max_clips=2, auto_clip_count=False)))
+    assert result.status == JobStatus.COMPLETED, result.error
+    audit = json.loads((tmp_path / 'out/outage/edit_audit.json').read_text())
+    first = audit['candidates'][0]
+    assert first['original_interval'] == [0, 11000]
+    assert first['rereviewed'] is True and first['status'] == 'rendered'
+    assert sum(c['status'] == 'rendered' for c in audit['candidates']) == 2
+
+
+@pytest.mark.parametrize('failing, turned_down', [((3, 4, 5, 6), [100000, 200000, 300000]), ((7, 8), [300000])],
+                         ids=['the breaker trips', 'the last candidate'])
+def test_every_candidate_an_outage_turned_down_is_reviewed_again(monkeypatch, tmp_path, failing, turned_down):
+    """BUG-040: a tripped breaker, or an outage on the last candidates, left those clips rejected for good."""
+    import httpx
+    from clip_engine.services import ai_clipping_pipeline as module
+    from clip_engine.services import jev_service
+    from clip_engine.services.ai_clipping_pipeline import AIClippingPipeline, ClippingJobRequest, JobStatus
+    from clip_engine.services.jev_service import JevService
+    from clip_engine.services.rendering_service import RenderingService, RenderResult
+    from clip_engine.services.transcription_service import TranscriptionResult, TranscriptSegment
+    from tests.test_coherence_review import reviewer
+    from tests.test_editorial_context import response
+    settings = module.get_settings()
+    monkeypatch.setattr(settings, 'local_mode', True)
+    monkeypatch.setattr(settings, 'jev_enabled', True)
+    monkeypatch.setattr(settings, 'openrouter_api_key', 'fixture')
+    monkeypatch.setattr(settings, 'local_output_dir', str(tmp_path / 'out'))
+    monkeypatch.setattr(settings.__class__, 'temp_directory', property(lambda self: str(tmp_path / 'work')))
+    monkeypatch.setattr(RenderingService, '_verify_ffmpeg', lambda self: None)
+    # The cool-down passes on a test clock: waiting moves it on.
+    now, waits = [1000.0], []
+    monkeypatch.setattr(jev_service, '_clock', lambda: now[0])
+    async def wait(seconds):
+        waits.append(seconds)
+        now[0] += seconds
+    monkeypatch.setattr(module, '_cooldown_wait', wait)
+    pipeline = AIClippingPipeline()
+    gate, _ = reviewer()
+    starts = [0, 100000, 200000, 300000]
+    gate.segments = [TranscriptSegment(s, s + 11000, f'Supported idea number {i}.') for i, s in enumerate(starts)]
+    gate.duration_ms = 400000
+    gate.repair = AsyncMock(return_value=None)
+    sent = []
+    def handler(request):
+        payload = json.loads(request.content)
+        sent.append(payload)
+        # Requests numbered from 1: only these meet the outage; Jev answers again right after.
+        if len(sent) in failing:
+            return httpx.Response(401, content=b'{}')
+        return httpx.Response(200, json=response(payload['questions']))
+    gate.service = JevService('fixture', transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(module, 'CoherenceReviewer', lambda *args: gate)
+    monkeypatch.setattr(module, 'protect_acknowledgments', AsyncMock())
+    monkeypatch.setattr(module, 'review_duplicate_candidates', AsyncMock())
+    monkeypatch.setattr(pipeline.video_downloader, 'download_video', AsyncMock(return_value=SimpleNamespace(
+        video_path=str(tmp_path / 'source.mp4'), file_size_bytes=1,
+        metadata=SimpleNamespace(title='Synthetic source', duration_seconds=400, width=1920, height=1080))))
+    monkeypatch.setattr(pipeline.transcription_service, 'transcribe',
+                        AsyncMock(return_value=TranscriptionResult(segments=gate.segments, full_text='Full source')))
+    async def plan(**kwargs):
+        segments = [] if kwargs.get('discovery_feedback') else [ClipPlanSegment(s, s + 11000, .9 - i * .05, summary=f'Idea {i}') for i, s in enumerate(starts)]
+        return ClipPlanResponse(segments=segments, total_clips=len(segments),
+                                api_costs=PlanningApiCosts(provider='fixture', model='fixture', estimated_cost_usd=.01, attempts=1))
+    async def render(request):
+        Path(request.output_path).write_bytes(b'fixture')
+        return RenderResult(output_path=request.output_path, file_size_bytes=7, duration_ms=11000)
+    monkeypatch.setattr(pipeline.intelligence_planner, 'plan_clips', plan)
+    monkeypatch.setattr(pipeline.rendering_service, 'render_clip', AsyncMock(side_effect=render))
+    result = asyncio.run(pipeline.process_video(ClippingJobRequest(video_url='fixture.mp4', job_id='late', max_clips=4, auto_clip_count=False)))
+    assert result.status == JobStatus.COMPLETED, result.error
+    audit = json.loads((tmp_path / 'out/late/edit_audit.json').read_text())
+    assert [c['status'] for c in audit['candidates']] == ['rendered'] * 4
+    again = [c for c in audit['candidates'] if c.get('rereviewed')]
+    assert [c['original_interval'][0] for c in again] == turned_down
+    # The first review that met the outage is kept beside the second.
+    assert all(c['unreachable_review']['coherence']['status'] == 'rejected' for c in again)
+    # A tripped breaker is waited out once; a short outage needs no wait.
+    assert sum(waits) == (jev_service.FAILURE_COOLDOWN_SECONDS if len(failing) == 4 else 0)
+
+
 @pytest.mark.parametrize('stops_during', [1, 2], ids=['planning', 'the second search'])
 def test_a_plan_that_ran_out_in_a_step_that_can_be_skipped_fails_the_job_before_rendering(monkeypatch, tmp_path, stops_during):
     from clip_engine.services import claude_plan

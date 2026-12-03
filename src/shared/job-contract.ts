@@ -10,7 +10,8 @@ export const DURATION_OPTIONS = [
 
 /** Increment when the desktop bridge and bundled BridgeClip engine job contract change. */
 /** Version 3 adds review projects that must never auto-render. */
-export const BRIDGE_CONTRACT_VERSION = 3
+/** Version 4: the config is one line on stdin, which then stays open; the worker ends when it closes (BUG-033). */
+export const BRIDGE_CONTRACT_VERSION = 4
 
 /** Longest "What to clip" description sent to the planner. */
 export const CLIP_REQUEST_MAX_CHARS = 1000

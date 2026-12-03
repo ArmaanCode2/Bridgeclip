@@ -72,6 +72,28 @@ def test_a_direct_link_that_cannot_be_reached_says_so(service, monkeypatch, tmp_
     assert caught.value.reason == "unreachable"
 
 
+@pytest.mark.parametrize("url, title", [
+    ("https://example.com/videos/My%20talk.mp4?token=abc", "My talk"),
+    ("https://example.com/download", "download"),
+    ("https://example.com/", "Video link"),
+    ("https://example.com/%0A%1B.mp4", "Video link"),
+    ("https://example.com/" + "a" * 400 + ".mp4", "a" * 200),
+])
+def test_a_direct_link_is_titled_from_its_address_not_the_work_folder(service, monkeypatch, tmp_path, url, title):
+    """BUG-038: ffprobe's filename (the engine's temporary path) became the title in the Library and Jobs."""
+    offline(monkeypatch, lambda request: httpx.Response(200, content=b"video bytes"))
+
+    async def probe(path):
+        # ffprobe reports the file it read: the work folder's copy.
+        return module.VideoMetadata(title=path, duration_seconds=30.0, width=1920, height=1080, fps=30.0,
+                                    format_id="mp4", extractor="ffprobe")
+
+    monkeypatch.setattr(service, "_get_video_metadata_ffprobe", probe)
+    result = asyncio.run(service._download_direct_url(url, str(tmp_path / "source.mp4")))
+    assert result.metadata.title == title
+    assert str(tmp_path) not in result.metadata.title
+
+
 class FakeYoutubeDL:
     """yt-dlp's YoutubeDL with a fixed answer: an info dict, or an exception to raise."""
     answer = None

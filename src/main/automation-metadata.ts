@@ -111,7 +111,7 @@ export async function transcribeAutomationClip(path: string): Promise<string> {
       '-af', 'aresample=16000:async=1:first_pts=0:min_hard_comp=0.001',
       '-acodec', 'pcm_s16le', '-ar', '16000', '-ac', '1',
       '-f', 'segment', '-segment_format', 'wav', '-segment_time', '300', '-reset_timestamps', '1', join(directory, 'speech-%04d.wav')
-    ], { timeout: 120_000, maxBuffer: 100_000 })
+    ], { timeout: 120_000, maxBuffer: 100_000, windowsHide: true })
     const files = (await readdir(directory)).filter((file) => /^speech-\d{4}\.wav$/.test(file)).sort()
     let totalBytes = 0
     for (const file of files) totalBytes += (await stat(join(directory, file))).size

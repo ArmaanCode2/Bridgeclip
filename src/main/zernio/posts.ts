@@ -82,7 +82,7 @@ async function probe(filePath: string, fallbackDurationMs: number | null): Promi
     const { stdout } = await execFileAsync(
       resolveBinary('ffprobe'),
       ['-v', 'error', '-protocol_whitelist', 'file,pipe,fd', '-format_whitelist', 'mov,matroska,webm,avi,flv', '-select_streams', 'v:0', '-show_entries', 'stream=width,height:stream_tags=rotate:stream_side_data=rotation:format=duration', '-of', 'json', filePath],
-      { timeout: 15_000, maxBuffer: 1024 * 1024 }
+      { timeout: 15_000, maxBuffer: 1024 * 1024, windowsHide: true }
     )
     const parsed = JSON.parse(stdout) as { streams?: Record<string, unknown>[]; format?: { duration?: string } }
     const stream = parsed.streams?.[0] ?? {}

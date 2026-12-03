@@ -137,10 +137,24 @@ SAVED_TRANSCRIPT_ERROR = "Saved transcript could not be reused"
 
 NO_CLIP_CANDIDATES_MESSAGE = 'The planner returned no clip candidates'
 NO_REQUESTED_MOMENTS_MESSAGE = 'No moments matched the clip request'
+# Why a run ended with no candidates before any planner request (BUG-031). The planner's own explanation
+# stays in its insights; these fixed messages reach the bridge, which maps each to its own advice.
+EMPTY_PLAN_ERRORS = {
+    'range_too_short': 'Source or range is shorter than the shortest clip length',
+    'no_content': 'Source has no speech and no visible change',
+    'sparse_frames': 'Source has no speech and too few visual moments',
+}
 
 
 class NoClipCandidatesError(Exception):
-    """Discovery completed, but did not provide usable candidates for either workflow."""
+    """Discovery completed, but did not provide usable candidates for either workflow.
+
+    reason: an EMPTY_PLAN_ERRORS key when the run ended before any planner request; anything else is dropped.
+    """
+
+    def __init__(self, reason: str | None = None):
+        super().__init__(reason or '')
+        self.reason = reason if reason in EMPTY_PLAN_ERRORS else None
 
 
 class NoRequestedMomentsError(NoClipCandidatesError):
@@ -171,6 +185,8 @@ def safe_processing_error(error: Exception) -> str:
         return "Not enough disk space to save clips"
     if isinstance(error, TimeoutError):
         return "Processing timed out"
+    if isinstance(error, NoClipCandidatesError) and error.reason:
+        return EMPTY_PLAN_ERRORS[error.reason]
     if isinstance(error, NoRequestedMomentsError):
         return NO_REQUESTED_MOMENTS_MESSAGE
     if isinstance(error, NoClipCandidatesError):
@@ -232,7 +248,7 @@ def safe_failure_code(error: Exception) -> str:
     if is_disk_full(error):
         return "storage.full"
     if isinstance(error, NoClipCandidatesError):
-        return 'planning.no_candidates'
+        return f'planning.{error.reason}' if error.reason else 'planning.no_candidates'
     if type(error).__name__ == "VisualPlanningUnsupportedError":
         return "planning.images_unsupported"
     reason = ai_provider_reason(error)
@@ -266,7 +282,7 @@ def safe_job_error_text(error: str | None) -> str | None:
     """Only expose known, fixed messages from stored job state."""
     if error is None:
         return None
-    if error in (NO_CLIP_CANDIDATES_MESSAGE, NO_REQUESTED_MOMENTS_MESSAGE):
+    if error in (NO_CLIP_CANDIDATES_MESSAGE, NO_REQUESTED_MOMENTS_MESSAGE, *EMPTY_PLAN_ERRORS.values()):
         return error
     if error in TWITCH_ERRORS.values() or error in DOWNLOAD_ERRORS.values():
         return error

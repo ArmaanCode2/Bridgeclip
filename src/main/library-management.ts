@@ -9,11 +9,19 @@ import { removeRunSessions } from './claude-plan/sessions'
 import { removeAgyRunSessions } from './agy-plan/sessions'
 import { parseJobOutput, type JobOutput } from '../shared/job-output'
 import { parseEditorProject } from '../shared/clip-editor'
-import { dismissJob, liveJobIds } from './job-manager'
+import { dismissJob, liveJobIds, liveResumeFolders } from './job-manager'
+import { readRunRecord } from './run-history'
 import { loadSettings } from './settings-store'
 
-/** Only a completed, immediate child of the configured Library can be changed. */
-async function checkedRun(raw: unknown): Promise<{ check: () => string; output: JobOutput; library: string; identity: { dev: number; ino: number } }> {
+interface CheckedRun<Output> { check: () => string; output: Output; library: string; identity: { dev: number; ino: number } }
+
+/**
+ * Only a completed, immediate child of the configured Library can be changed. With `unfinished`, also a
+ * run a job left without a result (failed, cancelled or interrupted), known by its own run record (BUG-032).
+ */
+async function checkedRun(raw: unknown): Promise<CheckedRun<JobOutput>>
+async function checkedRun(raw: unknown, unfinished: true): Promise<CheckedRun<JobOutput | null>>
+async function checkedRun(raw: unknown, unfinished = false): Promise<CheckedRun<JobOutput | null>> {
   const librarySetting = loadSettings().outputDirectory
   if (typeof raw !== 'string' || !isAbsolute(raw) || raw.includes('\0')) throw new Error('Choose a run in your Library.')
   const library = realpathSync(librarySetting)
@@ -28,11 +36,16 @@ async function checkedRun(raw: unknown): Promise<{ check: () => string; output: 
         current.dev !== original.dev || current.ino !== original.ino) throw new Error('The Library run changed. Refresh and try again.')
     if (editorBusy(path)) throw new Error('Wait for the editor to finish before changing this run.')
     if (liveJobIds().has(basename(path))) throw new Error('Wait for this run to finish before changing it.')
+    const resumes = liveResumeFolders()
+    if (resumes.has(path) || resumes.has(canonical)) throw new Error('A job is continuing from this run. Wait for it to finish before changing it.')
     return path
   }
   check()
   const output = await getJobOutput(path, library)
-  if (!output) throw new Error('This completed run is no longer available in your Library.')
+  // The record names its own job and folder; live jobs were refused above, so 'running' means interrupted.
+  if (!output && !(unfinished && readRunRecord(library, basename(path)))) {
+    throw new Error(unfinished ? 'This run is no longer available in your Library.' : 'This completed run is no longer available in your Library.')
+  }
   check()
   return { check, output, library, identity: { dev: original.dev, ino: original.ino } }
 }
@@ -54,8 +67,8 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const isDeletingRun = (name: string): boolean => name.startsWith(DELETING_RUN_PREFIX) && UUID.test(name.slice(DELETING_RUN_PREFIX.length))
 
 export async function deleteLibraryRun(outputDir: unknown): Promise<void> {
-  const { check, output, library, identity } = await checkedRun(outputDir)
-  removeRunThumbnails(check(), output)
+  const { check, output, library, identity } = await checkedRun(outputDir, true)
+  if (output) removeRunThumbnails(check(), output)
   // Rename right after the final check (no await in between), then delete.
   // The Library never lists a half-deleted run, a locked file on Windows
   // fails the rename before anything is removed, and a crash leaves a hidden

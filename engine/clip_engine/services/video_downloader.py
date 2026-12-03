@@ -50,6 +50,8 @@ MAX_PROBE_OUTPUT_BYTES = 1024 * 1024
 # measures the shorter side, so 2160 covers both landscape 4K and vertical
 # 2160x3840. SDR is preferred because renders are SDR H.264 without tone mapping.
 YOUTUBE_FORMAT_SORT = ["hdr:SDR", "res:2160", "fps"]
+# A run that would pass the 20 GB source limit tries the same format again at the next of these (BUG-037).
+SIZE_FALLBACK_SORTS = [YOUTUBE_FORMAT_SORT] + [["hdr:SDR", f"res:{height}", "fps"] for height in (1440, 1080, 720)]
 YOUTUBE_FORMAT_SELECTORS = [
     # Best separate video + audio streams (the only way to get >720p).
     "bv*[vcodec!^=av01]+ba/b[vcodec!^=av01]",
@@ -239,7 +241,8 @@ class VideoDownloaderService:
             opts["retries"] = 10
             opts["fragment_retries"] = 10
             opts["force_overwrites"] = True
-            opts["max_filesize"] = MAX_SOURCE_BYTES
+            # No max_filesize: over it, yt-dlp ends the run quietly with no file and no error, so the job failed
+            # as "output file not found". The progress hook checks the size on the first block (BUG-037).
 
         return opts
 
@@ -475,6 +478,8 @@ class VideoDownloaderService:
             logger.info("Attempting video download")
 
             last_error = None
+            # Which SIZE_FALLBACK_SORTS entry runs use; once lowered for size, it stays lowered.
+            size_step = 0
 
             attempts = YOUTUBE_TRANSIENT_ATTEMPTS if source_type == "youtube" else 1
             for fmt_idx, format_selector in enumerate(format_selectors):
@@ -497,9 +502,19 @@ class VideoDownloaderService:
                         if time.monotonic() > deadline:
                             raise VideoDownloadError("Video download deadline exceeded")
 
-                        with guarded_ytdlp_children(deadline), guarded_public_connections():
-                            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                                ydl.download([url])
+                        while True:
+                            try:
+                                with guarded_ytdlp_children(deadline), guarded_public_connections():
+                                    with yt_dlp.YoutubeDL({**ydl_opts, "format_sort": SIZE_FALLBACK_SORTS[size_step]}) as ydl:
+                                        ydl.download([url])
+                                break
+                            except VideoDownloadError as error:
+                                if error.reason != "too_large" or size_step + 1 >= len(SIZE_FALLBACK_SORTS):
+                                    raise
+                                size_step += 1
+                                logger.warning("Format attempt %d: over the 20 GB limit, trying again at %s",
+                                               fmt_idx + 1, SIZE_FALLBACK_SORTS[size_step][1])
+                                self._remove_partial_files(output_path)
 
                         # If we get here, download succeeded
                         logger.info("Video download succeeded")
@@ -805,7 +820,9 @@ class VideoDownloaderService:
         # Get video metadata using ffprobe
         metadata = await self._get_video_metadata_ffprobe(output_path)
         metadata.source_type = "direct_url"
-        
+        # ffprobe names the file it read, the engine's temporary copy (BUG-038).
+        metadata.title = direct_link_title(url)
+
         return DownloadResult(
             video_path=output_path,
             metadata=metadata,
@@ -1007,6 +1024,13 @@ class VideoDownloaderService:
             description=info.get("description"),
             thumbnail_url=info.get("thumbnail"),
         )
+
+def direct_link_title(url: str) -> str:
+    """A direct link's title: the file name in its address, decoded, without the extension (BUG-038)."""
+    name = unquote(urlparse(url).path.rstrip("/").rsplit("/", 1)[-1])
+    name = "".join(ch for ch in os.path.splitext(name)[0] if ch.isprintable()).strip()
+    return name[:200] or "Video link"
+
 
 def ytdlp_failure_reason(message: str) -> Optional[str]:
     """The VideoDownloadError reason for a yt-dlp failure message, or None (BUG-028).

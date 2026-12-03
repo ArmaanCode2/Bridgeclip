@@ -35,6 +35,7 @@ from clip_engine.services.ai_client import (
     uses_openrouter,
 )
 from clip_engine.services.jev_service import (
+    FAILURE_COOLDOWN_SECONDS,
     MAX_CONSECUTIVE_FAILURES,
     MAX_REQUEST_BYTES,
     JevService,
@@ -52,6 +53,7 @@ RESERVED_OUTPUT_TOKENS = 1024
 # and waiting for a free slot come on top, so a busy provider does not count as a failure.
 DEFAULT_TIMEOUT_SECONDS = 90.0
 MAX_TIMEOUT_SECONDS = 600.0
+_clock = time.monotonic  # The failure cool-down's clock (BUG-040); tests move it, asyncio keeps the real one.
 # How far a model's probabilities may stray from adding up to 1 before the answer is refused.
 SUM_TOLERANCE = 0.15
 
@@ -175,6 +177,7 @@ class ModelJudge:
         self.estimated_cost_usd = 0.0
         self.request_seconds = 0.0
         self.consecutive_failures = 0
+        self.failed_at = 0.0  # When the last judgment failed, on _clock.
         self.out_of_credits = False
         # True once a judgment succeeded without a reported price (Gemini and most local servers).
         self.cost_incomplete = False
@@ -182,6 +185,12 @@ class ModelJudge:
     @property
     def enabled(self) -> bool:
         return bool(self.model)
+
+    def cooldown_remaining(self) -> float:
+        """Seconds before requests go out again after MAX_CONSECUTIVE_FAILURES failures in a row; 0 when they do."""
+        if self.consecutive_failures < MAX_CONSECUTIVE_FAILURES:
+            return 0.0
+        return max(0.0, FAILURE_COOLDOWN_SECONDS - (_clock() - self.failed_at))
 
     async def evaluate(self, state: Any, questions: dict[str, Question]) -> dict:
         # Like Jev: untrusted source context is never shown to the judge.
@@ -206,7 +215,9 @@ class ModelJudge:
                         'input_tokens': 0, 'output_tokens': 0, 'cost_usd': 0.0, 'estimated_cost_usd': 0.0}
             if self.out_of_credits:
                 return {**record, 'status': 'out_of_credits'}
-            if self.consecutive_failures >= MAX_CONSECUTIVE_FAILURES:
+            # After the cool-down requests go out again, a candidate's two questions together; the next
+            # failure starts a new cool-down (BUG-040).
+            if self.cooldown_remaining() > 0:
                 return {**record, 'status': 'unavailable'}
             if self.requests >= self.max_requests or self.reserved_tokens + reserve > self.token_budget:
                 return {**record, 'status': 'budget_exhausted'}
@@ -264,6 +275,7 @@ class ModelJudge:
             self._cache[record['cache_id']] = copy.deepcopy(record)
         else:
             self.consecutive_failures += 1
+            self.failed_at = _clock()
         return record
 
 

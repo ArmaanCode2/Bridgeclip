@@ -29,10 +29,13 @@ MAX_RESPONSE_BYTES = 128_000
 # a longer requested wait ends the request instead of stalling the job.
 RETRY_DELAYS = (1.0, 3.0)
 MAX_RETRY_AFTER = 20.0
-# Consecutive failed requests after which the endpoint counts as unavailable
-# for the rest of the job, instead of timing out candidate by candidate.
+# Consecutive failed requests after which the endpoint counts as unavailable: requests then fail fast
+# instead of timing out candidate by candidate. After FAILURE_COOLDOWN_SECONDS one request is let through
+# to see whether it answers again, so a short outage doesn't turn review off for the rest of the job (BUG-040).
 MAX_CONSECUTIVE_FAILURES = 4
+FAILURE_COOLDOWN_SECONDS = 60.0
 _sleep = asyncio.sleep  # Indirection so tests can skip real backoff.
+_clock = time.monotonic  # Indirection so tests can move time; asyncio keeps the real clock.
 
 
 class Question(TypedDict):
@@ -168,6 +171,7 @@ class JevService:
         self.estimated_cost_usd = 0.0
         self.request_seconds = 0.0  # Diagnostics only.
         self.consecutive_failures = 0
+        self.failed_at = 0.0  # When the last request failed, on _clock.
         self.out_of_credits = False
 
     @classmethod
@@ -178,6 +182,12 @@ class JevService:
     @property
     def enabled(self):
         return bool(self._api_key)
+
+    def cooldown_remaining(self) -> float:
+        """Seconds before requests go out again after MAX_CONSECUTIVE_FAILURES failures in a row; 0 when they do."""
+        if self.consecutive_failures < MAX_CONSECUTIVE_FAILURES:
+            return 0.0
+        return max(0.0, FAILURE_COOLDOWN_SECONDS - (_clock() - self.failed_at))
 
     async def evaluate(self, state, questions: dict[str, Question]):
         # Source metadata and web research are untrusted and can carry prompt
@@ -204,7 +214,9 @@ class JevService:
                         'input_tokens': 0, 'output_tokens': 0, 'cost_usd': 0.0, 'estimated_cost_usd': 0.0}
             if self.out_of_credits:
                 return {**record, 'status': 'out_of_credits'}
-            if self.consecutive_failures >= MAX_CONSECUTIVE_FAILURES:
+            # After the cool-down requests go out again, a candidate's two questions together; the next
+            # failure starts a new cool-down (BUG-040).
+            if self.cooldown_remaining() > 0:
                 return {**record, 'status': 'unavailable'}
             if self.requests >= self.max_requests or self.reserved_tokens + reserve > self.token_budget:
                 return {**record, 'status': 'budget_exhausted'}
@@ -296,4 +308,5 @@ class JevService:
             self._cache[record['cache_id']] = copy.deepcopy(record)
         else:
             self.consecutive_failures += 1
+            self.failed_at = _clock()
         return record

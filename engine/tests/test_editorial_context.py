@@ -296,8 +296,11 @@ def test_vision_failure_records_attempt_and_budget_prevents_requests(monkeypatch
     assert record['attempts'][0]['status'] == 'unavailable'
     assert record['attempts'][0]['cost_usd'] is None
     assert 'private provider' not in json.dumps(record)
+    assert observer.budget_exhausted is False
     observer.requests = 8
     assert asyncio.run(observer.observe([1100, 9000]))['status'] == 'budget_exhausted'
+    # The run's usage summary says the visual budget ran out (BUG-039).
+    assert observer.budget_exhausted is True
     settings.jev_visual_context = False
     assert asyncio.run(observer.observe([1200, 9000]))['status'] == 'disabled'
 
@@ -463,6 +466,46 @@ def test_payment_required_reports_out_of_credits_without_retrying(sleeps):
     # Later requests in the same job do not keep paying the round trip.
     assert asyncio.run(client.evaluate({'x': 2}, q))['status'] == 'out_of_credits'
     assert len(calls) == 1
+
+
+def test_after_a_cool_down_one_request_checks_whether_jev_is_back(sleeps, monkeypatch):
+    """BUG-040: four failures turned Jev off for the rest of the job, so a short outage rejected every later candidate."""
+    from clip_engine.services import jev_service
+    now = [1000.0]
+    monkeypatch.setattr(jev_service, '_clock', lambda: now[0])
+    client, calls = scripted([401, 401, 401, 401, 401, 200])
+    q = {'n': noul('Q?', 'Yes', 'No')}
+    status = lambda i: asyncio.run(client.evaluate({'x': i}, q))['status']
+    assert [status(i) for i in range(jev_service.MAX_CONSECUTIVE_FAILURES)] == ['unavailable'] * 4
+    assert len(calls) == 4
+    now[0] += jev_service.FAILURE_COOLDOWN_SECONDS - 1
+    assert status(10) == 'unavailable' and len(calls) == 4, 'still cooling down: nothing is sent'
+    now[0] += 2
+    assert status(11) == 'unavailable' and len(calls) == 5, 'one probe after the cool-down'
+    assert status(12) == 'unavailable' and len(calls) == 5, 'a failed probe starts a new cool-down'
+    now[0] += jev_service.FAILURE_COOLDOWN_SECONDS
+    assert status(13) == 'success' and len(calls) == 6
+    assert status(14) == 'success' and len(calls) == 7, 'a successful probe restores normal reviews'
+
+
+def test_both_halves_of_a_review_go_out_after_the_cool_down(sleeps, monkeypatch):
+    """A candidate's two questions are asked at once; refusing the second would reject it again (BUG-040)."""
+    from clip_engine.services import jev_service
+    now = [1000.0]
+    monkeypatch.setattr(jev_service, '_clock', lambda: now[0])
+    client, calls = scripted([401, 401, 401, 401, 200])
+    q = {'n': noul('Q?', 'Yes', 'No')}
+    for i in range(jev_service.MAX_CONSECUTIVE_FAILURES):
+        asyncio.run(client.evaluate({'x': i}, q))
+    assert client.cooldown_remaining() == jev_service.FAILURE_COOLDOWN_SECONDS
+    now[0] += 20
+    assert client.cooldown_remaining() == jev_service.FAILURE_COOLDOWN_SECONDS - 20
+    now[0] += jev_service.FAILURE_COOLDOWN_SECONDS
+    assert client.cooldown_remaining() == 0
+
+    async def pair():
+        return await asyncio.gather(client.evaluate({'core': 1}, q), client.evaluate({'policy': 1}, q))
+    assert [r['status'] for r in asyncio.run(pair())] == ['success', 'success'] and len(calls) == 6
 
 
 def test_repeated_failures_mark_the_endpoint_unavailable_for_the_job(sleeps):

@@ -33,6 +33,8 @@ class EditorialVision:
         self.settings, self.video_path, self.work_dir, self.duration_ms = settings, video_path, work_dir, duration_ms
         self.requests = 0
         self.cost_usd = 0.0
+        # Set once a check found the run's frame budget spent; the run's usage summary reports it (BUG-039).
+        self.budget_exhausted = False
         self._cache = {}
         self.work_seconds = 0.0  # Diagnostics only.
 
@@ -68,6 +70,7 @@ class EditorialVision:
                 # so provider speed cannot change which clips pass.
                 if self.requests >= 8 or self.cost_usd >= .10:
                     record['status'] = 'budget_exhausted'
+                    self.budget_exhausted = True
                     break
                 attempt = None
                 work_started = time.monotonic()

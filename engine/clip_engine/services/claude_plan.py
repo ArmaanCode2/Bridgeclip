@@ -25,7 +25,6 @@ is deleted.
 """
 
 import asyncio
-import ctypes
 import json
 import logging
 import os
@@ -40,6 +39,7 @@ from typing import Any, Optional
 import httpx
 
 from clip_engine.error_policy import AI_PROVIDER_ERRORS
+from clip_engine.process_tie import kill_on_close_job, release_job
 from clip_engine.services.ai_client import AiClientError, _schema_of
 
 logger = logging.getLogger(__name__)
@@ -199,19 +199,6 @@ def _arguments(settings: Any, system_file: str, schema: Optional[dict[str, Any]]
     return arguments
 
 
-class _BasicLimit(ctypes.Structure):
-    _fields_ = [("user_time", ctypes.c_int64 * 2), ("flags", ctypes.c_ulong), ("working_set", ctypes.c_size_t * 2),
-                ("process_limit", ctypes.c_ulong), ("affinity", ctypes.c_size_t), ("priority", ctypes.c_ulong), ("scheduling", ctypes.c_ulong)]
-
-
-class _ExtendedLimit(ctypes.Structure):
-    _fields_ = [("basic", _BasicLimit), ("io", ctypes.c_uint64 * 6), ("memory", ctypes.c_size_t * 4)]
-
-
-_JOB_EXTENDED_LIMIT = 9
-_JOB_KILL_ON_CLOSE = 0x2000
-
-
 def _tie_to_engine(process: subprocess.Popen) -> Optional[int]:
     """A Windows job object ending the run with this process, even if the engine crashes.
 
@@ -220,32 +207,15 @@ def _tie_to_engine(process: subprocess.Popen) -> Optional[int]:
     """
     if sys.platform != "win32":
         return None
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.CreateJobObjectW.restype = ctypes.c_void_p
-    kernel32.CreateJobObjectW.argtypes = (ctypes.c_void_p, ctypes.c_wchar_p)
-    kernel32.SetInformationJobObject.argtypes = (ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_ulong)
-    kernel32.AssignProcessToJobObject.argtypes = (ctypes.c_void_p, ctypes.c_void_p)
-    kernel32.CloseHandle.argtypes = (ctypes.c_void_p,)
-    job = kernel32.CreateJobObjectW(None, None)
-    if not job:
+    job = kill_on_close_job(int(process._handle))
+    if job is None:
         logger.warning("Could not tie a Claude Code run to the engine")
-        return None
-    limit = _ExtendedLimit()
-    limit.basic.flags = _JOB_KILL_ON_CLOSE
-    if (kernel32.SetInformationJobObject(job, _JOB_EXTENDED_LIMIT, ctypes.byref(limit), ctypes.sizeof(limit))
-            and kernel32.AssignProcessToJobObject(job, int(process._handle))):
-        return job
-    logger.warning("Could not tie a Claude Code run to the engine")
-    kernel32.CloseHandle(job)
-    return None
+    return job
 
 
 def _release(job: Optional[int]) -> None:
     """Closing the last handle ends whatever is still running in the job."""
-    if job is not None:
-        kernel32 = ctypes.WinDLL("kernel32")
-        kernel32.CloseHandle.argtypes = (ctypes.c_void_p,)
-        kernel32.CloseHandle(job)
+    release_job(job)
 
 
 def _finish(process: subprocess.Popen, stdin: bytes, timeout: float) -> tuple[bytes, bytes]:

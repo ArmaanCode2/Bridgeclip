@@ -188,6 +188,13 @@ def _sha256(path: str) -> str:
     return digest.hexdigest()
 
 
+def _remove(path: str) -> None:
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+
+
 def download_openai_whisper(name: str) -> int:
     import whisper
 
@@ -201,21 +208,28 @@ def download_openai_whisper(name: str) -> int:
         emit("progress", done=size, total=size)
         return 0
     partial = target + ".part"
-    with urllib.request.urlopen(url, timeout=30) as response:
-        total = int(response.headers.get("Content-Length") or 0)
-        done = 0
-        last_report = 0.0
-        with open(partial, "wb") as output:
-            while True:
-                block = response.read(CHUNK_BYTES)
-                if not block:
-                    break
-                output.write(block)
-                done += len(block)
-                now = time.monotonic()
-                if now - last_report >= PROGRESS_INTERVAL_SECONDS:
-                    emit("progress", done=done, total=total)
-                    last_report = now
+    # The download starts again from nothing, so an earlier run's .part (a stop ends that process at once,
+    # with no chance to clean up) is only gigabytes of waste; so is this run's when it fails (BUG-035).
+    _remove(partial)
+    try:
+        with urllib.request.urlopen(url, timeout=30) as response:
+            total = int(response.headers.get("Content-Length") or 0)
+            done = 0
+            last_report = 0.0
+            with open(partial, "wb") as output:
+                while True:
+                    block = response.read(CHUNK_BYTES)
+                    if not block:
+                        break
+                    output.write(block)
+                    done += len(block)
+                    now = time.monotonic()
+                    if now - last_report >= PROGRESS_INTERVAL_SECONDS:
+                        emit("progress", done=done, total=total)
+                        last_report = now
+    except BaseException:
+        _remove(partial)
+        raise
     if _sha256(partial) != expected:
         os.remove(partial)
         return fail("checksum")

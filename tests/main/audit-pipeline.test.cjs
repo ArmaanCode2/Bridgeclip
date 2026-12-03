@@ -111,6 +111,75 @@ test('the worker gets a minimal environment: no proxies, interpreter hooks or in
   child.emit('close', 1, null)
 })
 
+test('the worker and the engine check start without a console window (BUG-034)', async () => {
+  const child = fakeChild()
+  let spawned
+  const { runner, window } = startRunner({ child, onSpawn: (command, args, options) => { spawned = options } })
+  runner.startClipJob('hidden-job', { videoUrl: path.join(WORK_HOME, 'video.mp4') }, window)
+  assert.equal(spawned.windowsHide, true)
+  child.emit('close', 1, null)
+
+  let checkOptions = null
+  const execFile = () => {}
+  execFile[require('node:util').promisify.custom] = async (file, args, options) => {
+    checkOptions = options
+    return { stdout: JSON.stringify({ status: 'ok' }), stderr: '' }
+  }
+  const checker = loadSource('pipeline-runner.ts', {
+    electron: { app: { isPackaged: false } }, child_process: { execFile },
+    './settings-store': {}, './job-gates': {}, './claude-plan/runner': {}, './agy-plan/runner': {}, './logger': {}, '../shared/job-output': {},
+    '../shared/run-diagnostics': loadShared('run-diagnostics.ts'), '../shared/job-progress': loadShared('job-progress.ts'),
+    '../shared/job-contract': jobContract, './run-history': {}, './tools': {}
+  })
+  assert.equal((await checker.validatePython('/opt/python3', WORK_HOME)).ok, true)
+  assert.equal(checkOptions.windowsHide, true)
+})
+
+test('the worker gets its config as one line and its stdin stays open, so it ends when the app does (BUG-033)', () => {
+  const child = fakeChild()
+  let workerInput = ''
+  child.stdin.on('data', (chunk) => { workerInput += chunk.toString() })
+  const { runner, window } = startRunner({ child })
+  runner.startClipJob('tied-job', { videoUrl: path.join(WORK_HOME, 'video.mp4') }, window)
+  assert.ok(workerInput.endsWith('\n'))
+  assert.equal(workerInput.indexOf('\n'), workerInput.length - 1, 'the config is a single line')
+  assert.equal(JSON.parse(workerInput).job_id, 'tied-job')
+  assert.equal(child.stdin.writableEnded, false, 'stdin is not closed after the config')
+  child.emit('close', 0, null)
+})
+
+test('every console program the main process starts is started hidden (BUG-034)', () => {
+  // The packaged app has no console, so Windows opens a window for any console program started without windowsHide.
+  const root = path.join(__dirname, '../../src/main')
+  const files = []
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name)
+      if (entry.isDirectory()) walk(full)
+      else if (entry.name.endsWith('.ts')) files.push(full)
+    }
+  }
+  walk(root)
+  const missing = []
+  for (const file of files) {
+    const source = fs.readFileSync(file, 'utf8')
+    for (const match of source.matchAll(/\b(execFile|execFileAsync|execFileSync|spawn|spawnSync)\(/g)) {
+      const lineStart = source.lastIndexOf('\n', match.index) + 1
+      if (/\/\/|^\s*\*/.test(source.slice(lineStart, match.index))) continue // a comment, not a call
+      // The call's text up to its closing parenthesis.
+      let depth = 0
+      let end = match.index + match[0].length - 1
+      for (; end < source.length; end++) {
+        if (source[end] === '(') depth++
+        else if (source[end] === ')' && --depth === 0) break
+      }
+      const call = source.slice(match.index, end + 1)
+      if (!call.includes('windowsHide')) missing.push(`${path.relative(root, file)}:${source.slice(0, match.index).split('\n').length}`)
+    }
+  }
+  assert.deepEqual(missing, [])
+})
+
 test('a three-hour job’s ordinary progress keeps running, while a real flood is still stopped (BUG-004)', async () => {
   // A rendering line with stage rows and a usage table, about 2 KB, as the engine sends them.
   const stages = Array.from({ length: 8 }, (_, i) => ({ key: `stage-${i}`, label: `Stage ${i}`, state: 'running', percent: 40, detail: 'x'.repeat(60) }))
@@ -149,7 +218,7 @@ test('a three-hour job’s ordinary progress keeps running, while a real flood i
   flooding.emit('close', null, 'SIGKILL')
 })
 
-test('raw worker output never reaches the renderer, and an oversized line stops the worker', async () => {
+test('raw worker output never reaches the renderer, and a line over 8 MiB stops the worker', async () => {
   const child = fakeChild()
   const { runner, window, sent, signals } = startRunner({ child })
   runner.startClipJob('audit-job', { videoUrl: path.join(WORK_HOME, 'video.mp4') }, window)
@@ -172,7 +241,7 @@ test('raw worker output never reaches the renderer, and an oversized line stops 
   const huge = fakeChild()
   const oversized = startRunner({ child: huge })
   oversized.runner.startClipJob('audit-job-2', { videoUrl: path.join(WORK_HOME, 'video.mp4') }, oversized.window)
-  huge.stdout.write('{"type":"progress","step":"' + 'a'.repeat(1024 * 1024 + 1) + '"}\n')
+  huge.stdout.write('{"type":"progress","step":"' + 'a'.repeat(8 * 1024 * 1024 + 1) + '"}\n')
   await tick()
   assert.deepEqual(oversized.signals, [{ pid: -4242, signal: 'SIGKILL' }])
   assert.deepEqual(oversized.sent.map((event) => event.channel), ['job:error'])
@@ -184,7 +253,8 @@ test('raw worker output never reaches the renderer, and an oversized line stops 
 
 test('a progress flood is treated as a hostile worker', async () => {
   const child = fakeChild()
-  const { runner, window, sent, signals } = startRunner({ child })
+  // A still clock: all 60 lines arrive at one instant.
+  const { runner, window, sent, signals } = startRunner({ child, clock: { now: 3_000_000 } })
   runner.startClipJob('audit-job', { videoUrl: path.join(WORK_HOME, 'video.mp4') }, window)
   child.stdout.write('{"type":"progress","status":"rendering","step":"x","percent":1}\n'.repeat(60))
   await tick()
@@ -192,6 +262,51 @@ test('a progress flood is treated as a hostile worker', async () => {
   assert.equal(sent.filter((event) => event.channel === 'job:progress').length, 50)
   assert.equal(sent.filter((event) => event.channel === 'job:error').length, 1)
   child.emit('close', null, 'SIGKILL')
+})
+
+test('progress that queued while the main process was busy is not taken for a flood, while a steady flood still is (BUG-036)', async () => {
+  const line = '{"type":"progress","status":"downloading","step":"Downloading video stream","percent":12}\n'
+  const clock = { now: 4_000_000 }
+  const child = fakeChild()
+  const { runner, window, sent, signals } = startRunner({ child, clock })
+  runner.startClipJob('busy-job', { videoUrl: path.join(WORK_HOME, 'video.mp4') }, window)
+  child.stdout.write(line)
+  await tick()
+  // A dialog held the main process for 12 seconds; 60 lines queued in the pipe and arrive at once.
+  clock.now += 12_000
+  child.stdout.write(line.repeat(60))
+  await tick()
+  assert.deepEqual(signals, [])
+  assert.equal(sent.filter((event) => event.channel === 'job:error').length, 0)
+  assert.equal(sent.filter((event) => event.channel === 'job:progress').length, 61)
+  // A hundred lines a second, every second, is still a flood.
+  for (let second = 0; second < 20 && signals.length === 0; second++) {
+    clock.now += 1000
+    child.stdout.write(line.repeat(100))
+    await tick()
+  }
+  assert.deepEqual(signals, [{ pid: -4242, signal: 'SIGKILL' }])
+  assert.equal(sent.filter((event) => event.channel === 'job:error').length, 1)
+  child.emit('close', null, 'SIGKILL')
+})
+
+test('a result line over 1 MiB, from a run with many clips, still completes the job (BUG-036)', async () => {
+  const child = fakeChild()
+  const { runner, window, sent, signals } = startRunner({ child })
+  runner.startClipJob('big-job', { videoUrl: path.join(WORK_HOME, 'video.mp4') }, window)
+  const clips = Array.from({ length: 100 }, (_, i) => ({
+    clip_index: i, s3_url: path.join(WORK_HOME, `clip_${i}.mp4`), duration_ms: 30_000, start_time_ms: i * 30_000,
+    end_time_ms: (i + 1) * 30_000, virality_score: 0.5, summary: 'A long editorial summary. '.repeat(600)
+  }))
+  const result = JSON.stringify({ type: 'result', status: 'completed', job_id: 'big-job', output: { job_id: 'big-job', clips } }) + '\n'
+  assert.ok(result.length > 1.5 * 1000 * 1000, String(result.length))
+  child.stdout.write(result)
+  await tick()
+  await tick()
+  child.emit('close', 0, null)
+  assert.deepEqual(signals, [])
+  assert.equal(sent.filter((event) => event.channel === 'job:error').length, 0)
+  assert.equal(sent.filter((event) => event.channel === 'job:complete').length, 1)
 })
 
 test('a result is accepted once, only for this job, and only with a clean exit', async () => {

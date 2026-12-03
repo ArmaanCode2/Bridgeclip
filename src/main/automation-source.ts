@@ -84,7 +84,7 @@ export async function completeSourceContext(source: AutomationSourceContext | nu
       '--ignore-config', '--skip-download', '--no-playlist', '--no-warnings', '--use-extractors', 'youtube',
       '--socket-timeout', '10', '--retries', '1', '--extractor-retries', '1',
       '--print', '{"title":%(title)j,"description":%(description)j,"channel":%(uploader)j}', '--', url
-    ], { timeout: 35000, maxBuffer: 200000 })
+    ], { timeout: 35000, maxBuffer: 200000, windowsHide: true })
     const info = JSON.parse(stdout.trim())
     const result = { title: source.title || String(info.title ?? '').slice(0, 1024), description: String(info.description ?? '').slice(0, 20000),
       channel: source.channel || String(info.channel ?? '').slice(0, 1024), url }

@@ -278,15 +278,25 @@ async def prepare_project(request, segments, transcript, download, renderer, rev
                 copied += len(chunk)
                 percent = 100 * copied / max(1, size)
                 loop.call_soon_threadsafe(progress, f'Saving source video: {percent:.0f}%', percent, 'saving')
-    if not await asyncio.to_thread(move_download):
-        await asyncio.to_thread(copy_source)
-    os.chmod(destination, 0o600)
-    loop = asyncio.get_running_loop()
-    await renderer.capture_framing_source(destination, os.path.join(output_dir, 'editor-preview.mp4'),
-        progress=lambda percent: loop.call_soon_threadsafe(progress, 'Preparing editor preview…', percent, 'preview'),
-        duration_ms=duration)
-    project['frame_preview'] = True
-    atomic_json(Path(output_dir) / 'editor-project.json', project)
+    preview = os.path.join(output_dir, 'editor-preview.mp4')
+    try:
+        if not await asyncio.to_thread(move_download):
+            await asyncio.to_thread(copy_source)
+        os.chmod(destination, 0o600)
+        loop = asyncio.get_running_loop()
+        await renderer.capture_framing_source(destination, preview,
+            progress=lambda percent: loop.call_soon_threadsafe(progress, 'Preparing editor preview…', percent, 'preview'),
+            duration_ms=duration)
+        project['frame_preview'] = True
+        atomic_json(Path(output_dir) / 'editor-project.json', project)
+    except BaseException:
+        # Without a project nothing opens these, and the source copy can be gigabytes (BUG-032).
+        for leftover in (destination, preview):
+            try:
+                os.remove(leftover)
+            except OSError:
+                pass
+        raise
     return project
 
 

@@ -139,6 +139,39 @@ class TestOpenaiWhisperDownload:
         # Already there and intact: nothing is downloaded again.
         assert setup.download("tiny") == 0 and len(opened) == 1
 
+    def test_a_download_cut_off_part_way_leaves_no_part_file(self, tmp_path, capsys, monkeypatch):
+        """BUG-035: a failed or stopped download left a multi-gigabyte .part that nothing listed or removed."""
+        payload = b"model" * 1000
+        self.install(monkeypatch, tmp_path, payload)
+
+        class Dropped(io.BytesIO):
+            headers = {"Content-Length": str(len(payload))}
+            def __enter__(self): return self
+            def __exit__(self, *exc): return False
+            def read(self, size=-1):
+                if self.tell() >= 1000:
+                    raise ConnectionResetError("connection reset by peer")
+                return super().read(min(size, 1000) if size and size > 0 else 1000)
+
+        monkeypatch.setattr(setup.urllib.request, "urlopen", lambda url, timeout: Dropped(payload))
+        assert setup.download("tiny") == 1
+        assert events(capsys)[-1]["reason"] == "network"
+        assert list((tmp_path / "whisper").iterdir()) == []
+
+    def test_a_part_file_left_by_a_stopped_run_is_removed_by_the_next(self, tmp_path, capsys, monkeypatch):
+        """A stop ends the process at once, so the next run clears what it left, even when it can't connect."""
+        self.install(monkeypatch, tmp_path, b"model")
+        stale = tmp_path / "whisper" / "tiny.pt.part"
+        stale.parent.mkdir(parents=True, exist_ok=True)
+        stale.write_bytes(b"x" * 4096)
+
+        def unreachable(url, timeout):
+            raise setup.urllib.error.URLError("no route to host")
+
+        monkeypatch.setattr(setup.urllib.request, "urlopen", unreachable)
+        assert setup.download("tiny") == 1
+        assert not stale.exists()
+
     def test_a_damaged_download_is_thrown_away(self, tmp_path, capsys, monkeypatch):
         self.install(monkeypatch, tmp_path, b"corrupted", digest="0" * 64)
         assert setup.download("tiny") == 1

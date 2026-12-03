@@ -664,7 +664,7 @@ test('pipeline preserves split JSON messages and protects the job identity', asy
   assert.equal(forwarded.include_title, true)
   assert.equal(forwarded.clip_request, 'the pricing debate')
   assert.equal(forwarded.debug_capture, undefined)
-  assert.equal(forwarded.contract_version, 3)
+  assert.equal(forwarded.contract_version, 4)
   assert.equal(forwarded.output_dir, '/tmp/queued-output')
   assert.equal(forwarded.clipping_mode, 'advanced')
   assert.equal(forwarded.planner_model, 'custom/planner')
