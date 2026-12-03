@@ -47,7 +47,7 @@ const iso = (ms) => new Date(ms).toISOString()
 test('only research and fact-check get web search and fetch; every task keeps the agy prefix rule', () => {
   const { app, cleanup } = workspace()
   try {
-    const args = (task) => app.task.claudeTaskArgs({ task, prompt: 'p', model: 'sonnet', effort: 'medium', storageFolder: 'S', mcpUrl: 'http://127.0.0.1:1/mcp', resumeSession: null })
+    const args = (task) => app.task.claudeTaskArgs({ task, prompt: 'p', model: 'sonnet', effort: 'medium', storageFolder: 'S', mcpConfig: 'mcp.json', resumeSession: null })
     const allowed = (task) => args(task)[args(task).indexOf('--allowedTools') + 1].split(',')
     for (const task of ['research', 'factcheck']) {
       assert.ok(allowed(task).includes('WebSearch') && allowed(task).includes('WebFetch'), task)
@@ -93,5 +93,23 @@ test('conversations of BridgeClip’s own runs, finished or still going, are not
     assert.deepEqual(app.gate.untrackedAgyConversations(now - 60_000).map((entry) => entry.id).filter((id) => id === own || id === subAgent), [])
     // Older than the task: not the task's.
     assert.deepEqual(app.gate.untrackedAgyConversations(Date.now() + 60_000), [])
+  } finally { cleanup() }
+})
+
+test('a task’s connection token is in a private file, never its command line or the environment its commands inherit (BUG-019)', () => {
+  const { app, cleanup } = workspace()
+  try {
+    const config = app.task.writeMcpConfigFile('http://127.0.0.1:5555/mcp', 'secret-task-token')
+    try {
+      const saved = JSON.parse(fs.readFileSync(config.path, 'utf8'))
+      assert.deepEqual(saved.mcpServers.bridgeclip, { type: 'http', url: 'http://127.0.0.1:5555/mcp', headers: { Authorization: 'Bearer secret-task-token' } })
+      if (process.platform !== 'win32') assert.equal(fs.statSync(config.path).mode & 0o077, 0, 'only the user can read it')
+      const args = app.task.claudeTaskArgs({ task: 'script', prompt: 'p', model: 'sonnet', effort: 'medium', storageFolder: 'S', mcpConfig: config.path, resumeSession: null })
+      assert.equal(args[args.indexOf('--mcp-config') + 1], config.path)
+      assert.ok(!args.join(' ').includes('secret-task-token'), 'not on the command line')
+      assert.ok(!args.join(' ').includes('BRIDGECLIP_MCP_TOKEN'), 'no environment variable is asked for')
+    } finally { config.remove() }
+    assert.equal(fs.existsSync(config.path), false, 'removed afterwards')
+    assert.doesNotThrow(() => config.remove(), 'removing twice is harmless')
   } finally { cleanup() }
 })

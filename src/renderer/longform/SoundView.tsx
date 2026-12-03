@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from 'react'
 import { ExternalLink, Pause, Play } from 'lucide-react'
-import type { SoundCue, VideoSoundView } from '../../shared/longform-look'
+import type { LongformLink, SoundCue, VideoSoundView } from '../../shared/longform-look'
 import { getApi } from '../lib/ipc'
 import { localFileUrl } from '../lib/utils'
 import { BackLink } from '../components/ClipList'
@@ -56,9 +56,9 @@ export function SoundView({ videoId }: { videoId: string }): React.JSX.Element {
   }
 
   const music = data.music
-  const openLink = (url: string): void => {
+  const openLink = (link: LongformLink): void => {
     setLinkError(null)
-    openInBrowser(url).then(
+    openInBrowser(link).then(
       (ok) => { if (!ok) setLinkError('Could not open that link in the browser.') },
       () => setLinkError('Could not open that link in the browser.')
     )
@@ -152,7 +152,7 @@ export function SoundView({ videoId }: { videoId: string }): React.JSX.Element {
                   </span>
                   <Badge>{credit.license}</Badge>
                   {/^https?:\/\//i.test(credit.source) && (
-                    <Button size="sm" variant="ghost" iconOnly aria-label={`Open the source page of ${credit.title} in the browser`} tooltip="Open the source page" icon={<ExternalLink className="h-3.5 w-3.5" />} onClick={() => openLink(credit.source)} />
+                    <Button size="sm" variant="ghost" iconOnly aria-label={`Open the source page of ${credit.title} in the browser`} tooltip="Open the source page" icon={<ExternalLink className="h-3.5 w-3.5" />} onClick={() => openLink({ kind: 'credit', videoId, creditKind: credit.kind, creditId: credit.id, file: credit.file })} />
                   )}
                 </li>
               ))}

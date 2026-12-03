@@ -85,7 +85,7 @@ The runner has one slot per `RunnerSlot` across all videos: `claude`, `agy`, `im
 
 - **The prompt:** `Use the armaan-longform skill in task mode: task=<name> project=<absolute video folder>[ chapter=chNN][ account=<label>]. Skill folder: <skill folder>. Read <skill folder>/SKILL.md first.` For Continue, add: ` You were stopped partway; continue from where the files show you got to.`
 - **What the flags do:** `acceptEdits` plus `--add-dir` lets Write and Edit change files only inside the video folder and the storage folder; edits anywhere else are refused. The `--disallowedTools` rule stops the task from running `agy`. `--setting-sources user` loads the user's skills and plugins.
-- **MCP config:** the same shape as `claudeTurnArgs` in `src/main/assistant/providers.ts`. The token goes in the child's environment (`BRIDGECLIP_MCP_TOKEN`), never in argv. Set `MCP_TOOL_TIMEOUT` to 3 hours in milliseconds.
+- **MCP config:** the same shape as `claudeTurnArgs` in `src/main/assistant/providers.ts`. The token goes in a config file passed to `--mcp-config` and removed once Claude Code is up, never in argv or the child's environment, which the task's Bash commands inherit (BUG-019). Set `MCP_TOOL_TIMEOUT` to 3 hours in milliseconds.
 - **Environment:** `cliEnvironment(cli.pathValue, extra)`, where `extra` is:
   - `TEMP`, `TMP` and `TMPDIR` = `<video>/.work/tmp`;
   - `PYTHONPYCACHEPREFIX` = `<video>/.work/pycache`;

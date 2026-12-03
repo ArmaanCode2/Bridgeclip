@@ -243,3 +243,16 @@ export interface VideoSoundView {
   chapters: { id: string; title: string; start: number; end: number }[]
   problems: string[]
 }
+
+/**
+ * A Long-form link to open in the browser, named by what it belongs to. Main looks the address up in
+ * the video's or the library's own files, so the page never hands main a web address to open (BUG-020).
+ * Only a Freesound search result carries its address, and main opens it only on freesound.org.
+ */
+export type LongformLink =
+  | { kind: 'source'; videoId: string; sourceId: string }
+  | { kind: 'credit'; videoId: string; creditKind: string; creditId: string; file: string }
+  /** A sound's id can repeat (it falls back to the file name without its extension), so its file names it too. */
+  | { kind: 'library-sound'; soundId: string; file: string }
+  | { kind: 'music'; name: string }
+  | { kind: 'freesound'; url: string }

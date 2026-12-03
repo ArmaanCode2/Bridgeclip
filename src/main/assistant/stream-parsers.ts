@@ -2,7 +2,7 @@
 // assistant text, the id to resume the conversation, and errors. BridgeClip
 // tool calls are reported by the MCP server itself, so the CLIs' own tool
 // events are only used for activity BridgeClip doesn't run (web searches and
-// page reads, Codex shell reads).
+// page reads). A Codex shell command is never shown: it stops the reply.
 
 export type CliStreamEvent =
   | { kind: 'session'; id: string }
@@ -10,6 +10,12 @@ export type CliStreamEvent =
   /** A new block of assistant text begins; separate it from earlier text. */
   | { kind: 'text-break' }
   | { kind: 'activity'; id: string; title: string; status: 'running' | 'done' | 'error'; summary: string | null }
+  /**
+   * Codex started (or ran) a shell command. The assistant may not run commands or read files, and
+   * Codex can't be fully kept from trying, so this stops the reply. It carries neither the command nor
+   * its output, so nothing of it is shown or saved (BUG-016).
+   */
+  | { kind: 'command' }
   | { kind: 'error'; message: string }
   | { kind: 'done'; error: string | null }
 
@@ -187,15 +193,8 @@ export function createCodexStreamParser(): CliStreamParser {
         const completed = type === 'item.completed'
         if (item.type === 'agent_message' && typeof item.text === 'string') {
           emitText(id, item.text, events)
-        } else if (item.type === 'command_execution' && typeof item.command === 'string') {
-          const failed = completed && typeof item.exit_code === 'number' && item.exit_code !== 0
-          events.push({
-            kind: 'activity',
-            id: `command:${id}`,
-            title: `Ran ${clip(item.command, 80)}`,
-            status: !completed ? 'running' : failed ? 'error' : 'done',
-            summary: completed && typeof item.aggregated_output === 'string' ? clip(item.aggregated_output) || null : null
-          })
+        } else if (item.type === 'command_execution') {
+          events.push({ kind: 'command' })
         } else if (item.type === 'web_search') {
           // The query only arrives with the finished item.
           const query = typeof item.query === 'string' ? item.query.trim() : ''

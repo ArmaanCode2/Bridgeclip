@@ -14,7 +14,7 @@ import { setupInputFromSettings } from './job-gates'
 import { assertMediaPath, authorizeMedia, isWithinDirectory, openAuthorizedMedia } from './security'
 import { getJobOutput } from './file-manager'
 import { getZernioOverview, readCachedOverview } from './zernio/service'
-import { getTikTokCreatorInfo, inspectAutomationPost, probeClipForPosting, publishClip, relinkAutomationPost } from './zernio/posts'
+import { getTikTokCreatorInfo, inspectAutomationPost, probeClipForPosting, publishClip, relinkAutomationPosts } from './zernio/posts'
 import type { AutomationReviewResult } from '../shared/automations'
 import { parsePostClipRequest, parseTikTokOptions } from './zernio/posts-payload'
 import { workspaceId } from './zernio/workspace-cache'
@@ -511,10 +511,10 @@ export async function updateAutomation(id: unknown, raw: unknown): Promise<Autom
 
 /** Post history outlives a removed bank copy: point it at the original clip instead. */
 function forgetBankItems(workspace: string, automationId: string, items: readonly AutomationContent[]): void {
-  for (const item of items) {
-    reviews.delete(item.id)
-    if (item.postId) relinkAutomationPost(item.postId, join(bankPath(workspace, automationId), item.fileName), item.sourceClipPath)
-  }
+  for (const item of items) reviews.delete(item.id)
+  relinkAutomationPosts(items.flatMap((item) => item.postId
+    ? [{ id: item.postId, bankPath: join(bankPath(workspace, automationId), item.fileName), originalPath: item.sourceClipPath }]
+    : []))
 }
 
 export function deleteAutomation(id: unknown): Automation[] {

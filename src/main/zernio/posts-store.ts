@@ -14,6 +14,29 @@ const VERSION = 1
 const MAX_RECORDS = 300
 const MAX_CACHE_BYTES = 2 * 1024 * 1024
 const MAX_LEGACY_BYTES = 16 * 1024 * 1024
+/**
+ * Published posts the list let go (trimmed or dismissed) stay in a separate file for the Library's
+ * posted state, which this list alone would forget after 300 posts (BUG-017). Years of posting fit;
+ * past this the oldest go.
+ */
+const MAX_POSTED = 20_000
+const MAX_POSTED_BYTES = 16 * 1024 * 1024
+
+/**
+ * A post the Library shows as more than "Not posted" once it is done: any target published, including
+ * to a TikTok inbox (its "Draft / inbox" state).
+ */
+function wasPublished(post: PostRecord): boolean {
+  return post.targets.some((target) => target.status === 'published')
+}
+
+/** What the Library needs of a post: its clip, status and targets, without titles, errors or links. */
+function postedEntry(post: PostRecord): PostRecord {
+  return {
+    ...post, clipTitle: '', scheduledFor: null, timezone: null, error: null,
+    targets: post.targets.map((target) => ({ ...target, handle: null, error: null, url: null }))
+  }
+}
 
 const STATUSES: PostStatus[] = ['draft', 'scheduled', 'publishing', 'published', 'partial', 'failed', 'cancelled', 'missing']
 const TARGET_STATUSES: PostTargetStatus[] = ['pending', 'processing', 'uploading', 'published', 'failed', 'cancelled']
@@ -68,15 +91,87 @@ export function parsePostRecord(value: unknown): PostRecord | null {
 
 export class PostsStore {
   private readonly path: string
+  /** The published posts this list let go, kept for the Library (BUG-017). */
+  private readonly postedPath: string
   private readonly reservations: PostRecord[] = []
 
   constructor(private readonly filePath: string, private readonly workspace: string | null = null) {
     if (workspace && !/^[A-Za-z0-9_-]+$/.test(workspace)) throw new Error('Invalid post workspace')
     const extension = extname(filePath)
     this.path = workspace ? join(dirname(filePath), `${basename(filePath, extension)}-${workspace}${extension}`) : filePath
+    this.postedPath = join(dirname(this.path), `${basename(this.path, extension)}.posted${extension}`)
+  }
+
+  /** Published posts the list let go, newest first. Another workspace's or a damaged file reads as empty. */
+  posted(): PostRecord[] {
+    if (!existsSync(this.postedPath)) return []
+    try {
+      if (!readableCache(this.postedPath, MAX_POSTED_BYTES)) { quarantineUnbound(this.postedPath); return [] }
+      const raw = JSON.parse(readFileSync(this.postedPath, 'utf-8')) as { version?: unknown; workspace?: unknown; posts?: unknown }
+      if (raw.version !== VERSION || raw.workspace !== this.workspace) return []
+      return Array.isArray(raw.posts) ? raw.posts.map(parsePostRecord).filter((post): post is PostRecord => post !== null) : []
+    } catch {
+      try { renameSync(this.postedPath, `${this.postedPath}.damaged-${Date.now()}`) } catch { /* Keep going without it. */ }
+      return []
+    }
+  }
+
+  /** Newest first: the newest that fit within MAX_POSTED entries and MAX_POSTED_BYTES are written. */
+  private writePosted(posts: PostRecord[]): void {
+    const head = `{"version":${VERSION},"workspace":${JSON.stringify(this.workspace)},"posts":[`
+    let size = Buffer.byteLength(head) + 2
+    const kept: string[] = []
+    for (const post of posts.slice(0, MAX_POSTED)) {
+      const entry = JSON.stringify(post)
+      const bytes = Buffer.byteLength(entry) + (kept.length ? 1 : 0)
+      if (size + bytes > MAX_POSTED_BYTES) break
+      kept.push(entry)
+      size += bytes
+    }
+    const payload = `${head}${kept.join(',')}]}`
+    const tempPath = `${this.postedPath}.${randomUUID()}.tmp`
+    try {
+      writeFileSync(tempPath, payload, { encoding: 'utf-8', mode: 0o600, flag: 'wx' })
+      renameSync(tempPath, this.postedPath)
+    } finally { rmSync(tempPath, { force: true }) }
+  }
+
+  /** Keeps the published ones of `letGo` for the Library's posted state (BUG-017). */
+  private keepPosted(letGo: readonly PostRecord[]): void {
+    const published = letGo.filter(wasPublished)
+    if (published.length === 0) return
+    const byId = new Map(this.posted().map((post) => [post.id, post]))
+    for (const post of published) byId.set(post.id, postedEntry(post))
+    this.writePosted([...byId.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt)))
+  }
+
+  /** Everything the Library's posted state rests on: this list, plus the published posts it let go. */
+  listWithPosted(): PostRecord[] {
+    const listed = this.list()
+    const ids = new Set(listed.map((post) => post.id))
+    return [...listed, ...this.posted().filter((post) => !ids.has(post.id))]
+  }
+
+  /** Points kept posts at their original clips once their automation bank copies are gone: one read, one write. */
+  relinkPosted(changes: readonly { id: string; bankPath: string; originalPath: string }[]): void {
+    if (changes.length === 0) return
+    const byId = new Map(changes.map((change) => [change.id, change]))
+    let changed = false
+    const posted = this.posted().map((post) => {
+      const change = byId.get(post.id)
+      if (!change || post.clipPath !== change.bankPath) return post
+      changed = true
+      return { ...post, clipPath: change.originalPath }
+    })
+    if (changed) this.writePosted(posted)
   }
 
   private serialize(posts: PostRecord[]): string {
+    return this.pick(posts).payload
+  }
+
+  /** What the list keeps of `posts` and its file contents; the rest is let go. */
+  private pick(posts: PostRecord[]): { payload: string; kept: PostRecord[] } {
     const active = posts.filter((post) => post.status === 'scheduled' || post.status === 'publishing')
     const finished = posts.filter((post) => post.status !== 'scheduled' && post.status !== 'publishing')
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
@@ -90,16 +185,18 @@ export class PostsStore {
     let low = 0
     let high = limit
     let result: string | null = null
+    let count = 0
     while (low <= high) {
       const middle = Math.floor((low + high) / 2)
       const payload = encode(middle)
       if (Buffer.byteLength(payload) <= MAX_CACHE_BYTES) {
         result = payload
+        count = middle
         low = middle + 1
       } else high = middle - 1
     }
     if (result === null) throw new Error('Active post history exceeds the storage limit. Existing history was preserved.')
-    return result
+    return { payload: result, kept: [...active, ...finished.slice(0, count)] }
   }
 
   /** Move a bound legacy file only when it belongs to this workspace. */
@@ -167,8 +264,12 @@ export class PostsStore {
     }
   }
 
-  private write(posts: PostRecord[]): void {
-    const payload = this.serialize(posts)
+  /** `dismissed`: posts taken off the list on purpose, which still count as posted when they were. */
+  private write(posts: PostRecord[], dismissed: readonly PostRecord[] = []): void {
+    const { payload, kept } = this.pick(posts)
+    const keptIds = new Set(kept.map((post) => post.id))
+    // Kept before the list is rewritten, so a crash in between can't lose a published post (BUG-017).
+    this.keepPosted([...posts.filter((post) => !keptIds.has(post.id)), ...dismissed])
     const tempPath = `${this.path}.${randomUUID()}.tmp`
     try {
       writeFileSync(tempPath, payload, { encoding: 'utf-8', mode: 0o600, flag: 'wx' })
@@ -185,7 +286,8 @@ export class PostsStore {
   }
 
   remove(id: string): PostRecord[] {
-    this.write(this.list().filter((post) => post.id !== id))
+    const listed = this.list()
+    this.write(listed.filter((post) => post.id !== id), listed.filter((post) => post.id === id))
     return this.list()
   }
 

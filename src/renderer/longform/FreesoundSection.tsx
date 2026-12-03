@@ -1,5 +1,6 @@
 import { useId, useState } from 'react'
 import { ArrowUpRight, Check, Music2 } from 'lucide-react'
+import { FREESOUND_KEY_URL } from '../../shared/brand'
 import { getApi } from '../lib/ipc'
 import { Panel, PanelHeader } from '../components/ui/Panel'
 import { IconTile } from '../components/ui/IconTile'
@@ -8,7 +9,6 @@ import { Button } from '../components/ui/Button'
 import { Field, TextInput } from '../components/ui/Field'
 import { useLongformStore } from './use-longform-store'
 
-const GET_KEY_URL = 'https://freesound.org/apiv2/apply'
 
 /**
  * The Freesound key. It lives only in this box while being typed: it is never shown again, never
@@ -60,7 +60,7 @@ export function FreesoundSection(): React.JSX.Element {
               aside={
                 <button
                   type="button"
-                  onClick={() => void getApi().shell.openPath(GET_KEY_URL)}
+                  onClick={() => { getApi().shell.openPath(FREESOUND_KEY_URL).catch(() => {}) }}
                   className="inline-flex items-center gap-0.5 rounded-full px-2 py-1 text-xs text-ink-muted transition-colors hover:bg-accent/10 hover:text-accent"
                 >
                   Get a key

@@ -66,7 +66,7 @@ function fixture(mocks = {}) {
   const isBankFile = (file) => typeof file === 'string' && file.startsWith(path.join(temp.dir, 'bank'))
   const main = loadMain("export * from './src/main/library-posting'; export * as settings from './src/main/settings-store'", {
     electron,
-    './zernio/posts': { listPosts: () => posts },
+    './zernio/posts': { listPosts: () => posts, listPostingHistory: () => posts },
     './automations': { listAutomations: () => automations, automationMediaMatcher: () => isBankFile },
     ...mocks
   })
@@ -178,5 +178,16 @@ test('the Library summary checks many runs in one request, reading settings a fi
     await assert.rejects(f.main.libraryPostingStatus('relative/run'), /absolute path/)
     f.main.settings.replaceApiKey('zernioApiKey', '')
     assert.deepEqual((await f.main.libraryPostingSummary([runs[2]]))[0].counts, { posted: 1, notPosted: 9 }, 'manual marks work without an account')
+  } finally { f.cleanup() }
+})
+
+test('a clip whose post left the Posts list is still Posted in the Library (BUG-017)', async () => {
+  const history = []
+  const f = fixture({ './zernio/posts': { listPosts: () => [], listPostingHistory: () => history } })
+  try {
+    history.push({ id: 'kept', clipPath: f.clips[0].s3_url.slice(7), status: 'published', targets: [{ platform: 'youtube', status: 'published' }] })
+    assert.equal((await f.main.libraryPostingStatus(f.run))[0].state, 'posted')
+    const [summary] = await f.main.libraryPostingSummary([f.run])
+    assert.deepEqual(summary.counts, { posted: 1, notPosted: 2 }, 'run cards count it as posted')
   } finally { f.cleanup() }
 })

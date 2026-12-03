@@ -45,7 +45,7 @@ import type {
 } from '../shared/longform-videos'
 import type { NarrationView, ResearchView, ScriptEdit, ScriptView } from '../shared/longform-content'
 import type {
-  FreesoundResult, ImagesView, MusicEdit, SoundLibraryView, StoryboardView, StyleSummary, VideoSoundView
+  FreesoundResult, ImagesView, LongformLink, MusicEdit, SoundLibraryView, StoryboardView, StyleSummary, VideoSoundView
 } from '../shared/longform-look'
 import type { ChapterRenderView, LibraryEntry, ReviewView, YouTubeView } from '../shared/longform-final'
 import type {
@@ -422,6 +422,8 @@ export interface BridgeClipAPI {
     onActivity: (cb: (entry: ActivityEntry) => void) => () => void
     /** Research: sources, notes, angles, attached reports and BridgeClip's quote check. */
     research: (id: string) => Promise<ResearchView>
+    /** Opens a source, credit, library sound or Freesound page in the browser; main looks the address up. */
+    openLink: (link: LongformLink) => Promise<boolean>
     /** Opens the file picker in main and copies the report into research/imported/. Null when cancelled. */
     attachReport: (id: string) => Promise<ResearchView | null>
     removeReport: (id: string, name: string) => Promise<ResearchView>
@@ -783,6 +785,7 @@ const api: BridgeClipAPI = {
     onRunner: (callback) => subscribe('longform:runner', callback),
     onActivity: (callback) => subscribe('longform:activity', callback),
     research: (id) => ipcRenderer.invoke('longform:research', id),
+    openLink: (link) => ipcRenderer.invoke('longform:openLink', link),
     attachReport: (id) => ipcRenderer.invoke('longform:attachReport', id),
     removeReport: (id, name) => ipcRenderer.invoke('longform:removeReport', id, name),
     chooseAngle: (id, index) => ipcRenderer.invoke('longform:chooseAngle', id, index),

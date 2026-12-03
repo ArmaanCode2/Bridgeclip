@@ -108,8 +108,9 @@ export function SourcesView({ videoId }: { videoId: string }): React.JSX.Element
     )
   }
 
-  const openUrl = (url: string): void => {
-    getApi().shell.openPath(url).then(
+  // Main opens the source's address from sources.json itself (BUG-020).
+  const openSource = (sourceId: string): void => {
+    getApi().longform.openLink({ kind: 'source', videoId, sourceId }).then(
       (ok) => { if (!ok) setError('Could not open that link in the browser.') },
       (err) => setError(errorMessage(err, 'Could not open that link in the browser.'))
     )
@@ -252,7 +253,7 @@ export function SourcesView({ videoId }: { videoId: string }): React.JSX.Element
             <p className="mt-3 text-xs text-ink-subtle">The research has not listed any sources yet.</p>
           ) : (
             <ul className="mt-3 space-y-2" aria-label="Sources">
-              {research.sources.map((source) => <SourceItem key={source.id} source={source} checks={checks} onOpenUrl={openUrl} />)}
+              {research.sources.map((source) => <SourceItem key={source.id} source={source} checks={checks} onOpenSource={openSource} />)}
             </ul>
           )}
         </Panel>
@@ -342,7 +343,7 @@ function AngleCard({ angle, selected, tabStop, busy, disabled, onChoose }: {
   )
 }
 
-function SourceItem({ source, checks, onOpenUrl }: { source: ResearchSource; checks: Map<string, QuoteCheckResult>; onOpenUrl: (url: string) => void }): React.JSX.Element {
+function SourceItem({ source, checks, onOpenSource }: { source: ResearchSource; checks: Map<string, QuoteCheckResult>; onOpenSource: (sourceId: string) => void }): React.JSX.Element {
   const reliability = RELIABILITY[source.reliability] ?? { label: source.reliability || 'Unrated', tone: 'neutral' as Tone }
   return (
     <li className="glass-tile rounded-2xl p-3">
@@ -350,7 +351,7 @@ function SourceItem({ source, checks, onOpenUrl }: { source: ResearchSource; che
         <div className="flex min-w-0 items-baseline gap-2">
           <span className="shrink-0 font-mono text-xs text-ink-subtle">{source.id}</span>
           {source.url ? (
-            <button type="button" onClick={() => onOpenUrl(source.url!)} title={source.url}
+            <button type="button" onClick={() => onOpenSource(source.id)} title={source.url}
               className="inline-flex min-w-0 items-center gap-1 rounded text-left text-sm font-medium text-ink hover:underline">
               <span className="truncate">{source.title}</span>
               <ExternalLink className="h-3 w-3 shrink-0 text-ink-subtle" aria-hidden />

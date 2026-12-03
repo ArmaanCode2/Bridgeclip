@@ -29,6 +29,7 @@ import { cancelSkillImport, clearSkillImportStaging, installSkillImport, pickSki
 import { deletePreview, deleteVideo } from './delete-video'
 import { activityEntries } from './activity'
 import { attachReport, checkQuotes, chooseAngle, openVideoFile, removeReport, researchView } from './research'
+import { openLongformLink } from './open-link'
 import { saveScript, scriptView } from './script'
 import { narrationView } from './voice'
 import { deleteStyle, openStyleFolder, styleLibrary } from './styles'
@@ -113,6 +114,8 @@ export function registerLongformIpc(handle: typeof ipcMain.handle, getMainWindow
 
   // Research and script (Phase 3).
   handle('longform:research', (_event, id: unknown) => researchView(id))
+  // Sources, sound credits, library sounds and Freesound pages, looked up by main (BUG-020).
+  handle('longform:openLink', (_event, link: unknown) => openLongformLink(link))
   handle('longform:attachReport', (_event, id: unknown) => attachReport(id, getMainWindow()))
   handle('longform:removeReport', (_event, id: unknown, name: unknown) => removeReport(id, name))
   handle('longform:chooseAngle', (_event, id: unknown, index: unknown) => chooseAngle(id, index))

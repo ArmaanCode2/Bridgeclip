@@ -3,10 +3,9 @@ import { createInterface } from 'readline'
 import { join } from 'path'
 import { randomUUID } from 'crypto'
 import { cliEnvironment, resolveCli, spawnCli } from '../assistant/cli-process'
-import { MCP_SERVER_NAME, MCP_TOKEN_ENV } from '../assistant/providers'
 import { createClaudeStreamParser, describeCliFailure } from '../assistant/stream-parsers'
 import { logger, errorSummary } from '../logger'
-import { claudeTaskTools } from './claude-task'
+import { claudeTaskTools, writeMcpConfigFile } from './claude-task'
 import { countUntrackedAgyRuns } from './agy-gate'
 import { sendToWindow } from './events'
 import { readJson, writeJsonAtomic, writeJsonAtomicAsync } from './json-file'
@@ -346,8 +345,10 @@ async function runClaude(name: string, folder: string, conversation: Conversatio
     onAgyRun: (run) => note(run.result === 'ok' ? `Made ${run.images} image${run.images === 1 ? '' : 's'} with agy` : run.result === 'limit' ? 'agy reached a limit: images wait' : 'An agy image run failed'),
     onNote: note
   })
+  let mcpConfig: ReturnType<typeof writeMcpConfigFile> | null = null
   try {
-    const mcpConfig = JSON.stringify({ mcpServers: { [MCP_SERVER_NAME]: { type: 'http', url: tools.url, headers: { Authorization: `Bearer \${${MCP_TOKEN_ENV}}` } } } })
+    // The token in a private file, out of the environment Bash commands inherit (BUG-019).
+    mcpConfig = writeMcpConfigFile(tools.url, tools.token)
     const args = [
       '-p',
       '--model', conversation.model,
@@ -361,11 +362,10 @@ async function runClaude(name: string, folder: string, conversation: Conversatio
       '--disallowedTools', 'Bash(agy:*)', 'Bash(agy.exe:*)',
       '--setting-sources', 'user',
       '--strict-mcp-config',
-      '--mcp-config', mcpConfig
+      '--mcp-config', mcpConfig.path
     ]
     if (resumeId) args.push('--resume', resumeId)
     const env = cliEnvironment(cli.pathValue, {
-      [MCP_TOKEN_ENV]: tools.token,
       MCP_TOOL_TIMEOUT: String(MCP_TOOL_TIMEOUT_MS),
       TEMP: temp, TMP: temp, TMPDIR: temp,
       PYTHONIOENCODING: 'utf-8',
@@ -406,6 +406,7 @@ async function runClaude(name: string, folder: string, conversation: Conversatio
         } catch { /* not JSON */ }
       }
       for (const event of parser.push(line)) {
+        if (event.kind === 'session') mcpConfig?.remove()
         if (event.kind === 'session' && SESSION.test(event.id)) {
           if (conversation.sessionId !== event.id) {
             conversation.sessionId = event.id
@@ -449,6 +450,7 @@ async function runClaude(name: string, folder: string, conversation: Conversatio
     if (doneError === null) return { error: null, staleResume: false }
     return { error: doneError ?? (stderr.trim() ? describeCliFailure('claude', stderr, exit.code) : 'Claude Code stopped before finishing its reply.'), staleResume: false }
   } finally {
+    mcpConfig?.remove()
     tools.close()
     // An agy run (or a capture) the reply started still writes into the style: the style stays the reply's until it's done.
     if (tools.running() > 0) note('Waiting for the image run already going to finish')

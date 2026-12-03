@@ -67,7 +67,7 @@ export function AssistantSettings(): React.JSX.Element {
       </div>
       {error && <Callout tone="danger" className="mt-3" onDismiss={store.clearError}>{error}</Callout>}
       <p className="mt-3 px-1 text-2xs text-ink-subtle">
-        The assistant gets BridgeClip’s own tools plus web search and page reading (to find videos and look things up): no shell or files. Anything that posts, deletes or uses your OpenRouter credit for clipping asks you in the chat first. Chatting on an OpenRouter model, and its web searches, are billed to your key.
+        The assistant gets BridgeClip’s own tools plus web search and page reading (to find videos and look things up). On Claude Code and OpenRouter models that is all: no shell or files. Codex (OpenAI) can’t be fully kept from trying to run a command on this computer, so BridgeClip stops a Codex reply as soon as Codex reports one; a quick command may already have run by then. Anything that posts, deletes or uses your OpenRouter credit for clipping asks you in the chat first. Chatting on an OpenRouter model, and its web searches, are billed to your key.
       </p>
     </>
   )

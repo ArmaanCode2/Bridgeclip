@@ -88,7 +88,7 @@ Use footage you have permission to use. See the [user guide](docs/usage.md) for 
 - Connect your **Claude** (Pro or Max, through Claude Code) or **ChatGPT** (through Codex) subscription in **Settings → Assistant**, or use any **OpenRouter** model with your OpenRouter key, then ask in **Chat** in plain words. Pick the model for each message from the model menu.
 - The assistant uses BridgeClip's own tools: it can start clipping jobs, browse and tidy the Library, export Review & edit clips, build and run automations, post or schedule clips and adjust settings.
 - It can find YouTube videos by channel or search ("clip the latest BridgeMind video"), search the web and read web pages.
-- Anything that publishes, deletes or spends OpenRouter credit on clipping shows an approval card first. The assistant has no shell or file access.
+- Anything that publishes, deletes or spends OpenRouter credit on clipping shows an approval card first. On Claude Code and OpenRouter models the assistant has no shell or file access. Codex (OpenAI) can't be fully kept from trying to run a command, so BridgeClip stops a Codex reply as soon as Codex reports one.
 
 ### Understand each run
 

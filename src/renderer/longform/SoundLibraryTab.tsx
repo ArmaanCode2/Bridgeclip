@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { ExternalLink, FolderOpen, Music2, Pause, Play, Plus, Search, Settings, Trash2 } from 'lucide-react'
-import type { FreesoundResult, LibrarySound, MusicEdit, MusicTrack, SoundLibraryView } from '../../shared/longform-look'
+import type { FreesoundResult, LibrarySound, LongformLink, MusicEdit, MusicTrack, SoundLibraryView } from '../../shared/longform-look'
 import { getApi } from '../lib/ipc'
 import { cn, errorMessage } from '../lib/utils'
 import { Panel, PanelHeader } from '../components/ui/Panel'
@@ -122,7 +122,8 @@ function PlayButton({ playing, file, label, onClick }: { playing: boolean; file:
   )
 }
 
-function SourceLink({ url, label }: { url: string; label: string }): React.JSX.Element | null {
+/** `url` decides whether there is a page to open; `link` is what main is asked to open (BUG-020). */
+function SourceLink({ url, link, label }: { url: string; link: LongformLink; label: string }): React.JSX.Element | null {
   const [failed, setFailed] = useState(false)
   if (!/^https?:\/\//i.test(url)) return url ? <span className="min-w-0 truncate text-2xs text-ink-subtle" title={url}>{url}</span> : null
   return (
@@ -133,7 +134,7 @@ function SourceLink({ url, label }: { url: string; label: string }): React.JSX.E
       aria-label={`Open the source page of ${label} in the browser`}
       tooltip={failed ? 'Could not open the link' : 'Open the source page'}
       icon={<ExternalLink className={cn('h-3.5 w-3.5', failed && 'text-danger')} />}
-      onClick={() => { setFailed(false); openInBrowser(url).then((ok) => setFailed(!ok), () => setFailed(true)) }}
+      onClick={() => { setFailed(false); openInBrowser(link).then((ok) => setFailed(!ok), () => setFailed(true)) }}
     />
   )
 }
@@ -194,7 +195,7 @@ function SfxPanel({ sfx, playing, onToggle, onRemove }: {
                   <span className="w-28 shrink-0 truncate text-xs text-ink-subtle" title={sound.author}>{sound.author}</span>
                   <Badge>{sound.license}</Badge>
                   <span className="flex shrink-0 items-center gap-0.5">
-                    <SourceLink url={sound.source} label={sound.name} />
+                    <SourceLink url={sound.source} link={{ kind: 'library-sound', soundId: sound.id, file: sound.file ?? '' }} label={sound.name} />
                     <Button size="sm" variant="ghost" iconOnly aria-label={`Remove ${sound.name} from the library`} tooltip="Remove from the library" icon={<Trash2 className="h-3.5 w-3.5" />} onClick={() => onRemove(sound)} />
                   </span>
                 </li>
@@ -319,7 +320,7 @@ function FreesoundPanel({ keySaved, onOpenSettings, onLibrary }: {
                     <span className="w-12 shrink-0 text-right font-mono text-xs tabular text-ink-muted">{result.duration !== null ? lengthLabel(result.duration) : '-'}</span>
                     <span className="w-28 shrink-0 truncate text-xs text-ink-subtle" title={result.author}>{result.author}</span>
                     <Badge>{result.license}</Badge>
-                    <SourceLink url={result.url} label={result.name} />
+                    <SourceLink url={result.url} link={{ kind: 'freesound', url: result.url }} label={result.name} />
                     {result.inLibrary ? (
                       <Badge tone="success">In the library</Badge>
                     ) : (
@@ -424,7 +425,7 @@ function MusicRow({ track, playing, onToggle, onLibrary, onRemove }: {
         </span>
         <span className="w-12 shrink-0 text-right font-mono text-xs tabular text-ink-muted">{track.duration !== null ? lengthLabel(track.duration) : '-'}</span>
         <span className="flex shrink-0 items-center gap-0.5">
-          <SourceLink url={track.source} label={label} />
+          <SourceLink url={track.source} link={{ kind: 'music', name: track.name }} label={label} />
           <Button size="sm" variant="ghost" iconOnly aria-label={`Remove ${label} from the music folder`} tooltip="Remove from the music folder" icon={<Trash2 className="h-3.5 w-3.5" />} onClick={() => onRemove(track)} />
         </span>
       </div>

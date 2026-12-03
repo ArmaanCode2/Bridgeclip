@@ -9,6 +9,8 @@ export const RELEASES_URL = `${REPO_URL}/releases`
 export const LICENSE_NAME = 'MIT'
 export const BRIDGEMIND_URL = 'https://www.bridgemind.ai'
 export const DISCORD_URL = 'https://www.bridgemind.ai/discord'
+/** Freesound's page for applying for an API key (Long-form Settings → Freesound → Get a key). */
+export const FREESOUND_KEY_URL = 'https://freesound.org/apiv2/apply'
 
 export const PROVIDER_LINKS = {
   openrouter: 'https://openrouter.ai/keys',

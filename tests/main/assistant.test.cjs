@@ -139,8 +139,9 @@ test('Codex exec JSONL becomes text, activity and errors', () => {
     { kind: 'session', id: 't-1' },
     { kind: 'text-delta', text: 'Look' },
     { kind: 'text-delta', text: 'ing now.' },
-    { kind: 'activity', id: 'command:item_1', title: 'Ran ls', status: 'running', summary: null },
-    { kind: 'activity', id: 'command:item_1', title: 'Ran ls', status: 'done', summary: 'a b' },
+    // BUG-016: a command is a stop signal, never a chat row; neither the command nor its output comes through.
+    { kind: 'command' },
+    { kind: 'command' },
     { kind: 'text-break' },
     { kind: 'text-delta', text: 'Found 2.' },
     { kind: 'done', error: null }
@@ -198,6 +199,10 @@ test('turn commands keep the CLIs on BridgeClip tools and never put the token in
   assert.match(server, /tool_timeout_sec=900/)
   assert.ok(codex.includes('developer_instructions="SYSTEM"'))
   assert.ok(codex.includes('web_search="live"'), 'Codex can search the web')
+  // BUG-016: every built-in Codex tool the config can switch off is off.
+  for (const feature of ['features.shell_tool=false', 'features.view_image=false', 'features.multi_agent=false']) {
+    assert.ok(codex.includes(feature), feature)
+  }
   assert.equal(providers.codexTurnEnv(cli, 'tok').BRIDGECLIP_MCP_TOKEN, 'tok')
 })
 
@@ -608,4 +613,27 @@ test('a card whose state changed before Allow runs nothing (BUG-012)', async (t)
   await turnEnd(first.conversationId)
   assert.equal(ran, false)
   assert.match(service.getConversation(first.conversationId).messages[1].parts.map((part) => part.text ?? '').join(''), /changed before/)
+})
+
+test('a Codex reply that starts a command is stopped, and nothing of the command is kept (BUG-016)', async (t) => {
+  const { service, events, turnEnd, send } = serviceHarness(t, 'codex')
+  const first = send('RUN_COMMAND')
+  const end = await turnEnd(first.conversationId)
+  assert.match(end.error, /tried to run a command/)
+  assert.equal(service.isRunning(first.conversationId), false)
+  const saved = JSON.stringify(service.getConversation(first.conversationId))
+  assert.doesNotMatch(saved, /id_rsa|Ran /, 'the command never reaches the saved chat')
+  assert.equal(events.filter((event) => event.type === 'tool').length, 0, 'no activity row for it')
+})
+
+test('after a command stop, the next Codex message starts a new thread with the chat as context (BUG-016)', async (t) => {
+  const { service, events, turnEnd, send } = serviceHarness(t, 'codex')
+  const first = send('RUN_COMMAND')
+  await turnEnd(first.conversationId)
+  assert.equal(service.getConversation(first.conversationId).resumeId, null, 'the thread that ran the command is not kept')
+  const mark = events.length
+  send('hello again', first.conversationId)
+  assert.equal((await turnEnd(first.conversationId, mark)).error, null)
+  const reply = service.getConversation(first.conversationId).messages.at(-1).parts.map((part) => part.text ?? '').join('')
+  assert.doesNotMatch(reply, /resumed thread-1/, 'never resumes the thread that ran the command')
 })

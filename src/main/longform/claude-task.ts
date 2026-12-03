@@ -1,7 +1,10 @@
 import { createInterface } from 'readline'
 import { once } from 'events'
+import { mkdtempSync, rmSync, writeFileSync } from 'fs'
+import { tmpdir } from 'os'
+import { join } from 'path'
 import { resolveCli, spawnCli } from '../assistant/cli-process'
-import { MCP_SERVER_NAME, MCP_TOKEN_ENV } from '../assistant/providers'
+import { MCP_SERVER_NAME } from '../assistant/providers'
 import { describeCliFailure } from '../assistant/stream-parsers'
 import { checkAgy, lastAgyStatus } from './agy'
 import { countUntrackedAgyRuns } from './agy-gate'
@@ -36,13 +39,23 @@ export function claudeTaskTools(task: SkillTask): string[] {
   return CLAUDE_TASK_TOOLS.filter((tool) => WEB_TASKS.includes(task) || (tool !== 'WebSearch' && tool !== 'WebFetch'))
 }
 
-export function claudeTaskArgs(options: { task: SkillTask; prompt: string; model: string; effort: string; storageFolder: string; mcpUrl: string; resumeSession: string | null }): string[] {
-  // The token stays out of argv: Claude Code reads it from the child's environment.
-  const mcpConfig = JSON.stringify({
-    mcpServers: {
-      [MCP_SERVER_NAME]: { type: 'http', url: options.mcpUrl, headers: { Authorization: `Bearer \${${MCP_TOKEN_ENV}}` } }
-    }
-  })
+/**
+ * A Claude Code run's connection to BridgeClip's tools, in a file it reads at start-up. The token used
+ * to travel in the run's environment, which every command a task runs through Bash inherits. It stays
+ * out of the command line too. The file is removed once Claude Code is up, and again at the end; while
+ * it exists, a program running as the same Windows user could read it (BUG-019).
+ */
+export function writeMcpConfigFile(mcpUrl: string, token: string): { path: string; remove: () => void } {
+  const dir = mkdtempSync(join(tmpdir(), 'bridgeclip-mcp-'))
+  const path = join(dir, 'mcp.json')
+  writeFileSync(path, JSON.stringify({ mcpServers: { [MCP_SERVER_NAME]: { type: 'http', url: mcpUrl, headers: { Authorization: `Bearer ${token}` } } } }),
+    { encoding: 'utf8', mode: 0o600, flag: 'wx' })
+  // A virus scanner can hold a new file for a moment: retry the delete before giving up.
+  return { path, remove: () => { try { rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }) } catch { /* The system cleans its temp folder. */ } } }
+}
+
+/** `mcpConfig`: the path writeMcpConfigFile returned. */
+export function claudeTaskArgs(options: { task: SkillTask; prompt: string; model: string; effort: string; storageFolder: string; mcpConfig: string; resumeSession: string | null }): string[] {
   const args = [
     '-p', options.prompt,
     '--model', options.model,
@@ -56,7 +69,7 @@ export function claudeTaskArgs(options: { task: SkillTask; prompt: string; model
     '--disallowedTools', 'Bash(agy:*)', 'Bash(agy.exe:*)',
     '--setting-sources', 'user',
     '--strict-mcp-config',
-    '--mcp-config', mcpConfig
+    '--mcp-config', options.mcpConfig
   ]
   if (options.resumeSession) args.push('--resume', options.resumeSession)
   return args
@@ -115,17 +128,20 @@ export async function runClaudeTask(context: TaskContext): Promise<TaskOutcome> 
     task: context.task,
     onAgyRun: (run) => context.onAgyRun(run, 'images')
   })
+  let mcpConfig: ReturnType<typeof writeMcpConfigFile> | null = null
   try {
+    mcpConfig = writeMcpConfigFile(tools.url, tools.token)
     const args = claudeTaskArgs({
       task: context.task,
       prompt: taskPrompt(context, account),
       model: context.choice.model,
       effort: context.choice.effort,
       storageFolder: context.storageFolder,
-      mcpUrl: tools.url,
+      mcpConfig: mcpConfig.path,
       resumeSession: context.resumeSession
     })
-    const env = taskEnvironment(cli.pathValue, context, { [MCP_TOKEN_ENV]: tools.token, MCP_TOOL_TIMEOUT: String(MCP_TOOL_TIMEOUT_MS) })
+    // No MCP token here: commands the task runs inherit this environment (BUG-019).
+    const env = taskEnvironment(cli.pathValue, context, { MCP_TOOL_TIMEOUT: String(MCP_TOOL_TIMEOUT_MS) })
     const startedAt = Date.now()
     const run = spawnCli(cli, args, { cwd: context.videoFolder, env })
     run.child.stdin?.on('error', () => {})
@@ -146,7 +162,11 @@ export async function runClaudeTask(context: TaskContext): Promise<TaskOutcome> 
       try { event = record(JSON.parse(trimmed)) } catch { return }
       if (!event || typeof event.parent_tool_use_id === 'string') return
       // Saved at once, so a crash right after still leaves a session to continue or delete.
-      if (event.type === 'system' && event.subtype === 'init' && typeof event.session_id === 'string') context.onSession(event.session_id)
+      if (event.type === 'system' && event.subtype === 'init') {
+        // Claude Code has read its connection settings by now.
+        mcpConfig?.remove()
+        if (typeof event.session_id === 'string') context.onSession(event.session_id)
+      }
       if (event.type === 'result') {
         if (typeof event.session_id === 'string') context.onSession(event.session_id)
         const tokens = resultTokens(event)
@@ -177,6 +197,7 @@ export async function runClaudeTask(context: TaskContext): Promise<TaskOutcome> 
       : code !== 0 && stderr.trim() ? describeCliFailure('claude', stderr, code) : NO_LOG
     return outcome('blocked', reason, null, true)
   } finally {
+    mcpConfig?.remove()
     tools.close()
   }
 }

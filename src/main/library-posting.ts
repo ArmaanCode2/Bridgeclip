@@ -10,7 +10,7 @@ import { setupInputFromSettings } from './job-gates'
 import { getJobOutput, isManuallyPosted } from './file-manager'
 import { assertAbsolutePath, assertMediaPath, authorizeMedia, isWithinDirectory, openAuthorizedMedia } from './security'
 import { automationMediaMatcher, listAutomations } from './automations'
-import { listPosts } from './zernio/posts'
+import { listPostingHistory } from './zernio/posts'
 import { completeSourceContext, parseSourceContext, sourceFromOutput } from './automation-source'
 import { generateAutomationMetadata, researchAutomationTopic, transcribeAutomationClip } from './automation-metadata'
 
@@ -64,10 +64,11 @@ async function fingerprint(path: string, library: string): Promise<{ size: numbe
 
 type Fingerprint = Awaited<ReturnType<typeof fingerprint>>
 /** Everything that is the same for every run: read settings, posts and automation banks once. */
-interface PostingContext { library: string; posts: PostRecord[]; origins: Map<string, string>; bankPosts: PostRecord[]; bankFiles: Map<string, Fingerprint> }
+interface PostingContext { library: string; byClip: Map<string, PostRecord[]>; bankPosts: PostRecord[]; bankFiles: Map<string, Fingerprint> }
 
 async function postingContext(library: string): Promise<PostingContext> {
-  const posts = listPosts()
+  // Published posts the Posts list let go still count (BUG-017).
+  const posts = listPostingHistory()
   const origins = new Map(listAutomations().flatMap((automation) => automation.content.filter((item) => item.postId && item.sourceClipPath).map((item) => [item.postId!, pathKey(item.sourceClipPath!)] as const)))
   const isBankFile = automationMediaMatcher()
   const bankPosts = posts.filter((post) => !origins.has(post.id) && isBankFile(post.clipPath))
@@ -76,7 +77,20 @@ async function postingContext(library: string): Promise<PostingContext> {
     if (bankFiles.has(post.clipPath)) continue
     try { authorizeMedia(post.clipPath); bankFiles.set(post.clipPath, await fingerprint(post.clipPath, library)) } catch { /* A removed bank copy cannot be matched. */ }
   }
-  return { library, posts, origins, bankPosts, bankFiles }
+  // Each post under the clip it was made from (its own path, and its bank copy's original), built
+  // once: with thousands of kept posts, comparing every clip with every post would stall the Library.
+  const byClip = new Map<string, PostRecord[]>()
+  const add = (key: string, post: PostRecord): void => {
+    const list = byClip.get(key)
+    if (!list) byClip.set(key, [post])
+    else if (!list.includes(post)) list.push(post)
+  }
+  for (const post of posts) {
+    add(pathKey(post.clipPath), post)
+    const origin = origins.get(post.id)
+    if (origin) add(origin, post)
+  }
+  return { library, byClip, bankPosts, bankFiles }
 }
 
 async function runPostingStatus(outputDir: unknown, library: string, context: PostingContext | null): Promise<LibraryClipPostingStatus[]> {
@@ -85,12 +99,12 @@ async function runPostingStatus(outputDir: unknown, library: string, context: Po
   const withManualStatus = (status: LibraryClipPostingStatus): LibraryClipPostingStatus =>
     isManuallyPosted(run, status.clipIndex) ? { ...status, state: 'posted', manuallyPosted: true } : status
   if (!context) return output.clips.map((clip) => withManualStatus(clipPostingStatus(clip.clip_index, [])))
-  const { posts, origins, bankPosts, bankFiles } = context
+  const { byClip, bankPosts, bankFiles } = context
   const statuses: LibraryClipPostingStatus[] = []
   for (const clip of output.clips) {
     const path = mediaPath(clip.s3_url)
     if (!isWithinDirectory(path, run)) throw new Error('A clip is outside its Library run.')
-    const matches = posts.filter((post) => pathKey(post.clipPath) === pathKey(path) || origins.get(post.id) === pathKey(path))
+    const matches = [...(byClip.get(pathKey(path)) ?? [])]
     if (bankFiles.size) {
       let original: Fingerprint | null = null
       try { original = await fingerprint(path, library) } catch { /* Direct history remains available for removed originals. */ }

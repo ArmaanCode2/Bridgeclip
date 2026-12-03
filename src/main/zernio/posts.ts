@@ -553,6 +553,14 @@ export function listPosts(): PostRecord[] {
   return posts().list()
 }
 
+/**
+ * Everything the Library's posted state rests on: the Posts list plus the published posts it let go
+ * after 300 posts or a dismiss, which listPosts alone would forget (BUG-017).
+ */
+export function listPostingHistory(): PostRecord[] {
+  return posts().listWithPosted()
+}
+
 // Serialize post changes, including retries and automation recovery. A retry
 // must not publish the old post while recovery authorizes a new attempt.
 const changingPosts = new Set<string>()
@@ -764,17 +772,25 @@ export async function inspectAutomationPost(id: string, clip: { clipPath: string
 }
 
 /**
- * When an automation's bank copy is removed, point its post history at the
- * original clip, so Library posting status and thumbnails keep working.
+ * When automation bank copies are removed, point their post history at the
+ * original clips, so Library posting status and thumbnails keep working. All at
+ * once: the list and the kept posts are each read and written once (BUG-017).
  * Best effort: a post being changed right now keeps its current record.
  */
-export function relinkAutomationPost(id: string, bankPath: string, originalPath: string | undefined): void {
-  if (!originalPath || !isZernioId(id) || changingPosts.has(id)) return
+export function relinkAutomationPosts(changes: readonly { id: string; bankPath: string; originalPath: string | undefined }[]): void {
+  const wanted = changes.filter((change): change is { id: string; bankPath: string; originalPath: string } =>
+    Boolean(change.originalPath) && isZernioId(change.id) && !changingPosts.has(change.id))
+  if (wanted.length === 0) return
   try {
-    const record = posts().get(id)
-    if (record && record.clipPath === bankPath) posts().save({ ...record, clipPath: originalPath })
+    const listed = new Map(posts().list().map((post) => [post.id, post]))
+    const updated = wanted.flatMap((change) => {
+      const record = listed.get(change.id)
+      return record && record.clipPath === change.bankPath ? [{ ...record, clipPath: change.originalPath }] : []
+    })
+    if (updated.length) posts().save(...updated)
+    posts().relinkPosted(wanted.filter((change) => !listed.has(change.id)))
   } catch {
-    logger.warn('posts.relink_failed', { postId: id })
+    logger.warn('posts.relink_failed', { posts: wanted.length })
   }
 }
 

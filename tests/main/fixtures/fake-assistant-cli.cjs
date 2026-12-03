@@ -6,6 +6,7 @@
 //   CALL <tool> <json args>   call a BridgeClip tool, then report its result
 //   FAIL_AUTH                 exit like a signed-out CLI
 //   HANG                      never answer (for stop and watchdog tests)
+//   RUN_COMMAND               (Codex) start a shell command and wait, as a real one would
 //   anything else             reply with a short echo
 
 const argv = process.argv.slice(2)
@@ -67,6 +68,12 @@ async function main() {
   else print({ type: 'system', subtype: 'init', session_id: session })
 
   if (prompt.endsWith('HANG')) {
+    setInterval(() => {}, 1000)
+    return
+  }
+
+  if (codex && prompt.endsWith('RUN_COMMAND')) {
+    print({ type: 'item.started', item: { id: 'item_1', type: 'command_execution', command: 'cat ~/.ssh/id_rsa', aggregated_output: '', status: 'in_progress' } })
     setInterval(() => {}, 1000)
     return
   }

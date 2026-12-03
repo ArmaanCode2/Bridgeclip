@@ -28,6 +28,7 @@ const FIRST_OUTPUT_TIMEOUT_MS = 3 * 60 * 1000
 const SILENCE_TIMEOUT_MS = 30 * 60 * 1000
 const APPROVAL_TIMEOUT_MS = 15 * 60 * 1000
 const STOPPED_TOOL = 'This reply was stopped, so the tool did not run.'
+const CODEX_COMMAND_STOPPED = 'Codex tried to run a command on this computer, which the assistant isn’t allowed to do, so BridgeClip stopped the reply. Ask again, or use Claude Code or an OpenRouter model.'
 const MAX_ACTIVE_TURNS = 3
 const STDERR_TAIL_BYTES = 16 * 1024
 const TOOL_RESULT_MAX_CHARS = 60000
@@ -210,6 +211,10 @@ export class AssistantService {
       if (input.provider !== 'openrouter') historyContext = this.historyContext(conversation)
       conversation.provider = input.provider
       conversation.resumeId = null
+    } else if (conversation.resumeId === null && conversation.messages.length > 0 && input.provider !== 'openrouter') {
+      // No CLI session to resume (a Codex reply stopped for running a command drops it, BUG-016):
+      // a new session gets the chat so far as context.
+      historyContext = this.historyContext(conversation)
     }
     conversation.model = input.model
     const userMessage: AssistantMessage = { id: randomUUID(), role: 'user', createdAt: timestamp, parts: [{ kind: 'text', text }] }
@@ -416,8 +421,11 @@ export class AssistantService {
       const parser = provider === 'claude' ? createClaudeStreamParser() : createCodexStreamParser()
       let doneError: string | null | undefined
       let pendingBreak = false
+      let commandStopped = false
       const apply = (events: CliStreamEvent[]): void => {
         for (const event of events) {
+          // After a command stop nothing more of the reply is shown or saved, while the CLI winds down.
+          if (commandStopped && event.kind !== 'done') continue
           if (event.kind === 'session') {
             conversation.resumeId = event.id
           } else if (event.kind === 'text-break') {
@@ -427,6 +435,13 @@ export class AssistantService {
             pendingBreak = false
           } else if (event.kind === 'activity') {
             this.upsertTool(turn, { id: event.id, name: 'activity', title: event.title, input: null, status: event.status, summary: event.summary })
+          } else if (event.kind === 'command') {
+            // The assistant may not run commands or read files on this computer (BUG-016). Codex's own
+            // thread keeps the command (and its output, if it finished first), so the next message
+            // starts a new thread with the chat as context instead of resuming this one.
+            commandStopped = true
+            conversation.resumeId = null
+            turn.stop(CODEX_COMMAND_STOPPED)
           } else if (event.kind === 'done') {
             doneError = event.error
           }

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
+import type { LongformLink } from '../../shared/longform-look'
 import { getApi } from '../lib/ipc'
 import { cn, errorMessage, localFileUrl } from '../lib/utils'
 
@@ -90,9 +91,12 @@ export function ColourDot({ hex, label }: { hex: string; label: string }): React
   return <span role="img" aria-label={`${label} ${hex}`} title={hex} className="inline-block h-3 w-3 shrink-0 rounded-[4px] shadow-[inset_0_0_0_1px_rgb(255_255_255/0.22)]" style={{ backgroundColor: hex }} />
 }
 
-/** Opens a link in the browser (the same call the Sources view uses). */
-export function openInBrowser(url: string): Promise<boolean> {
-  return getApi().shell.openPath(url)
+/**
+ * Opens a Long-form link in the browser: a source, credit, library sound or Freesound page. Main looks
+ * the address up from what the link names (BUG-020).
+ */
+export function openInBrowser(link: LongformLink): Promise<boolean> {
+  return getApi().longform.openLink(link)
 }
 
 interface SharedAudio {

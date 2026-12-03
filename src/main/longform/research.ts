@@ -155,6 +155,11 @@ function loadSources(video: VideoEntry): { sources: ResearchSource[]; problems: 
   return { sources, problems }
 }
 
+/** The web address of one source in a video's sources.json, or null when it has none (BUG-020). */
+export function researchSourceUrl(id: unknown, sourceId: string): string | null {
+  return loadSources(findVideo(id)).sources.find((source) => source.id === sourceId)?.url ?? null
+}
+
 // ---- angles.md ----------------------------------------------------------------------------------------
 
 /** Each `## ` section is one angle: the heading is its title, the text under it is its body. */

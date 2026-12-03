@@ -1193,3 +1193,48 @@ test('a reused attempt id starts clean once settled, and an unconfirmed one stay
   await publish({ attemptId: 'attempt-9012-ijkl', caption: 'A new post after checking the dashboard' })
   assert.equal(posting.state.uploads.length, 5, 'a new post uploads again')
 }))
+
+test('published posts the history list lets go are kept for the Library (BUG-017)', () => {
+  const { dir, cleanup } = tempDir()
+  try {
+    const file = path.join(dir, 'zernio-posts.json')
+    const store = new pure.PostsStore(file, 'workspace-one')
+    const make = (i, status = 'published', targetStatus = 'published') => ({
+      id: i.toString(16).padStart(24, '0'), clipPath: `/library/run/clip_${i}.mp4`, clipTitle: `Clip ${i}`, status, error: null,
+      scheduledFor: null, timezone: null, createdAt: new Date(Date.parse('2026-01-01T00:00:00Z') + i * MINUTE).toISOString(),
+      uploadedAt: '2026-01-01T00:00:00.000Z', refreshedAt: null,
+      targets: [{ platform: 'youtube', accountId: 'y'.repeat(24), handle: '@y', status: targetStatus, error: null, url: 'https://www.youtube.com/watch?v=abcdefghijk', inbox: false }]
+    })
+    // A failed post first, then 301 published ones, oldest first: 302 in all, more than the list keeps.
+    store.save(make(0, 'failed', 'failed'))
+    for (let i = 1; i <= 301; i++) store.save(make(i))
+    assert.equal(store.list().some((post) => post.id === make(1).id), false, 'the Posts list lets the oldest go')
+    const history = store.listWithPosted()
+    const oldest = history.find((post) => post.id === make(1).id)
+    assert.ok(oldest, 'the Library still finds the oldest published post')
+    assert.equal(oldest.clipPath, make(1).clipPath)
+    assert.equal(oldest.status, 'published')
+    assert.equal(oldest.targets[0].status, 'published')
+    assert.equal(history.some((post) => post.id === make(0).id), false, 'a failed post is not kept')
+    assert.equal(history.length, 301)
+
+    // A published post dismissed from the Posts list was still posted.
+    store.remove(make(301).id)
+    assert.equal(store.list().some((post) => post.id === make(301).id), false)
+    assert.ok(store.listWithPosted().some((post) => post.id === make(301).id))
+
+    // A removed bank copy's post points at the original clip, also once it left the list.
+    store.relinkPosted([{ id: make(1).id, bankPath: make(1).clipPath, originalPath: '/library/original.mp4' }, { id: make(2).id, bankPath: '/elsewhere.mp4', originalPath: '/x.mp4' }])
+    assert.equal(store.listWithPosted().find((post) => post.id === make(1).id).clipPath, '/library/original.mp4')
+    assert.equal(store.listWithPosted().find((post) => post.id === make(2).id).clipPath, make(2).clipPath, 'only a post still pointing at the bank copy moves')
+
+    // A TikTok post that went to the inbox keeps its "Draft / inbox" state too.
+    const inbox = { ...make(500), targets: [{ ...make(500).targets[0], platform: 'tiktok', inbox: true }] }
+    store.save(inbox)
+    store.remove(inbox.id)
+    assert.ok(store.listWithPosted().some((post) => post.id === inbox.id))
+
+    // Another Zernio workspace never sees them.
+    assert.deepEqual(new pure.PostsStore(file, 'workspace-two').listWithPosted(), [])
+  } finally { cleanup() }
+})
