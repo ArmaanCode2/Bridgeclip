@@ -96,6 +96,35 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(bridge.describe_failure(safe_processing_error(error))["message"], "The clipping pipeline failed.")
         self.assertEqual(safe_failure_code(error), "pipeline.failed")
 
+    def test_download_failures_name_their_cause(self):
+        # BUG-028: every download failure but Twitch's became "The video could not be downloaded." with
+        # link-and-connection advice, also for a playlist, a live stream, a long video or a local file.
+        from clip_engine.error_policy import safe_failure_code, safe_job_error_text, safe_processing_error
+        from clip_engine.services.video_downloader import VideoDownloadError
+        cases = [
+            ("playlist", "This link is a playlist or channel, not a single video."),
+            ("live", "This video is live or not yet available."),
+            ("too_long", "This video is longer than BridgeClip can process."),
+            ("too_large", "This video is larger than 20 GB."),
+            ("unavailable", "This video is private, removed or unavailable in your region."),
+            ("blocked", "The video service refused the download."),
+            ("unreadable", "BridgeClip couldn't read this video file."),
+            ("local_missing", "BridgeClip couldn't find this video file."),
+            ("link_error", "The video link returned an error."),
+            ("unreachable", "BridgeClip couldn't reach the video link."),
+        ]
+        for reason, message in cases:
+            with self.subTest(reason=reason):
+                error = VideoDownloadError("raw text from https://example.com/private/path.mp4", reason=reason)
+                public = safe_processing_error(error)
+                self.assertNotIn("example.com", public)
+                self.assertEqual(bridge.describe_failure(public)["message"], message)
+                self.assertEqual(safe_failure_code(error), f"download.{reason}")
+                self.assertEqual(safe_job_error_text(public), public)
+        # Without a reason it stays the general download failure.
+        general = safe_processing_error(VideoDownloadError("raw text"))
+        self.assertEqual(bridge.describe_failure(general)["message"], "The video could not be downloaded.")
+
     def test_real_subprocess_loads_in_repo_engine(self):
         repo_root = os.path.dirname(os.path.dirname(os.path.abspath(bridge.__file__)))
         venv_python = os.path.join(repo_root, "engine", ".venv", "Scripts" if os.name == "nt" else "bin", "python.exe" if os.name == "nt" else "python")
@@ -548,7 +577,10 @@ class ProviderConfigurationTests(unittest.TestCase):
                 self.assertNotIn("OpenRouter", failure["message"] + failure["hint"])
                 seen.add(failure["message"])
         self.assertGreaterEqual(len(seen), 9)
-        self.assertIn("/v1", bridge.describe_failure("AI endpoint was not found")["hint"])
+        # It points at the example under the URL field without a slash: main replaces any hint with one (BUG-027).
+        hint = bridge.describe_failure("AI endpoint was not found")["hint"]
+        self.assertIn("endpoint URL", hint)
+        self.assertNotIn("/", hint)
 
     def test_an_own_model_review_failure_names_the_ai_review_not_openrouter(self):
         for text in ("No clips were approved because the AI review was unavailable for every candidate (3 of 3).",

@@ -85,7 +85,7 @@ function refreshDevDockIcon(): void {
 
 // What a close blocked by unsaved editor changes should resume after saving.
 let closeIntent: 'quit' | 'close' | null = null
-// Long-form holds a quit while an agy run is going (it is never cut short), and running clip jobs
+// Long-form holds a quit while an agy run is going (the person chooses to wait for it or end it), and running clip jobs
 // hold it until the person says they may be stopped (BUG-006; never in scripted test runs). The
 // quit handlers below do nothing until that quit really goes ahead.
 const quitHeld = (): boolean => agyRunActive() || (!hiddenForTests && !installingUpdate() && clipJobsHoldQuit())
@@ -305,7 +305,7 @@ app.whenReady().then(() => {
   initAutoUpdater(() => mainWindow)
   // Long-form: recover what a quit cut short, re-arm waits for limits, and start queued phases.
   startLongformRunner(() => mainWindow)
-  // An agy run is never cut short: with one going, quitting asks first.
+  // With an agy run going, quitting asks first: wait for it, end it, or stay open (BUG-026).
   app.on('before-quit', (event) => guardQuit(event, () => { if (!mainWindow) createWindow() }))
   // Running or queued clip jobs are killed by a quit, so it asks first. An agy run asks on its own
   // first; its quit, once the run ends, comes back here.

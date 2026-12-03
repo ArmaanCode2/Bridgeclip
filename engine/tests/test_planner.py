@@ -225,8 +225,8 @@ class FakeClient(httpx.AsyncClient):
             item = self.responses.pop(0)
             if isinstance(item, Exception):
                 raise item
-            status, body = item
-            return httpx.Response(status, stream=Body(body))
+            status, body, *headers = item
+            return httpx.Response(status, stream=Body(body), headers=headers[0] if headers else None)
 
         super().__init__(base_url="https://example.invalid", transport=httpx.MockTransport(handle))
 
@@ -236,6 +236,16 @@ def no_sleep(monkeypatch):
     async def instant(_):
         return None
     monkeypatch.setattr("clip_engine.services.intelligence_planner.asyncio.sleep", instant)
+
+
+@pytest.fixture
+def sleeps(monkeypatch):
+    """Records each wait between planner attempts instead of waiting."""
+    waited = []
+    async def record(seconds):
+        waited.append(seconds)
+    monkeypatch.setattr("clip_engine.services.intelligence_planner.asyncio.sleep", record)
+    return waited
 
 
 class TestPlanClips:
@@ -400,6 +410,62 @@ class TestPlanClips:
         assert result.api_costs.attempts == 3
         assert len(result.segments) == 1
 
+    # BUG-030: a rate limit waits as long as OpenRouter asks, within the same bound as other providers.
+    def test_rate_limit_waits_as_long_as_openrouter_asks(self, sleeps):
+        planner = make_planner()
+        content = json.dumps({"insights": "x", "clips": [clip(10, 40)]})
+        limited = (429, {"error": {"message": "rate limited"}}, {"Retry-After": "20"})
+        result = self._plan(planner, [limited, limited, (200, completion(content))])
+        assert sleeps == [20.0, 20.0]
+        assert len(result.segments) == 1
+
+    def test_rate_limit_without_a_wait_backs_off_long_enough_to_matter(self, sleeps):
+        planner = make_planner()
+        content = json.dumps({"insights": "x", "clips": [clip(10, 40)]})
+        limited = (429, {"error": {"message": "rate limited"}})
+        result = self._plan(planner, [limited, limited, (200, completion(content))])
+        assert sleeps == [15, 30]
+        assert len(result.segments) == 1
+
+    def test_rate_limit_asking_for_a_long_wait_fails_at_once(self, sleeps):
+        planner = make_planner()
+        with pytest.raises(IntelligencePlanningError):
+            self._plan(planner, [(429, {"error": {"message": "rate limited"}}, {"Retry-After": "600"})])
+        assert sleeps == []
+        assert len(planner._http_client.payloads) == 1
+
+    def test_rate_limit_reported_inside_a_200_reply_waits_too(self, sleeps):
+        planner = make_planner()
+        content = json.dumps({"insights": "x", "clips": [clip(10, 40)]})
+        busy = (200, {"error": {"code": 429, "message": "upstream busy"}})
+        result = self._plan(planner, [busy, (200, completion(content))])
+        assert sleeps == [15]
+        assert len(result.segments) == 1
+
+    def test_a_zero_retry_after_still_waits_a_second(self, sleeps):
+        planner = make_planner()
+        content = json.dumps({"insights": "x", "clips": [clip(10, 40)]})
+        result = self._plan(planner, [(429, {"error": {"message": "rate limited"}}, {"Retry-After": "0"}), (200, completion(content))])
+        assert sleeps == [1.0]
+        assert len(result.segments) == 1
+
+    def test_the_rate_limit_reset_header_is_used_when_retry_after_is_missing(self, sleeps):
+        import time
+        planner = make_planner()
+        content = json.dumps({"insights": "x", "clips": [clip(10, 40)]})
+        reset = str(int((time.time() + 20) * 1000))
+        result = self._plan(planner, [(429, {"error": {"message": "rate limited"}}, {"X-RateLimit-Reset": reset}), (200, completion(content))])
+        assert len(sleeps) == 1 and 18 <= sleeps[0] <= 21
+        assert len(result.segments) == 1
+
+    def test_other_failures_keep_their_short_backoff(self, sleeps):
+        planner = make_planner()
+        content = json.dumps({"insights": "x", "clips": [clip(10, 40)]})
+        down = (503, {"error": {"message": "unavailable"}})
+        result = self._plan(planner, [down, down, (200, completion(content))])
+        assert sleeps == [1, 2]
+        assert len(result.segments) == 1
+
     def test_non_retryable_error_fails_fast(self, no_sleep):
         planner = make_planner()
         with pytest.raises(IntelligencePlanningError) as exc:
@@ -416,3 +482,36 @@ class TestPlanClips:
         ])
         assert result.api_costs.attempts == 2
         assert result.api_costs.estimated_cost_usd == 0.03
+
+
+def test_retry_after_reads_seconds_and_http_dates():
+    """BUG-030: the wait a 429 asks for, in either form Retry-After allows."""
+    from datetime import datetime, timedelta, timezone
+    from email.utils import format_datetime
+    from clip_engine.services.openrouter import retry_after_seconds
+
+    assert retry_after_seconds({"retry-after": "20"}) == 20.0
+    soon = format_datetime(datetime.now(timezone.utc) + timedelta(seconds=45), usegmt=True)
+    assert 40 <= retry_after_seconds({"retry-after": soon}) <= 46
+    assert retry_after_seconds({"retry-after": "Wed, 21 Oct 2015 07:28:00 GMT"}) == 0.0
+    assert retry_after_seconds({"retry-after": "soon"}) is None
+    assert retry_after_seconds({}) is None
+
+
+def test_only_an_openrouter_rate_limit_makes_the_planner_wait(monkeypatch):
+    """BUG-030: other providers already waited out their rate limit inside ai_client."""
+    import clip_engine.services.intelligence_planner as planner_module
+    from clip_engine.services.ai_client import AiClientError
+
+    async def limited(*_args, **_kwargs):
+        raise AiClientError("rate limited", retryable=True, reason="rate_limit", status=429, retry_after=20.0)
+
+    monkeypatch.setattr(planner_module, "uses_openrouter", lambda _settings: False)
+    monkeypatch.setattr(planner_module, "ai_chat_completion", limited)
+    planner = make_planner()
+    planner._http_client = FakeClient([])
+    with pytest.raises(IntelligencePlanningError) as caught:
+        asyncio.run(planner._call_openrouter("test/model", [{"role": "user", "content": "x"}]))
+    assert caught.value.retryable
+    assert not caught.value.rate_limited
+    assert caught.value.retry_after is None

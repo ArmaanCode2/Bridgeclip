@@ -230,8 +230,8 @@ Clips today uses a fixed list in the code (`CLAUDE_PLAN_MODELS` in `src/shared/p
 - **Stop:**
   - A Claude task stops at once and can continue from its saved session.
   - A voice task stops at once and redoes only the paragraph it was on.
-  - An `agy` task waits for the current `agy` run to finish, then stops. An `agy` run is never cut short.
-- **Quitting BridgeClip:** if an `agy` run is going, the app asks: "Quit when this agy run finishes", or "Keep BridgeClip open". Claude and voice tasks stop. They show "Interrupted" and can be continued on the next start.
+  - An `agy` task waits for the current `agy` run to finish, then stops. Stop never cuts an `agy` run short; a run still going after three hours is ended (BUG-026).
+- **Quitting BridgeClip:** if an `agy` run is going, the app asks: "Quit when this agy run finishes", "End the agy run and quit", or "Keep BridgeClip open". Claude and voice tasks stop. They show "Interrupted" and can be continued on the next start.
 - **Claude's sign-in:** the app never signs Claude Code out.
 - **Result:** the app reads `logs/<task>.json`. `done` moves on, `paused` waits until `resumeAfter`, and `blocked` shows the reason. Only the app writes `project.json`.
 

@@ -8,7 +8,7 @@ import { cliEnvironment, resolveCli, spawnCli } from '../assistant/cli-process'
 import { logger } from '../logger'
 import { isWithinDirectory } from '../security'
 import { DEFAULT_AGY_MODEL, MODEL_NAME } from '../../shared/longform'
-import { acquireAgyRun } from './agy-gate'
+import { AGY_RUN_LIMIT_MS, acquireAgyRun, waitForAgyRun } from './agy-gate'
 import { agyConversationFolder, agySubConversations, findAgyLimit, parseAgyOutput, readAgyLimit, type AgyLimitFound } from './agy-transcript'
 import type { AgyRunReport } from './task-common'
 import { checkAgy, parseAgyEmail } from './agy'
@@ -17,8 +17,8 @@ import { skillFolder } from './skill'
 /**
  * The `make_images` run (docs/LONGFORM_PHASE2.md, "make_images run"). BridgeClip runs `agy` under the
  * pacing gate, then finds what agy made in its own folders, turns each file into a real PNG and saves
- * it where the task asked. A run is never stopped partway: a cancelled tool call still lets agy finish,
- * so the quota it spent is not wasted and the images are still saved.
+ * it where the task asked. A cancelled tool call still lets agy finish, so the quota it spent is not
+ * wasted and the images are still saved; only the time limit or the quit dialog ends a run (BUG-026).
  */
 
 export const MIN_IMAGES = 2
@@ -53,6 +53,8 @@ export interface ImagesContext {
   /** Where the run's settings, log and temp files go; the folder itself when left out. A style keeps them out of its own folder. */
   workFolder?: string
   onAgyRun: (run: AgyRunReport) => void
+  /** How long the agy run may take before it is ended (BUG-026); AGY_RUN_LIMIT_MS when not set. */
+  agyRunLimitMs?: number
 }
 
 export interface ImageOutcome {
@@ -396,8 +398,12 @@ export async function makeImages(context: ImagesContext, requests: ImageRequest[
     run.child.stderr?.on('data', (chunk: Buffer) => { stderr = (stderr + chunk.toString('utf8')).slice(-MAX_OUTPUT_CHARS) })
     run.child.stdin?.on('error', () => {})
     run.child.stdin?.end()
-    // Never stopped partway: `signal` is not wired to the run, so a cancelled call still lets it finish.
-    const exit = await run.exited
+    // A cancelled call still lets the run finish (`signal` is not wired to it); only the time limit or
+    // the quit dialog ends it (BUG-026).
+    const exit = await waitForAgyRun(run, context.agyRunLimitMs)
+    const endedNote = exit.ended === 'limit'
+      ? `agy didn’t finish within its time limit (${AGY_RUN_LIMIT_MS / HOUR_MS} hours), so BridgeClip ended it.`
+      : exit.ended === 'user' ? 'The agy run was ended from the quit dialog so BridgeClip could quit.' : null
     const endedAt = new Date().toISOString()
     const output = parseAgyOutput(stdout) ?? { conversationId: null, status: null, tokens: 0, error: null }
     logger.info('longform.images.agy_exit', { code: exit.code, conversation: output.conversationId, status: output.status })
@@ -430,7 +436,7 @@ export async function makeImages(context: ImagesContext, requests: ImageRequest[
     const detail = limited
       ? limit.message
       : made === requests.length ? `${made} image${made === 1 ? '' : 's'} made`
-        : `${made} of ${requests.length} images made${output.error ? `: ${output.error.slice(0, 200)}` : ''}`
+        : `${made} of ${requests.length} images made${endedNote ? `: ${endedNote}` : output.error ? `: ${output.error.slice(0, 200)}` : ''}`
     context.onAgyRun({ conversationId, images: made, result, account, startedAt, endedAt, detail })
 
     // 9. What to tell the task.
@@ -453,13 +459,13 @@ export async function makeImages(context: ImagesContext, requests: ImageRequest[
     if (made > 0) {
       return {
         status: 'partial', images, model,
-        reason: `${requests.length - made} image${requests.length - made === 1 ? '' : 's'} not made.`,
+        reason: `${requests.length - made} image${requests.length - made === 1 ? '' : 's'} not made.${endedNote ? ` ${endedNote}` : ''}`,
         next: 'Keep what was made. Ask again only for the missing ids, in a new call, after you have checked the made images.'
       }
     }
     return {
       status: 'error', images, model,
-      reason: output.error ?? (conversationId ? 'agy finished without saving any of the images.' : 'agy did not report a conversation, so no images could be found.'),
+      reason: endedNote ?? output.error ?? (conversationId ? 'agy finished without saving any of the images.' : 'agy did not report a conversation, so no images could be found.'),
       next: 'Do not retry at once: a retry spends quota. Write blocked in your log with this reason, or ask again later for one image to test.'
     }
   } catch (error) {

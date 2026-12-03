@@ -369,7 +369,8 @@ class VideoDownloaderService:
                 self.settings.max_download_duration_seconds,
             )
             if not 0 < result.metadata.duration_seconds <= duration_limit:
-                raise VideoDownloadError("Video duration is invalid or exceeds the allowed limit")
+                raise VideoDownloadError("Video duration is invalid or exceeds the allowed limit",
+                                         reason="too_long" if result.metadata.duration_seconds > duration_limit else "unreadable")
             return result
         except Exception:
             if source_type != "local":
@@ -379,7 +380,7 @@ class VideoDownloaderService:
     @staticmethod
     def _check_source_size(size: int) -> None:
         if size > MAX_SOURCE_BYTES:
-            raise VideoDownloadError("Video exceeds the 20 GB source limit")
+            raise VideoDownloadError("Video exceeds the 20 GB source limit", reason="too_large")
 
     @staticmethod
     def _check_free_space(directory: str, remaining_bytes: int) -> None:
@@ -426,11 +427,12 @@ class VideoDownloaderService:
 
         max_duration = min(max_duration_seconds or self.settings.max_download_duration_seconds, self.settings.max_download_duration_seconds)
         if metadata.duration_seconds <= 0:
-            raise VideoDownloadError("Video duration is unavailable; live and upcoming streams are not supported")
+            raise VideoDownloadError("Video duration is unavailable; live and upcoming streams are not supported", reason="live")
         if metadata.duration_seconds > max_duration:
             raise VideoDownloadError(
                 f"Video duration ({metadata.duration_seconds}s) exceeds maximum "
-                f"allowed duration ({max_duration}s)"
+                f"allowed duration ({max_duration}s)",
+                reason="too_long",
             )
 
         logger.info("Downloading video from %s", source_type)
@@ -513,9 +515,11 @@ class VideoDownloaderService:
                         if is_disk_full(e):
                             raise
 
-                        # Bot detection will affect every format selector.
-                        if "Sign in to confirm" in error_str or "bot" in error_str.lower():
-                            logger.warning("Bot detection triggered")
+                        # Bot detection or an unavailable video affects every format selector. A 403 on
+                        # one media URL is not bot detection: it gets the fresh-extraction retry below.
+                        failure = ytdlp_failure_reason(error_str)
+                        if failure == "unavailable" or (failure == "blocked" and "http error 403" not in error_str.lower()):
+                            logger.warning("Download refused or video unavailable")
                             raise
 
                         # Check if it's a format issue - try next selector
@@ -552,7 +556,7 @@ class VideoDownloaderService:
                 raise
             if source_type == "twitch" and not is_disk_full(e):
                 raise VideoDownloadError("Twitch VOD download failed", reason="twitch_unavailable") from e
-            raise VideoDownloadError(f"Failed to download video: {e}") from e
+            raise VideoDownloadError(f"Failed to download video: {e}", reason=ytdlp_failure_reason(str(e))) from e
 
         # Verify output exists
         if not os.path.isfile(output_path):
@@ -735,6 +739,15 @@ class VideoDownloaderService:
         deadline = time.monotonic() + DOWNLOAD_DEADLINE_SECONDS
         try:
             return await self._stream_direct_url(url, output_path, deadline)
+        except httpx.HTTPStatusError as e:
+            self._remove_partial_files(output_path)
+            raise VideoDownloadError(f"Video link returned HTTP {e.response.status_code}", reason="link_error") from e
+        except (httpx.TimeoutException, httpx.TransportError) as e:
+            self._remove_partial_files(output_path)
+            raise VideoDownloadError("Video link could not be reached", reason="unreachable") from e
+        except httpx.RequestError as e:
+            self._remove_partial_files(output_path)
+            raise VideoDownloadError("Video link returned an unusable response", reason="link_error") from e
         except Exception:
             self._remove_partial_files(output_path)
             raise
@@ -759,7 +772,7 @@ class VideoDownloaderService:
                     if response.status_code in (301, 302, 303, 307, 308):
                         location = response.headers.get("location")
                         if not location or redirect_count == 5:
-                            raise VideoDownloadError("Video redirect could not be followed")
+                            raise VideoDownloadError("Video redirect could not be followed", reason="link_error")
                         current_url = urljoin(current_url, location)
                         continue
                     response.raise_for_status()
@@ -805,7 +818,7 @@ class VideoDownloaderService:
         path = unquote(urlparse(path_or_url).path) if path_or_url.startswith("file://") else path_or_url
         path = os.path.abspath(path)
         if not os.path.isfile(path):
-            raise VideoDownloadError(f"Local video not found: {path}")
+            raise VideoDownloadError(f"Local video not found: {path}", reason="local_missing")
         self._check_source_size(os.path.getsize(path))
 
         metadata = await self._get_video_metadata_ffprobe(path)
@@ -836,10 +849,10 @@ class VideoDownloaderService:
         try:
             result = run_media(cmd, timeout=PROBE_TIMEOUT_SECONDS, max_output=MAX_PROBE_OUTPUT_BYTES)
             if result.returncode != 0:
-                raise VideoDownloadError("Video metadata probe failed")
+                raise VideoDownloadError("Video metadata probe failed", reason="unreadable")
             return result.returncode, result.stdout, result.stderr
         except MediaProcessError:
-            raise VideoDownloadError("Video metadata probe failed") from None
+            raise VideoDownloadError("Video metadata probe failed", reason="unreadable") from None
 
     async def _get_video_metadata_ffprobe(self, video_path: str) -> VideoMetadata:
         """Get video metadata using ffprobe."""
@@ -851,7 +864,7 @@ class VideoDownloaderService:
         )
         
         if returncode != 0 or len(stdout) > MAX_PROBE_OUTPUT_BYTES:
-            raise VideoDownloadError("Video metadata probe failed")
+            raise VideoDownloadError("Video metadata probe failed", reason="unreadable")
         
         try:
             info = json.loads(stdout.decode())
@@ -866,12 +879,12 @@ class VideoDownloaderService:
             format_info = info.get("format", {})
             
             if not video_stream:
-                raise VideoDownloadError("Source has no video stream")
+                raise VideoDownloadError("Source has no video stream", reason="unreadable")
             duration = float(format_info.get("duration", 0))
             # As shown: a rotated phone video's stored width and height are swapped (FFmpeg turns its frames).
             width, height = display_dimensions(video_stream)
             if not math.isfinite(duration) or duration <= 0 or width <= 0 or height <= 0:
-                raise VideoDownloadError("Invalid video metadata")
+                raise VideoDownloadError("Invalid video metadata", reason="unreadable")
 
             validate_video_dimensions(width, height)
 
@@ -895,7 +908,7 @@ class VideoDownloaderService:
                 extractor="file",
             )
         except (json.JSONDecodeError, KeyError, TypeError, ValueError, OverflowError) as e:
-            raise VideoDownloadError("Invalid video metadata") from e
+            raise VideoDownloadError("Invalid video metadata", reason="unreadable") from e
 
     @staticmethod
     def _validate_twitch_info(info: dict, max_duration: float, incomplete: bool = False):
@@ -955,19 +968,20 @@ class VideoDownloaderService:
             if twitch_url and not is_disk_full(e):
                 raise VideoDownloadError("Twitch VOD unavailable", reason="twitch_unavailable") from e
             error_str = str(e)
-            # Provide user-friendly error for YouTube bot detection
-            if "Sign in to confirm" in error_str or "bot" in error_str.lower():
+            # Provide user-friendly error for YouTube bot detection ("bot" alone is in "both" and many ids).
+            if ytdlp_failure_reason(error_str) == "blocked":
                 logger.error("YouTube bot detection triggered for metadata")
                 raise VideoDownloadError(
                     "YouTube is temporarily blocking this request. Please try again in a few moments, "
-                    "or try a different video URL."
+                    "or try a different video URL.",
+                    reason="blocked",
                 )
-            raise VideoDownloadError(f"Failed to get video info: {e}")
+            raise VideoDownloadError(f"Failed to get video info: {e}", reason=ytdlp_failure_reason(str(e)))
 
         # ydl.download() would otherwise fetch every entry of a playlist or
         # channel into the same output path, one after another.
         if not isinstance(info, dict) or info.get("_type", "video") != "video":
-            raise VideoDownloadError("Video source is a playlist or channel, not a single video")
+            raise VideoDownloadError("Video source is a playlist or channel, not a single video", reason="playlist")
 
         if twitch_url:
             self._validate_twitch_info(info, self.settings.max_download_duration_seconds)
@@ -975,7 +989,7 @@ class VideoDownloaderService:
               or info.get("live_status") in {"is_live", "is_upcoming", "post_live"}):
             # Some live streams report elapsed duration. A positive number
             # still does not make them a bounded, completed video.
-            raise VideoDownloadError("Video is live or upcoming; only completed videos are supported")
+            raise VideoDownloadError("Video is live or upcoming; only completed videos are supported", reason="live")
 
         return VideoMetadata(
             source_type="twitch" if twitch_url else "youtube",
@@ -993,6 +1007,26 @@ class VideoDownloaderService:
             description=info.get("description"),
             thumbnail_url=info.get("thumbnail"),
         )
+
+def ytdlp_failure_reason(message: str) -> Optional[str]:
+    """The VideoDownloadError reason for a yt-dlp failure message, or None (BUG-028).
+
+    yt-dlp's text is never shown; only the reason decides which fixed message the job gets.
+    """
+    text = message.lower()
+    if "confirm your age" in text or "age-restricted" in text:
+        return "unavailable"
+    if any(marker in text for marker in ("http error 403", "sign in to confirm", "not a bot", "blocking this request")):
+        return "blocked"
+    if any(marker in text for marker in (
+        "private video", "video unavailable", "members-only", "has been removed", "not available in your country",
+        "not made this video available", "this video is unavailable", "http error 404",
+    )):
+        return "unavailable"
+    if any(marker in text for marker in ("live event will begin", "premieres in", "is live", "is upcoming")):
+        return "live"
+    return None
+
 
 class VideoDownloadError(Exception):
     """Exception raised when video download fails."""

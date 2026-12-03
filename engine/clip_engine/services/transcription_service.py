@@ -716,7 +716,8 @@ class TranscriptionService:
                     logger.warning("Transcription attempt failed: model=%s, reason=%s, status=%s, attempt=%d",
                                    model, error.reason, getattr(error, "status_code", None), attempt + 1)
                     delay = max(2.0 + random.uniform(0, 0.5), getattr(error, "retry_after_seconds", None) or 0)
-                    if transient and attempt + 1 < TRANSCRIPTION_ATTEMPTS_PER_MODEL and delay <= MAX_TRANSCRIPTION_RETRY_WAIT:
+                    charged_twice = getattr(error, "reply_lost", False)
+                    if transient and not charged_twice and attempt + 1 < TRANSCRIPTION_ATTEMPTS_PER_MODEL and delay <= MAX_TRANSCRIPTION_RETRY_WAIT:
                         self._progress(f"{name} is temporarily busy. Retrying in {math.ceil(delay)} seconds...")
                         await asyncio.sleep(delay)
                         continue
@@ -736,12 +737,16 @@ class TranscriptionService:
         A dropped connection (offline, Wi-Fi roaming, a VPN reconnecting) never reached the
         provider, so it is retried for about two minutes and never moves the run to another model.
         """
+        replies_lost = 0
         for wait in (*CONNECTION_RETRY_WAITS, None):
             costs.attempts += 1
             try:
                 return await self._request_transcript(path, language, keyterms, model)
             except TranscriptionProviderError as error:
-                if wait is None or not _connection_lost(error):
+                # One lost reply is tried again here; a second goes the usual way (BUG-029).
+                reply_lost = getattr(error, "reply_lost", False)
+                replies_lost += reply_lost
+                if wait is None or not (_connection_lost(error) or (reply_lost and replies_lost == 1)):
                     raise
                 logger.warning("Transcription connection lost: model=%s, retrying in %ss", model, wait)
                 self._progress(f"The connection dropped. Retrying in {math.ceil(wait)} seconds...")
@@ -840,6 +845,8 @@ class TranscriptionService:
                     result = json.loads(body)
         except (httpx.ConnectError, httpx.ConnectTimeout, httpx.WriteError, httpx.WriteTimeout):
             raise _dropped_connection() from None
+        except (httpx.ReadError, httpx.RemoteProtocolError):
+            raise _lost_reply() from None
         except (httpx.TimeoutException, httpx.NetworkError):
             raise TranscriptionProviderError("network") from None
         except (ValueError, RecursionError):
@@ -950,6 +957,8 @@ class TranscriptionService:
                     return result
         except (httpx.ConnectError, httpx.ConnectTimeout, httpx.WriteError, httpx.WriteTimeout):
             raise _dropped_connection() from None
+        except (httpx.ReadError, httpx.RemoteProtocolError):
+            raise _lost_reply() from None
         except (httpx.TimeoutException, httpx.NetworkError):
             raise TranscriptionProviderError("network") from None
         except (ValueError, RecursionError):
@@ -1037,6 +1046,17 @@ def _dropped_connection() -> "TranscriptionProviderError":
     """No connection, or it broke while the audio was sent: the provider never got the request."""
     error = TranscriptionProviderError("network")
     error.connection_lost = True
+    return error
+
+
+def _lost_reply() -> "TranscriptionProviderError":
+    """The connection broke after the audio was sent, while waiting for the answer (BUG-029).
+
+    The provider may have charged for it, so it is retried on the same model only once: if the
+    connection then turns out to be down, the dropped-connection waits take over without a model switch.
+    """
+    error = TranscriptionProviderError("network")
+    error.reply_lost = True
     return error
 
 

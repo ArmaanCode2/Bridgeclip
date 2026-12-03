@@ -62,7 +62,7 @@ export interface ErrorUpdate {
 
 type BridgeMessage = ProgressUpdate | ResultUpdate | ErrorUpdate
 
-function safeBridgeText(value: unknown): string {
+export function safeBridgeText(value: unknown): string {
   if (typeof value !== 'string' || value.length > 300 || /https?:\/\/|[\\/]|(?:token|secret|key)\s*[:=]/i.test(value)) {
     return 'The clipping engine could not complete this step.'
   }

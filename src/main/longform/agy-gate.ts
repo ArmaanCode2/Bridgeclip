@@ -199,6 +199,57 @@ export function agyRunActive(): boolean {
   return active !== null
 }
 
+/**
+ * The longest an agy run may take before BridgeClip ends it (BUG-026): a hung run would otherwise hold
+ * Stop, quitting, Delete video and every other agy run.
+ */
+export const AGY_RUN_LIMIT_MS = 3 * 60 * 60 * 1000
+/** After an agy run is ended, how long its exit may take to show before the gate is freed anyway. */
+const AGY_STOP_GRACE_MS = 30_000
+
+/** The process of the agy run going now, so the quit dialog can end it. One at a time, like the gate. */
+let runningAgy: { stop: () => void; endedByUser: boolean } | null = null
+
+/** Ends the agy run going now (the quit dialog's choice). False when none is going. */
+export function endAgyRun(): boolean {
+  if (!runningAgy) return false
+  runningAgy.endedByUser = true
+  runningAgy.stop()
+  return true
+}
+
+/**
+ * Waits for an agy run to exit. Past `limitMs` it is ended; endAgyRun ends it early. `ended` says which,
+ * or is null when the run exited by itself. An ended run whose exit doesn't show within `graceMs` (a
+ * child still holding its output open, or a kill Windows refused) is let go, so the gate never stays held.
+ */
+export async function waitForAgyRun(
+  run: { exited: Promise<{ code: number | null }>; stop: () => void }, limitMs = AGY_RUN_LIMIT_MS, graceMs = AGY_STOP_GRACE_MS
+): Promise<{ code: number | null; ended: 'limit' | 'user' | null }> {
+  let letGo = (): void => {}
+  const gaveUp = new Promise<null>((resolve) => { letGo = () => resolve(null) })
+  let grace: NodeJS.Timeout | null = null
+  const stop = (): void => {
+    run.stop()
+    grace ??= setTimeout(() => {
+      logger.warn('longform.agy_gate.exit_not_seen', { graceMs })
+      letGo()
+    }, graceMs)
+  }
+  const entry = { stop, endedByUser: false }
+  runningAgy = entry
+  let timedOut = false
+  const timer = setTimeout(() => { timedOut = true; stop() }, limitMs)
+  try {
+    const exit = await Promise.race([run.exited, gaveUp])
+    return { code: exit ? exit.code : null, ended: entry.endedByUser ? 'user' : timedOut ? 'limit' : null }
+  } finally {
+    clearTimeout(timer)
+    if (grace) clearTimeout(grace)
+    if (runningAgy === entry) runningAgy = null
+  }
+}
+
 export function agyPacingState(now = Date.now()): AgyPacingState {
   let file: GateFile
   try { file = readGate() } catch {

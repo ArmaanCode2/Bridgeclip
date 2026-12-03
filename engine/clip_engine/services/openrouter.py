@@ -4,8 +4,11 @@ layout vision step. Normalizes errors into retryable / fatal and extracts
 billed usage.
 """
 
+import email.utils
 import json
 import logging
+import math
+from datetime import datetime, timezone
 from typing import Any, Optional
 
 import httpx
@@ -26,10 +29,49 @@ class OpenRouterError(Exception):
     any OpenRouterError (an AiClientError's) and would stop after one OpenRouter 429.
     """
 
-    def __init__(self, message: str, retryable: bool = False, openrouter_reason: Optional[str] = None):
+    def __init__(self, message: str, retryable: bool = False, openrouter_reason: Optional[str] = None,
+                 status: Optional[int] = None, retry_after: Optional[float] = None):
         super().__init__(message)
         self.retryable = retryable
         self.openrouter_reason = openrouter_reason
+        # The HTTP status and the wait its Retry-After asked for, so a rate limit can wait that long (BUG-030).
+        self.status = status
+        self.retry_after = retry_after
+
+
+def retry_after_seconds(headers: Any) -> Optional[float]:
+    """How long a rate limit asks to wait, in seconds; None when it doesn't say.
+
+    Retry-After is a number of seconds or an HTTP date. Without it, X-RateLimit-Reset is read as the
+    time the limit resets (OpenRouter's own header; taken as epoch milliseconds or seconds by size,
+    unverified against a live 429).
+    """
+    lowered = {str(key).lower(): value for key, value in dict(headers or {}).items()}
+    value = str(lowered.get("retry-after") or "").strip()
+    if not value:
+        reset = str(lowered.get("x-ratelimit-reset") or "").strip()
+        try:
+            stamp = float(reset)
+        except ValueError:
+            return None
+        if not math.isfinite(stamp):
+            return None
+        now = datetime.now(timezone.utc).timestamp()
+        seconds = stamp / 1000 - now if stamp >= 1e11 else stamp - now if stamp >= 1e9 else stamp
+        return max(0.0, seconds)
+    try:
+        seconds = float(value)
+    except ValueError:
+        try:
+            when = email.utils.parsedate_to_datetime(value)
+        except (TypeError, ValueError, IndexError):
+            return None
+        if when is None:
+            return None
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        seconds = (when - datetime.now(timezone.utc)).total_seconds()
+    return max(0.0, seconds) if math.isfinite(seconds) else None
 
 
 def status_reason(status: int) -> str:
@@ -119,6 +161,7 @@ async def _chat_completion(
                     raise OpenRouterError("OpenRouter response exceeds the size limit", openrouter_reason="invalid_response")
                 content.extend(chunk)
             status = response.status_code
+            retry_after = retry_after_seconds(response.headers)
     except (httpx.TimeoutException, httpx.TransportError):
         raise OpenRouterError("OpenRouter request failed", retryable=True, openrouter_reason="unavailable") from None
 
@@ -132,6 +175,8 @@ async def _chat_completion(
             f"OpenRouter API error ({status})",
             retryable=status in RETRYABLE_STATUS_CODES,
             openrouter_reason=status_reason(status),
+            status=status,
+            retry_after=retry_after,
         )
     try:
         body = json.loads(content)
@@ -145,7 +190,14 @@ async def _chat_completion(
         # Its `code` carries the HTTP status the error would have had (402, 429...).
         code = body["error"].get("code") if isinstance(body["error"], dict) else None
         reason = status_reason(code) if type(code) is int and 400 <= code < 600 else "unavailable"
-        raise OpenRouterError("OpenRouter provider error", retryable=True, openrouter_reason=reason)
+        # The upstream provider's own headers can come along in the error's metadata.
+        metadata = body["error"].get("metadata") if isinstance(body["error"], dict) else None
+        upstream = metadata.get("headers") if isinstance(metadata, dict) else None
+        raise OpenRouterError(
+            "OpenRouter provider error", retryable=True, openrouter_reason=reason,
+            status=code if type(code) is int else None,
+            retry_after=retry_after_seconds(upstream) if isinstance(upstream, dict) else None,
+        )
 
     usage = body.get("usage") or {}
     cost = usage.get("cost")

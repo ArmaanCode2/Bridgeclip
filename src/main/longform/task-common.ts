@@ -38,8 +38,10 @@ export interface TaskContext {
   resumeLost?: boolean
   /** Apply style replaced the video's style since this phase last finished (Next plan, Phase 9). */
   styleRedo?: boolean
-  /** Stop. A Claude task ends at once; an agy run is never cut short, only the waits around it. */
+  /** Stop. A Claude task ends at once; an agy run finishes first (only its time limit or the quit dialog ends it), the waits around it end. */
   signal: AbortSignal
+  /** How long an agy run may take before it is ended (BUG-026); AGY_RUN_LIMIT_MS when not set. */
+  agyRunLimitMs?: number
   /** True once BridgeClip is quitting, so a cut-short task says why. */
   quitting: () => boolean
   onSession: (sessionId: string) => void

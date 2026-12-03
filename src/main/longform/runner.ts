@@ -5,7 +5,7 @@ import { logger, errorSummary } from '../logger'
 import { authorizeVideo } from '../security'
 import { readJson, writeJsonAtomic } from './json-file'
 import { addActivity } from './activity'
-import { agyPacingState, agyRunActive, onAgyGateChange, recoverAgyGate } from './agy-gate'
+import { agyPacingState, agyRunActive, endAgyRun, onAgyGateChange, recoverAgyGate } from './agy-gate'
 import { runAgyTask } from './agy-task'
 import { runClaudeTask } from './claude-task'
 import { runVoiceTask } from './voice'
@@ -1374,30 +1374,40 @@ let quitAfterAgy = false
 let asking = false
 
 /**
- * before-quit: an agy run is never cut short, so with one going BridgeClip asks first. "Quit when
- * this agy run finishes" quits the moment the gate frees, and nothing new starts meanwhile.
+ * before-quit: with an agy run going BridgeClip asks first. "Quit when this agy run finishes" quits the
+ * moment the gate frees, and nothing new starts meanwhile; "End the agy run and quit" ends it first
+ * (BUG-026). A later quit asks again, so a run that turns out to hang can still be ended.
  */
 export function guardQuit(event: { preventDefault: () => void }, reopenWindow: () => void): void {
   if (!agyRunActive()) return
   event.preventDefault()
-  if (quitAfterAgy || asking) return
+  if (asking) return
   asking = true
   const options: MessageBoxOptions = {
     type: 'question',
-    buttons: ['Quit when this agy run finishes', 'Keep BridgeClip open'],
-    defaultId: 1,
-    cancelId: 1,
+    // Ending the run is there for one that hangs (BUG-026); it loses what the run has done so far.
+    buttons: ['Quit when this agy run finishes', 'End the agy run and quit', 'Keep BridgeClip open'],
+    defaultId: 2,
+    cancelId: 2,
     noLink: true,
     message: 'An agy run is going.',
-    detail: 'BridgeClip never cuts an agy run short. It can quit as soon as this run finishes.'
+    detail: 'BridgeClip can quit as soon as this run finishes. If it seems stuck, end it now: what it has done so far is lost, and its phase can be continued later.'
   }
   const window = longformWindow()
   void (window ? dialog.showMessageBox(window, options) : dialog.showMessageBox(options)).then(({ response }) => {
     asking = false
-    if (response !== 0) {
+    if (response !== 0 && response !== 1) {
+      // Keep BridgeClip open also calls off a quit chosen earlier.
+      if (quitAfterAgy) {
+        quitAfterAgy = false
+        holding = false
+        pump()
+      }
       reopenWindow()
       return
     }
+    if (response === 1) endAgyRun()
+    if (quitAfterAgy) return
     quitAfterAgy = true
     holding = true
     quitWhenAgyDone()
@@ -1417,6 +1427,8 @@ const QUIT_CANCELLED_MS = 10_000
 function quitWhenAgyDone(): void {
   let gateFreeAt: number | null = null
   const attempt = (): void => {
+    // Called off from the dialog.
+    if (!quitAfterAgy) return
     if (agyRunActive()) {
       gateFreeAt = null
       setTimeout(attempt, QUIT_POLL_MS)

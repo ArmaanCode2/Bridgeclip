@@ -9,6 +9,21 @@ TWITCH_ERRORS = {
     "twitch_unavailable": "Twitch VOD unavailable",
 }
 
+# Download failures by VideoDownloadError reason (BUG-028). Fixed strings only: never the URL or the
+# downloader's own text. Each contains the words bridge_runner.FAILURES keys its row on.
+DOWNLOAD_ERRORS = {
+    "playlist": "Video source is a playlist or channel",
+    "live": "Video is live or upcoming",
+    "too_long": "Video exceeds maximum allowed duration",
+    "too_large": "Video exceeds the 20 GB source limit",
+    "unavailable": "Video unavailable, private or removed",
+    "blocked": "Video service is blocking this request",
+    "unreadable": "Video file could not be read",
+    "local_missing": "Local video file was not found",
+    "link_error": "Video link returned an error",
+    "unreachable": "Video link could not be reached",
+}
+
 DISK_FULL_ERRNOS = {errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)}
 DISK_FULL_MARKERS = ("no space left on device", "disk quota exceeded")
 
@@ -173,7 +188,8 @@ def safe_processing_error(error: Exception) -> str:
     if reason:
         return OPENROUTER_ERRORS[reason]
     if type(error).__name__ == "VideoDownloadError":
-        return TWITCH_ERRORS.get(getattr(error, "reason", None), "Video download failed")
+        reason = getattr(error, "reason", None)
+        return DOWNLOAD_ERRORS.get(reason) or TWITCH_ERRORS.get(reason, "Video download failed")
     if getattr(error, "endpoint", False) and getattr(error, "reason", None) in TRANSCRIPTION_ENDPOINT_ERRORS:
         return TRANSCRIPTION_ENDPOINT_ERRORS[error.reason]
     if type(error).__name__ == "TranscriptionProviderError":
@@ -240,7 +256,7 @@ def safe_failure_code(error: Exception) -> str:
         return "transcription.unknown"
     if type(error).__name__ == "VideoDownloadError":
         reason = getattr(error, "reason", None)
-        return f"download.{reason}" if reason in TWITCH_ERRORS else "download.failed"
+        return f"download.{reason}" if reason in TWITCH_ERRORS or reason in DOWNLOAD_ERRORS else "download.failed"
     if type(error).__name__ == "RenderingError":
         return "render.failed"
     return "pipeline.failed"
@@ -252,7 +268,7 @@ def safe_job_error_text(error: str | None) -> str | None:
         return None
     if error in (NO_CLIP_CANDIDATES_MESSAGE, NO_REQUESTED_MOMENTS_MESSAGE):
         return error
-    if error in TWITCH_ERRORS.values():
+    if error in TWITCH_ERRORS.values() or error in DOWNLOAD_ERRORS.values():
         return error
     if error in {
         "Processing timed out", "Video download failed", "No clip-worthy moments found",

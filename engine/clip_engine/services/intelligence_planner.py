@@ -29,6 +29,7 @@ from clip_engine.services.sound_reactions import reactions_in as sound_reactions
 from clip_engine.services.editorial_evidence import parse_moment, overlaps
 from clip_engine.services.sponsor_policy import SPONSOR_DISCOVERY_RULE
 from clip_engine.services.ai_client import (
+    MAX_RATE_LIMIT_WAIT_SECONDS,
     AiClientError,
     active_model,
     ai_chat_completion,
@@ -117,6 +118,8 @@ MODEL_PRICING: dict[str, dict[str, float]] = {
 
 # Conservative fallback when model is unknown
 DEFAULT_PRICING = {"input": 2.00e-6, "output": 12.0e-6}
+# The first wait after an OpenRouter 429 that named none, doubled after each attempt (BUG-030).
+RATE_LIMIT_BACKOFF_SECONDS = 15
 
 # Long sources are searched in parts (see _search_windows). Up to 35 minutes
 # go in one request; longer ones in parts of about 25 minutes that overlap by
@@ -1187,6 +1190,14 @@ class IntelligencePlannerService:
                     logger.error(f"Clip planning failed after {attempt + 1} attempt(s): {e}")
                     raise
                 delay = 2 ** attempt
+                if e.rate_limited:
+                    # BUG-030: wait as long as OpenRouter asks, within the bound ai_client uses for other
+                    # providers; a rate limit that gave no wait gets long enough for a per-minute limit.
+                    if e.retry_after is not None and e.retry_after > MAX_RATE_LIMIT_WAIT_SECONDS:
+                        logger.error(f"Clip planning stopped: the rate limit asks for {e.retry_after:.0f}s")
+                        raise
+                    # At least a second, as ai_client does: a zero or past wait would fire the retries at once.
+                    delay = max(1.0, e.retry_after) if e.retry_after is not None else RATE_LIMIT_BACKOFF_SECONDS * 2 ** attempt
                 logger.warning(
                     f"Clip planning attempt {attempt + 1} failed ({e}); retrying in {delay}s..."
                 )
@@ -2004,7 +2015,13 @@ Do not overlap clips by more than 5 seconds."""
                 return await chat_completion(client, payload)
             return await ai_chat_completion(client, payload, self.settings)
         except OpenRouterError as e:
-            raise IntelligencePlanningError(str(e), retryable=e.retryable) from e
+            # Other providers already waited out their rate limits inside ai_client (BUG-030).
+            # A 429 status, or a 429 OpenRouter reported inside a 200 reply: both carry the rate_limit reason.
+            openrouter_limit = uses_openrouter(self.settings) and getattr(e, "openrouter_reason", None) == "rate_limit"
+            raise IntelligencePlanningError(
+                str(e), retryable=e.retryable, rate_limited=openrouter_limit,
+                retry_after=getattr(e, "retry_after", None) if openrouter_limit else None,
+            ) from e
 
     def _parse_clip_plan_response(self, response: dict) -> ClipPlanResponse:
         """Parse AI provider response into ClipPlanResponse."""
@@ -2643,10 +2660,14 @@ class IntelligencePlanningError(Exception):
     `unusable_reply` marks a reply that could not be read as a plan, so a failed job says so (BUG-005).
     """
 
-    def __init__(self, message: str, retryable: bool = False, unusable_reply: bool = False):
+    def __init__(self, message: str, retryable: bool = False, unusable_reply: bool = False,
+                 rate_limited: bool = False, retry_after: Optional[float] = None):
         super().__init__(message)
         self.retryable = retryable
         self.unusable_reply = unusable_reply
+        # An OpenRouter 429, and the wait its Retry-After asked for (BUG-030).
+        self.rate_limited = rate_limited
+        self.retry_after = retry_after
 
 
 def _refused_request(error: BaseException) -> bool:

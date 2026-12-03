@@ -123,7 +123,7 @@ The runner has one slot per `RunnerSlot` across all videos: `claude`, `agy`, `im
 
 **Start-up:** any phase saved as running or stopping becomes `interrupted` (reason "BridgeClip closed while this ran"). Queued phases stay queued. Call `recoverAgyGate()`.
 
-**Quit:** register a `before-quit` handler. If `agyRunActive()`, `preventDefault()` and show a native message box with the buttons "Quit when this agy run finishes" and "Keep BridgeClip open". The first quits right after the run ends. Claude and voice tasks are stopped on `will-quit`; their phases become `interrupted` on the next start.
+**Quit:** register a `before-quit` handler. If `agyRunActive()`, `preventDefault()` and show a native message box with the buttons "Quit when this agy run finishes", "End the agy run and quit" and "Keep BridgeClip open". The first quits right after the run ends; the second ends the run first (BUG-026). A later quit asks again, and "Keep BridgeClip open" calls off a quit chosen earlier. An agy run still going after three hours is ended. Claude and voice tasks are stopped on `will-quit`; their phases become `interrupted` on the next start.
 
 **Activity:** append an `ActivityEntry` at every queued, started, finished, paused, blocked, interrupted and stopped event, plus one per `agy` run (`task: 'images-run'` for image runs). Send each one on `longform:activity`, and the runner snapshot on `longform:runner` when it changes.
 

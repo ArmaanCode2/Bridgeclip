@@ -3,7 +3,7 @@ import { homedir } from 'os'
 import { join } from 'path'
 import { resolveCli, spawnCli, type ResolvedCli } from '../assistant/cli-process'
 import { checkAgy, parseAgyEmail } from './agy'
-import { acquireAgyRun, agyRunActive, onAgyGateChange, sleep, type AgyTicket } from './agy-gate'
+import { AGY_RUN_LIMIT_MS, acquireAgyRun, agyRunActive, onAgyGateChange, sleep, waitForAgyRun, type AgyTicket } from './agy-gate'
 import { findAgyLimit, parseAgyOutput, readAgyLimit, type AgyLimitFound } from './agy-transcript'
 import { accountLabel } from './settings'
 import { skillFolder } from './skill'
@@ -11,7 +11,7 @@ import { NO_LOG, clip, interruptedOutcome, outcome, readTaskLog, taskEnvironment
 
 /**
  * Runs research or fact-check on Gemini through `agy -p` (docs/LONGFORM_PHASE2.md § agy task).
- * Every run goes through the pacing gate, and a run is never cut short: Stop only ends the waits
+ * Every run goes through the pacing gate. Stop doesn't cut a run short, it ends the waits
  * before and between runs. A limit pauses the phase until its reset; any other error is retried
  * once after five minutes; an account change blocks it.
  */
@@ -67,7 +67,10 @@ function agyIdle(signal: AbortSignal): Promise<boolean> {
   })
 }
 
-type RunEnd = { kind: 'ok' } | { kind: 'account' } | { kind: 'limit'; resumeAfter: string; reason: string } | { kind: 'error'; reason: string }
+/** Ended by BridgeClip: `timeout` past AGY_RUN_LIMIT_MS, `ended` by the quit dialog (BUG-026). */
+type RunEnd = { kind: 'ok' } | { kind: 'account' } | { kind: 'limit'; resumeAfter: string; reason: string } | { kind: 'error'; reason: string } | { kind: 'timeout' } | { kind: 'ended' }
+
+const TIMED_OUT = `agy didn’t finish within its time limit (${AGY_RUN_LIMIT_MS / HOUR_MS} hours), so BridgeClip ended it. Start the phase again when you’re ready.`
 
 export type AgyRunVerdict = { kind: 'ok'; recovered: boolean } | { kind: 'limit'; resumeAfter: string; reason: string } | { kind: 'error' }
 
@@ -114,13 +117,24 @@ async function oneRun(cli: ResolvedCli, context: TaskContext, prompt: string, se
     let stderr = ''
     run.child.stdout?.on('data', (chunk: Buffer) => { if (stdout.length < OUTPUT_LIMIT) stdout += chunk.toString('utf8') })
     run.child.stderr?.on('data', (chunk: Buffer) => { stderr = (stderr + chunk.toString('utf8')).slice(-STDERR_LIMIT) })
-    // Never stopped from here: Stop and Quit wait for this.
-    const { code } = await run.exited
+    // Stop waits for this; only the time limit or the quit dialog ends it (BUG-026).
+    const { code, ended } = await waitForAgyRun(run, context.agyRunLimitMs)
 
     const output = parseAgyOutput(stdout)
     conversationId = output?.conversationId ?? null
     if (conversationId) context.onConversation(conversationId)
     if (output?.tokens) context.onTokens(output.tokens)
+    // A run whose own log says done did its work, even if it then hung on its way out (as for BUG-022).
+    if (ended === 'limit' && readTaskLog(context, started.getTime())?.status === 'done') {
+      ticket.finish({ result: 'ok', conversationId })
+      report('ok', 'agy wrote its log as done but didn’t exit, so BridgeClip ended it at the time limit.')
+      return { kind: 'ok' }
+    }
+    if (ended) {
+      ticket.finish({ result: 'error', conversationId })
+      report('error', ended === 'limit' ? TIMED_OUT : 'Ended from the quit dialog so BridgeClip could quit.')
+      return { kind: ended === 'limit' ? 'timeout' : 'ended' }
+    }
 
     // The run's JSON can say it went well while the transcript holds a 429: the run's own result decides
     // whether that 429 stopped it (BUG-022).
@@ -171,6 +185,10 @@ export async function runAgyTask(context: TaskContext): Promise<TaskOutcome> {
     const startedAt = Date.now()
     const end = await oneRun(cli, context, prompt, settingsFile, email, account, answer.ticket)
     if (end.kind === 'limit') return outcome('paused', end.reason, end.resumeAfter)
+    // A run that hung once would likely hang again: no automatic retry.
+    // Stop pressed while it ran: the person asked for it to end, so it reads as stopped.
+    if (end.kind === 'timeout') return context.signal.aborted ? interruptedOutcome(context) : outcome('blocked', TIMED_OUT)
+    if (end.kind === 'ended') return outcome('interrupted', 'You ended this agy run to quit BridgeClip. Continue when you’re ready.')
     if (end.kind === 'account') return outcome('blocked', 'account changed during the task')
     if (end.kind === 'error') {
       if (attempt >= 2) return outcome('blocked', `agy failed twice. ${end.reason}`)

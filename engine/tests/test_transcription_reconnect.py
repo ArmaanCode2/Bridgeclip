@@ -75,6 +75,48 @@ def test_a_provider_error_or_slow_answer_keeps_the_old_recovery(service, monkeyp
     assert result.full_text == "Hello."
 
 
+def test_a_reply_lost_while_the_connection_goes_down_waits_on_the_same_model(service, monkeypatch, tmp_path):
+    # The audio went out, then Wi-Fi dropped before the answer came back, and stayed down a while.
+    lost, dropped = stt._lost_reply, stt._dropped_connection
+    result, models = run(service, monkeypatch, tmp_path, [lost(), dropped(), dropped(), reply()])
+    assert result.full_text == "Hello."
+    assert models == [TURBO] * 4
+    assert service.sleeps == [2.0, 5.0, 10.0]
+
+
+def test_two_lost_replies_move_to_the_next_model_without_extra_charged_retries(service, monkeypatch, tmp_path):
+    # A reply lost after the audio was sent may already be charged: two on one model at most, as before.
+    lost = stt._lost_reply
+    result, models = run(service, monkeypatch, tmp_path, [lost(), lost(), reply()])
+    assert models == [TURBO, TURBO, stt.BUDGET_FALLBACK_MODEL]
+    assert result.full_text == "Hello."
+
+
+def test_a_reply_lost_after_the_audio_was_sent_is_marked_as_such(monkeypatch, tmp_path):
+    import httpx
+
+    def reset(request):
+        raise httpx.ReadError("connection reset while reading the reply", request=request)
+
+    real = httpx.AsyncClient
+
+    class Offline(real):
+        def __init__(self, *args, **kwargs):
+            kwargs.pop("transport", None)
+            super().__init__(*args, transport=httpx.MockTransport(reset), **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", Offline)
+    svc = stt.TranscriptionService.__new__(stt.TranscriptionService)
+    svc.settings = SimpleNamespace(transcription_source="endpoint", transcription_endpoint_url="http://127.0.0.1:1/v1",
+                                   transcription_endpoint_api_key="", transcription_endpoint_model="whisper-1")
+    audio = tmp_path / "a.wav"
+    audio.write_bytes(b"RIFF")
+    with pytest.raises(stt.TranscriptionProviderError) as caught:
+        asyncio.run(svc._request_endpoint_transcript(str(audio), None, None, "whisper-1"))
+    assert getattr(caught.value, "reply_lost", False)
+    assert not stt._connection_lost(caught.value)
+
+
 def test_connect_failures_are_marked_as_dropped_connections(tmp_path):
     svc = stt.TranscriptionService.__new__(stt.TranscriptionService)
     # Nothing listens on port 1: the connection is refused before anything is sent.

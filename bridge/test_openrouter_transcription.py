@@ -178,7 +178,7 @@ class TranscriptionTests(unittest.TestCase):
         httpx = types.SimpleNamespace(AsyncClient=Client, Timeout=lambda *a, **k: 90, AsyncHTTPTransport=lambda: "direct",
                                       TimeoutException=HTTPError, NetworkError=HTTPError, HTTPError=HTTPError,
                                       ConnectError=ConnectError, ConnectTimeout=ConnectError, WriteError=ConnectError,
-                                      WriteTimeout=ConnectError, ReadError=ConnectError)
+                                      WriteTimeout=ConnectError, ReadError=ConnectError, RemoteProtocolError=HTTPError)
         with tempfile.TemporaryDirectory() as work, patch.dict(sys.modules, {"httpx": httpx}):
             audio = Path(work) / "audio.wav"
             audio.write_bytes(b"test audio")
