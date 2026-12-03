@@ -33,7 +33,7 @@ import {
 } from './videos'
 import type { LongformTaskId } from '../../shared/longform'
 import type {
-  ActivityEntry, ApprovalId, PhaseProgress, RunMode, RunnerSlot, RunnerSnapshot, SkillTask, VideoDetail, VideoSummary
+  ActivityEntry, ApprovalId, PhaseProgress, PhaseStatus, RunMode, RunnerSlot, RunnerSnapshot, SkillTask, VideoDetail, VideoSummary
 } from '../../shared/longform-videos'
 
 /**
@@ -47,6 +47,8 @@ import type {
 const PHASE_ID = /^(research|style|script|storyboard|voice|images|sound|review|ending|chapters|ch\d{2})$/
 const MAX_TIMER_MS = 6 * 60 * 60 * 1000
 const MAX_NOTE = 2000
+/** A phase that is taken: running, stopping, or waiting for its slot. */
+const LIVE_STATUSES: readonly PhaseStatus[] = ['queued', 'running', 'stopping']
 const CLOSED_REASON = 'BridgeClip closed while this ran.'
 
 interface QueueEntry {
@@ -443,7 +445,8 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
     const scanOnly = entry.mode === 'continue' && def.kind === 'chapter' && phase.rendered === true && !fixing
     const fresh = !scanOnly && (entry.mode === 'start' || entry.mode === 'fix' || !phase.task || !def.tasks.includes(phase.task))
     if (fresh) {
-      if (phase.status === 'done') markRedo(file, defs, def.id)
+      // A redo, or Start over on a stopped phase whose later phases finished on its earlier output.
+      if (phase.status === 'done' || entry.mode === 'start') markRedo(file, defs, def.id)
       Object.assign(phase, { task: def.tasks[0] ?? null, session: null, rounds: 0, tokens: null, startedAt: now })
       // A new render needs a new scan: the last one says nothing about it. A fix run changes the
       // sources, so the render it leaves in place is out of date too.
@@ -465,6 +468,7 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
   let task = saved.task ?? null
   let rounds = saved.rounds ?? 0
   let resume = entry.mode === 'continue' ? saved.session ?? null : null
+  let lostSession = false
 
   while (task) {
     const current: SkillTask = task
@@ -484,6 +488,7 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
       setTaskStatus(file, defs, def, current, 'running')
     })
     const context = taskContext(video, def, current, run, resume, project, fixing)
+    context.resumeLost = lostSession
     const local = current === 'voice'
     const runStartedAt = phaseState(project, def.id).startedAt
     if (note?.hasNote && def.chapter && runStartedAt) {
@@ -504,7 +509,7 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
       model: local ? 'Qwen3-TTS' : context.choice.model,
       detail: [
         fixing ? 'Applying your review notes' : null,
-        resume ? 'Continuing its Claude session' : local ? 'Picks up at the next unfinished paragraph' : null,
+        resume ? 'Continuing its Claude session' : lostSession ? 'A new Claude session continues from the files' : local ? 'Picks up at the next unfinished paragraph' : null,
         note?.hasNote ? 'With your chapter note' : null
       ].filter(Boolean).join(' · ') || null
     })
@@ -515,6 +520,15 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
     const result = current === 'voice'
       ? await runVoiceTask(context, (value) => setProgress(video.id, def.id, value))
       : context.choice.provider === 'antigravity' ? await runAgyTask(context) : await runClaudeTask(context)
+    if (result.sessionLost && resume) {
+      // Claude Code no longer has the saved session, so every Continue would fail the same way: once more,
+      // in a new session that picks up from the files (BUG-021). `resume` is null from here, so only once.
+      logActivity(video, def.id, 'blocked', { task: current, provider: context.choice.provider, durationMs: Date.now() - startedAt, detail: `${result.reason} Starting a new session.` })
+      await updateProject(video, (file) => { phaseState(file, def.id).session = null })
+      resume = null
+      lostSession = true
+      continue
+    }
     if (result.status !== 'done') {
       await endPhase(video, defs, def, current, result, startedAt)
       return
@@ -541,6 +555,7 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
     task = next.task
     rounds = next.rounds
     resume = null
+    lostSession = false
   }
   if (fixing && def.chapter) {
     await finishFix(video, def, def.chapter, startedAt)
@@ -897,14 +912,16 @@ export function startPhase(id: unknown, phaseId: unknown): VideoDetail {
     case 'skipped':
       throw new Error('This phase isn’t needed for this video.')
   }
-  if (status.status === 'done' || status.status === 'waiting-approval') {
-    // A redo marks later phases out of date; one running now would finish looking current.
-    const { defs, views } = videoPhases(video, project, liveFor(video.id))
-    const busy = downstreamOf(defs, def.id)
-      .map((later) => views.find((view) => view.id === later))
-      .filter((view) => view && (view.status === 'queued' || view.status === 'running' || view.status === 'stopping'))
-    if (busy.length) throw new Error(`Stop ${busy.map((view) => view!.label).join(', ')} first, then redo this phase.`)
-  }
+  // A redo or Start over marks later phases out of date; one running now would finish looking current.
+  const { defs, views, inputs } = videoPhases(video, project, liveFor(video.id))
+  const busy = downstreamOf(defs, def.id)
+    .map((later) => views.find((view) => view.id === later))
+    .filter((view) => view && LIVE_STATUSES.includes(view.status))
+  if (busy.length) throw new Error(`Stop ${busy.map((view) => view!.label).join(', ')} first, then redo this phase.`)
+  // A phase it needs is unfinished and not on its way: the run would stop at once with nothing to show.
+  // One that is queued or running still lets this phase wait its turn behind it.
+  const unfinished = missingNeeds(project, def, defs, inputs).filter((label) => !views.some((view) => view.label === label && LIVE_STATUSES.includes(view.status)))
+  if (unfinished.length) throw new Error(`${def.label} needs ${unfinished.join(', ')} finished first.`)
   enqueue(video, project, def, 'start', 'user')
   return getVideo(video.id)
 }
@@ -1254,13 +1271,23 @@ export async function approve(id: unknown, rawApproval: unknown, rawNote: unknow
   const note = typeof rawNote === 'string' ? rawNote.trim() : ''
   const video = findVideo(id)
   const project = readProject(video.folder)
-  const { defs, views } = videoPhases(video, project, liveFor(video.id))
+  const { defs, views, inputs } = videoPhases(video, project, liveFor(video.id))
   const def = defs.find((entry) => entry.approval === approval)
   const view = views.find((entry) => entry.id === def?.id)
   if (!def || !view) throw new Error('That approval is not part of this video.')
   if (view.status !== 'waiting-approval' && !(view.status === 'done' && !view.approved)) {
     if (view.approved) return getVideo(video.id)
     throw new Error(`${def.label} can be approved once it is done.`)
+  }
+  // What it was made from is changing, or not settled yet: approving now would pass it on as current (BUG-024).
+  // A redo further up counts too: a queued Voice redo changes the chapters Review was made from.
+  const live = views.filter((view) => LIVE_STATUSES.includes(view.status) && downstreamOf(defs, view.id).includes(def.id))
+  if (live.length) throw new Error(`Wait for ${live.map((view) => view.label).join(', ')} to finish, then approve ${def.label.toLowerCase()}.`)
+  const missing = missingNeeds(project, def, defs, inputs)
+  if (missing.length) throw new Error(`${missing.join(', ')} must be finished and approved before ${def.label.toLowerCase()} can be approved.`)
+  // The final video is the file Review assembled: after a chapter or the sound was redone it doesn't hold the change.
+  if (approval === 'final' && project.phases[def.id]?.outOfDate === true) {
+    throw new Error('The final video is out of date: something it was made from was redone after Review ran. Run Review again, then approve the new final video.')
   }
   const updated = await updateProject(video, (file) => { file.approvals[approval] = { at: new Date().toISOString(), by: 'user', note } })
   if (updated.runMode === 'one-go') queueReady(video, 'chain')

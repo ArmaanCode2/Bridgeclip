@@ -19,6 +19,7 @@ const bundled = buildSync({
       export { SettingsPage } from './src/renderer/pages/SettingsPage';
       export { SettingsLoadError, UnreadableKeysNotice } from './src/renderer/components/SettingsRecovery';
       export { AutomationAccountChips } from './src/renderer/components/AutomationAccountChips';
+      export { PhaseRow, approveBlock } from './src/renderer/longform/PhaseRow';
       export { usePostsStore } from './src/renderer/store/use-posts-store';
       export { useAccountsStore } from './src/renderer/store/use-accounts-store';
       export { useSettingsStore } from './src/renderer/store/use-settings-store';
@@ -52,7 +53,7 @@ const mod = { exports: {} }
 new Function('module', 'exports', 'require', bundled)(mod, mod.exports, require)
 const {
   localFileUrl, youtubeId, sourceLabel, errorMessage, clipFilePath, SourcePicker, ClipList, PostsPage, AccountsPage, SettingsPage,
-  SettingsLoadError, UnreadableKeysNotice, AutomationAccountChips,
+  SettingsLoadError, UnreadableKeysNotice, AutomationAccountChips, PhaseRow, approveBlock,
   usePostsStore, useAccountsStore, useSettingsStore, parseJobOutput
 } = mod.exports
 
@@ -319,4 +320,54 @@ test('an automation account that needs reconnecting or was disconnected can be r
   const overLimit = render(React.createElement(AutomationAccountChips, { ...props, connected: [account('busy-yt', 'youtube', { overLimit: true })], selected: [{ accountId: 'busy-yt', platform: 'youtube' }] }))
   assert.match(overLimit, /Over limit/, 'the label names why it can’t post')
   assert.doesNotMatch(overLimit, />Reconnect</)
+})
+
+/** A Long-form phase row as the video page shows it. */
+function phaseRow(status, fields = {}) {
+  const phase = {
+    id: 'storyboard', kind: 'storyboard', label: 'Storyboard', chapter: null, status, needs: [], approval: 'storyboard', approved: false,
+    outOfDate: false, tasks: ['storyboard'], choices: {}, slot: 'claude', startedAt: '2026-11-21T10:00:00.000Z', finishedAt: null, tokens: null,
+    reason: null, resumeAfter: null, canContinue: true, canKeep: false, note: null, renderPending: false, fixRun: false, costHint: '', progress: null,
+    ...fields
+  }
+  const video = { id: 'video-1', title: 'Test', style: 'default', newStyle: false, autonomous: false, youtube: false, models: {}, phases: [phase], accounts: {} }
+  const html = render(React.createElement(PhaseRow, { video, phase, primary: true, onOpenStyle: () => {} }))
+  return { html, has: (label) => new RegExp(`<button[^>]*>(?:(?!</button>).)*${label}(?:(?!</button>).)*</button>`).test(html) }
+}
+
+test('a blocked, interrupted or paused phase can be started over, not only continued (BUG-021)', () => {
+  for (const status of ['blocked', 'interrupted', 'paused']) {
+    const row = phaseRow(status)
+    assert.ok(row.has('Continue'), `${status}: Continue`)
+    assert.ok(row.has('Start over'), `${status}: Start over`)
+  }
+  for (const status of ['ready', 'running', 'done', 'locked']) assert.ok(!phaseRow(status).has('Start over'), `${status}: no Start over`)
+  // Voice keeps every paragraph that passed either way, so it has only Continue.
+  assert.ok(!phaseRow('interrupted', { id: 'voice', kind: 'voice', label: 'Voice', approval: null, tasks: ['voice'] }).has('Start over'))
+  // A chapter is redone from its Chapter view, where its note and a stopped review fix run are handled.
+  const chapter = phaseRow('interrupted', { id: 'ch01', kind: 'chapter', label: 'Chapter 1', chapter: 'ch01', approval: null, tasks: ['animate'], fixRun: true })
+  assert.ok(chapter.has('Continue'))
+  assert.ok(!chapter.has('Start over'))
+})
+
+test('a phase waiting for approval can be redone as well as approved (BUG-102)', () => {
+  const row = phaseRow('waiting-approval')
+  assert.ok(row.has('Approve'))
+  assert.ok(row.has('Redo'))
+})
+
+test('the final video can’t be approved from the row while Review is out of date; Redo is offered instead (BUG-024)', () => {
+  const review = { id: 'review', kind: 'review', label: 'Review', approval: 'final', tasks: ['review'] }
+  const stale = phaseRow('waiting-approval', { ...review, outOfDate: true })
+  const approve = [...stale.html.matchAll(/<button[^>]*>(?:(?!<\/button>).)*<\/button>/g)].map((match) => match[0]).find((button) => />Approve</.test(button))
+  assert.ok(approve, 'the Approve button is still shown')
+  // The attribute, not the `disabled:` class every button carries.
+  assert.match(approve.match(/<button[^>]*>/)[0], /\sdisabled=""/)
+  assert.ok(stale.has('Redo'))
+  assert.match(approveBlock({ approval: 'final', outOfDate: true }), /out of date/)
+  assert.equal(approveBlock({ approval: 'final', outOfDate: false }), null)
+  // Other phases can still be approved again once what they need is settled (main checks that).
+  assert.equal(approveBlock({ approval: 'storyboard', outOfDate: true }), null)
+  const current = [...phaseRow('waiting-approval', review).html.matchAll(/<button[^>]*>(?:(?!<\/button>).)*<\/button>/g)].map((match) => match[0]).find((button) => />Approve</.test(button))
+  assert.doesNotMatch(current, /disabled=""/)
 })

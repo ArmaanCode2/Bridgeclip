@@ -1,0 +1,93 @@
+'use strict'
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const { createHash } = require('node:crypto')
+const { loadMain, tempDir, fakeElectron } = require('../zernio/support/load-main.cjs')
+
+// BUG-023: a paragraph over 80 words is cut only where a sentence really ends, and its pieces are cut from
+// the paragraph's own text, so "3.5" reaches Qwen as "3.5", never "3. 5".
+
+function voiceText() {
+  const { dir, cleanup } = tempDir('bridgeclip-voice-text-')
+  const { electron } = fakeElectron(dir)
+  const app = loadMain(`export * from './src/main/longform/voice/script-text'`, { electron })
+  return { app, cleanup }
+}
+
+const words = (text) => text.split(/\s+/).filter(Boolean).length
+const sentence = (count, word) => `${Array.from({ length: count - 1 }, () => word).join(' ')} end.`
+
+const DOTTED = [
+  'The project cost 3.5 million dollars in its first year, which was far more than anyone at the council had planned for.',
+  'By the end it had reached $1.2 billion, and the interest rate rose by 0.5 percent every single quarter after that.',
+  'U.S. officials said the numbers were checked twice before they were published on example.com for the public.',
+  'Nobody believed them at first, so a second team went through every invoice and every contract line by line again.',
+  'That review took most of a year and found the same total, which ended the argument for good and closed the file.'
+].join(' ')
+
+test('decimals, money, dotted names and web addresses stay whole, and the pieces are the paragraph’s own text', () => {
+  const { app, cleanup } = voiceText()
+  try {
+    assert.ok(words(DOTTED) > 80, `the paragraph needs more than 80 words, it has ${words(DOTTED)}`)
+    const pieces = app.splitAtSentences(DOTTED)
+    assert.ok(pieces.length > 1)
+    assert.equal(pieces.join(' '), DOTTED, 'nothing is added to or removed from what Qwen is given')
+    for (const token of ['3.5 million', '$1.2 billion', '0.5 percent', 'U.S.', 'example.com']) {
+      assert.equal(pieces.filter((piece) => piece.includes(token)).length, 1, `${token} is whole in one piece`)
+    }
+    for (const piece of pieces) assert.ok(words(piece) <= 80, `a piece of ${words(piece)} words`)
+  } finally { cleanup() }
+})
+
+test('ordinary sentences are cut as before, and a paragraph within the limit stays one piece', () => {
+  const { app, cleanup } = voiceText()
+  try {
+    const [one, two, three] = [sentence(40, 'alpha'), sentence(40, 'beta'), sentence(40, 'gamma')]
+    assert.deepEqual(app.splitAtSentences(`${one} ${two} ${three}`), [`${one} ${two}`, three])
+    const question = `${sentence(50, 'why').replace(/\.$/, '?')} ${sentence(50, 'because')}`
+    assert.deepEqual(app.splitAtSentences(question), [sentence(50, 'why').replace(/\.$/, '?'), sentence(50, 'because')])
+    const short = 'It cost 3.5 million dollars. That was a lot.'
+    assert.deepEqual(app.splitAtSentences(short), [short])
+  } finally { cleanup() }
+})
+
+test('only long paragraphs the old cut changed get a new hash, so only they are spoken again', () => {
+  const { app, cleanup } = voiceText()
+  try {
+    const plain = `${sentence(40, 'alpha')} ${sentence(40, 'beta')} ${sentence(40, 'gamma')}`
+    const script = app.parseScript(['## Chapter 1', '<!-- p01 -->', DOTTED, '<!-- p02 -->', plain, '<!-- p03 -->', 'It cost 3.5 million dollars.'].join('\n'))
+    const [dotted, long, short] = script.paragraphs
+    const textHash = (text) => createHash('sha256').update(text).digest('hex').slice(0, 16)
+    assert.equal(dotted.pieces.join(' '), dotted.text)
+    assert.notEqual(dotted.hash, textHash(dotted.text), 'a take made with the old cut is spoken again')
+    assert.equal(long.hash, textHash(long.text), 'a long paragraph the old cut spoke correctly keeps its take')
+    assert.equal(short.hash, textHash(short.text), 'a paragraph spoken in one piece keeps its take')
+  } finally { cleanup() }
+})
+
+test('a long paragraph is never cut right after an initial, a dotted acronym or a title before a name', () => {
+  const { app, cleanup } = voiceText()
+  try {
+    const filler = (count, word) => Array.from({ length: count }, () => word).join(' ')
+    for (const name of ['the U.S. Senate', 'Mr. Smith', 'Dr. Patel', 'J. Edgar Hoover']) {
+      const text = `${filler(70, 'alpha')} ${name} ${filler(30, 'beta')} end. ${filler(10, 'gamma')} end.`
+      const pieces = app.splitAtSentences(text)
+      assert.equal(pieces.join(' '), text)
+      assert.ok(pieces.length > 1, name)
+      for (const piece of pieces) assert.doesNotMatch(piece, /(?:U\.S\.|Mr\.|Dr\.|\bJ\.)$/, `${name}: a piece ends inside the name`)
+    }
+  } finally { cleanup() }
+})
+
+test('a long paragraph the old cut shortened (a lone "." or "!" after a sentence) is spoken again too', () => {
+  const { app, cleanup } = voiceText()
+  try {
+    const textHash = (text) => createHash('sha256').update(text).digest('hex').slice(0, 16)
+    const long = (middle) => `${sentence(40, 'alpha')} ${middle} ${sentence(40, 'beta')}`
+    for (const middle of ['Wait . . . what happened next?', 'Really ? ! No.', 'It ended. … And then?']) {
+      const [paragraph] = app.parseScript(['<!-- p01 -->', long(middle)].join('\n')).paragraphs
+      assert.equal(paragraph.pieces.join(' '), paragraph.text, middle)
+      assert.notEqual(paragraph.hash, textHash(paragraph.text), `${middle}: its old take is spoken again`)
+    }
+  } finally { cleanup() }
+})

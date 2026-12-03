@@ -4,7 +4,7 @@ import { join } from 'path'
 import { resolveCli, spawnCli, type ResolvedCli } from '../assistant/cli-process'
 import { checkAgy, parseAgyEmail } from './agy'
 import { acquireAgyRun, agyRunActive, onAgyGateChange, sleep, type AgyTicket } from './agy-gate'
-import { findAgyLimit, parseAgyOutput, readAgyLimit } from './agy-transcript'
+import { findAgyLimit, parseAgyOutput, readAgyLimit, type AgyLimitFound } from './agy-transcript'
 import { accountLabel } from './settings'
 import { skillFolder } from './skill'
 import { NO_LOG, clip, interruptedOutcome, outcome, readTaskLog, taskEnvironment, taskPrompt, type TaskContext, type TaskOutcome } from './task-common'
@@ -69,6 +69,25 @@ function agyIdle(signal: AbortSignal): Promise<boolean> {
 
 type RunEnd = { kind: 'ok' } | { kind: 'account' } | { kind: 'limit'; resumeAfter: string; reason: string } | { kind: 'error'; reason: string }
 
+export type AgyRunVerdict = { kind: 'ok'; recovered: boolean } | { kind: 'limit'; resumeAfter: string; reason: string } | { kind: 'error' }
+
+/**
+ * How one agy run ended (BUG-022). `failed`: its exit code or JSON said so; `finished`: it wrote this run's
+ * task log as done. A run whose own log says done did its work, even if agy's last turn failed, so a
+ * limit in the transcript only counts for a run that didn't finish: agy can get past a 429 inside a run,
+ * as the image run already allows (agy-images.ts). A reset time already past is no reason to wait, so
+ * the run then counts as it ended.
+ */
+export function agyRunVerdict(run: { failed: boolean; finished: boolean; limit: AgyLimitFound }, now = Date.now()): AgyRunVerdict {
+  const { limit } = run
+  if (run.finished) return { kind: 'ok', recovered: limit.limited }
+  const resetPassed = limit.resetAt !== null && Date.parse(limit.resetAt) <= now
+  if (limit.limited && !resetPassed) {
+    return { kind: 'limit', resumeAfter: limit.resetAt ?? new Date(now + HOUR_MS).toISOString(), reason: limit.message ?? 'agy reported a limit.' }
+  }
+  return run.failed ? { kind: 'error' } : { kind: 'ok', recovered: false }
+}
+
 /** One agy run with a ticket from the gate. The ticket is always finished, exactly once. */
 async function oneRun(cli: ResolvedCli, context: TaskContext, prompt: string, settingsFile: string, email: string, account: string, ticket: AgyTicket): Promise<RunEnd> {
   const started = new Date()
@@ -103,23 +122,30 @@ async function oneRun(cli: ResolvedCli, context: TaskContext, prompt: string, se
     if (conversationId) context.onConversation(conversationId)
     if (output?.tokens) context.onTokens(output.tokens)
 
-    // The run's JSON can say it went well while the transcript holds a 429.
+    // The run's JSON can say it went well while the transcript holds a 429: the run's own result decides
+    // whether that 429 stopped it (BUG-022).
     const fromTranscript = conversationId ? readAgyLimit(conversationId) : null
     const limit = fromTranscript?.limited ? fromTranscript : findAgyLimit(`${output?.error ?? ''}\n${stderr}`)
-    if (limit.limited) {
-      ticket.finish({ result: 'limit', conversationId, blockedUntil: limit.resetAt })
+    const failed = code !== 0 || !output || !!output.error || /error|fail|cancel/i.test(output.status ?? '')
+    const finished = readTaskLog(context, started.getTime())?.status === 'done'
+    const verdict = agyRunVerdict({ failed, finished, limit })
+    if (verdict.kind === 'limit') {
+      ticket.finish({ result: 'limit', conversationId, blockedUntil: verdict.resumeAfter })
       report('limit', limit.message)
-      return { kind: 'limit', resumeAfter: limit.resetAt ?? new Date(Date.now() + HOUR_MS).toISOString(), reason: limit.message ?? 'agy reported a limit.' }
+      return verdict
     }
 
-    const failed = code !== 0 || !output || !!output.error || /error|fail|cancel/i.test(output.status ?? '')
-    const detail = output?.error ? clip(output.error, 400) : !output ? clip(stderr || 'agy printed no result.', 400) : code !== 0 ? `agy exited with code ${code}.` : null
+    const failure = output?.error ? clip(output.error, 400) : !output ? clip(stderr || 'agy printed no result.', 400) : code !== 0 ? `agy exited with code ${code}.` : null
+    const ok = verdict.kind === 'ok'
+    const detail = ok && failed ? `${failure ?? 'agy reported an error.'} Its log already said done, so the run counts.`
+      : verdict.kind === 'ok' && verdict.recovered ? 'agy hit a rate limit during the run and got past it.'
+        : failure
     let after: string | null = null
     try { after = parseAgyEmail(readFileSync(logFile, 'utf8')) } catch { /* no log */ }
-    ticket.finish({ result: failed ? 'error' : 'ok', conversationId })
-    report(failed ? 'error' : 'ok', detail)
+    ticket.finish({ result: ok ? 'ok' : 'error', conversationId })
+    report(ok ? 'ok' : 'error', detail)
     if (after && after.toLowerCase() !== email.toLowerCase()) return { kind: 'account' }
-    if (failed) return { kind: 'error', reason: detail ?? 'agy reported an error.' }
+    if (!ok) return { kind: 'error', reason: failure ?? 'agy reported an error.' }
     return { kind: 'ok' }
   } finally {
     // Already finished on every normal path; this covers an unexpected throw.

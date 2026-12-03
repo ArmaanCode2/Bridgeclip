@@ -17,6 +17,7 @@ import { fileSize, phaseSignature } from './content-shared'
 import { Disclosure, Fact, SheetGrid, VideoPlayer, useVideoDetail } from './final-shared'
 import { phaseName } from './format'
 import { useVideoData } from './look-shared'
+import { approveBlock } from './PhaseRow'
 import { useVideosStore } from './use-videos-store'
 
 const LIVE = ['running', 'queued', 'stopping']
@@ -38,6 +39,8 @@ export function FinalReviewView({ videoId }: { videoId: string }): React.JSX.Ele
   const [fixError, setFixError] = useState<string | null>(null)
   const [approving, setApproving] = useState(false)
   const [approveError, setApproveError] = useState<string | null>(null)
+  const [rerunning, setRerunning] = useState(false)
+  const [rerunError, setRerunError] = useState<string | null>(null)
   const [note, setNote] = useState('')
   const [confirm, setConfirm] = useState<ConfirmRequest | null>(null)
   const closeConfirm = useCallback(() => setConfirm(null), [])
@@ -73,7 +76,9 @@ export function FinalReviewView({ videoId }: { videoId: string }): React.JSX.Ele
   }
 
   const final = data.final
-  const waiting = phase?.status === 'waiting-approval' && phase.approval === 'final'
+  // A redo since Review ran means this final video doesn't hold the change, so it can't be approved (BUG-024).
+  const stale = phase !== null && !LIVE.includes(phase.status) ? approveBlock(phase) : null
+  const waiting = phase?.status === 'waiting-approval' && phase.approval === 'final' && stale === null
   const approved = data.approved || phase?.approved === true
   const found = data.blocking.length > 0 || data.needsYourCall.length > 0
 
@@ -106,6 +111,19 @@ export function FinalReviewView({ videoId }: { videoId: string }): React.JSX.Ele
     onConfirm: () => void redoChapter(chapter)
   })
 
+  const rerunReview = async (): Promise<void> => {
+    if (!phase) return
+    setRerunning(true)
+    setRerunError(null)
+    try {
+      useVideosStore.getState().applyDetail(await getApi().longform.startPhase(videoId, phase.id))
+    } catch (err) {
+      setRerunError(errorMessage(err, 'Could not run the review again.'))
+    } finally {
+      setRerunning(false)
+    }
+  }
+
   const approve = async (): Promise<void> => {
     setApproving(true)
     setApproveError(null)
@@ -128,6 +146,14 @@ export function FinalReviewView({ videoId }: { videoId: string }): React.JSX.Ele
         {data.problems.length > 0 && (
           <Callout tone="warning" title={data.problems.length === 1 ? 'One thing needs a look' : `${data.problems.length} things need a look`}>
             <ul className="list-disc space-y-0.5 pl-4">{data.problems.map((problem) => <li key={problem}>{problem}</li>)}</ul>
+          </Callout>
+        )}
+        {stale && (
+          <Callout tone="warning" title="This final video is out of date"
+            action={<Button size="sm" icon={<RotateCcw className="h-3.5 w-3.5" />} loading={rerunning} disabled={rerunning || anyLive}
+              tooltip={anyLive ? 'Wait for the running phases of this video to finish' : undefined} onClick={() => void rerunReview()}>Run review again</Button>}>
+            Something it was made from was redone after Review ran, so this video doesn&apos;t include that change. Run Review again to make a new final video, then approve that one.
+            {rerunError && <span role="alert" className="mt-1 block text-danger" data-selectable>{rerunError}</span>}
           </Callout>
         )}
 

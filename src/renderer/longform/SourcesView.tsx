@@ -239,7 +239,11 @@ export function SourcesView({ videoId }: { videoId: string }): React.JSX.Element
           <PanelHeader
             title={<span className="flex items-center gap-2">Sources <span className="font-mono text-2xs font-normal tabular text-ink-subtle">{research.sources.length} sources · {quoteCount} quotes</span></span>}
             description={research.quoteCheck
-              ? <>BridgeClip opened each page and looked for each quote. Last check <span className="font-mono tabular">{shortDate(research.quoteCheck.checkedAt)}</span>.</>
+              ? <>
+                BridgeClip opened each page and looked for each quote. Last check <span className="font-mono tabular">{shortDate(research.quoteCheck.checkedAt)}</span>.
+                {/* Results for quotes that changed since are not shown (BUG-025). */}
+                {research.quoteCheck.outdated > 0 && <> <span className="text-warning">{research.quoteCheck.outdated === 1 ? '1 result' : `${research.quoteCheck.outdated} results`} from that check can&apos;t be matched to the quotes in sources.json now, so {research.quoteCheck.outdated === 1 ? 'it isn’t' : 'they aren’t'} shown. Check quotes again.</span></>}
+              </>
               : 'BridgeClip has not checked the quotes against their pages yet.'}
             action={
               <Button size="sm" icon={<SearchCheck className="h-3.5 w-3.5" />} loading={busy === 'check'} disabled={busy !== null || research.sources.length === 0 || researchLive}

@@ -36,6 +36,16 @@ export function isStyleReady(video: VideoDetail): boolean {
   return style !== undefined && (style.status === 'done' || style.status === 'waiting-approval')
 }
 
+/**
+ * Why the phase's approval can't be given now, or null. The final video is the file Review made, so after a
+ * redo of something it was made from it waits for Review to run again (BUG-024). Main checks the rest.
+ */
+export function approveBlock(phase: Pick<PhaseView, 'approval' | 'outOfDate'>): string | null {
+  return phase.approval === 'final' && phase.outOfDate
+    ? 'The final video is out of date: something it was made from was redone after Review ran. Redo Review, then approve the new final video.'
+    : null
+}
+
 const TASK_LABELS: Record<string, string> = Object.fromEntries(LONGFORM_TASK_INFO.map((info) => [info.id, info.label]))
 TASK_LABELS.voice = 'Voice'
 
@@ -47,7 +57,7 @@ function firstLine(note: string): string {
   return note.split('\n').find((line) => line.trim())?.trim() ?? ''
 }
 
-type Confirm = 'approve' | 'redo' | null
+type Confirm = 'approve' | 'redo' | 'restart' | null
 
 interface PhaseRowProps {
   video: VideoDetail
@@ -126,6 +136,13 @@ export function PhaseRow({ video, phase, primary, onOpenStyle }: PhaseRowProps):
   if (phase.finishedAt) times.push(`Finished ${clockWithDate(phase.finishedAt)}`)
   if (running && phase.startedAt) times.push(`Running for ${elapsed(now - new Date(phase.startedAt).getTime())}`)
   else if (phase.startedAt && phase.finishedAt) times.push(`Took ${elapsed(new Date(phase.finishedAt).getTime() - new Date(phase.startedAt).getTime())}`)
+
+  // Continue resumes where the phase stopped; Start over runs it again as a new run (BUG-021). Voice keeps
+  // every paragraph that passed either way, so it only continues. A chapter is redone from its Chapter
+  // view, which keeps its note and a stopped review fix run in view.
+  const stopped = !renderNext && (phase.status === 'interrupted' || phase.status === 'paused' || phase.status === 'blocked')
+  const canStartOver = stopped && phase.kind !== 'voice' && !isChapter
+  const blocked = approveBlock(phase)
 
   const tasks = phase.tasks
   const canChange = tasks.some((task) => phase.choices[task] && LONGFORM_TASK_INFO.some((info) => info.id === task))
@@ -206,19 +223,26 @@ export function PhaseRow({ video, phase, primary, onOpenStyle }: PhaseRowProps):
               Render chapter
             </Button>
           )}
-          {!renderNext && (phase.status === 'interrupted' || phase.status === 'paused' || phase.status === 'blocked') && (
+          {stopped && (
             <Button size="sm" variant="secondary" icon={<StepForward className="h-3.5 w-3.5" />} loading={busy === 'continue'} disabled={busy !== null}
               onClick={() => void run('continue', () => api.continuePhase(video.id, phase.id))}>
               Continue
             </Button>
           )}
+          {canStartOver && (
+            <Button size="sm" icon={<RotateCcw className="h-3.5 w-3.5" />} disabled={busy !== null || confirm === 'restart'}
+              onClick={() => { setConfirm('restart'); setError(null) }}>
+              Start over
+            </Button>
+          )}
           {phase.status === 'waiting-approval' && phase.approval && (
-            <Button size="sm" variant={primary ? 'primary' : 'secondary'} icon={<Check className="h-3.5 w-3.5" />} disabled={busy !== null || confirm === 'approve'}
+            <Button size="sm" variant={primary ? 'primary' : 'secondary'} icon={<Check className="h-3.5 w-3.5" />} disabled={busy !== null || confirm === 'approve' || blocked !== null}
+              tooltip={blocked ?? undefined}
               onClick={() => { setConfirm('approve'); setError(null) }}>
               Approve
             </Button>
           )}
-          {phase.status === 'done' && (
+          {(phase.status === 'done' || phase.status === 'waiting-approval') && (
             <Button size="sm" icon={<RotateCcw className="h-3.5 w-3.5" />} disabled={busy !== null || confirm === 'redo'}
               onClick={() => { setConfirm('redo'); setError(null); if (isChapter) setNote(phase.note ?? '') }}>
               Redo
@@ -289,7 +313,7 @@ export function PhaseRow({ video, phase, primary, onOpenStyle }: PhaseRowProps):
       {editing && !live && <PhaseChoices video={video} phase={phase} tasks={tasks} />}
 
       {confirm && (
-        <div className="glass-well mt-2.5 rounded-xl p-3" role="group" aria-label={confirm === 'approve' ? `Approve ${phase.label}` : `Redo ${phase.label}`}>
+        <div className="glass-well mt-2.5 rounded-xl p-3" role="group" aria-label={confirm === 'approve' ? `Approve ${phase.label}` : confirm === 'restart' ? `Start ${phase.label} over` : `Redo ${phase.label}`}>
           {confirm === 'approve' ? (
             <>
               <p className="text-xs text-ink-muted">Approving {phase.label.toLowerCase()} lets the phases that need it start.</p>
@@ -297,7 +321,11 @@ export function PhaseRow({ video, phase, primary, onOpenStyle }: PhaseRowProps):
             </>
           ) : (
             <>
-              <p className="text-xs text-ink-muted">Redoing {phase.label.toLowerCase()} runs it again. Phases that used its output become out of date.</p>
+              <p className="text-xs text-ink-muted">
+                {confirm === 'restart'
+                  ? `Starting over runs ${phase.label.toLowerCase()} again as a new run, from its first step, instead of continuing the stopped one. Phases that used its output become out of date.`
+                  : `Redoing ${phase.label.toLowerCase()} runs it again. Phases that used its output become out of date.`}
+              </p>
               {isChapter && (
                 <Field className="mt-2" label="What should change?" htmlFor={noteId} hint="Saved as this chapter’s note, then the chapter runs again. Leave it empty for no note.">
                   <TextArea id={noteId} rows={3} maxLength={CHAPTER_NOTE_MAX} value={note} disabled={busy !== null} onChange={(event) => setNote(event.target.value)} />
@@ -323,7 +351,7 @@ export function PhaseRow({ video, phase, primary, onOpenStyle }: PhaseRowProps):
                 void run(confirm, call).then((ok) => { if (ok) { setConfirm(null); setNote('') } })
               }}
             >
-              {confirm === 'approve' ? 'Approve' : 'Redo'}
+              {confirm === 'approve' ? 'Approve' : confirm === 'restart' ? 'Start over' : 'Redo'}
             </Button>
           </div>
         </div>

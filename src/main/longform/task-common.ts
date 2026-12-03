@@ -34,6 +34,8 @@ export interface TaskContext {
   choice: LongformTaskChoice
   /** Continue: the Claude session to resume. */
   resumeSession: string | null
+  /** Continue found the saved session gone, so this new session picks up from the files (BUG-021). */
+  resumeLost?: boolean
   /** Apply style replaced the video's style since this phase last finished (Next plan, Phase 9). */
   styleRedo?: boolean
   /** Stop. A Claude task ends at once; an agy run is never cut short, only the waits around it. */
@@ -54,6 +56,8 @@ export interface TaskOutcome {
   resumeAfter: string | null
   /** Keep the Claude session, so Continue resumes it (the task was cut short). */
   keepSession: boolean
+  /** Claude Code no longer has the session it was asked to resume, and the run did nothing (BUG-021). */
+  sessionLost?: boolean
 }
 
 export const NO_LOG = 'The task ended without writing its log.'
@@ -106,6 +110,7 @@ export function taskPrompt(context: TaskContext, account: string | null): string
   let prompt = `Use the armaan-longform skill in task mode: ${parts.join(' ')}. Skill folder: ${skill}. Read ${join(skill, 'SKILL.md')} first.`
   if (context.styleRedo && !context.fix) prompt += ` ${STYLE_REDO[context.task] ?? STYLE_REDO_DEFAULT}`
   if (context.resumeSession) prompt += ' You were stopped partway; continue from where the files show you got to.'
+  else if (context.resumeLost) prompt += ' An earlier run of this task was stopped partway; continue from where the files show it got to.'
   if (context.resumeSession && note) prompt += ' Read the note again: it may have changed.'
   // A resumed session may still hold a note the person has since cleared.
   else if (context.resumeSession && context.task === 'animate' && context.chapter && readNoteHistory(context.videoFolder, context.chapter).length > 0) {

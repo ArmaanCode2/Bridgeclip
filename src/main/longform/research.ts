@@ -217,15 +217,35 @@ function checkedResult(raw: unknown): QuoteCheckResult | null {
     source: value.source.slice(0, 40),
     quote: value.quote as number,
     status: value.status as QuoteCheckResult['status'],
-    detail: typeof value.detail === 'string' ? value.detail.slice(0, 300) : null
+    detail: typeof value.detail === 'string' ? value.detail.slice(0, 300) : null,
+    ...(typeof value.hash === 'string' ? { hash: value.hash.slice(0, 64) } : {})
   }
 }
 
-function loadQuoteCheck(video: VideoEntry): ResearchView['quoteCheck'] {
+/**
+ * Ties a saved result to the quote it checked: the source's address and the quote's words. A redo of the
+ * research reuses the ids S1, S2…, so the id and position alone can point at a different quote (BUG-025).
+ */
+function quoteHash(source: ResearchSource, quote: ResearchQuote): string {
+  return createHash('sha256').update(`${source.url ?? ''}\n${quote.text}`).digest('hex').slice(0, 32)
+}
+
+/** The last quote check, keeping only results for quotes that are unchanged since; the rest are counted as out of date. */
+function loadQuoteCheck(video: VideoEntry, sources: ResearchSource[]): ResearchView['quoteCheck'] {
   const raw = record(readJson(join(researchFolder(video), 'quote-check.json'), MAX_SOURCES_BYTES))
   if (!raw || typeof raw.checkedAt !== 'string' || !Array.isArray(raw.results)) return null
-  const results = raw.results.slice(0, MAX_RESULTS).map(checkedResult).filter((result): result is QuoteCheckResult => result !== null)
-  return { checkedAt: raw.checkedAt.slice(0, 40), results }
+  const current = new Map<string, string>()
+  for (const source of sources) source.quotes.forEach((quote, index) => current.set(`${source.id}#${index}`, quoteHash(source, quote)))
+  const results: QuoteCheckResult[] = []
+  let outdated = 0
+  for (const result of raw.results.slice(0, MAX_RESULTS).map(checkedResult)) {
+    if (!result) continue
+    const { hash, ...shown } = result
+    // A check saved before results carried a hash can't be tied to its quotes, so it counts as out of date too.
+    if (hash && current.get(`${shown.source}#${shown.quote}`) === hash) results.push(shown)
+    else outdated++
+  }
+  return { checkedAt: raw.checkedAt.slice(0, 40), results, outdated }
 }
 
 // ---- The research view ----------------------------------------------------------------------------------
@@ -256,10 +276,9 @@ export function researchView(id: unknown): ResearchView {
   const { angles, problem } = loadAngles(video)
   if (problem) problems.push(problem)
 
-  const quoteCheck = loadQuoteCheck(video)
+  const quoteCheck = loadQuoteCheck(video, sources)
   const missing = quoteCheck?.results.filter((result) => result.status === 'not-found').length ?? 0
   if (missing) problems.push(`${plural(missing, 'quote was', 'quotes were')} not found on ${missing === 1 ? 'its' : 'their'} page in the last quote check`)
-
   return {
     sources,
     notesMarkdown: notesFile?.text ?? null,
@@ -458,7 +477,12 @@ export async function checkQuotes(id: unknown): Promise<ResearchView> {
     const { sources } = loadSources(video)
     if (!sources.length) throw new Error('There are no sources to check yet. Run the Research phase first.')
     if (!sources.some((source) => source.quotes.length)) throw new Error('None of the sources has a quote to check.')
-    const results = await checkSourceQuotes(sources)
+    // Each result carries the quote it checked, so a later change to sources.json can't inherit it (BUG-025).
+    const results = (await checkSourceQuotes(sources)).map((result) => {
+      const source = sources.find((entry) => entry.id === result.source)
+      const quote = source?.quotes[result.quote]
+      return source && quote ? { ...result, hash: quoteHash(source, quote) } : result
+    })
     // The check takes a while: a phase may have started, the video may be gone, or the sources may have changed. The research folder is never made here.
     assertIdle(video)
     if (!existsSync(video.folder) || !existsSync(researchFolder(video))) throw new Error('This video’s research folder is gone, so the check wasn’t saved.')

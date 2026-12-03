@@ -28,6 +28,8 @@ const MCP_TOOL_TIMEOUT_MS = 3 * 60 * 60 * 1000
 const STDERR_LIMIT = 16 * 1024
 /** Claude Code's usage-limit wording (the same phrases describeCliFailure matches). */
 const USAGE_LIMIT = /rate limit|usage limit|session limit|you've hit your limit|you’ve hit your limit/i
+/** Claude Code's wording for a session it can't resume (the Style chat matches the same, style-chat.ts). */
+const STALE_RESUME = /no conversation found|session .*not found|could not find (?:session|conversation)/i
 
 export const CLAUDE_TASK_TOOLS = ['Bash', 'Read', 'Glob', 'Grep', 'Skill', 'WebSearch', 'WebFetch', 'TodoWrite', 'Agent', `mcp__${MCP_SERVER_NAME}`]
 
@@ -151,6 +153,7 @@ export async function runClaudeTask(context: TaskContext): Promise<TaskOutcome> 
     if (context.signal.aborted) run.stop()
 
     let usageLimited = false
+    let sawAssistant = false
     let resultError: string | null = null
     let stderr = ''
     run.child.stderr?.on('data', (chunk: Buffer) => { stderr = (stderr + chunk.toString('utf8')).slice(-STDERR_LIMIT) })
@@ -161,6 +164,7 @@ export async function runClaudeTask(context: TaskContext): Promise<TaskOutcome> 
       let event: Record<string, unknown> | null
       try { event = record(JSON.parse(trimmed)) } catch { return }
       if (!event || typeof event.parent_tool_use_id === 'string') return
+      if (event.type === 'assistant') sawAssistant = true
       // Saved at once, so a crash right after still leaves a session to continue or delete.
       if (event.type === 'system' && event.subtype === 'init') {
         // Claude Code has read its connection settings by now.
@@ -189,6 +193,11 @@ export async function runClaudeTask(context: TaskContext): Promise<TaskOutcome> 
     if (context.signal.aborted) return interruptedOutcome(context)
     if (usageLimited || (!resultError && code !== 0 && USAGE_LIMIT.test(stderr))) {
       return outcome('paused', 'Your Claude plan reached its usage limit. Continue this phase after it resets.', null, true)
+    }
+    // The saved session is gone (Claude Code cleaned it up, or it was deleted): resuming it fails the same
+    // way every time, so the runner runs the task once more in a new session (BUG-021).
+    if (context.resumeSession && !sawAssistant && STALE_RESUME.test(`${stderr}\n${resultError ?? ''}`)) {
+      return { ...outcome('blocked', `Claude Code couldn’t continue this phase’s session: ${clip(resultError ?? stderr, 300)}`), sessionLost: true }
     }
     const log = readTaskLog(context, startedAt)
     if (log) return log

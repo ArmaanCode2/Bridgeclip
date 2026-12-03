@@ -32,6 +32,8 @@ export interface QuoteCheckResult {
   quote: number
   status: 'found' | 'not-found' | 'unreadable' | 'no-url'
   detail: string | null
+  /** Saved in research/quote-check.json only: the source's address and the quote's words it checked, hashed (BUG-025). */
+  hash?: string
 }
 
 export interface ResearchAngle {
@@ -57,7 +59,13 @@ export interface ResearchView {
   chosenAngleIndex: number | null
   imported: ImportedReport[]
   /** BridgeClip's own check of each quote against its page (research/quote-check.json). */
-  quoteCheck: { checkedAt: string; results: QuoteCheckResult[] } | null
+  quoteCheck: {
+    checkedAt: string
+    /** Only results for quotes that are unchanged since the check. */
+    results: QuoteCheckResult[]
+    /** Saved results left out: their quote or its source changed since, or the check predates the hashes (BUG-025). */
+    outdated: number
+  } | null
   /** Plain-words problems found reading the files, such as "sources.json is missing". */
   problems: string[]
 }

@@ -18,7 +18,7 @@ export interface VoiceParagraph {
   words: string[]
   /** Pieces of `text` split at sentence ends, each spoken as one item. One piece for most paragraphs. */
   pieces: string[]
-  /** sha256 of `text`, so an edited paragraph is spoken again. */
+  /** sha256 of `text`, so an edited paragraph is spoken again (marked for one the old sentence cut spoke wrong). */
   hash: string
 }
 
@@ -108,23 +108,52 @@ function wordCount(text: string): number {
   return text.split(/\s+/).filter(Boolean).length
 }
 
-/** Pieces of at most MAX_PIECE_WORDS words, cut only after a sentence ends. */
+/**
+ * A sentence ends at . ! ? or … (and any closing quote or bracket) followed by a space or the end of the
+ * text. So "3.5", "$1.2", "U.S." and "example.com" are never cut inside (BUG-023).
+ */
+const SENTENCE_END = /[.!?…]+["'’”)\]]*(?=\s|$)/gu
+/** A period after an initial, a dotted acronym or a title ends no sentence: "J.", "U.S.", "Mr." before a name. */
+const ABBREVIATION = /(?:^|[\s("'‘“])(?:(?:\p{Lu}\.)+|(?:Mr|Mrs|Ms|Dr|Prof|St|Jr|Sr|Mt|vs)\.)$/u
+
+/** Pieces of at most MAX_PIECE_WORDS words, cut only after a sentence ends and sliced from `text` as it is. */
 export function splitAtSentences(text: string, max = MAX_PIECE_WORDS): string[] {
   if (wordCount(text) <= max) return [text]
-  const sentences = text.match(/[^.!?…]+(?:[.!?…]+["'’”)\]]*|$)\s*/g)?.map((part) => part.trim()).filter(Boolean) ?? [text]
+  const ends = [...text.matchAll(SENTENCE_END)]
+    .filter((match) => !ABBREVIATION.test(text.slice(0, match.index + 1)))
+    .map((match) => match.index + match[0].length)
+  if (ends[ends.length - 1] !== text.length) ends.push(text.length)
   const pieces: string[] = []
-  let current = ''
-  for (const sentence of sentences) {
-    const joined = current ? `${current} ${sentence}` : sentence
-    if (current && wordCount(joined) > max) {
-      pieces.push(current)
-      current = sentence
-    } else {
-      current = joined
+  let start = 0
+  let last = 0
+  for (const end of ends) {
+    // A sentence longer than the limit stays whole: it is never cut inside.
+    if (last > start && wordCount(text.slice(start, end)) > max) {
+      pieces.push(text.slice(start, last).trim())
+      start = last
     }
+    last = end
   }
-  if (current) pieces.push(current)
-  return pieces
+  pieces.push(text.slice(start).trim())
+  return pieces.filter(Boolean)
+}
+
+/**
+ * The cut used before BUG-023, kept only to tell which paragraphs it spoke wrong: it split at every
+ * terminator and joined the parts with one space, so "3.5" became "3. 5" and a lone "." could be lost.
+ */
+function oldCutChanged(text: string): boolean {
+  const parts = text.match(/[^.!?…]+(?:[.!?…]+["'’”)\]]*|$)\s*/g)?.map((part) => part.trim()).filter(Boolean) ?? [text]
+  return parts.join(' ') !== text
+}
+
+/**
+ * A paragraph's hash. A long paragraph the old cut changed gets a new one, so its take, made from the
+ * changed words, is spoken again on the next Voice run and shows as changed until then (BUG-023).
+ */
+function paragraphHash(text: string): string {
+  const respeak = wordCount(text) > MAX_PIECE_WORDS && oldCutChanged(text)
+  return createHash('sha256').update(respeak ? `${text}\nsentence-cut-2` : text).digest('hex').slice(0, 16)
 }
 
 export function parseScript(markdown: string): VoiceScript {
@@ -152,7 +181,7 @@ export function parseScript(markdown: string): VoiceScript {
         text,
         words: spokenWords(plain),
         pieces: splitAtSentences(text),
-        hash: createHash('sha256').update(text).digest('hex').slice(0, 16)
+        hash: paragraphHash(text)
       })
     }
     currentId = null
