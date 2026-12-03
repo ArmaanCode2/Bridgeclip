@@ -1092,3 +1092,107 @@ test('submitted and linked clips can be removed as history, never count toward t
     assert.equal(loadMain(source, mocks).automations.listAutomations()[0].content.length, 1000, 'the pruned bank reloads')
   } finally { cleanup() }
 })
+
+test('an automation with a broken or disconnected account can still be paused, edited and have it removed (BUG-018)', async () => {
+  const { dir, cleanup } = tempDir('bridgeclip-automations-broken-')
+  const mock = await createMockZernio({ apiKey: KEY })
+  const previousUrl = process.env.BRIDGECLIP_ZERNIO_API_URL
+  process.env.BRIDGECLIP_ZERNIO_API_URL = mock.apiUrl
+  try {
+    const { electron } = fakeElectron(dir)
+    const main = loadMain("export * as automations from './src/main/automations'; export * as settings from './src/main/settings-store'", { electron })
+    main.settings.replaceApiKey('zernioApiKey', KEY)
+    main.settings.savePublicSettings({ outputDirectory: path.join(dir, 'library'), pythonPath: 'python3' })
+    const [profile] = mock.state.profiles
+    const youtube = mock.addAccount('youtube', profile._id, { username: 'channel' })
+    const instagram = mock.addAccount('instagram', profile._id, { username: 'creator' })
+    const threads = mock.addAccount('threads', profile._id, { username: 'talker' })
+    const [created] = main.automations.createAutomation('Daily')
+    const [yt, ig, th] = [{ platform: 'youtube', accountId: youtube._id }, { platform: 'instagram', accountId: instagram._id }, { platform: 'threads', accountId: threads._id }]
+    const update = { name: 'Daily', enabled: true, profileId: profile._id, metadataMode: 'manual', timezone: 'UTC', times: ['12:00'], youtubeVisibility: 'unlisted', youtubeMadeForKids: false, accounts: [yt, ig, th] }
+    await main.automations.updateAutomation(created.id, update)
+
+    // Instagram's token expires, and Threads is disconnected on the Accounts page.
+    mock.setHealth(instagram._id, { status: 'error', needsReconnect: true, canPost: false })
+    mock.state.accounts = mock.state.accounts.filter((account) => account._id !== threads._id)
+
+    let [saved] = await main.automations.updateAutomation(created.id, { ...update, enabled: false })
+    assert.equal(saved.enabled, false, 'pausing saves')
+    ;[saved] = await main.automations.updateAutomation(created.id, { ...update, enabled: false, name: 'Daily posts', times: ['09:00'] })
+    assert.equal(saved.name, 'Daily posts', 'a paused automation can be edited')
+    await assert.rejects(main.automations.updateAutomation(created.id, { ...update, enabled: true }), /needs reconnection|no longer in this Zernio profile/,
+      'switching on with a broken account is still refused')
+    ;[saved] = await main.automations.updateAutomation(created.id, { ...update, enabled: false, accounts: [yt] })
+    assert.deepEqual(saved.accounts, [yt], 'the broken and the disconnected account can be removed')
+    ;[saved] = await main.automations.updateAutomation(created.id, { ...update, enabled: true, accounts: [yt] })
+    assert.equal(saved.enabled, true, 'without them it switches on')
+    await assert.rejects(main.automations.updateAutomation(created.id, { ...update, enabled: true, accounts: [yt, ig] }), /needs reconnection/,
+      'adding a broken account is refused')
+
+    // An account of a switched-on automation breaks: its times can still change, and it can be paused.
+    mock.setHealth(youtube._id, { status: 'error', needsReconnect: true, canPost: false })
+    ;[saved] = await main.automations.updateAutomation(created.id, { ...update, enabled: true, accounts: [yt], times: ['18:00'] })
+    assert.deepEqual(saved.times, ['18:00'])
+    ;[saved] = await main.automations.updateAutomation(created.id, { ...update, enabled: false, accounts: [yt] })
+    assert.equal(saved.enabled, false)
+  } finally {
+    if (previousUrl === undefined) delete process.env.BRIDGECLIP_ZERNIO_API_URL
+    else process.env.BRIDGECLIP_ZERNIO_API_URL = previousUrl
+    await mock.close()
+    cleanup()
+  }
+})
+
+test('saves that skip the account check never let a broken account post, and the last account comes out by pausing (BUG-018)', async () => {
+  const { dir, cleanup } = tempDir('bridgeclip-automations-broken-run-')
+  const posting = createPostingMock()
+  const mock = await createMockZernio({ apiKey: KEY, extraRoutes: posting.routes })
+  const previousUrl = process.env.BRIDGECLIP_ZERNIO_API_URL
+  const previousPath = process.env.PATH
+  process.env.BRIDGECLIP_ZERNIO_API_URL = mock.apiUrl
+  process.env.PATH = `${previousPath}${path.delimiter}${path.join(ROOT, 'engine-bin')}`
+  try {
+    const library = path.join(dir, 'library')
+    const clip = makeClip(path.join(library, 'clip_01.mp4'))
+    const { electron } = fakeElectron(dir)
+    const main = loadMain("export * as automations from './src/main/automations'; export * as settings from './src/main/settings-store'", { electron })
+    main.settings.replaceApiKey('zernioApiKey', KEY)
+    main.settings.savePublicSettings({ outputDirectory: library, pythonPath: 'python3' })
+    const [profile] = mock.state.profiles
+    const youtube = mock.addAccount('youtube', profile._id, { username: 'channel' })
+    const instagram = mock.addAccount('instagram', profile._id, { username: 'creator' })
+    const [created] = main.automations.createAutomation('Daily')
+    const [yt, ig] = [{ platform: 'youtube', accountId: youtube._id }, { platform: 'instagram', accountId: instagram._id }]
+    const update = { name: 'Daily', enabled: true, profileId: profile._id, metadataMode: 'manual', timezone: 'UTC', times: ['12:00'], youtubeVisibility: 'unlisted', youtubeMadeForKids: false, accounts: [yt] }
+    await main.automations.updateAutomation(created.id, update)
+    await main.automations.addAutomationContent(created.id, [clip])
+
+    // YouTube expires; a retime of the switched-on automation still saves...
+    mock.setHealth(youtube._id, { status: 'error', needsReconnect: true, canPost: false })
+    await main.automations.updateAutomation(created.id, { ...update, times: ['18:00'] })
+    // ...but the post is still refused, and nothing is uploaded.
+    const [run] = await main.automations.runAutomation(created.id)
+    assert.match(run.lastError ?? '', /needs reconnection/)
+    assert.equal(run.content[0].status, 'queued')
+    assert.equal(posting.state.uploads.length, 0)
+
+    // Its last account can't be removed while it is on: the message says to pause first.
+    await assert.rejects(main.automations.updateAutomation(created.id, { ...update, accounts: [] }), /Pause it to remove its last account/)
+    let [saved] = await main.automations.updateAutomation(created.id, { ...update, enabled: false, accounts: [] })
+    assert.deepEqual(saved.accounts, [])
+    assert.equal(saved.enabled, false)
+
+    // A pause sent from a page that still lists a broken account saves too: a paused automation never posts.
+    mock.setHealth(instagram._id, { status: 'error', needsReconnect: true, canPost: false })
+    ;[saved] = await main.automations.updateAutomation(created.id, { ...update, enabled: false, accounts: [ig] })
+    assert.equal(saved.enabled, false)
+    await assert.rejects(main.automations.updateAutomation(created.id, { ...update, enabled: true, accounts: [ig] }), /needs reconnection/,
+      'switching on checks every account')
+  } finally {
+    if (previousUrl === undefined) delete process.env.BRIDGECLIP_ZERNIO_API_URL
+    else process.env.BRIDGECLIP_ZERNIO_API_URL = previousUrl
+    process.env.PATH = previousPath
+    await mock.close()
+    cleanup()
+  }
+})

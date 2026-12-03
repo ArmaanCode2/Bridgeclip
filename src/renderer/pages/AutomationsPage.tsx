@@ -4,11 +4,12 @@ import { DragDropContext, Draggable, Droppable, type DraggableProvided, type Dro
 import { Check, FolderOpen, GripVertical, Info, Pencil, Play, Plus, RefreshCw, Sparkles, Trash2, Workflow, X } from 'lucide-react'
 import { canReorderContent, reorderQueuedContent, hasAutomationWarnings, hasContentWarnings, hasEnhancedMetadata } from '../../shared/automations'
 import { MAX_ENHANCEMENT_GUIDANCE, AUTOMATION_PLATFORMS, needsTikTokReview, nextAutomationContent, type Automation, type AutomationContent, type AutomationContentStatus, type AutomationUpdate, type AutomationSourceGroup } from '../../shared/automations'
-import { isPostableAccount, isValidProfileName } from '../../shared/zernio'
+import { isValidProfileName } from '../../shared/zernio'
+import { AutomationAccountChips } from '../components/AutomationAccountChips'
 import { AutomationTikTokReviewDialog } from '../components/AutomationTikTokReviewDialog'
 import { ZernioStatusCheck } from '../components/ZernioStatusCheck'
 import { AutomationMetadataDialog } from '../components/AutomationMetadataDialog'
-import { PlatformIcon, platformName } from '../components/PlatformIcon'
+import { platformName } from '../components/PlatformIcon'
 import { ActionMenu } from '../components/ui/ActionMenu'
 import { HoverCard } from '../components/ui/HoverCard'
 import { Badge, StatusDot } from '../components/ui/Badge'
@@ -86,7 +87,7 @@ export function AutomationsPage({ onNavigate, onViewLibrary }: { onNavigate: (pa
   const writingGap = useMetadataWriterGap()
   const writingConfigured = writingGap === null
   const writerLabel = useSettingsStore((state) => AI_PROVIDER_LABELS[state.aiProvider])
-  const { accounts, profiles, hydrate, load: loadAccounts, loading: accountsLoading, setProfile, createProfile } = useAccountsStore()
+  const { accounts, profiles, hydrate, load: loadAccounts, loading: accountsLoading, loaded: accountsLoaded, error: accountsError, setProfile, createProfile } = useAccountsStore()
   const [automations, setAutomations] = useState<Automation[]>([])
   const [loaded, setLoaded] = useState(false)
   const [selectedId, setSelectedId] = useState<string | null>(() => {
@@ -230,7 +231,10 @@ export function AutomationsPage({ onNavigate, onViewLibrary }: { onNavigate: (pa
 
   const save = async (): Promise<void> => {
     if (!selected || !draft) return
-    const result = await mutate('save', () => getApi().automations.update(selected.id, draft), 'Changes saved.')
+    // A switched-on automation needs an account, so taking out its last one pauses it (BUG-018).
+    const pausing = draft.enabled && draft.accounts.length === 0
+    const next = pausing ? { ...draft, enabled: false } : draft
+    const result = await mutate('save', () => getApi().automations.update(selected.id, next), pausing ? 'Saved and paused: it has no accounts left.' : 'Changes saved.')
     const updated = result?.find((automation) => automation.id === selected.id)
     if (updated) setDraft(draftFor(updated))
   }
@@ -570,38 +574,9 @@ export function AutomationsPage({ onNavigate, onViewLibrary }: { onNavigate: (pa
                       <p className="flex h-7 items-center text-2xs text-ink-subtle">Choose a profile first.</p>
                     ) : (
                       <div role="group" aria-labelledby="automation-accounts" className="flex flex-wrap items-center gap-1">
-                        {connected.length === 0 && <p className="mr-1 text-2xs text-ink-muted">No supported accounts in this profile yet.</p>}
-                        {connected.map((account) => {
-                          const available = isPostableAccount(account)
-                          const checked = draft.accounts.some((item) => item.accountId === account.id)
-                          const handle = account.username ? `@${account.username}` : account.displayName || 'Connected account'
-                          return (
-                            <button
-                              key={account.id}
-                              type="button"
-                              role="checkbox"
-                              aria-checked={checked}
-                              aria-label={`${handle} on ${platformName(account.platform)}`}
-                              title={available ? platformName(account.platform) : `${platformName(account.platform)}: reconnect in Accounts`}
-                              disabled={!available}
-                              onClick={() => setDraft({ ...draft, accounts: checked ? draft.accounts.filter((item) => item.accountId !== account.id) : [...draft.accounts, { accountId: account.id, platform: account.platform as AutomationUpdate['accounts'][number]['platform'] }] })}
-                              className={cn(
-                                'group/chip inline-flex h-7 max-w-[200px] items-center gap-1.5 rounded-full border pl-0.5 pr-2.5 text-xs transition-colors duration-150',
-                                checked
-                                  ? 'border-accent/60 bg-accent/[0.14] text-ink'
-                                  : 'border-white/[0.08] bg-white/[0.03] text-ink-muted hover:border-white/[0.14] hover:text-ink',
-                                !available && 'cursor-not-allowed opacity-50 hover:border-white/[0.08] hover:text-ink-muted'
-                              )}
-                            >
-                              <PlatformIcon
-                                platform={account.platform}
-                                className={cn('h-[22px] w-[22px] rounded-full transition-[filter,opacity] duration-150 [&_svg]:h-3 [&_svg]:w-3', !checked && 'opacity-70 grayscale group-hover/chip:opacity-100 group-hover/chip:grayscale-0')}
-                              />
-                              <span className="truncate">{handle}</span>
-                              {checked && <Check aria-hidden className="-mr-0.5 h-3 w-3 shrink-0 text-accent" strokeWidth={3} />}
-                            </button>
-                          )
-                        })}
+                        <AutomationAccountChips connected={connected} selected={draft.accounts} accountsLoaded={accountsLoaded} accountsError={Boolean(accountsError)}
+                          onChange={(accounts) => setDraft({ ...draft, accounts })} />
+
                         <button
                           type="button"
                           disabled={Boolean(busy)}

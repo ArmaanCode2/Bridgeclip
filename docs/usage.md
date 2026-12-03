@@ -122,6 +122,8 @@ The trash action asks for confirmation before permanently deleting the run folde
 
 Connect social accounts with your own Zernio account and API key to post or schedule clips. Metadata enhancement uses your AI provider. For platform-specific drafts, scheduling consent and required TikTok reviews, see [publishing and metadata](automation-metadata.md). **BridgeClip must be open for daily automations to run.**
 
+If an automation's account can't post (it needs reconnecting, its profile is over its limit, or it was disconnected in Zernio), its chip stays in the automation's account list with the reason, such as **Reconnect** or **Not connected**. Click it, then **Save changes**, to take that account out; taking out the last account of a switched-on automation pauses it. You can still pause, rename or retime the automation meanwhile. Switching an automation on, or moving it to another profile, checks that all of its accounts can post, and adding an account checks that account. Every scheduled post checks all of them again.
+
 ### Organize the content bank
 
 In **Automations**, drag a queued clip’s handle to change its order with animated movement and automatic scrolling. For keyboard sorting, focus the handle, press Space to pick up the clip, use the Up/Down arrow keys, then press Space to drop or Escape to cancel. Submitted or uncertain items stay in place. The bank separates **Queued**, **Needs attention** (when needed), and **Submitted** clips. The Queued heading shows the next posting slot and its timezone, or indicates that scheduling is paused or unconfigured. Hover or focus each row’s info icon for its added/submitted timestamps, source, caption and metadata status.

@@ -866,6 +866,10 @@ export function createBridgeClipTools(host: ToolHost): AssistantToolSpec[] {
           const known = await socialAccounts()
           accounts = (input.accountIds as string[]).map((id) => {
             const account = known.find((item) => item.id === id)
+            // An account already in the automation may stay after it was disconnected, so removing a
+            // different one still works; switching on checks every account (BUG-018).
+            const saved = automation.accounts.find((item) => item.accountId === id)
+            if (!account && saved) return saved
             if (!account) throw new AssistantToolError(`No connected account ${id}. Call list_social_accounts.`)
             if (!(AUTOMATION_PLATFORMS as readonly string[]).includes(account.platform)) throw new AssistantToolError(`${account.platform} can’t be used in automations.`)
             return { accountId: id, platform: account.platform as AutomationUpdate['accounts'][number]['platform'] }

@@ -464,9 +464,26 @@ export function createAutomation(rawName: unknown): Automation[] {
 export async function updateAutomation(id: unknown, raw: unknown): Promise<Automation[]> {
   const { workspace, automation } = find(id)
   if (busy.has(automation.id)) throw new Error('Wait for the current operation to finish.')
+  const asked = raw as Partial<AutomationUpdate> | null
+  if (automation.enabled && asked?.enabled === true && Array.isArray(asked.accounts) && asked.accounts.length === 0) {
+    throw new Error('An automation that is on needs at least one account. Pause it to remove its last account.')
+  }
   const update = validatedUpdate(raw)
-  if (update.profileId) checkProfileAccounts(await getZernioOverview(), update.profileId, update.accounts)
-  if (currentWorkspace() !== workspace || !cached.includes(automation) || busy.has(automation.id)) throw new Error('Automation changed while saving. Try again.')
+  // Accounts are checked only when the saved automation will be on, where a save could send a post
+  // to an account that can't take it: switching on or moving to another profile checks every account,
+  // adding one checks that one. A paused automation never posts, so pausing it, editing it, or removing
+  // an account that needs reconnecting (or was disconnected) always saves (BUG-018). runAutomation
+  // checks every account again before each post.
+  const savedAccounts = new Set(automation.accounts.map((account) => `${account.platform}:${account.accountId}`))
+  const added = update.accounts.filter((account) => !savedAccounts.has(`${account.platform}:${account.accountId}`))
+  const checkAll = (update.enabled && !automation.enabled) || update.profileId !== automation.profileId
+  const decidedOn = JSON.stringify([automation.enabled, automation.profileId, automation.accounts])
+  if (update.enabled && update.profileId && (checkAll || added.length > 0)) {
+    checkProfileAccounts(await getZernioOverview(), update.profileId, checkAll ? update.accounts : added)
+  }
+  // What was checked rests on the automation as it was before the wait; another save meanwhile wins.
+  if (currentWorkspace() !== workspace || !cached.includes(automation) || busy.has(automation.id) ||
+      JSON.stringify([automation.enabled, automation.profileId, automation.accounts]) !== decidedOn) throw new Error('Automation changed while saving. Try again.')
   const previous = { ...automation, content: automation.content.map((item) => ({ ...item })) }
   const previousReviews = new Map(automation.content.map((item) => [item.id, reviews.get(item.id)]))
   try {

@@ -18,6 +18,7 @@ const bundled = buildSync({
       export { AccountsPage } from './src/renderer/pages/AccountsPage';
       export { SettingsPage } from './src/renderer/pages/SettingsPage';
       export { SettingsLoadError, UnreadableKeysNotice } from './src/renderer/components/SettingsRecovery';
+      export { AutomationAccountChips } from './src/renderer/components/AutomationAccountChips';
       export { usePostsStore } from './src/renderer/store/use-posts-store';
       export { useAccountsStore } from './src/renderer/store/use-accounts-store';
       export { useSettingsStore } from './src/renderer/store/use-settings-store';
@@ -51,7 +52,7 @@ const mod = { exports: {} }
 new Function('module', 'exports', 'require', bundled)(mod, mod.exports, require)
 const {
   localFileUrl, youtubeId, sourceLabel, errorMessage, clipFilePath, SourcePicker, ClipList, PostsPage, AccountsPage, SettingsPage,
-  SettingsLoadError, UnreadableKeysNotice,
+  SettingsLoadError, UnreadableKeysNotice, AutomationAccountChips,
   usePostsStore, useAccountsStore, useSettingsStore, parseJobOutput
 } = mod.exports
 
@@ -284,4 +285,38 @@ test('keys this computer could not decrypt are named, with a way to enter them a
   assert.match(html, />Open settings</)
   assert.match(html, />Forget…</, 'forgetting asks first')
   assert.equal(render(React.createElement(UnreadableKeysNotice, { keys: [], ...props })), '')
+})
+
+test('an automation account that needs reconnecting or was disconnected can be removed from its chip (BUG-018)', () => {
+  const account = (id, platform, health = {}) => ({ id, platform, username: id, displayName: null, profileId: 'profile-1', isActive: true, health: 'healthy', needsReconnect: false, issue: null, canPost: true, ...health })
+  const connected = [
+    account('ok-yt', 'youtube'),
+    account('broken-ig', 'instagram', { needsReconnect: true, canPost: false }),
+    account('broken-fb', 'facebook', { needsReconnect: true, canPost: false })
+  ]
+  // Selected: the healthy one, the broken Instagram, and a Threads account Zernio no longer lists.
+  const selected = [{ accountId: 'ok-yt', platform: 'youtube' }, { accountId: 'broken-ig', platform: 'instagram' }, { accountId: 'gone-th', platform: 'threads' }]
+  const props = { connected, selected, accountsLoaded: true, accountsError: false, onChange: () => {} }
+  const html = render(React.createElement(AutomationAccountChips, props))
+  const chip = (label) => [...html.matchAll(/<button[^>]*>/g)].map((match) => match[0]).find((tag) => tag.includes(label))
+  assert.ok(chip('@broken-ig'), 'the broken selected account is shown')
+  assert.doesNotMatch(chip('@broken-ig'), /disabled/, 'and can be clicked to remove it')
+  assert.match(chip('@broken-ig'), /aria-checked="true"/)
+  assert.match(chip('@broken-ig'), /reconnect/i)
+  assert.match(chip('@broken-fb'), /disabled/, 'a broken account that is not selected cannot be added')
+  assert.ok(chip('no longer in this profile'), 'a disconnected selected account still has a chip')
+  assert.doesNotMatch(chip('no longer in this profile'), /disabled/)
+  assert.match(html, /Threads account/)
+  assert.match(html, /Not connected/)
+  assert.doesNotMatch(html, /No supported accounts/, 'no line contradicting the chips')
+
+  const loading = render(React.createElement(AutomationAccountChips, { ...props, connected: [], accountsLoaded: false }))
+  assert.doesNotMatch(loading, /Not connected/, 'nothing is called disconnected before the accounts have loaded')
+  const failed = render(React.createElement(AutomationAccountChips, { ...props, connected: [], accountsError: true }))
+  assert.match(failed, /Status unknown/, 'after a failed refresh, saved accounts can still be taken out')
+  assert.doesNotMatch(failed, /Not connected/)
+
+  const overLimit = render(React.createElement(AutomationAccountChips, { ...props, connected: [account('busy-yt', 'youtube', { overLimit: true })], selected: [{ accountId: 'busy-yt', platform: 'youtube' }] }))
+  assert.match(overLimit, /Over limit/, 'the label names why it can’t post')
+  assert.doesNotMatch(overLimit, />Reconnect</)
 })

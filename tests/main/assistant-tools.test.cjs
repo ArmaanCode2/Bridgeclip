@@ -137,7 +137,7 @@ function automationFixture(extra = {}) {
 }
 
 /** The tools with an in-memory automations module, so nothing touches the real store. */
-function loadAutomationTools(t, automation) {
+function loadAutomationTools(t, automation, { zernioAccounts = null } = {}) {
   const { dir, cleanup } = tempDir('bridgeclip-assistant-automations-')
   t.after(cleanup)
   const { electron } = fakeElectron(dir)
@@ -154,14 +154,29 @@ function loadAutomationTools(t, automation) {
     updateAutomation: async (...args) => { state.calls.push(['update', ...args]); return list() },
     runAutomation: async (...args) => { state.calls.push(['run', ...args]); return list() }
   }
-  const mod = loadMain("export * from './src/main/assistant/bridgeclip-tools'", {
+  const mod = loadMain("export * from './src/main/assistant/bridgeclip-tools'; export * as settings from './src/main/settings-store'", {
     electron: { ...electron, dialog: {} },
     '../automations': fake,
-    '../zernio/service': { getZernioOverview: async () => ({ accounts: [] }), readCachedOverview: () => null }
+    '../zernio/service': { getZernioOverview: async () => ({ accounts: zernioAccounts ?? [] }), readCachedOverview: () => null }
   })
+  // Tools that read the connected accounts need a saved Zernio key.
+  if (zernioAccounts) mod.settings.replaceApiKey('zernioApiKey', 'zernio-test-key')
   const tools = mod.createBridgeClipTools({ getMainWindow: () => null, dataChanged: () => {}, navigate: () => {} })
   return { tool: (name) => tools.find((item) => item.name === name), state }
 }
+
+test('update_automation keeps a saved account that was disconnected, so removing another still works (BUG-018)', async (t) => {
+  const zernioAccount = (id, platform) => ({ id, platform, username: id, displayName: null, profileId: 'profile-1', isActive: true, health: 'healthy', needsReconnect: false, issue: null, canPost: true })
+  const saved = [{ accountId: 'acc-yt', platform: 'youtube' }, { accountId: 'acc-gone', platform: 'threads' }, { accountId: 'acc-ig', platform: 'instagram' }]
+  const { tool, state } = loadAutomationTools(t, automationFixture({ enabled: false, accounts: saved }), {
+    zernioAccounts: [zernioAccount('acc-yt', 'youtube'), zernioAccount('acc-ig', 'instagram')]
+  })
+  // Take Instagram out while the disconnected Threads account is still saved.
+  await tool('update_automation').run({ automationId: 'auto-1', accountIds: ['acc-yt', 'acc-gone'] }, {})
+  assert.deepEqual(state.calls.at(-1)[2].accounts, [saved[0], saved[1]])
+  await assert.rejects(tool('update_automation').run({ automationId: 'auto-1', accountIds: ['acc-yt', 'acc-new'] }, {}), /No connected account acc-new/,
+    'a new account must be connected')
+})
 
 test('queue changes to an enabled automation ask first; a switched-off one does not (BUG-012)', async (t) => {
   const on = loadAutomationTools(t, automationFixture())
