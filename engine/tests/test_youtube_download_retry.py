@@ -89,6 +89,35 @@ def test_a_source_over_20_gb_at_every_resolution_says_so(service, monkeypatch, t
     assert not list(tmp_path.iterdir())
 
 
+def test_a_youtube_fragment_that_never_arrives_fails_the_attempt(service, monkeypatch, tmp_path):
+    """BUG-042: yt-dlp skips a lost fragment by default and reports success, leaving a hole in the source."""
+    runs = oversize_youtube(monkeypatch, service, too_large_runs=0)
+    asyncio.run(service.download_video(URL, str(tmp_path)))
+    assert runs and all(run['skip_unavailable_fragments'] is False for run in runs)
+
+
+LOST_FRAGMENT = ["ERROR: Got error: HTTP Error 404: Not Found. Giving up after 10 retries",
+                 "ERROR: fragment 12 not found, unable to continue"]
+
+
+@pytest.mark.parametrize("message", LOST_FRAGMENT)
+def test_a_lost_fragment_is_retried_with_fresh_links(service, monkeypatch, tmp_path, message):
+    """A fragment's link went stale mid-download (BUG-042): fresh links, not 'video unavailable'."""
+    runs, sleeps = fake_youtube(monkeypatch, service, [message])
+    asyncio.run(service.download_video(URL, str(tmp_path)))
+    assert len(runs) == 2 and sleeps == [2]
+    assert (tmp_path / 'source.mp4').read_bytes() == b'media'
+
+
+@pytest.mark.parametrize("message", LOST_FRAGMENT)
+def test_a_fragment_lost_on_every_try_is_not_called_unavailable(service, monkeypatch, tmp_path, message):
+    runs, _ = fake_youtube(monkeypatch, service, [message] * 5)
+    with pytest.raises(module.VideoDownloadError) as caught:
+        asyncio.run(service.download_video(URL, str(tmp_path)))
+    assert len(runs) == module.YOUTUBE_TRANSIENT_ATTEMPTS
+    assert caught.value.reason is None, "the general download failure, not 'unavailable, private or removed'"
+
+
 def test_one_forbidden_media_url_is_retried_with_fresh_extraction(service, monkeypatch, tmp_path):
     runs, sleeps = fake_youtube(monkeypatch, service, [FORBIDDEN])
     asyncio.run(service.download_video(URL, str(tmp_path)))

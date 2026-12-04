@@ -323,6 +323,11 @@ export function rescanInFlight(videoId: string): boolean {
   return [...rescans.keys()].some((key) => key.startsWith(`${videoId}:`))
 }
 
+/** How many hand scans run now, for Restart to update (BUG-050). */
+export function rescansRunning(): number {
+  return rescans.size
+}
+
 /** Stops every hand scan (quit). Each one ends without saving. */
 export function stopRescans(): void {
   for (const { abort } of rescans.values()) abort.abort()

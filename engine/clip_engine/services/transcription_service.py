@@ -10,6 +10,7 @@ import tempfile
 import logging
 import os
 import random
+import re
 import stat
 import subprocess
 import wave
@@ -439,6 +440,31 @@ def find_sentence_start_boundary(
     return max(word_starts) if word_starts else timestamp_ms
 
 
+# Words within this distance of a chunk cut are reconciled with the other chunk's copy (BUG-043): the
+# overlap each side is one second, and the same word timed by two requests lands well within a quarter.
+CUT_WINDOW_SECONDS = 1.0
+SAME_WORD_SECONDS = 0.25
+
+
+def _word_token(word: str) -> str:
+    return re.sub(r"[^\w']+", "", word.lower())
+
+
+def _boundary_twin(tail: list[dict], word: str, midpoint: float, matched: set[int]) -> Optional[int]:
+    """The previous chunk's copy of this word at the cut: the same token, closest in time, not yet paired."""
+    token = _word_token(word)
+    if not token:
+        return None
+    best = None
+    for i, other in enumerate(tail):
+        if i in matched or other["token"] != token:
+            continue
+        gap = abs(other["mid"] - midpoint)
+        if gap <= SAME_WORD_SECONDS and (best is None or gap < abs(tail[best]["mid"] - midpoint)):
+            best = i
+    return best
+
+
 class TranscriptionService:
     """OpenRouter speech recognition with word timing for captions."""
 
@@ -613,6 +639,8 @@ class TranscriptionService:
             if getattr(self.settings, "clipping_mode", "quality") == "advanced":
                 models = [primary]
         chunk_count = max(1, math.ceil(duration / TRANSCRIPTION_CHUNK_SECONDS))
+        # The previous chunk's words near the cut this chunk starts at, to reconcile the overlap (BUG-043).
+        tail: list[dict] = []
         with tempfile.TemporaryDirectory(prefix="clip-transcribe-", dir=os.path.dirname(audio_path)) as work:
             for index in range(chunk_count):
                 core_start = index * TRANSCRIPTION_CHUNK_SECONDS
@@ -646,12 +674,29 @@ class TranscriptionService:
                 if local and not locked_language and parsed.language and confident and \
                         sum(len(segment.words) for segment in parsed.segments) >= MIN_WORDS_TO_LOCK_LANGUAGE:
                     locked_language = parsed.language
+                shift_ms = round((start + timeline_offset_seconds) * 1000)
+                last_chunk = index == chunk_count - 1
+                next_tail: list[dict] = []
+                matched: set[int] = set()
                 for segment in parsed.segments:
                     words = []
                     for word in segment.words:
                         midpoint = (word.start_time_ms + word.end_time_ms) / 2000 + start
-                        if core_start <= midpoint < core_end:
-                            shift_ms = round((start + timeline_offset_seconds) * 1000)
+                        # The last chunk also keeps a final word whose reported end runs past the audio.
+                        kept = core_start <= midpoint and (
+                            midpoint < core_end or (last_chunk and word.start_time_ms / 1000 + start < core_end))
+                        # Each request times the words at a cut on its own, so a word can land on both sides
+                        # of the midpoint test or on neither. Pair it with the previous chunk's copy: the same
+                        # word close in time is one word, kept exactly once (BUG-043).
+                        if tail and abs(midpoint - core_start) <= CUT_WINDOW_SECONDS:
+                            twin = _boundary_twin(tail, word.word, midpoint, matched)
+                            if twin is not None:
+                                matched.add(twin)
+                                if tail[twin]["kept"] == kept:
+                                    kept = not kept
+                        if not last_chunk and abs(midpoint - core_end) <= CUT_WINDOW_SECONDS:
+                            next_tail.append({"token": _word_token(word.word), "mid": midpoint, "kept": kept})
+                        if kept:
                             words.append(TranscriptWord(word.word, word.start_time_ms + shift_ms, word.end_time_ms + shift_ms))
                     if words:
                         # Diarization IDs only identify speakers within one API
@@ -662,6 +707,7 @@ class TranscriptionService:
                             label = f"C{chunk_offset + index + 1}{label}"
                         segments.append(TranscriptSegment(words[0].start_time_ms, words[-1].end_time_ms,
                                                           " ".join(w.word for w in words), label, words))
+                tail = next_tail
                 # What is transcribed so far, saved by the caller so a failed run can continue after this chunk.
                 saved = getattr(self, "chunk_callback", None)
                 if saved and index + 1 < chunk_count:

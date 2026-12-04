@@ -234,6 +234,11 @@ const TRANSCRIBE_TIMEOUT_MS = 30 * 60_000
 const transcribing = new Set<ChildProcess>()
 
 /** Stops Whisper runs for titles and captions, so none outlives the app. */
+/** Local Whisper transcriptions running now, for Restart to update (BUG-050). */
+export function localTranscriptionsRunning(): number {
+  return transcribing.size
+}
+
 export function stopLocalTranscriptions(): void {
   for (const child of transcribing) child.kill()
   transcribing.clear()

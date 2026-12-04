@@ -299,6 +299,22 @@ class TestJevParseBoundaries:
         planner._current_video_duration = 50
         assert planner._parse_clip_plan_response(completion([clip(-1, 10), clip(1, 60), clip(float('nan'), 20), clip(True, 20)])).segments == []
 
+    def test_upload_notes_never_fail_saving_on_odd_tags(self, tmp_path):
+        """BUG-041: a numeric tag raised TypeError after every longform episode had rendered."""
+        from clip_engine.services.intelligence_planner import ClipPlanSegment
+        segment = ClipPlanSegment(0, 60000, .9, summary='Episode', tags=[2024, 'ai'])
+        path = tmp_path / 'notes.txt'
+        AIClippingPipeline._write_upload_notes(str(path), segment)
+        assert 'Tags: 2024, ai' in path.read_text(encoding='utf-8')
+
+    def test_jev_candidate_tags_are_cleaned_too(self):
+        """BUG-041: tags were copied through as the model sent them."""
+        tr = make_transcript(10)
+        planner = make_planner(tr, jev=True)
+        candidate = {**clip(tr[0].start_time_ms / 1000, tr[2].end_time_ms / 1000), "tags": [7, "Tech", None, "Tech"]}
+        segments = planner._parse_clip_plan_response(completion([candidate])).segments
+        assert [s.tags for s in segments] == [["7", "Tech"]]
+
     def test_empty_clip_list_is_preserved(self):
         assert make_planner(make_transcript(), jev=True)._parse_clip_plan_response(completion([])).segments == []
 
@@ -649,3 +665,19 @@ class TestJevOffPipeline:
         # The cued pause just before the clip pulls its setup line back in.
         assert request.start_time_ms == tr[31].start_time_ms
         assert request.editorial_context["protected_source"]
+
+
+ODD_VALUES = [None, "text", 7, {"a": 1}, [None, 3, {"x": 1}]]
+OPTIONAL_FIELDS = ["scores", "virality_score", "moment", "emphasis", "skip", "chapters", "description", "summary", "tags"]
+
+
+@pytest.mark.parametrize("jev", [False, True], ids=["bounded", "jev"])
+@pytest.mark.parametrize("field", OPTIONAL_FIELDS)
+def test_one_pick_with_an_odd_field_never_fails_the_reply(field, jev):
+    """BUG-041: a non-strict model's null or wrongly typed field must cost at most that pick, never the reply."""
+    tr = make_transcript(30)
+    planner = make_planner(tr, ranges=["short"], jev=jev)
+    good = clip(tr[0].start_time_ms / 1000, tr[9].end_time_ms / 1000)
+    odd = [{**clip(tr[12].start_time_ms / 1000, tr[22].end_time_ms / 1000), field: value} for value in ODD_VALUES]
+    segments = planner._parse_clip_plan_response(completion([good, *odd])).segments
+    assert any(abs(s.start_time_ms - tr[0].start_time_ms) <= 1000 for s in segments)

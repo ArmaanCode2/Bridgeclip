@@ -543,6 +543,11 @@ export function releaseAttempt(attemptId: string, { startNew = false }: { startN
   saveAttempts()
 }
 
+/** Uploads in progress, for Restart to update (BUG-050). */
+export function uploadsRunning(): number {
+  return running.size
+}
+
 export function cancelUpload(attemptId: unknown): void {
   if (typeof attemptId === 'string') running.get(attemptId)?.abort()
 }

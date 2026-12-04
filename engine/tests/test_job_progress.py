@@ -70,7 +70,7 @@ def test_encoding_progress_stays_monotonic_across_legacy_ffmpeg_retry(monkeypatc
     calls = []
 
     @contextmanager
-    def media_process(cmd):
+    def media_process(cmd, **_options):
         calls.append(cmd)
         legacy = '-filter_complex_script' in cmd
         stderr = b'' if legacy else (

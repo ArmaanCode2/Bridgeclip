@@ -96,3 +96,51 @@ def test_frame_checks_on_a_custom_endpoint_wait_at_most_five_minutes():
     client = asyncio.run(analyzer._get_client())
     assert client.timeout.read == la.VISION_TIMEOUT_LIMIT_SECONDS == 300.0
     asyncio.run(client.aclose())
+
+
+def analyzer_answering(monkeypatch, content, cost=0.0):
+    """An analyzer on Gemini whose vision model always answers with `content`."""
+    analyzer, calls = analyzer_with(monkeypatch, [None])
+
+    async def fake_completion(client, payload, settings=None):
+        calls.append(payload)
+        return {"model": "gemini-test", "choices": [{"message": {"content": content}}]}, {"cost": cost}
+
+    monkeypatch.setattr(la, "ai_chat_completion", fake_completion)
+    return analyzer, calls
+
+
+@pytest.mark.parametrize("content", [
+    '[{"layout": "talking_head"}]',
+    '{"layout": "two_shot", "cam_box": 5}',
+    '{"layout": "two_shot", "people": "everyone"}',
+    '{"layout": ["talking_head"]}',
+    '{"cam_box": []}',
+    '"talking_head"',
+], ids=["list", "number box", "string people", "list layout", "no layout", "string"])
+def test_an_answer_of_the_wrong_shape_is_neither_used_nor_cached_but_is_paid_for(monkeypatch, content):
+    """BUG-048: valid JSON of the wrong shape raised out of analysis, and was cached for later shots."""
+    analyzer, calls = analyzer_answering(monkeypatch, content, cost=0.004)
+    assert classify(analyzer, 50) == (None, 0.004), "the request was still billed"
+    assert analyzer._vision_cache == []
+    assert classify(analyzer, 50)[0] is None and len(calls) == 2, "the next matching shot asks again"
+
+
+def test_null_fields_read_as_empty_and_the_answer_is_kept(monkeypatch):
+    """A null box is a near miss of the schema's [] and worked before: it must not cost a request per shot."""
+    content = '{"layout": "screen_cam", "cam_box": [700, 750, 950, 980], "screen_box": null, "screen_focus": null, "people": null}'
+    analyzer, calls = analyzer_answering(monkeypatch, content)
+    answer = classify(analyzer, 50)[0]
+    assert answer == {"layout": "screen_cam", "cam_box": [700, 750, 950, 980], "screen_box": [], "screen_focus": [], "people": []}
+    assert classify(analyzer, 50)[0] == answer and len(calls) == 1, "cached for the next matching shot"
+
+
+@pytest.mark.parametrize("result", [
+    {"layout": "two_shot", "people": None, "cam_box": None, "screen_box": None, "screen_focus": None},
+    {"layout": "screen_cam", "cam_box": "x", "people": 3},
+    ["talking_head"],
+])
+def test_merging_tolerates_missing_or_null_fields(result):
+    heuristic = ShotLayout(start_ms=0, end_ms=1000, layout=LayoutType.TALKING_HEAD)
+    merged = la.merge_vision_result(heuristic, result, 1920, 1080)
+    assert merged.layout in LayoutType.ALL

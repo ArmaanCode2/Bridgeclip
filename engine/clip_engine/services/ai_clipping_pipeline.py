@@ -1839,7 +1839,7 @@ class AIClippingPipeline:
         if len(segment.output_chapters) >= 3:
             lines += [f"{stamp(t_ms)} {title}" for t_ms, title in segment.output_chapters] + [""]
         if segment.tags:
-            lines.append("Tags: " + ", ".join(segment.tags))
+            lines.append("Tags: " + ", ".join(str(tag) for tag in segment.tags))
         try:
             with open(path, "w", encoding="utf-8") as f:
                 f.write("\n".join(lines).strip() + "\n")

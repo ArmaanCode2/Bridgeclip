@@ -46,6 +46,17 @@ export type UpdateStatus = UpdateState['status']
 export const UPDATE_CHECK_DELAY_MS = 15_000
 export const UPDATE_CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000
 
+/** Restart to update, confirmed after the person saw what a restart stops (BUG-050). */
+export interface UpdateInstallRequest {
+  confirmed?: boolean
+}
+
+/**
+ * What Restart to update did: started the installer; refused, because something must not be cut short
+ * (`reason`, shown as written); or needs the person to confirm the work a restart stops (`confirm`, in words).
+ */
+export type UpdateInstallAnswer = { started: true } | { started: false; reason: string } | { started: false; confirm: string[] }
+
 /**
  * A short, user-facing reason for a failed check or download. Error text from
  * the network stack or electron-updater can include URLs and paths, so only

@@ -1,6 +1,8 @@
 """Export quality: x264 medium CRF 18, NVENC with a CPU fallback, source frame rates, two-pass loudness."""
 
 import asyncio
+import shutil
+import subprocess
 from types import SimpleNamespace
 
 import pytest
@@ -228,6 +230,16 @@ class TestReviewFindings:
         # Nothing cut: the whole window, as before.
         asyncio.run(svc._measure_loudness("in.mp4", 0, 5_000, [(0, 5_000)]))
         assert "aselect" not in commands[1][commands[1].index("-af") + 1]
+
+    @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs FFmpeg")
+    def test_a_heavily_cut_edit_is_still_measured(self, tmp_path):
+        """BUG-049: FFmpeg's parser rejects one '+' chain of about 100 terms; 150 pieces fell back to single pass."""
+        source = tmp_path / "tone.m4a"
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=40",
+                        "-c:a", "aac", str(source)], check=True, timeout=60)
+        keeps = [(i * 200, i * 200 + 100) for i in range(150)]
+        svc = RenderingService.__new__(RenderingService)
+        assert asyncio.run(svc._measure_loudness(str(source), 0, 40_000, keeps)) is not None
 
     @pytest.mark.parametrize("measured, linear", [
         ({"input_i": "-24", "input_tp": "-16", "input_lra": "6"}, True),

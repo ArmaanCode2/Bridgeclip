@@ -14,7 +14,7 @@ import { onVoiceTurnFree, voiceChanging, voiceLabBusy } from './qwen-turn'
 import { setLongformWindow, longformWindow, sendToWindow } from './events'
 import { checkedChoice, loadLongformSettings, longformDataFolder } from './settings'
 import { interruptedOutcome, outcome, type AgyRunReport, type TaskContext, type TaskOutcome } from './task-common'
-import { chapterRenderView, glitchWhere, rescanInFlight, scanChapterRender, stopRescans } from './chapter-render'
+import { chapterRenderView, glitchWhere, rescanInFlight, rescansRunning, scanChapterRender, stopRescans } from './chapter-render'
 import { checkedNoteText, markNoteUsed, readChapterNote, saveChapterNote } from './chapter-notes'
 import { chapterSource, renderChapterVideo, renderWorkers } from './hyperframes-cli'
 import { backUpNotes, markFixRun, notesProblem, openNoteCount } from './review-notes'
@@ -112,6 +112,14 @@ function changed(): void {
     logger.warn('longform.runner.not_saved', {})
   }
   sendToWindow('longform:runner', snapshot)
+}
+
+/**
+ * Long-form work a quit stops, for Restart to update (BUG-050): running tasks, chapter drafts, and render
+ * scans (Keep this render, Scan again). Queued phases and limit waits start again on the next launch.
+ */
+export function longformTasksRunning(): number {
+  return active.size + drafts.size + keeping.size + rescansRunning()
 }
 
 function liveFor(videoId: string): Map<string, LivePhase> {

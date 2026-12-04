@@ -10,6 +10,8 @@ export interface ConfirmRequest {
   confirmAriaLabel?: string
   /** `danger` (default) for destructive actions; `primary` to go ahead after a warning. */
   tone?: 'danger' | 'primary'
+  /** A notice to acknowledge: one button and no Cancel. */
+  notice?: boolean
   onConfirm: () => void
 }
 
@@ -44,8 +46,9 @@ export function ConfirmDialog({ request, onClose }: { request: ConfirmRequest; o
         <p className="mt-1.5 text-sm text-ink-muted" data-selectable>{request.body}</p>
       </div>
       <DialogFooter>
-        <Button ref={cancelRef} onClick={onClose}>Cancel</Button>
+        {!request.notice && <Button ref={cancelRef} onClick={onClose}>Cancel</Button>}
         <Button
+          ref={request.notice ? cancelRef : undefined}
           variant={request.tone ?? 'danger'}
           aria-label={request.confirmAriaLabel}
           onClick={() => { onClose(); request.onConfirm() }}

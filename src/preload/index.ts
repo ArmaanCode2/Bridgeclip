@@ -21,7 +21,7 @@ import type { ClipJobRequest, JobSnapshot } from '../shared/jobs'
 import type { MetadataEnhancement, AutomationSourceGroup, AutomationBatchResult, AutomationSourceContext, Automation, AutomationUpdate, AutomationTikTokReview, AutomationTikTokReviewUpdate } from '../shared/automations'
 import type { LibraryClipPostingStatus, LibraryEnhancementOptions, LibraryRunPostingCounts } from '../shared/library-posting'
 import type { OpenRouterCatalog } from '../shared/openrouter-models'
-import type { UpdateState } from '../shared/updates'
+import type { UpdateInstallAnswer, UpdateInstallRequest, UpdateState } from '../shared/updates'
 import type { OutputStorageUsage } from '../shared/output-storage'
 import type { YouTubePreview } from '../shared/youtube-preview'
 import type {
@@ -365,8 +365,8 @@ export interface BridgeClipAPI {
     onShow: (cb: () => void) => () => void
     /** Check now; resolves with the state once the check finishes. */
     check: () => Promise<UpdateState>
-    /** Quit and install the downloaded update, then reopen BridgeClip. */
-    install: () => Promise<boolean>
+    /** Quit and install the downloaded update, then reopen BridgeClip, unless work would be cut short (BUG-050). */
+    install: (request?: UpdateInstallRequest) => Promise<UpdateInstallAnswer>
     /** macOS: move the app out of the disk image or Downloads so it can update. */
     moveToApplications: () => Promise<boolean>
     /** The GitHub release page for the new version (or this one). */
@@ -739,7 +739,7 @@ const api: BridgeClipAPI = {
     onState: (callback) => subscribe('update:state', callback),
     onShow: (callback) => subscribe('update:show', () => callback()),
     check: () => ipcRenderer.invoke('update:check'),
-    install: () => ipcRenderer.invoke('update:install'),
+    install: (request) => ipcRenderer.invoke('update:install', request),
     moveToApplications: () => ipcRenderer.invoke('update:moveToApplications'),
     openReleaseNotes: () => ipcRenderer.invoke('update:openReleaseNotes')
   },

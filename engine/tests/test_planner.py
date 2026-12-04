@@ -294,6 +294,31 @@ class TestPlanClips:
             max_duration_seconds=60,
         ))
 
+    def test_one_malformed_pick_is_skipped_and_the_rest_kept_in_one_attempt(self, no_sleep):
+        """BUG-041: a pick with a string or null time failed the whole reply, and then its retries."""
+        planner = make_planner()
+        reply = {"clips": [
+            clip(10, 40),
+            {**clip(100, 140), "start_time": "12:30"},
+            {**clip(150, 190), "end_time": None},
+            {**clip(200, 240), "start_time": True},
+            {**clip(245, 280), "end_time": float("inf")},
+            "not an object",
+            {**clip(60, 90), "tags": [2024, " ai ", "", None, {"x": 1}, "x" * 200, "ai"]},
+        ]}
+        planner._http_client = FakeClient([(200, completion(json.dumps(reply)))])
+        result = asyncio.run(planner.plan_clips(
+            transcript_result=make_transcript(300), video_metadata=SimpleNamespace(duration_seconds=300),
+            max_clips=3, auto_clip_count=False, min_duration_seconds=15, max_duration_seconds=60,
+        ))
+        assert len(planner._http_client.payloads) == 1, "no retry for one bad pick"
+        starts = sorted(round(s.start_time_ms / 1000) for s in result.segments)
+        assert len(starts) == 2 and abs(starts[0] - 10) <= 5 and abs(starts[1] - 60) <= 5
+        tagged = next(s for s in result.segments if abs(s.start_time_ms / 1000 - 60) <= 5)
+        assert tagged.tags == ["2024", "ai", "x" * 64]
+        reasons = [d["reason"] for d in planner.audit["discarded"]]
+        assert reasons.count("invalid timestamps") == 4 and reasons.count("not an object") == 1
+
     @pytest.mark.parametrize("reported_first", [True, False])
     def test_retry_preserves_reported_cost_when_another_attempt_needs_an_estimate(self, no_sleep, reported_first):
         planner = make_planner(clipping_mode="advanced", planner_model="custom/model", planner_input_price=0.000001, planner_output_price=0.000005)

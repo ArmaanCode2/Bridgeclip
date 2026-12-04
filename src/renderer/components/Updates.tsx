@@ -1,34 +1,57 @@
 import { useCallback, useState } from 'react'
 import { ArrowUpRight, FolderInput, RefreshCw, RotateCw } from 'lucide-react'
-import type { UpdateState } from '../../shared/updates'
+import type { UpdateInstallAnswer, UpdateState } from '../../shared/updates'
 import { cn, formatRelativeDate } from '../lib/utils'
 import { getApi } from '../lib/ipc'
 import { useUpdateStore } from '../store/use-update-store'
-import { useActiveJobs } from '../store/use-job-store'
+import { commitBeforeNavigation } from '../lib/navigation'
 import { Button } from './ui/Button'
 import { StatusDot } from './ui/Badge'
 import { ConfirmDialog, type ConfirmRequest } from './ui/ConfirmDialog'
 
 /**
- * Restart into the downloaded update. Restarting stops clipping jobs, so ask
- * first when any are queued or running.
+ * The dialog for main's answer to Restart to update (BUG-050): nothing when the installer started, a notice
+ * when something must finish first, or a confirmation naming the work a restart stops.
+ */
+export function restartRequestFor(answer: UpdateInstallAnswer, restartAnyway: () => void): ConfirmRequest | null {
+  if (answer.started) return null
+  if ('reason' in answer) {
+    return { title: 'Restart to update later', body: answer.reason, confirmLabel: 'OK', tone: 'primary', notice: true, onConfirm: () => {} }
+  }
+  const items = answer.confirm
+  const list = items.length === 1 ? items[0] : `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`
+  return {
+    title: 'Restart to update?',
+    body: `Restarting stops ${list}. The update also installs the next time you quit BridgeClip.`,
+    confirmLabel: 'Restart anyway',
+    tone: 'danger',
+    onConfirm: restartAnyway
+  }
+}
+
+/**
+ * Restart into the downloaded update. The installer closes BridgeClip within seconds of starting, so the
+ * editor saves first and main says what must finish or what a restart stops (BUG-050).
  */
 function useRestartToUpdate(): { restart: () => void; dialog: React.JSX.Element | null } {
-  const activeJobs = useActiveJobs().length
   const [request, setRequest] = useState<ConfirmRequest | null>(null)
   const close = useCallback(() => setRequest(null), [])
-  const install = (): void => { void getApi().update.install().catch(() => {}) }
-  const restart = (): void => {
-    if (activeJobs === 0) return install()
-    setRequest({
-      title: 'Restart to update?',
-      body: `${activeJobs === 1 ? 'A clipping job is' : `${activeJobs} clipping jobs are`} still running. Restarting stops ${activeJobs === 1 ? 'it' : 'them'}; the update also installs the next time you quit BridgeClip.`,
-      confirmLabel: 'Restart anyway',
-      tone: 'danger',
-      onConfirm: install
-    })
+  const start = async (confirmed: boolean): Promise<void> => {
+    try {
+      await commitBeforeNavigation()
+    } catch {
+      // The clip editor or a Long-form content editor could not save what it holds.
+      setRequest({ title: 'Your edits are not saved', body: 'Save them, then restart to update.', confirmLabel: 'OK', tone: 'primary', notice: true, onConfirm: () => {} })
+      return
+    }
+    try {
+      const answer = await getApi().update.install(confirmed ? { confirmed: true } : undefined)
+      setRequest(restartRequestFor(answer, () => { void start(true) }))
+    } catch {
+      // The update state reports a failed install.
+    }
   }
-  return { restart, dialog: request && <ConfirmDialog request={request} onClose={close} /> }
+  return { restart: () => { void start(false) }, dialog: request && <ConfirmDialog request={request} onClose={close} /> }
 }
 
 /** Sidebar footer: appears once an update has downloaded. */

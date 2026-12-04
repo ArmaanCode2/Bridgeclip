@@ -6,7 +6,7 @@ import { is } from '@electron-toolkit/utils'
 import { REPO_URL } from '../shared/brand'
 import {
   UPDATE_CHECK_DELAY_MS, UPDATE_CHECK_INTERVAL_MS, updateErrorMessage,
-  type UpdateState, type UpdatesOffReason
+  type UpdateInstallAnswer, type UpdateState, type UpdatesOffReason
 } from '../shared/updates'
 import { assertTrustedSender } from './security'
 import { logger } from './logger'
@@ -122,6 +122,16 @@ export function installingUpdate(): boolean {
   return installing
 }
 
+/** What Restart to update would cut short (BUG-050): the installer closes BridgeClip within seconds. */
+export interface RestartChecks {
+  /** Work that must not be cut short: the restart is refused while it runs. */
+  blocker: () => string | null
+  /** Work a restart stops, in words, for the person to confirm first. */
+  stops: () => string[]
+}
+
+let restartChecks: RestartChecks = { blocker: () => null, stops: () => [] }
+
 function registerIpc(): void {
   const handle: typeof ipcMain.handle = (channel, listener) => ipcMain.handle(channel, (event, ...args) => {
     assertTrustedSender(event, getWindow())
@@ -132,14 +142,21 @@ function registerIpc(): void {
     await check('user')
     return state
   })
-  handle('update:install', () => {
+  handle('update:install', (_event, request: unknown): UpdateInstallAnswer => {
     if (state.status !== 'ready') throw new Error('No update is ready to install.')
+    // quitAndInstall starts the installer before BridgeClip's quit prompts run, and the installer closes
+    // the app about a second later whatever they answer. So everything is checked first (BUG-050).
+    const reason = restartChecks.blocker()
+    if (reason) return { started: false, reason }
+    const confirmed = typeof request === 'object' && request !== null && (request as { confirmed?: unknown }).confirmed === true
+    const stops = restartChecks.stops()
+    if (stops.length > 0 && !confirmed) return { started: false, confirm: stops }
     logger.info('update.install', { version: state.version })
     // Reply to the renderer before the app starts quitting. The usual quit
     // handlers still run and stop any clipping jobs.
     installing = true
     setImmediate(() => autoUpdater.quitAndInstall(false, true))
-    return true
+    return { started: true }
   })
   handle('update:moveToApplications', () => {
     if (process.platform !== 'darwin' || state.status !== 'off' || state.reason !== 'move-to-applications') return false
@@ -237,8 +254,9 @@ async function start(): Promise<void> {
  * hours, download in the background, and install when the user restarts from
  * the app or the next time they quit.
  */
-export function initAutoUpdater(getMainWindow: () => BrowserWindow | null): void {
+export function initAutoUpdater(getMainWindow: () => BrowserWindow | null, checks?: RestartChecks): void {
   getWindow = getMainWindow
+  if (checks) restartChecks = checks
   // electron-updater defaults to downloading and installing on quit. Stay
   // manual until start() has decided that this copy updates itself.
   autoUpdater.autoDownload = false

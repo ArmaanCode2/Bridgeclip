@@ -43,8 +43,8 @@ from clip_engine.services.editorial_context import window_protection, record_pre
 from clip_engine.services.editorial_review import review_retained_clip
 from clip_engine.services.jev_service import JevService
 from clip_engine.services.coherence_review import CoherenceReviewer, CoherenceRejected
-from clip_engine.services.media_process import (MEDIA_INPUT_OPTIONS, PROBE_TIMEOUT_SECONDS, display_dimensions, media_process, run_media,
-                                                 validate_video_dimensions)
+from clip_engine.services.media_process import (MEDIA_INPUT_OPTIONS, PROBE_TIMEOUT_SECONDS, MediaProcessError, MediaTimeoutError,
+                                                 display_dimensions, media_process, run_media, validate_video_dimensions)
 from clip_engine.services.layout_renderer import (
     AUDIO_FORMAT,
     AUDIO_SYNC,
@@ -53,6 +53,7 @@ from clip_engine.services.layout_renderer import (
     build_layout_graph,
     caption_anchor,
     face_zones,
+    hdr_to_sdr,
     measured_loudness_filter,
     per_shot_expr,
     title_y,
@@ -283,6 +284,10 @@ class RenderingService:
         scale = min(1, 1280 / width, 720 / height)
         out_w, out_h = max(2, int(width * scale / 2) * 2), max(2, int(height * scale / 2) * 2)
         fps = await self._probe_fps(video_path)
+        # The editor shows what the export will look like: an HDR source converted the same way (BUG-046),
+        # after the downscale, which is plenty for a preview and much cheaper.
+        hdr = await self._hdr_conversion(video_path)
+        picture = f"scale={out_w}:{out_h},{hdr_to_sdr(hdr) + ',' if hdr else ''}setsar=1"
         # A framing preview, not an export: about 3 Mbps at 720p30 (4.5 at
         # 60 fps) keeps an hour of source near 1.4 GB rather than 5-8 GB.
         mbps = round(max(1, 3 * out_w * out_h / (1280 * 720)) * (1.5 if float(Fraction(fps)) > 31 else 1), 1)
@@ -307,10 +312,9 @@ class RenderingService:
             def build() -> list[str]:
                 return [
                     "ffmpeg", "-nostdin", "-v", "error", "-n", *MEDIA_INPUT_OPTIONS, "-i", video_path,
-                    "-map", "0:v:0", "-map", "0:a:0?", "-vf",
-                    f"scale={out_w}:{out_h},setsar=1",
+                    "-map", "0:v:0", "-map", "0:a:0?", "-vf", picture,
                     "-fps_mode", "passthrough", "-enc_time_base", "1:1000000",
-                    *preview_codec(), "-pix_fmt", "yuv420p",
+                    *preview_codec(), "-pix_fmt", "yuv420p", *(SDR_TAGS if hdr else []),
                     "-c:a", "aac", "-af", AUDIO_SYNC, "-b:a", "96k", "-movflags", "+faststart", temporary,
                 ]
             def discard_partial() -> None:
@@ -335,7 +339,8 @@ class RenderingService:
         reported = 0
         progress(0)
         cmd = [cmd[0], '-progress', 'pipe:1', '-stats_period', '0.5', *cmd[1:]]
-        with media_process(cmd) as (process, stderr):
+        # An encode keeps the end of its log rather than being stopped for its length (BUG-047).
+        with media_process(cmd, keep_tail=True) as (process, stderr):
             while raw := process.stdout.readline(1025):
                 if len(raw) > 1024:
                     raise RenderingError('Invalid preview progress')
@@ -467,12 +472,17 @@ class RenderingService:
                 # Each render attempt checks the audio track again and reports it.
                 logger.info(f"Audio check before loudness measurement failed: {type(e).__name__}")
 
+        # An HDR source is converted to SDR BT.709 before anything is drawn on it (BUG-046).
+        hdr = await self._hdr_conversion(request.video_path)
+        if hdr:
+            plan = replace(plan, source_hdr=hdr)
+
         # A layout or pacing edge case must not cost the clip. Fallback ladder:
         # as planned -> letterbox with the same cuts -> letterbox at natural
         # timing (a pacing edge case can be what failed, so cuts go last).
         letterbox = ClipLayoutPlan(
             shots=[ShotLayout(0, window_ms, LayoutType.SCREEN, source="fallback")],
-            source_width=source_w, source_height=source_h, face_samples=face_samples,
+            source_width=source_w, source_height=source_h, face_samples=face_samples, source_hdr=hdr,
         )
         ladder: list[tuple[ClipLayoutPlan, TimeMap, Optional[str]]] = [(plan, time_map, None)]
         if smart and request.manual_plan is None:
@@ -497,8 +507,9 @@ class RenderingService:
             except Exception as e:
                 attempts.append({"fallback": fallback, "status": "failed", "failure": "render_failed"})
                 # Any failure (FFmpeg, or a bug building the graph, captions or
-                # overlays) moves down the ladder; only the last step raises.
-                if step == len(ladder) - 1:
+                # overlays) moves down the ladder; only the last step raises. A render
+                # that ran out of time would only run as long again (BUG-047).
+                if step == len(ladder) - 1 or isinstance(e, RenderTimeoutError):
                     raise
                 logger.warning(
                     f"Render failed, retrying as {ladder[step + 1][2]}: {e}",
@@ -644,6 +655,7 @@ class RenderingService:
                 fps=fps,
                 output_size=(target_width, target_height),
                 output_duration_ms=scaled_duration_ms(time_map.output_ms, request.video_speed),
+                sdr_tags=bool(plan.source_hdr),
                 **({'progress': lambda percent: request.progress_callback('Rendering video', percent)} if request.progress_callback else {}),
             )
         finally:
@@ -971,8 +983,12 @@ class RenderingService:
         kept = ""
         if keeps and len(keeps) <= MAX_MEASURED_PIECES and list(keeps) != [(0, duration_ms)]:
             # Cut-out stretches (a loud deleted section) must not set the gain.
-            terms = "+".join(f"between(t,{a / 1000:.3f},{b / 1000:.3f})" for a, b in keeps)
-            kept = f"aselect='{terms}',asetpts=N/SR/TB,"
+            terms = [f"between(t,{a / 1000:.3f},{b / 1000:.3f})" for a, b in keeps]
+            # FFmpeg's parser rejects one '+' chain of about 100 terms (it measured 90, failed at 120), as
+            # _caption_graph notes; bracketed groups of 32 parse at 400 (BUG-049).
+            if len(terms) > 32:
+                terms = ["(" + "+".join(terms[i:i + 32]) + ")" for i in range(0, len(terms), 32)]
+            kept = f"aselect='{'+'.join(terms)}',asetpts=N/SR/TB,"
         cmd = [
             "ffmpeg", "-nostdin", "-nostats", "-hide_banner", "-nostats", "-ss", f"{start_ms / 1000:.3f}",
             "-t", f"{duration_ms / 1000:.3f}",
@@ -1124,6 +1140,53 @@ class RenderingService:
         image.save(path, "PNG")
         return path, width, height
 
+    async def _source_hdr(self, video_path: str) -> str:
+        """setparams colour values for a PQ (smpte2084) or HLG (arib-std-b67) source, or "" for SDR.
+
+        Primaries and matrix the file doesn't tag (or tags with something unusable) default to BT.2020:
+        many phone and capture files tag only the transfer curve.
+        """
+        cmd = [
+            "ffprobe", "-v", "error", "-select_streams", "v:0",
+            "-show_entries", "stream=color_transfer,color_primaries,color_space", "-of", "json",
+            "-protocol_whitelist", "file,pipe,fd", "-format_whitelist", "mov,matroska,webm,avi,flv,mpegts",
+            video_path,
+        ]
+        try:
+            loop = asyncio.get_running_loop()
+            result = await loop.run_in_executor(None, lambda: run_media(cmd, timeout=PROBE_TIMEOUT_SECONDS))
+            stream = (json.loads(result.stdout or b"{}").get("streams") or [{}])[0]
+        except Exception:
+            return ""
+        transfer = stream.get("color_transfer")
+        if transfer not in ("smpte2084", "arib-std-b67"):
+            return ""
+        primaries = stream.get("color_primaries")
+        primaries = primaries if primaries in ("bt2020", "bt709", "smpte431", "smpte432") else "bt2020"
+        matrix = stream.get("color_space")
+        matrix = matrix if matrix in ("bt2020nc", "bt2020c", "bt709") else "bt2020nc"
+        return f"color_trc={transfer}:color_primaries={primaries}:colorspace={matrix}"
+
+    async def _hdr_conversion(self, video_path: str) -> str:
+        """The source's HDR colour values when this FFmpeg can convert it to SDR, else "" (BUG-046)."""
+        colour = await self._source_hdr(video_path)
+        if colour and not await asyncio.to_thread(self._sdr_filters):
+            logger.warning("HDR source: this FFmpeg has no zscale/tonemap to convert it to SDR, so its colours will look washed out")
+            return ""
+        return colour
+
+    @staticmethod
+    def _sdr_filters() -> bool:
+        """Whether this FFmpeg can convert HDR to SDR: zscale and tonemap (the macOS build has no zimg)."""
+        global _SDR_FILTERS
+        if _SDR_FILTERS is None:
+            try:
+                listing = run_media(["ffmpeg", "-hide_banner", "-filters"], timeout=PROBE_TIMEOUT_SECONDS).stdout.decode("utf-8", "replace")
+                _SDR_FILTERS = all(re.search(rf"^\s*\S+\s+{name}\s", listing, re.M) for name in ("zscale", "tonemap"))
+            except Exception:
+                _SDR_FILTERS = False
+        return _SDR_FILTERS
+
     async def _get_video_dimensions(self, video_path: str) -> tuple[int, int]:
         """The video's dimensions as shown: a rotated phone video's width and height are swapped."""
         cmd = [
@@ -1162,6 +1225,7 @@ class RenderingService:
         output_size: tuple[int, int] = (1080, 1920),
         output_duration_ms: Optional[int] = None,
         progress=None,
+        sdr_tags: bool = False,
     ) -> None:
         """Run FFmpeg over the render window [start, start + duration) with a filter graph.
 
@@ -1172,7 +1236,7 @@ class RenderingService:
 
         def build() -> list[str]:
             return self._export_command(input_path, output_path, start_sec, duration_sec, filter_complex,
-                                        audio_label, extra_inputs, fps, output_size)
+                                        audio_label, extra_inputs, fps, output_size, sdr_tags)
 
         try:
             if progress:
@@ -1222,9 +1286,12 @@ class RenderingService:
     def _export_command(
         self, input_path: str, output_path: str, start_sec: float, duration_sec: float, filter_complex: str,
         audio_label: Optional[str], extra_inputs: Optional[list[str]], fps: str, output_size: tuple[int, int],
+        sdr_tags: bool = False,
     ) -> list[str]:
         cmd = [
-            "ffmpeg", "-nostdin", "-nostats",
+            # Warnings and errors only: info lines for a whole long render added up to megabytes (BUG-047).
+            # Progress comes from -progress on stdout, and the loudness pass is its own command.
+            "ffmpeg", "-nostdin", "-nostats", "-v", "warning",
             "-y",
             "-accurate_seek",
             "-ss", f"{start_sec:.6f}",
@@ -1247,6 +1314,8 @@ class RenderingService:
             # media away from captions and the edit's zero-based clock.
             *self._video_codec_args(output_size[0], output_size[1], fps),
             "-pix_fmt", "yuv420p",
+            # A converted HDR source is SDR BT.709 now: say so, so players don't guess (BUG-046).
+            *(SDR_TAGS if sdr_tags else []),
             "-r", fps,
             "-movflags", "+faststart",
         ])
@@ -1363,7 +1432,8 @@ class RenderingService:
                 progress(percent)
 
         def execute(command):
-            return self._capture_preview_progress(command, duration_ms, report_progress, check=False) if progress else run_media(command)
+            return (self._capture_preview_progress(command, duration_ms, report_progress, check=False) if progress
+                    else run_media(command, keep_tail=True))
 
         def invoke():
             # Keep the script inside the worker: cancelling the await does not
@@ -1404,13 +1474,20 @@ class RenderingService:
                     os.remove(script_path)
 
         loop = asyncio.get_running_loop()
-        result = await loop.run_in_executor(
-            None,
-            invoke,
-        )
+        try:
+            result = await loop.run_in_executor(
+                None,
+                invoke,
+            )
+        except MediaTimeoutError as e:
+            raise RenderTimeoutError("FFmpeg ran past its time limit") from e
+        except MediaProcessError as e:
+            # A failed encode is a RenderingError, so the CPU retry and the partial-output cleanup apply (BUG-047).
+            raise RenderingError(f"FFmpeg failed: {e}") from e
 
         if result.returncode != 0:
-            error_msg = result.stderr.decode()[-1000:] if result.stderr else "Unknown error"
+            # Legacy-encoded tags can put bytes in the log that are not UTF-8.
+            error_msg = result.stderr.decode("utf-8", "replace")[-1000:] if result.stderr else "Unknown error"
             raise RenderingError(f"FFmpeg failed: {error_msg}")
 
     @staticmethod
@@ -1433,3 +1510,13 @@ class RenderingService:
 class RenderingError(Exception):
     """Exception raised when rendering fails."""
     pass
+
+
+# Cached answer of RenderingService._sdr_filters: the FFmpeg build doesn't change while the engine runs.
+_SDR_FILTERS: Optional[bool] = None
+# Output tags for a converted HDR source: SDR BT.709 now, so players don't guess (BUG-046).
+SDR_TAGS = ["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709"]
+
+
+class RenderTimeoutError(RenderingError):
+    """FFmpeg ran past its time limit: another attempt would take as long again."""

@@ -27,6 +27,10 @@ class MediaProcessError(subprocess.SubprocessError):
     """A media tool failed or exceeded its resource budget."""
 
 
+class MediaTimeoutError(MediaProcessError):
+    """A media tool ran past its time limit."""
+
+
 def stream_rotation(stream: dict) -> float:
     """A video stream's rotation in degrees from ffprobe JSON: the display matrix, else the older rotate tag."""
     for side in stream.get("side_data_list") or []:
@@ -63,8 +67,11 @@ def validate_video_dimensions(width: int, height: int) -> None:
 
 @contextmanager
 def media_process(cmd: list[str], *, timeout: float = MEDIA_TIMEOUT_SECONDS,
-                  max_stderr: int = MAX_TOOL_OUTPUT_BYTES):
+                  max_stderr: int = MAX_TOOL_OUTPUT_BYTES, keep_tail: bool = False):
     """Stream stdout while bounding stderr and the lifetime of a native tool.
+
+    keep_tail: keep only the last `max_stderr` bytes of stderr instead of stopping the tool. For an
+    encode, a long log is no reason to throw the work away; only its end says what failed (BUG-047).
 
     Keep the inherited process group: desktop cancellation must still terminate
     the bridge and its native tools together. On a stage failure, kill/reap the
@@ -91,6 +98,10 @@ def media_process(cmd: list[str], *, timeout: float = MEDIA_TIMEOUT_SECONDS,
 
     def drain_stderr() -> None:
         while chunk := process.stderr.read(65536):
+            if keep_tail:
+                stderr.extend(chunk)
+                del stderr[:max(0, len(stderr) - max_stderr)]
+                continue
             if len(chunk) > max_stderr - len(stderr):
                 oversized.set()
                 kill()
@@ -107,7 +118,7 @@ def media_process(cmd: list[str], *, timeout: float = MEDIA_TIMEOUT_SECONDS,
         process.wait()
         reader.join()
         if timed_out.is_set():
-            raise MediaProcessError("Media processing exceeded its time limit")
+            raise MediaTimeoutError("Media processing exceeded its time limit")
         if oversized.is_set():
             raise MediaProcessError("Media diagnostics exceeded the size limit")
     finally:
@@ -120,9 +131,10 @@ def media_process(cmd: list[str], *, timeout: float = MEDIA_TIMEOUT_SECONDS,
 
 
 def run_media(cmd: list[str], *, timeout: float = MEDIA_TIMEOUT_SECONDS,
-              max_output: int = MAX_TOOL_OUTPUT_BYTES, check: bool = False) -> subprocess.CompletedProcess:
+              max_output: int = MAX_TOOL_OUTPUT_BYTES, check: bool = False,
+              keep_tail: bool = False) -> subprocess.CompletedProcess:
     """Capture small tool output without unbounded communicate() buffers."""
-    with media_process(cmd, timeout=timeout, max_stderr=max_output) as (process, stderr):
+    with media_process(cmd, timeout=timeout, max_stderr=max_output, keep_tail=keep_tail) as (process, stderr):
         stdout = process.stdout.read(max_output + 1)
         if len(stdout) > max_output:
             raise MediaProcessError("Media output exceeded the size limit")

@@ -310,6 +310,9 @@ class ClipLayoutPlan:
     face_samples: list[tuple[int, list[Box]]] = field(default_factory=list)
     trace: Optional[dict] = None
     camera_scan: Optional[dict] = None
+    # A PQ or HLG source the export converts to SDR before drawing on it: its setparams colour values
+    # (RenderingService._source_hdr), or "" for SDR (BUG-046).
+    source_hdr: str = ""
 
     @property
     def dominant_layout(self) -> str:
@@ -1809,6 +1812,23 @@ def face_from_person_box(person: Box) -> Box:
     return Box(person.cx - face_w / 2, person.y + person.h * 0.08, face_w, face_h).clamp()
 
 
+VISION_LIST_FIELDS = ("cam_box", "screen_box", "screen_focus", "people")
+
+
+def usable_vision_answer(result: Any) -> Optional[dict]:
+    """The vision answer in VISION_SCHEMA's shape, or None when it can't be read that way (BUG-048).
+
+    Models that don't enforce the schema send null for an empty box, which reads as [] (as it always did);
+    a bare list, a missing or non-text layout, or another type where a list goes is not an answer.
+    """
+    if not isinstance(result, dict) or not isinstance(result.get("layout"), str):
+        return None
+    answer = {**result, **{key: [] for key in VISION_LIST_FIELDS if key in result and result[key] is None}}
+    if any(key in answer and not isinstance(answer[key], list) for key in VISION_LIST_FIELDS):
+        return None
+    return answer
+
+
 def merge_vision_result(heuristic: ShotLayout, result: dict, src_w: int, src_h: int,
                         location: str = "auto") -> ShotLayout:
     """Combine the vision model's layout with locally detected faces.
@@ -1816,13 +1836,16 @@ def merge_vision_result(heuristic: ShotLayout, result: dict, src_w: int, src_h: 
     A webcam the model places away from the person's chosen `location` is not
     taken: the shot keeps the local webcam if it has one, otherwise it is a screen.
     """
+    if not isinstance(result, dict):
+        return heuristic
     layout = result.get("layout")
-    if layout not in LayoutType.ALL:
+    if not isinstance(layout, str) or layout not in LayoutType.ALL:
         return heuristic
 
     cam = _box_from_1000(result.get("cam_box", []))
     screen = _box_from_1000(result.get("screen_box", []))
-    people = [face_from_person_box(b) for b in (_box_from_1000(p) for p in result.get("people", [])) if b]
+    listed = result.get("people")
+    people = [face_from_person_box(b) for b in (_box_from_1000(p) for p in (listed if isinstance(listed, list) else [])) if b]
     people.sort(key=lambda b: b.cx)
 
     merged = ShotLayout(0, 0, layout, source="vision")
@@ -2682,6 +2705,13 @@ class LayoutAnalyzer:
                     body, usage = await ai_chat_completion(client, prepare_payload(self.settings, payload, is_vision=True), self.settings)
                     content, _ = message_text(body)
                     result = tolerant_json_parse(content or "")
+                # A wrong shape gets heuristics for this shot and is never cached, so it can't repeat for every
+                # later shot with the same setup; the request was still billed (BUG-048).
+                answer = usable_vision_answer(result)
+                if answer is None:
+                    logger.warning("Layout vision answered in the wrong shape, using heuristics")
+                    return None, usage.get("cost") or 0.0
+                result = answer
                 provenance = {"cache_id": hashlib.sha256(keyframe).hexdigest()[:16],
                               "cache_source_ms": diagnostic.get("source_ms") if diagnostic else None,
                               "model": str(body.get("model") or self.settings.layout_vision_model)[:120]}

@@ -44,6 +44,19 @@ PERSON_FACE_Y = 0.40
 AVOID_MARGIN = 0.15
 
 
+# PQ or HLG BT.2020 to SDR BT.709, before anything is drawn on the picture (BUG-046). Mobius keeps the
+# mid-tones where SDR has them and bends only the highlights: a mid-grey patch comes back at its SDR level,
+# where hable, the usual choice, left it 40 levels darker.
+HDR_TO_SDR = ("zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,"
+              "tonemap=tonemap=mobius:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p")
+
+
+def hdr_to_sdr(source_colour: str) -> str:
+    """The conversion for one source: setparams first, so a file with only its transfer curve tagged has a
+    colour space to start from (zscale finds no path from an unknown one)."""
+    return f"setparams={source_colour},{HDR_TO_SDR}"
+
+
 def even(value: float) -> int:
     """Round down to an even integer (yuv420p needs even dimensions)."""
     return max(2, int(value) // 2 * 2)
@@ -378,10 +391,23 @@ def _crop(rect: tuple[int, int, int, int]) -> str:
     return f"crop={w}:{h}:{x}:{y}"
 
 
+def fit_rect(src_w: int, src_h: int, out_w: int, out_h: int) -> tuple[int, int, int, int]:
+    """(x, y, width, height) of the whole source fitted inside the output, centred.
+
+    A source wider than the output fills its width; one taller (a phone screen recording in 9:16)
+    fills its height and is narrowed, so the picture keeps its shape either way (BUG-044).
+    """
+    scaled_h = even(out_w * src_h / src_w + 1)
+    if scaled_h <= out_h:
+        return 0, (out_h - scaled_h) // 2, out_w, scaled_h
+    scaled_w = min(out_w, even(out_h * src_w / src_h + 1))
+    return (out_w - scaled_w) // 2, 0, scaled_w, out_h
+
+
 def letterbox_geometry(src_w: int, src_h: int, out_w: int, out_h: int) -> tuple[int, int]:
     """(scaled video height, y offset) of the fit layout."""
-    scaled_h = min(out_h, even(out_w * src_h / src_w + 1))
-    return scaled_h, (out_h - scaled_h) // 2
+    _, y, _, h = fit_rect(src_w, src_h, out_w, out_h)
+    return h, y
 
 
 def content_view(
@@ -513,7 +539,7 @@ def shot_chain(
         )
 
     # Fit: whole frame over a blurred, darkened fill of itself.
-    scaled_h, overlay_y = letterbox_geometry(src_w, src_h, out_w, out_h)
+    fit_x, fit_y, fit_w, fit_h = fit_rect(src_w, src_h, out_w, out_h)
     bg_w = min(src_w, even(src_h * out_w / out_h))
     bg_h = min(src_h, even(src_w * out_h / out_w)) if bg_w == src_w else src_h
     return (
@@ -523,8 +549,8 @@ def shot_chain(
         # sigma-40 blur at full 1080x1920.
         f"scale={out_w // 4}:{out_h // 4},gblur=sigma=10,lutyuv=y=val-20,"
         f"scale={out_w}:{out_h}[bg{i}];"
-        f"[fi{i}]scale={out_w}:{scaled_h}:{scale}[fg{i}];"
-        f"[bg{i}][fg{i}]overlay=0:{overlay_y},setsar=1[v{i}]"
+        f"[fi{i}]scale={fit_w}:{fit_h}:{scale}[fg{i}];"
+        f"[bg{i}][fg{i}]overlay={fit_x}:{fit_y},setsar=1[v{i}]"
     )
 
 
@@ -596,6 +622,17 @@ def measured_loudness_filter(measured: dict) -> Optional[str]:
 EDGE_FADE_S = 0.012
 START_FADE_S = 0.03
 END_FADE_S = 0.08
+
+
+def joined_keeps(keeps: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Keep intervals with the ones that touch (one ends where the next starts) joined into one."""
+    joined: list[tuple[int, int]] = []
+    for start, end in keeps:
+        if joined and start == joined[-1][1]:
+            joined[-1] = (joined[-1][0], end)
+        else:
+            joined.append((start, end))
+    return joined
 
 
 def _audio_fades(duration_s: float, first: bool, last: bool) -> str:
@@ -680,7 +717,8 @@ def build_layout_graph(
     # Fill delayed/sparse video using its timestamps, without speeding it up.
     # Tail padding is bounded by the requested window and trimmed per piece.
     parts: list[str] = [
-        f"[0:v]fps={fps}:start_time=0:round=near,"
+        # After fps: a 60 fps source rendered at 30 converts only the frames it keeps.
+        f"[0:v]fps={fps}:start_time=0:round=near,{hdr_to_sdr(plan.source_hdr) + ',' if plan.source_hdr else ''}"
         f"tpad=stop_mode=clone:stop_duration={window_end / 1000:.3f}[clocked]"
     ]
     if n == 1:
@@ -699,7 +737,8 @@ def build_layout_graph(
     parts.append(f"{inputs}concat=n={n}:v=1:a=0,settb=expr=1/({fps}),setpts=N,fps={fps}[base]")
 
     if with_audio:
-        audio_keeps = [(0, window_end)] if keeps is None else keeps
+        # Keeps that touch are one stretch of sound: a split that removes nothing gets no fade (BUG-045).
+        audio_keeps = [(0, window_end)] if keeps is None else joined_keeps(keeps)
         audio_n = len(audio_keeps)
         # apad cannot produce samples when the selected window contains zero
         # audio packets. A finite silent bed also covers that valid case.
@@ -873,8 +912,7 @@ def shot_views(
         ]
         return sorted(views, key=lambda view: view[1][1])
 
-    scaled_h, overlay_y = letterbox_geometry(src_w, src_h, out_w, out_h)
-    return [((0, 0, src_w, src_h), (0, overlay_y, out_w, scaled_h))]
+    return [((0, 0, src_w, src_h), fit_rect(src_w, src_h, out_w, out_h))]
 
 
 def face_rects(

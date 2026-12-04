@@ -71,6 +71,12 @@ NETWORK_ERROR_MARKERS = ("unable to download", "http error", "timed out", "conne
 PERMANENT_HTTP_ERROR = re.compile(r"http error (?:4(?!03|08)\d\d)")
 
 
+def lost_fragment(message: str) -> bool:
+    """yt-dlp gave up on one fragment of a stream: its link went stale mid-download, not the video (BUG-042)."""
+    text = message.lower()
+    return "giving up after" in text or ("fragment" in text and "unable to continue" in text)
+
+
 def is_transient_download_error(error_str: str) -> bool:
     lowered = error_str.lower()
     return any(m in lowered for m in NETWORK_ERROR_MARKERS) and not PERMANENT_HTTP_ERROR.search(lowered)
@@ -240,6 +246,9 @@ class VideoDownloaderService:
             ]
             opts["retries"] = 10
             opts["fragment_retries"] = 10
+            # yt-dlp skips a fragment that still fails after its retries and reports success, leaving a
+            # freeze or jump in the source. Failing the attempt sends it through the fresh-URL retry (BUG-042).
+            opts["skip_unavailable_fragments"] = False
             opts["force_overwrites"] = True
             # No max_filesize: over it, yt-dlp ends the run quietly with no file and no error, so the job failed
             # as "output file not found". The progress hook checks the size on the first block (BUG-037).
@@ -493,7 +502,6 @@ class VideoDownloaderService:
                         )
                         if source_type == "twitch":
                             ydl_opts["allowed_extractors"] = ["twitch:vod"]
-                            ydl_opts["skip_unavailable_fragments"] = False
                             ydl_opts["match_filter"] = lambda info, *, incomplete=False: self._validate_twitch_info(info, max_duration, incomplete)
                         ydl_opts["format"] = format_selector
                         ydl_opts["progress_hooks"] = [check_progress]
@@ -533,6 +541,7 @@ class VideoDownloaderService:
                         # Bot detection or an unavailable video affects every format selector. A 403 on
                         # one media URL is not bot detection: it gets the fresh-extraction retry below.
                         failure = ytdlp_failure_reason(error_str)
+                        stale_fragment = lost_fragment(error_str)
                         if failure == "unavailable" or (failure == "blocked" and "http error 403" not in error_str.lower()):
                             logger.warning("Download refused or video unavailable")
                             raise
@@ -544,9 +553,10 @@ class VideoDownloaderService:
 
                         # Network and HTTP failures affect every format selector.
                         lowered = error_str.lower()
-                        if any(m in lowered for m in NETWORK_ERROR_MARKERS):
+                        if stale_fragment or any(m in lowered for m in NETWORK_ERROR_MARKERS):
                             delay = YOUTUBE_RETRY_DELAYS_SECONDS[min(attempt, len(YOUTUBE_RETRY_DELAYS_SECONDS)) - 1]
-                            if (attempt < attempts and is_transient_download_error(error_str)
+                            # A lost fragment needs fresh links like a 403 does, whatever its HTTP status.
+                            if (attempt < attempts and (stale_fragment or is_transient_download_error(error_str))
                                     and time.monotonic() + delay < deadline):
                                 logger.warning("Format attempt %d: transient network failure, retrying with fresh "
                                                "URLs (%d/%d)", fmt_idx + 1, attempt + 1, attempts)
@@ -1038,6 +1048,9 @@ def ytdlp_failure_reason(message: str) -> Optional[str]:
     yt-dlp's text is never shown; only the reason decides which fixed message the job gets.
     """
     text = message.lower()
+    # A fragment's 404 after its retries is a stale link, not a removed video: the general message.
+    if lost_fragment(message):
+        return None
     if "confirm your age" in text or "age-restricted" in text:
         return "unavailable"
     if any(marker in text for marker in ("http error 403", "sign in to confirm", "not a bot", "blocking this request")):

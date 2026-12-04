@@ -140,7 +140,7 @@ def test_short_filter_graph_stays_inline(monkeypatch):
     graph = "[0:v]null[out]"
     seen = []
 
-    def run_media(cmd):
+    def run_media(cmd, **_options):
         seen.append(cmd)
         return SimpleNamespace(returncode=0)
 
@@ -155,7 +155,7 @@ def test_large_filter_graph_uses_private_script_and_cleans_up(monkeypatch, fail)
     graph = "[0:v]" + "null," * 2000 + "null[out]"
     seen = []
 
-    def run_media(cmd):
+    def run_media(cmd, **_options):
         assert cmd[1] == "-/filter_complex"
         script_path = cmd[2]
         seen.append(script_path)
@@ -183,7 +183,7 @@ def test_large_filter_graph_retries_only_unsupported_file_option(monkeypatch, le
     graph = "null," * 2000
     seen = []
 
-    def run_media(cmd):
+    def run_media(cmd, **_options):
         seen.append((cmd[1], cmd[2]))
         assert os.path.isfile(cmd[2])
         if cmd[1] == "-/filter_complex":
@@ -210,7 +210,7 @@ def test_large_filter_graph_does_not_retry_render_failures(monkeypatch):
     graph = "null," * 2000
     seen = []
 
-    def run_media(cmd):
+    def run_media(cmd, **_options):
         seen.append(cmd)
         assert os.path.isfile(cmd[2])
         return SimpleNamespace(returncode=1, stderr=b"A filter failed")
@@ -229,7 +229,7 @@ def test_cancelled_large_filter_graph_stays_until_worker_finishes(monkeypatch):
     release = threading.Event()
     seen = []
 
-    def run_media(cmd):
+    def run_media(cmd, **_options):
         seen.append(cmd[2])
         started.set()
         assert release.wait(5), "test did not release the FFmpeg worker"

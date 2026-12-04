@@ -7,6 +7,7 @@ import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { createMenu } from './menu'
 import { registerIpcHandlers } from './ipc-handlers'
 import { initAutoUpdater, installingUpdate } from './auto-updater'
+import { restartBlocker, restartStops } from './restart-checks'
 import { logger, getLogFilePath, errorSummary } from './logger'
 import { authorizeMedia, isAudioPath, isLongformAuthorized, isTrustedExternalUrl, openAuthorizedAudio, openAuthorizedMedia } from './security'
 import { loadSettings } from './settings-store'
@@ -302,7 +303,8 @@ app.whenReady().then(() => {
   void sweepDeletingRuns()
   app.on('before-quit', () => { if (!quitHeld()) stopAutomations() })
   createWindow()
-  initAutoUpdater(() => mainWindow)
+  // Restart to update is refused during an agy run and names other work it would stop (BUG-050).
+  initAutoUpdater(() => mainWindow, { blocker: restartBlocker, stops: () => restartStops(assistant?.replying() ?? 0) })
   // Long-form: recover what a quit cut short, re-arm waits for limits, and start queued phases.
   startLongformRunner(() => mainWindow)
   // With an agy run going, quitting asks first: wait for it, end it, or stay open (BUG-026).

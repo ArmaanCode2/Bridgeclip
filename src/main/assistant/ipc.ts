@@ -30,6 +30,8 @@ const STATUS_TTL_MS = 30 * 1000
 
 export interface AssistantRuntime {
   shutdown: () => Promise<void>
+  /** Replies in progress, for Restart to update (BUG-050). */
+  replying: () => number
 }
 
 /** Register the assistant's IPC and start its services. Call once after the app is ready. */
@@ -147,6 +149,7 @@ export function registerAssistant(getMainWindow: () => BrowserWindow | null): As
   })
 
   return {
+    replying: () => service.runningConversationIds().length,
     shutdown: async () => {
       signIn.stopAll()
       await service.shutdown()

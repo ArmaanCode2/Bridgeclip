@@ -179,6 +179,48 @@ def test_recovery_keeps_completed_chunks_and_source_offsets(service, monkeypatch
     assert list(tmp_path.iterdir()) == [tmp_path / "source.wav"]
 
 
+def words_reply(*words):
+    """One chunk's answer: (word, start, end) in seconds from the chunk's own start."""
+    return {"text": " ".join(w for w, _, _ in words), "words": [{"word": w, "start": s, "end": e} for w, s, e in words],
+            "usage": {"seconds": 2, "cost": 0.001}}
+
+
+def spoken(result):
+    return [w.word for s in result.segments for w in s.words]
+
+
+@pytest.mark.parametrize("first, second", [
+    # Midpoint 299.98 s in the first chunk, 300.03 s in the second: both chunks claimed it.
+    (("boundary", 299.90, 300.06), ("boundary", 0.95, 1.11)),
+    # Midpoint 300.04 s in the first chunk, 299.97 s in the second: neither did.
+    (("boundary", 299.98, 300.10), ("boundary", 0.90, 1.04)),
+], ids=["kept twice", "kept by neither"])
+def test_a_word_across_a_chunk_cut_is_kept_exactly_once(service, monkeypatch, tmp_path, first, second):
+    """BUG-043: the two overlapping requests time the boundary word a little differently."""
+    result, _ = transcribe(service, monkeypatch, tmp_path, [
+        words_reply(("before", 298.0, 298.5), first),
+        words_reply(second, ("after", 2.5, 3.0)),
+    ], duration=600)
+    assert spoken(result) == ["before", "boundary", "after"]
+
+
+def test_a_word_said_twice_across_the_cut_stays_twice(service, monkeypatch, tmp_path):
+    """Two real repeats a third of a second apart are not one word timed twice."""
+    result, _ = transcribe(service, monkeypatch, tmp_path, [
+        words_reply(("no", 299.60, 299.80), ("no", 300.00, 300.20)),
+        words_reply(("no", 0.62, 0.82), ("no", 1.01, 1.21), ("after", 2.5, 3.0)),
+    ], duration=600)
+    assert spoken(result) == ["no", "no", "after"]
+
+
+def test_the_last_word_is_kept_when_its_end_runs_past_the_audio(service, monkeypatch, tmp_path):
+    result, _ = transcribe(service, monkeypatch, tmp_path, [
+        words_reply(("start", 1.0, 1.5)),
+        words_reply(("final", 100.6, 101.6)),  # 399.6 s to 400.6 s of a 400 s file
+    ], duration=400)
+    assert spoken(result) == ["start", "final"]
+
+
 def test_silence_does_not_trigger_fallback(service, monkeypatch, tmp_path):
     result, models = transcribe(service, monkeypatch, tmp_path, [{"text": "", "usage": {"cost": 0}}])
     assert models == [TURBO]

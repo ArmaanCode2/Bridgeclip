@@ -7,6 +7,7 @@ with late audio, sparse video, timestamp gaps and non-frame-aligned edits.
 import asyncio
 import json
 import os
+import re
 import shutil
 import subprocess
 from fractions import Fraction
@@ -335,3 +336,22 @@ def test_fractional_cut_timeline_with_dynamic_linear_and_fallback_normalization(
     assert len(flashes) == len(beeps) == 10
     assert np.max(np.abs(beeps - (np.arange(10) + 0.4))) <= 0.012, beeps
     assert np.max(np.abs(flashes - beeps)) <= 1 / 30 + 0.006
+
+
+def _audio_pieces(graph):
+    return [part for part in graph.split(";") if "atrim=start=" in part]
+
+
+def test_a_split_that_removes_nothing_leaves_the_audio_whole():
+    """BUG-045: touching keep ranges (a Split, both sides kept) each faded to silence at the join."""
+    plan = ClipLayoutPlan(shots=[ShotLayout(0, 3000, LayoutType.SCREEN, source="fallback")], source_width=1920, source_height=1080)
+    touching = build_layout_graph(plan, 1080, 1920, keeps=[(0, 1000), (1000, 2000), (2000, 3000)], with_audio=True)
+    pieces = _audio_pieces(touching)
+    assert len(pieces) == 1 and "atrim=start=0.000:end=3.000" in pieces[0]
+    assert pieces[0].count("afade=t=in") == 1 and pieces[0].count("afade=t=out") == 1
+    # A real cut still gets its short fades on both sides.
+    cut = build_layout_graph(plan, 1080, 1920, keeps=[(0, 1000), (1000, 1500), (2000, 3000)], with_audio=True)
+    assert [p.split("atrim=")[1].split(",")[0] for p in _audio_pieces(cut)] == ["start=0.000:end=1.500", "start=2.000:end=3.000"]
+    # The video pieces are frame-exact and continue frame to frame, as before.
+    frames = [(int(a), int(b)) for a, b in re.findall(r"trim=start_frame=(\d+):end_frame=(\d+)", touching)]
+    assert frames == [(0, 30), (30, 60), (60, 90)]

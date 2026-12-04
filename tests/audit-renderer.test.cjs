@@ -22,6 +22,7 @@ const bundled = buildSync({
       export { PhaseRow, approveBlock } from './src/renderer/longform/PhaseRow';
       export { ModelRow } from './src/renderer/components/WhisperModelsPanel';
       export { canDeleteRun } from './src/renderer/pages/JobsPage';
+      export { restartRequestFor } from './src/renderer/components/Updates';
       export { usePostsStore } from './src/renderer/store/use-posts-store';
       export { useAccountsStore } from './src/renderer/store/use-accounts-store';
       export { useSettingsStore } from './src/renderer/store/use-settings-store';
@@ -55,7 +56,7 @@ const mod = { exports: {} }
 new Function('module', 'exports', 'require', bundled)(mod, mod.exports, require)
 const {
   localFileUrl, youtubeId, sourceLabel, errorMessage, clipFilePath, SourcePicker, ClipList, PostsPage, AccountsPage, SettingsPage,
-  SettingsLoadError, UnreadableKeysNotice, AutomationAccountChips, PhaseRow, approveBlock, ModelRow, canDeleteRun,
+  SettingsLoadError, UnreadableKeysNotice, AutomationAccountChips, PhaseRow, approveBlock, ModelRow, canDeleteRun, restartRequestFor,
   usePostsStore, useAccountsStore, useSettingsStore, parseJobOutput
 } = mod.exports
 
@@ -409,4 +410,18 @@ test('failed, cancelled and interrupted runs can be deleted from Jobs; completed
   for (const status of ['failed', 'cancelled', 'interrupted']) assert.equal(canDeleteRun({ status }), true, status)
   // Completed runs are deleted from Library; a running one is live; an unrecorded folder may not be BridgeClip's.
   for (const status of ['completed', 'running', 'incomplete']) assert.equal(canDeleteRun({ status }), false, status)
+})
+
+test('Restart to update shows why it must wait, or names everything a restart stops (BUG-050)', () => {
+  const confirmed = []
+  assert.equal(restartRequestFor({ started: true }, () => confirmed.push(1)), null)
+  const wait = restartRequestFor({ started: false, reason: 'An agy run is going.' }, () => confirmed.push(1))
+  assert.equal(wait.notice, true, 'one button: nothing to confirm')
+  assert.equal(wait.body, 'An agy run is going.')
+  const ask = restartRequestFor({ started: false, confirm: ['2 clipping jobs', 'a Long-form task', 'an upload'] }, () => confirmed.push(1))
+  assert.equal(ask.body, 'Restarting stops 2 clipping jobs, a Long-form task and an upload. The update also installs the next time you quit BridgeClip.')
+  assert.equal(ask.confirmLabel, 'Restart anyway')
+  ask.onConfirm()
+  assert.deepEqual(confirmed, [1])
+  assert.match(restartRequestFor({ started: false, confirm: ['a style chat'] }, () => {}).body, /^Restarting stops a style chat\. /)
 })

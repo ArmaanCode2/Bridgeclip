@@ -351,6 +351,38 @@ MAX_SKIP_SHARE = 0.4
 MIN_CHAPTER_GAP_MS = 20000
 
 
+MAX_TAGS = 20
+MAX_TAG_CHARS = 64
+
+
+def clean_tags(value: Any) -> list[str]:
+    """A pick's tags as a short list of short strings, whatever the model sent (BUG-041).
+
+    Numbers become text; anything else that isn't text, and repeats, are dropped.
+    """
+    if not isinstance(value, list):
+        return []
+    tags: list[str] = []
+    for tag in value:
+        if isinstance(tag, bool) or not isinstance(tag, (str, int, float)):
+            continue
+        if isinstance(tag, float) and not math.isfinite(tag):
+            continue
+        text = " ".join(str(tag).split())[:MAX_TAG_CHARS]
+        if text and text not in tags:
+            tags.append(text)
+        if len(tags) == MAX_TAGS:
+            break
+    return tags
+
+
+def clean_emphasis(value: Any) -> list[str]:
+    """Up to five words to emphasise; anything but a list of strings counts as none (BUG-041)."""
+    if not isinstance(value, list):
+        return []
+    return [word for word in value if isinstance(word, str)][:5]
+
+
 @dataclass
 class ClipPlanResponse:
     """Response from clip planning."""
@@ -2136,8 +2168,16 @@ Do not overlap clips by more than 5 seconds."""
         # Pre-process clips (filter invalid ones and enforce duration bounds)
         valid_clips_data = []
         for clip in clips_data:
+            # One malformed pick is dropped and recorded, as in the Jev parser; it must not fail the
+            # whole reply and its paid retries (BUG-041).
+            if not isinstance(clip, dict):
+                self._discard(None, None, 'not an object')
+                continue
             start = clip.get("start_time", clip.get("startTime", clip.get("start", 0)))
             end = clip.get("end_time", clip.get("endTime", clip.get("end", 0)))
+            if any(isinstance(t, bool) or not isinstance(t, (int, float)) or not math.isfinite(t) for t in (start, end)):
+                self._discard(None, None, 'invalid timestamps')
+                continue
 
             # Convert to seconds if needed (check if values are too large for seconds)
             if start > 100000:  # Likely milliseconds
@@ -2363,10 +2403,9 @@ Do not overlap clips by more than 5 seconds."""
                 virality_score=self._score_clip(clip),
                 layout_type=layout_type,
                 summary=summary or None,
-                tags=clip.get("tags", []),
+                tags=clean_tags(clip.get("tags")),
                 emphasis_words=(
-                    [w for w in clip.get("emphasis", []) if isinstance(w, str)][:5]
-                    if transcript else []
+                    clean_emphasis(clip.get("emphasis")) if transcript else []
                 ),
                 moment=self._moment_hint(clip, transcript),
             )
@@ -2461,8 +2500,8 @@ Do not overlap clips by more than 5 seconds."""
             summary = clip.get("summary")
             summary = " ".join(summary.split())[:200] if isinstance(summary, str) else ""
             segment = ClipPlanSegment(start_ms, end_ms, self._score_clip(clip), moment=moment,
-                summary=summary or None, tags=clip.get('tags', []),
-                emphasis_words=[w for w in clip.get('emphasis', []) if isinstance(w, str)][:5] if transcript else [])
+                summary=summary or None, tags=clean_tags(clip.get('tags')),
+                emphasis_words=clean_emphasis(clip.get('emphasis')) if transcript else [])
             if getattr(self, '_current_longform', False):
                 segment.skip_ranges_ms = self._clean_skips(clip.get('skip'), start_ms, end_ms, 0, transcript)
                 segment.chapters = self._clean_chapters(clip.get('chapters'), start_ms, end_ms, segment.skip_ranges_ms, segment.summary)

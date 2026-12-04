@@ -63,7 +63,7 @@ test('About shows output storage and update state, and restart installs updates'
   await app.evaluate(({ ipcMain }) => {
     globalThis.updateTest = { installs: 0 }
     ipcMain.removeHandler('update:install')
-    ipcMain.handle('update:install', () => { globalThis.updateTest.installs++; return true })
+    ipcMain.handle('update:install', () => { globalThis.updateTest.installs++; return { started: true } })
   })
   const report = (state) => app.evaluate(({ BrowserWindow }, state) => {
     BrowserWindow.getAllWindows()[0].webContents.send('update:state', { currentVersion: '0.1.17', lastCheckedAt: new Date().toISOString(), ...state })

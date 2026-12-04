@@ -132,7 +132,10 @@ test('other update errors are not retried', async () => {
 
 const SIGNED = 'Executable=/Applications/BridgeClip.app/Contents/MacOS/BridgeClip\nAuthority=Developer ID Application: BRIDGEMIND LLC (9CBJCDR3J2)\nTeamIdentifier=9CBJCDR3J2\n'
 
-function setup({ platform = 'darwin', dev = false, packaged = true, env = {}, codesign = SIGNED, holdCodesign = false, exe = '/Applications/BridgeClip.app/Contents/MacOS/BridgeClip' } = {}) {
+// The module runs in its own context: compare plain copies of what it returns.
+const plain = (value) => JSON.parse(JSON.stringify(value))
+
+function setup({ platform = 'darwin', dev = false, packaged = true, env = {}, codesign = SIGNED, holdCodesign = false, exe = '/Applications/BridgeClip.app/Contents/MacOS/BridgeClip', checks } = {}) {
   const handlers = {}
   let releaseCodesign = null
   const sent = []
@@ -185,7 +188,7 @@ function setup({ platform = 'darwin', dev = false, packaged = true, env = {}, co
   }
   return {
     updater, timers, sent, opened, window,
-    init: async () => { moduleExports.initAutoUpdater(() => window); await flush() },
+    init: async () => { moduleExports.initAutoUpdater(() => window, checks); await flush() },
     invoke: (channel, ...args) => handlers[channel]({}, ...args),
     menu: () => moduleExports.checkForUpdatesFromMenu(),
     releaseCodesign: (result) => releaseCodesign(result),
@@ -302,11 +305,34 @@ test('a check that finds an update downloads it, then it is ready to install', a
   t.updater.emit('update-downloaded', { version: '0.1.18' })
   assert.equal(t.last().status, 'ready')
 
-  assert.equal(await t.invoke('update:install'), true)
+  assert.deepEqual(plain(await t.invoke('update:install')), { started: true })
   assert.deepEqual(t.updater.installs, [[false, true]])
 
   await t.invoke('update:openReleaseNotes')
   assert.deepEqual(t.opened, ['https://github.com/bridge-mind/bridgeclip/releases/tag/v0.1.18'])
+})
+
+test('Restart to update waits for an agy run, and asks before stopping other work (BUG-050)', async () => {
+  // The installer closes BridgeClip about a second after it starts, whatever a quit prompt answers.
+  const state = { blocker: 'An agy run is going.', stops: [] }
+  const t = setup({ checks: { blocker: () => state.blocker, stops: () => state.stops } })
+  await t.init()
+  t.updater.nextCheck = async () => {
+    t.updater.emit('update-available', { version: '0.1.18' })
+    t.updater.emit('update-downloaded', { version: '0.1.18' })
+    return { downloadPromise: Promise.resolve() }
+  }
+  await t.invoke('update:check')
+  assert.deepEqual(plain(await t.invoke('update:install')), { started: false, reason: 'An agy run is going.' })
+  assert.deepEqual(plain(await t.invoke('update:install', { confirmed: true })), { started: false, reason: 'An agy run is going.' },
+    'confirming does not cut short a run that must finish')
+  state.blocker = null
+  state.stops = ['2 clipping jobs', 'a Long-form task']
+  assert.deepEqual(plain(await t.invoke('update:install')), { started: false, confirm: ['2 clipping jobs', 'a Long-form task'] })
+  assert.deepEqual(plain(await t.invoke('update:install', { confirmed: 'yes' })), { started: false, confirm: ['2 clipping jobs', 'a Long-form task'] })
+  assert.deepEqual(t.updater.installs, [])
+  assert.deepEqual(plain(await t.invoke('update:install', { confirmed: true })), { started: true })
+  assert.deepEqual(t.updater.installs, [[false, true]])
 })
 
 test('an install failure after "ready" (Squirrel rejecting the signature) is reported and can be retried', async () => {

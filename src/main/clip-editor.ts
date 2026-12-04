@@ -23,6 +23,8 @@ const operations = new Map<string, EditorOperation>()
 export function editorBusy(path: string): boolean { return operations.has(realpathSync(path)) }
 /** True while any editor project is being exported, reviewed or scanned. */
 export function anyEditorOperation(): boolean { return operations.size > 0 }
+/** How many editor exports, reviews and scans are running, for Restart to update (BUG-050). */
+export function editorOperationsRunning(): number { return operations.size }
 function runPath(path: unknown): string {
   assertAbsolutePath(path)
   const run = realpathSync(path as string), library = realpathSync(loadSettings().outputDirectory)
