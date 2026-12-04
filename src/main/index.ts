@@ -34,6 +34,18 @@ process.on('unhandledRejection', (reason) => {
 
 let mainWindow: BrowserWindow | null = null
 let assistant: AssistantRuntime | null = null
+/** Stops the automation scheduler; set once the app is ready. */
+let stopAutomations: (() => void) | null = null
+
+/**
+ * Scheduled posting and a sign-in waiting for its browser redirect (which holds a loopback port) stop
+ * only once the quit is certain. Not on any before-quit: the unsaved-edits prompt can still cancel the
+ * quit, and nothing would start them again (BUG-051).
+ */
+function stopForCertainQuit(): void {
+  stopAutomations?.()
+  cancelZernioConnect()
+}
 
 // Development-only: isolated settings (and single-instance lock) for
 // end-to-end tests, so a test run never touches the developer's real app.
@@ -299,9 +311,8 @@ app.whenReady().then(() => {
 
   registerIpcHandlers(() => mainWindow)
   assistant = registerAssistant(() => mainWindow)
-  const stopAutomations = startAutomationScheduler()
+  stopAutomations = startAutomationScheduler()
   void sweepDeletingRuns()
-  app.on('before-quit', () => { if (!quitHeld()) stopAutomations() })
   createWindow()
   // Restart to update is refused during an agy run and names other work it would stop (BUG-050).
   initAutoUpdater(() => mainWindow, { blocker: restartBlocker, stops: () => restartStops(assistant?.replying() ?? 0) })
@@ -333,6 +344,7 @@ app.on('window-all-closed', () => {
 
 // Stop work only once the quit is certain: an unsaved-edits prompt can still cancel it.
 app.on('will-quit', () => {
+  stopForCertainQuit()
   void assistant?.shutdown()
   stopEditorsForQuit()
   cancelQueuedJobsForQuit()
@@ -343,5 +355,6 @@ app.on('will-quit', () => {
   // Long-form's Claude and voice tasks stop; they show Interrupted on the next start.
   stopLongformForQuit()
 })
-// A sign-in still waiting for its browser redirect must not hold the loopback port.
-app.on('before-quit', () => { if (!quitHeld()) cancelZernioConnect() })
+// Restart to update: the installer closes BridgeClip about a second after it starts, often before
+// will-quit, and no prompt can keep it open, so this quit is already certain (BUG-051).
+app.on('before-quit', () => { if (installingUpdate()) stopForCertainQuit() })

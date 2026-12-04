@@ -1,6 +1,6 @@
 import { app, dialog, ipcMain, powerMonitor, shell, type BrowserWindow, type MessageBoxSyncOptions } from 'electron'
 import { execFile } from 'child_process'
-import { posix } from 'path'
+import { posix, win32 } from 'path'
 import { autoUpdater } from 'electron-updater'
 import { is } from '@electron-toolkit/utils'
 import { REPO_URL } from '../shared/brand'
@@ -16,6 +16,11 @@ import { PlatformGitHubProvider } from './update-provider'
 const MAC_TEAM_ID = '9CBJCDR3J2'
 /** The Authenticode publisher of official Windows builds (electron-builder.yml `win.signtoolOptions.publisherName`). */
 const WINDOWS_PUBLISHER = 'BRIDGEMIND LLC'
+
+/** Get-AuthenticodeSignature's statuses. All but UnknownError (no chain could be built) answer who signed the file. */
+const AUTHENTICODE_STATUSES = new Set(['Valid', 'UnknownError', 'NotSigned', 'HashMismatch', 'NotTrusted', 'NotSupportedFileFormat', 'Incompatible'])
+/** The first signature check after one that could not run; each later one waits twice as long, up to the check interval. */
+const SIGNATURE_RETRY_MS = 5 * 60 * 1000
 
 let getWindow: () => BrowserWindow | null = () => null
 let lastCheckedAt: string | null = null
@@ -57,17 +62,32 @@ function signedByBridgeMind(): Promise<boolean> {
 /**
  * Official Windows builds are Authenticode-signed by BridgeMind; a local `npm run dist:win` build
  * isn't. Without this check a local build would download the next official release and replace
- * itself with it, losing whatever the local build changed.
+ * itself with it, losing whatever the local build changed. `unknown`: PowerShell timed out, is
+ * missing or blocked, or could not check the file, which says nothing about who signed it (BUG-053).
  */
-function windowsSignedByBridgeMind(): Promise<boolean> {
+function windowsSignature(): Promise<'signed' | 'unsigned' | 'unknown'> {
   return new Promise((done) => {
     // The path goes through the environment, never into the command text.
     const command = '$s = Get-AuthenticodeSignature -LiteralPath $env:BRIDGECLIP_EXE; "$($s.Status)|$($s.SignerCertificate.Subject)"'
-    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command],
-      { timeout: 15_000, windowsHide: true, env: { ...process.env, BRIDGECLIP_EXE: app.getPath('exe') } },
+    // Windows PowerShell by its own path, not whichever powershell.exe comes first on PATH. A module path
+    // inherited from PowerShell 7 stops it loading its Security module (electron-builder issue 7127), so
+    // it goes, in whatever case Windows spells it.
+    const powershell = win32.join(process.env.SystemRoot || process.env.windir || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+    const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toLowerCase() !== 'psmodulepath'))
+    execFile(powershell, ['-NoProfile', '-NonInteractive', '-Command', command],
+      { timeout: 15_000, windowsHide: true, env: { ...env, BRIDGECLIP_EXE: app.getPath('exe') } },
       (error, stdout, stderr) => {
-        const [status, subject = ''] = `${stdout}${stderr}`.trim().split('|')
-        done(!error && status === 'Valid' && subject.split(',').some((part) => part.trim() === `CN=${WINDOWS_PUBLISHER}`))
+        const [status = '', subject = ''] = `${stdout}${stderr}`.trim().split('|')
+        if (error || !AUTHENTICODE_STATUSES.has(status) || status === 'UnknownError') {
+          logger.warn('update.signature_unchecked', {
+            code: errorCode(error),
+            timedOut: Boolean(error && (error as { killed?: unknown }).killed),
+            status: AUTHENTICODE_STATUSES.has(status) ? status : 'unreadable'
+          })
+          done('unknown')
+          return
+        }
+        done(status === 'Valid' && subject.split(',').some((part) => part.trim() === `CN=${WINDOWS_PUBLISHER}`) ? 'signed' : 'unsigned')
       })
   })
 }
@@ -75,7 +95,11 @@ function windowsSignedByBridgeMind(): Promise<boolean> {
 async function updatesOffReason(): Promise<UpdatesOffReason | null> {
   if (process.env.BRIDGECLIP_DISABLE_AUTO_UPDATE === '1') return 'disabled'
   if (is.dev || !app.isPackaged) return 'development'
-  if (process.platform === 'win32' && !(await windowsSignedByBridgeMind())) return 'unofficial'
+  if (process.platform === 'win32') {
+    const signature = await windowsSignature()
+    if (signature === 'unknown') return 'unverified'
+    if (signature === 'unsigned') return 'unofficial'
+  }
   if (process.platform === 'darwin') {
     if (!(await signedByBridgeMind())) return 'unofficial'
     // Squirrel.Mac replaces the app bundle in place. It can't from the
@@ -191,16 +215,27 @@ function registerIpc(): void {
   })
 }
 
+let signatureRetryMs = SIGNATURE_RETRY_MS
+
 async function start(): Promise<void> {
   const reason = await updatesOffReason()
   if (reason) {
     // Nothing may reach electron-updater's defaults (download, then install on quit).
     autoUpdater.autoDownload = false
     autoUpdater.autoInstallOnAppQuit = false
-    logger.info('update.off', { reason })
+    // The logger drops fields named like 'reason'.
+    logger.info('update.off', { off: reason })
     publish({ ...base(), status: 'off', reason })
+    if (reason === 'unverified') {
+      // Checked again later; until a check finds BridgeMind's signature, updates stay off (BUG-053).
+      // Only this timer calls start() again, so one check is pending at a time and set-up runs once.
+      setTimeout(() => { started = start() }, signatureRetryMs)
+      signatureRetryMs = Math.min(signatureRetryMs * 2, UPDATE_CHECK_INTERVAL_MS)
+    }
     return
   }
+  // A later signature check verified this copy: Settings no longer says updates are off.
+  if (state.status === 'off') publish({ ...base(), status: 'idle' })
 
   autoUpdater.setFeedURL({ provider: 'custom', updateProvider: PlatformGitHubProvider })
   autoUpdater.autoDownload = true

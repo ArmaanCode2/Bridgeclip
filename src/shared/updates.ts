@@ -6,6 +6,8 @@ export type UpdatesOffReason =
   | 'development'
   /** A local package build: not signed by BridgeMind, so the signed update would be rejected. */
   | 'unofficial'
+  /** Windows could not check the signature (PowerShell slow, blocked or missing). Checked again later (BUG-053). */
+  | 'unverified'
   /** macOS is running the app from the disk image or a quarantined download, which can't be replaced. */
   | 'move-to-applications'
   /** Turned off with BRIDGECLIP_DISABLE_AUTO_UPDATE. */

@@ -7,11 +7,14 @@ const vm = require('node:vm')
 const ts = require('typescript')
 const { fileLinksAvailable, directoryLinkType } = require('../support/symlinks.cjs')
 
+/** A logger for modules loaded alone that don't mock theirs (settings-store logs a failed rewrite, BUG-052). */
+const quietLogger = { logger: { info() {}, warn() {}, error() {} } }
+
 function loadSource(file, mocks = {}, globals = {}) {
   const source = fs.readFileSync(path.join(__dirname, '../../src/main', file), 'utf8')
   const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
   const module = { exports: {} }
-  vm.runInNewContext(js, { module, exports: module.exports, require: (id) => mocks[id] ?? (id.startsWith('../shared/') ? loadShared(id.slice('../shared/'.length) + '.ts') : require(id)), URL, Set, Map, process, Buffer, console, setTimeout, clearTimeout, __dirname: path.join(__dirname, '../../src/main'), ...globals })
+  vm.runInNewContext(js, { module, exports: module.exports, require: (id) => mocks[id] ?? (id === './logger' ? quietLogger : id.startsWith('../shared/') ? loadShared(id.slice('../shared/'.length) + '.ts') : require(id)), URL, Set, Map, process, Buffer, console, setTimeout, clearTimeout, __dirname: path.join(__dirname, '../../src/main'), ...globals })
   return module.exports
 }
 function loadShared(file) {
@@ -809,6 +812,28 @@ test('network policy rejects private literals and private DNS results', async ()
   }
   for (const url of ['http://localhost', 'http://127.0.0.1', 'http://[::1]', 'http://internal.example']) await assert.rejects(() => policy.assertPublicWebUrl(url))
   await policy.assertPublicWebUrl('https://public.example/video')
+})
+
+// BUG-054: on a DNS64/NAT64 network an IPv4-only host also resolves to 64:ff9b::<its IPv4> (RFC 6052).
+test('a NAT64 address is judged by the IPv4 address inside it (BUG-054)', async () => {
+  const policy = loadSource('network-policy.ts', {
+    './security': security,
+    'dns/promises': { lookup: async (host) => host === 'ipv4-only.example'
+      ? [{ address: '93.184.216.34', family: 4 }, { address: '64:ff9b::5db8:d822', family: 6 }]
+      : [{ address: '64:ff9b::a00:1', family: 6 }] }
+  })
+  for (const address of ['64:ff9b::5db8:d822', '64:ff9b::93.184.216.34', '64:FF9B:0:0:0:0:808:808']) assert.equal(policy.isPublicAddress(address), true, address)
+  // A private, loopback or link-local IPv4 inside the prefix stays refused.
+  for (const address of ['64:ff9b::a00:1', '64:ff9b::10.0.0.1', '64:ff9b::7f00:1', '64:ff9b::a9fe:a9fe', '64:ff9b::c0a8:101', '64:ff9b::'])
+    assert.equal(policy.isPublicAddress(address), false, address)
+  // Only the exact well-known /96: other prefixes and IPv4-mapped forms are unchanged.
+  for (const address of ['64:ff9b:1::5db8:d822', '64:ff9b:0:0:1::5db8:d822', '::ffff:93.184.216.34', '::ffff:127.0.0.1', '::93.184.216.34'])
+    assert.equal(policy.isPublicAddress(address), false, address)
+  // A zone suffix (`isIP` accepts one) is never a public destination, and its text is never read as groups.
+  for (const address of ['64:ff9b::0%:5db8:d822', '::64%:ff9b:0:0:0:0:5db8:d822', '::%:2a00:0:0:0:0:1.2.3.4', '::%:2a00:0:0:0:0:0:1', 'fe80::1%eth0', '2606:4700::1111%1'])
+    assert.equal(policy.isPublicAddress(address), false, address)
+  await policy.assertPublicWebUrl('https://ipv4-only.example/video')
+  await assert.rejects(() => policy.assertPublicWebUrl('https://private-behind-nat64.example/'), /public network address/)
 })
 
 

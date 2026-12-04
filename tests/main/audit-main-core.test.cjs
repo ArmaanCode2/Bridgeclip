@@ -27,13 +27,16 @@ const security = loadSource('security.ts', { electron: {}, '../shared/brand': lo
 function ipcWithLibrary(library) {
   const handlers = new Map()
   const opened = []
+  const copied = []
+  const focus = { value: true }
   const frame = {}
   const contents = { mainFrame: frame }
-  const window = { webContents: contents, isDestroyed: () => false }
+  const window = { webContents: contents, isDestroyed: () => false, isFocused: () => focus.value }
   const ipc = loadSource('ipc-handlers.ts', {
     electron: {
       app: { isPackaged: false },
       shell: { openPath: async (target) => { opened.push(target); return '' } },
+      clipboard: { writeText: (text) => { copied.push(text) } },
       ipcMain: { handle: (channel, listener) => handlers.set(channel, listener) },
       dialog: {}
     },
@@ -67,8 +70,41 @@ function ipcWithLibrary(library) {
   })
   ipc.registerIpcHandlers(() => window)
   const event = { sender: contents, senderFrame: frame }
-  return { openPath: (target) => handlers.get('shell:openPath')(event, target), opened }
+  return {
+    openPath: (target) => handlers.get('shell:openPath')(event, target), opened,
+    copyText: (text, from = event) => handlers.get('clipboard:writeText')(from, text), copied, focus
+  }
 }
+
+// BUG-055: the window's session refuses every permission, and navigator.clipboard.writeText asks for one
+// ('clipboard-sanitized-write'). So the renderer's Copy buttons copy through the main process.
+test('Copy writes the text to the clipboard through the main process (BUG-055)', () => {
+  const { copyText, copied } = ipcWithLibrary(os.tmpdir())
+  const description = 'A YouTube description\nwith lines, emoji 🎬 and #tags'
+  assert.equal(copyText(description), true)
+  assert.equal(copyText(''), true, 'an empty field copies as empty')
+  assert.deepEqual(copied, [description, ''])
+})
+
+test('Copy takes only text of a sane size, from BridgeClip\'s own window (BUG-055)', () => {
+  const { copyText, copied } = ipcWithLibrary(os.tmpdir())
+  for (const value of [undefined, null, 42, ['text'], { toString: () => 'text' }]) assert.equal(copyText(value), false, String(value))
+  assert.equal(copyText('x'.repeat(100_001)), false, 'far beyond a YouTube description and tags')
+  assert.equal(copyText('x'.repeat(100_000)), true)
+  assert.throws(() => copyText('text', { sender: {}, senderFrame: {} }))
+  assert.equal(copied.length, 1)
+})
+
+test('Copy works only while BridgeClip has focus, as when its Copy button is clicked (BUG-055)', () => {
+  // So nothing in the window can swap the clipboard while the person pastes into another app.
+  const { copyText, copied, focus } = ipcWithLibrary(os.tmpdir())
+  focus.value = false
+  assert.equal(copyText('pip install something-else'), false)
+  assert.deepEqual(copied, [])
+  focus.value = true
+  assert.equal(copyText('the title'), true)
+  assert.deepEqual(copied, ['the title'])
+})
 
 test('MAIN-1: shell opening rejects macOS package directories beyond .app/.bundle', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bridgeclip-audit-packages-'))

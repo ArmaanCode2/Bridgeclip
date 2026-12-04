@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Check, Copy, X } from 'lucide-react'
+import { getApi } from '../lib/ipc'
 import type { ScriptClaim } from '../../shared/longform-content'
-import { errorMessage } from '../lib/utils'
 import { Badge } from '../components/ui/Badge'
 import { Button } from '../components/ui/Button'
 import { VERDICT_LABEL, VERDICT_TONE } from './content-shared'
@@ -32,13 +32,16 @@ export function ClaimPanel({ claim, onClose }: { claim: ScriptClaim; onClose: ()
 
   const copy = (text: string): void => {
     setCopyError(null)
-    navigator.clipboard.writeText(text).then(
-      () => {
+    const failed = (): void => setCopyError('Could not copy. Select the text and copy it by hand.')
+    // Through the main process: the window's permission policy refuses the browser's clipboard API (BUG-055).
+    getApi().clipboard.writeText(text).then(
+      (done) => {
+        if (!done) { failed(); return }
         setCopied(true)
         window.clearTimeout(timer.current)
         timer.current = window.setTimeout(() => setCopied(false), 2000)
       },
-      (err) => setCopyError(errorMessage(err, 'Could not copy. Select the text and copy it by hand.'))
+      failed
     )
   }
 

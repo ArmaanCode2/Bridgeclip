@@ -3,6 +3,7 @@
 // sandboxed renderer. Run with: node --test tests/audit-renderer.test.cjs
 const assert = require('node:assert/strict')
 const { test } = require('node:test')
+const fs = require('node:fs')
 const path = require('node:path')
 const { buildSync } = require('esbuild')
 const React = require('react')
@@ -424,4 +425,20 @@ test('Restart to update shows why it must wait, or names everything a restart st
   ask.onConfirm()
   assert.deepEqual(confirmed, [1])
   assert.match(restartRequestFor({ started: false, confirm: ['a style chat'] }, () => {}).body, /^Restarting stops a style chat\. /)
+})
+
+// BUG-055: the main window's session refuses every permission request, including the clipboard write
+// navigator.clipboard.writeText needs. Copy buttons go through window.bridgeclip.clipboard instead.
+test('no renderer code copies with navigator.clipboard, which the window\'s permission policy refuses (BUG-055)', () => {
+  const root = path.join(__dirname, '../src/renderer')
+  const offenders = []
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name)
+      if (entry.isDirectory()) walk(full)
+      else if (/\.(tsx?|jsx?)$/.test(entry.name) && fs.readFileSync(full, 'utf8').includes('navigator.clipboard')) offenders.push(path.relative(root, full))
+    }
+  }
+  walk(root)
+  assert.deepEqual(offenders, [])
 })

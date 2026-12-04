@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { Check, ChevronDown, Copy, ImageOff, Maximize2, X } from 'lucide-react'
+import { getApi } from '../lib/ipc'
 import type { SheetImage } from '../../shared/longform-final'
 import type { VideoDetail } from '../../shared/longform-videos'
 import { cn, localFileUrl } from '../lib/utils'
@@ -120,8 +121,9 @@ export function CopyButton({ text, label }: { text: string; label: string }): Re
   useEffect(() => () => window.clearTimeout(timer.current), [])
   const copy = (): void => {
     window.clearTimeout(timer.current)
-    navigator.clipboard.writeText(text).then(
-      () => setState('copied'),
+    // Through the main process: the window's permission policy refuses the browser's clipboard API (BUG-055).
+    getApi().clipboard.writeText(text).then(
+      (copied) => setState(copied ? 'copied' : 'failed'),
       () => setState('failed')
     ).finally(() => { timer.current = window.setTimeout(() => setState('idle'), 2000) })
   }

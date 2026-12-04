@@ -1,0 +1,97 @@
+'use strict'
+// BUG-051: before-quit does not mean BridgeClip will quit. The unsaved-edits prompt comes later and can
+// cancel the quit (Cancel, or a Save that fails), and nothing starts the automation scheduler again. So
+// scheduled posting and a pending Zernio sign-in stop only on will-quit, once the quit is certain.
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
+const vm = require('node:vm')
+const ts = require('typescript')
+
+/** Accepts any property read, call or `new`, so index.ts can run without Electron. Never a thenable. */
+function anything() {
+  const stub = new Proxy(function () {}, {
+    get: (_target, key) => (key === 'then' ? undefined : stub),
+    apply: () => stub,
+    construct: () => stub
+  })
+  return stub
+}
+
+/** Loads src/main/index.ts as the copy holding the lock, fires ready, and keeps Electron's app event handlers. */
+function launch({ installing = false } = {}) {
+  const calls = []
+  const handlers = {}
+  const ready = []
+  const stub = anything()
+  // Nothing holds the quit: no agy run, no clip jobs. `installing`: Restart to update started the installer.
+  const overrides = {
+    './longform/agy-gate': { agyRunActive: () => false, holdAgyGateForQuit: () => {} },
+    './clip-jobs-quit': { clipJobsHoldQuit: () => false, guardClipJobsQuit: () => {} },
+    './auto-updater': { initAutoUpdater: () => {}, installingUpdate: () => installing },
+    './longform/runner': { guardQuit: () => {}, startLongformRunner: () => {}, stopLongformForQuit: () => calls.push('stopLongformForQuit') },
+    './automations': { isAutomationMedia: () => false, startAutomationScheduler: () => () => calls.push('stopAutomations') },
+    './zernio/service': { cancelZernioConnect: () => calls.push('cancelZernioConnect') }
+  }
+  // Other modules record each function start-up or a quit calls on them.
+  const local = (id) => new Proxy({}, {
+    get: (_target, name) => {
+      if (name === 'then' || name === '__esModule') return undefined
+      if (overrides[id] && name in overrides[id]) return overrides[id][name]
+      return new Proxy(function () {}, {
+        get: (_fn, key) => (key === 'then' ? undefined : stub),
+        apply: () => { calls.push(`${id} ${String(name)}`); return stub }
+      })
+    }
+  })
+  const appFields = {
+    isPackaged: true,
+    requestSingleInstanceLock: () => true,
+    quit: () => { calls.push('app.quit') },
+    on: (event, handler) => { (handlers[event] ??= []).push(handler) },
+    whenReady: () => ({ then: (callback) => { ready.push(callback) } })
+  }
+  const electron = {
+    app: new Proxy(appFields, { get: (target, key) => (key in target ? target[key] : stub) }),
+    BrowserWindow: new Proxy(function () {}, { construct: () => stub, get: () => stub }),
+    dialog: stub, nativeTheme: stub, shell: stub, protocol: stub
+  }
+  const source = fs.readFileSync(path.join(__dirname, '../../src/main/index.ts'), 'utf8')
+  const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
+  const module = { exports: {} }
+  const requireFor = (id) => id === 'electron' ? electron
+    : id === '@electron-toolkit/utils' ? { electronApp: stub, optimizer: stub, is: { dev: false } }
+      : id.startsWith('.') ? local(id) : require(id)
+  const fakeProcess = { platform: 'win32', arch: 'x64', env: {}, versions: {}, resourcesPath: '', execPath: '', on: () => {} }
+  vm.runInNewContext(js, { module, exports: module.exports, require: requireFor, process: fakeProcess, console, URL, Response, Headers, __dirname: path.join(__dirname, '../../src/main') })
+  for (const callback of ready) callback()
+  const emit = (event) => {
+    const prevented = { value: false }
+    for (const handler of handlers[event] ?? []) handler({ preventDefault: () => { prevented.value = true } })
+    return prevented.value
+  }
+  return { calls, emit }
+}
+
+test('a quit the unsaved-edits prompt can still cancel leaves automations and a Zernio sign-in running (BUG-051)', () => {
+  const { calls, emit } = launch()
+  assert.equal(emit('before-quit'), false, 'nothing holds this quit')
+  // The window's beforeunload now asks Save / Discard / Cancel, and Cancel keeps BridgeClip open.
+  assert.equal(calls.includes('stopAutomations'), false, 'scheduled posts keep going out')
+  assert.equal(calls.includes('cancelZernioConnect'), false, 'a sign-in waiting for its browser stays pending')
+})
+
+test('will-quit, where the quit is certain, stops automations and a pending Zernio sign-in (BUG-051)', () => {
+  const { calls, emit } = launch()
+  emit('will-quit')
+  assert.ok(calls.includes('stopAutomations'))
+  assert.ok(calls.includes('cancelZernioConnect'))
+})
+
+test('Restart to update stops them on before-quit: the installer closes BridgeClip within a second, often before will-quit (BUG-051)', () => {
+  const { calls, emit } = launch({ installing: true })
+  emit('before-quit')
+  assert.ok(calls.includes('stopAutomations'), 'no scheduled post starts an upload the installer then cuts off')
+  assert.ok(calls.includes('cancelZernioConnect'))
+})

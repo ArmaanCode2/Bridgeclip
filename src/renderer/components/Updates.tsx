@@ -86,6 +86,7 @@ function describe(update: UpdateState): string {
       return {
         development: 'Updates are off when running from source. Pull the latest code to update.',
         unofficial: 'Updates are off for builds not signed by BridgeMind. Download the official app from bridgeclip.ai to get updates.',
+        unverified: 'Updates are paused because BridgeClip could not check the signature of this copy. It tries again later, and each time it starts.',
         'move-to-applications': 'Move BridgeClip to your Applications folder to get updates.',
         disabled: 'Updates are turned off (BRIDGECLIP_DISABLE_AUTO_UPDATE).'
       }[update.reason]

@@ -13,6 +13,7 @@ import { app, safeStorage } from 'electron'
 import { closeSync, existsSync, fchmodSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'fs'
 import { dirname, isAbsolute, join } from 'path'
 import { randomUUID } from 'crypto'
+import { logger } from './logger'
 
 /**
  * BridgeClip is bring-your-own-key: every provider call is made from this
@@ -652,6 +653,12 @@ export function decodeSecret(value: unknown): { value: string; legacy: boolean }
   return { value: '', legacy: false }
 }
 
+/**
+ * Rewriting an older file in the current format failed this session (BUG-052). The settings were read
+ * correctly, so loads go on without trying again on every call; the next save writes the current format.
+ */
+let migrationWriteFailed = false
+
 export function loadSettings(): AppSettings {
   const path = getSettingsPath()
   unreadable.clear()
@@ -686,7 +693,16 @@ export function loadSettings(): AppSettings {
       customVocabulary: typeof raw.customVocabulary === 'string' ? raw.customVocabulary : DEFAULT_SETTINGS.customVocabulary
     })
 
-    if (needsMigration && canEncrypt()) writeSettings(settings)
+    if (needsMigration && canEncrypt() && !migrationWriteFailed) {
+      try {
+        writeSettings(settings)
+      } catch (error) {
+        // A full disk, or a settings.json another program holds: the file still has what was just read.
+        migrationWriteFailed = true
+        const code = error && typeof error === 'object' && 'code' in error ? String((error as { code: unknown }).code) : ''
+        logger.warn('settings.migration_write_failed', { code: /^[A-Z][A-Z0-9_]{1,31}$/.test(code) ? code : 'unknown' })
+      }
+    }
     return settings
   } catch (error) {
     throw new Error('Could not read saved settings. The settings file was kept for recovery.', { cause: error })

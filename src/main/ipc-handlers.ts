@@ -1,6 +1,6 @@
 import { openEditor, saveEditor, runEditor, cancelEditor, replaceEditorSource } from './clip-editor'
 import { anyEditorOperation, editorCloseReady, freeEditorMedia, readEditorProgress } from './clip-editor'
-import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron'
 import { existsSync, realpathSync } from 'fs'
 import {
   deleteModelPreset, forgetUnreadableKeys, getSettingsPath, loadSettings, publicSettings, replaceApiKey, saveModelPreset, savePublicSettings, setAsideSettingsFile,
@@ -306,6 +306,16 @@ export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): 
       assertMediaPath(canonical, loadSettings().outputDirectory)
     }
     return (await shell.openPath(canonical)) === ''
+  })
+
+  // The window's session refuses every permission, including the clipboard write navigator.clipboard
+  // asks for, so the renderer's Copy buttons copy through here (BUG-055). Text only, far above the size
+  // of a YouTube description and its tags, and only while BridgeClip has focus, as when Copy is clicked:
+  // nothing in the window can swap the clipboard while the person pastes into another app.
+  handle('clipboard:writeText', (_event, text: unknown) => {
+    if (typeof text !== 'string' || text.length > 100_000 || !getMainWindow()?.isFocused()) return false
+    clipboard.writeText(text)
+    return true
   })
 
   handle('shell:showItemInFolder', (_event, path: string) => {

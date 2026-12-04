@@ -130,3 +130,43 @@ test('a damaged settings file names the problem and can be set aside, never dele
   assert.equal(settings.loadSettings().pythonPath, settings.loadSettings().pythonPath, 'loads again, with defaults')
   assert.equal(settings.settingsFileProblem(), null)
 })
+
+// BUG-052: rewriting an old settings file in the current format is best effort. A disk that is full, or a
+// settings.json another program holds, must not turn settings that were read correctly into a load error.
+test('settings from an older version load even when rewriting them fails, and the next save writes them (BUG-052)', (t) => {
+  const { dir, cleanup } = tempDir('bridgeclip-settings-migration-')
+  t.after(cleanup)
+  const file = path.join(dir, 'userData', 'settings.json')
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  const library = path.join(dir, 'library')
+  fs.writeFileSync(file, JSON.stringify({ version: 12, openrouterApiKey: '', zernioApiKey: '', outputDirectory: library, pythonPath: 'python3', customVocabulary: 'BridgeClip' }))
+  const lock = { held: true, renames: 0 }
+  const lockedFs = {
+    ...fs,
+    renameSync: (from, to) => {
+      lock.renames += 1
+      if (lock.held && String(to).endsWith('settings.json')) throw Object.assign(new Error('EPERM: operation not permitted, rename'), { code: 'EPERM' })
+      return fs.renameSync(from, to)
+    }
+  }
+  const settings = loadMain("export * from './src/main/settings-store'", { electron: fakeElectron(dir).electron, fs: lockedFs })
+
+  const loaded = settings.loadSettings()
+  assert.equal(loaded.outputDirectory, library, 'the settings that were read come back')
+  assert.equal(loaded.customVocabulary, 'BridgeClip')
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).version, 12, 'the file is left as it was')
+  assert.deepEqual(fs.readdirSync(path.dirname(file)).filter((name) => name.endsWith('.tmp')), [], 'no temp file is left behind')
+  assert.equal(lock.renames, 1)
+  assert.match(fs.readFileSync(path.join(dir, 'logs', 'bridgeclip.log'), 'utf8'), /settings\.migration_write_failed.*"code":"EPERM"/, 'the failure is logged with its code')
+
+  // One attempt per session: later loads don't write the file again and again.
+  assert.equal(settings.loadSettings().outputDirectory, library)
+  assert.equal(lock.renames, 1)
+
+  // A save writes the current format once the file can be replaced.
+  lock.held = false
+  settings.savePublicSettings({ outputDirectory: library, pythonPath: 'python3', customVocabulary: 'Twitch' })
+  const written = JSON.parse(fs.readFileSync(file, 'utf8'))
+  assert.ok(written.version > 12, 'saved in the current format')
+  assert.equal(written.customVocabulary, 'Twitch')
+})

@@ -135,11 +135,15 @@ const SIGNED = 'Executable=/Applications/BridgeClip.app/Contents/MacOS/BridgeCli
 // The module runs in its own context: compare plain copies of what it returns.
 const plain = (value) => JSON.parse(JSON.stringify(value))
 
-function setup({ platform = 'darwin', dev = false, packaged = true, env = {}, codesign = SIGNED, holdCodesign = false, exe = '/Applications/BridgeClip.app/Contents/MacOS/BridgeClip', checks } = {}) {
+function setup({ platform = 'darwin', dev = false, packaged = true, env = {}, codesign = SIGNED, holdCodesign = false, exe = '/Applications/BridgeClip.app/Contents/MacOS/BridgeClip', checks, probe } = {}) {
   const handlers = {}
+  const execs = []
+  const logs = []
+  const answers = { probe }
   let releaseCodesign = null
   const sent = []
   const timers = []
+  const delays = []
   const opened = []
   const updater = Object.assign(new EventEmitter(), {
     feed: null,
@@ -159,7 +163,12 @@ function setup({ platform = 'darwin', dev = false, packaged = true, env = {}, co
       dialog: { showMessageBoxSync: () => 1 }
     },
     child_process: {
-      execFile: (_cmd, _args, _options, callback) => {
+      execFile: (cmd, args, options, callback) => {
+        execs.push({ cmd, args, options })
+        if (answers.probe) {
+          const { error = null, out = '' } = answers.probe()
+          return callback(error, out, '')
+        }
         const answer = (result) => callback(result ? null : new Error('not signed'), '', result || '')
         if (holdCodesign) releaseCodesign = answer
         else answer(codesign)
@@ -170,11 +179,15 @@ function setup({ platform = 'darwin', dev = false, packaged = true, env = {}, co
     '../shared/brand': brand,
     '../shared/updates': updates,
     './security': { assertTrustedSender() {} },
-    './logger': { logger: { info() {}, warn() {}, error() {} } },
+    './logger': { logger: {
+      info: (event, context) => logs.push({ event, context }),
+      warn: (event, context) => logs.push({ event, context }),
+      error: (event, context) => logs.push({ event, context })
+    } },
     './update-provider': { PlatformGitHubProvider: class {} }
   }, {
     process: { platform, env },
-    setTimeout: (fn) => { timers.push(fn); return timers.length },
+    setTimeout: (fn, ms) => { timers.push(fn); delays.push(ms); return timers.length },
     setInterval: (fn) => { timers.push(fn); return timers.length },
     setImmediate: (fn) => fn()
   })
@@ -187,7 +200,7 @@ function setup({ platform = 'darwin', dev = false, packaged = true, env = {}, co
     webContents: { send: (channel, state) => sent.push({ channel, state }) }
   }
   return {
-    updater, timers, sent, opened, window,
+    updater, timers, delays, sent, opened, window, execs, logs, answers,
     init: async () => { moduleExports.initAutoUpdater(() => window, checks); await flush() },
     invoke: (channel, ...args) => handlers[channel]({}, ...args),
     menu: () => moduleExports.checkForUpdatesFromMenu(),
@@ -272,13 +285,92 @@ test('Windows packages update only when BridgeMind signed them, so a local build
   const signed = setup({ platform: 'win32', exe: 'C:/Apps/BridgeClip.exe', codesign: 'Valid|CN=BRIDGEMIND LLC, O=BRIDGEMIND LLC, L=Austin, C=US' })
   await signed.init()
   assert.equal(signed.updater.feed.provider, 'custom')
-  for (const codesign of ['', 'NotSigned|', 'Valid|CN=Someone Else, O=Someone Else', 'HashMismatch|CN=BRIDGEMIND LLC']) {
+  for (const codesign of ['NotSigned|', 'Valid|CN=Someone Else, O=Someone Else', 'HashMismatch|CN=BRIDGEMIND LLC', 'NotTrusted|CN=BRIDGEMIND LLC']) {
     const t = setup({ platform: 'win32', exe: 'C:/Apps/BridgeClip.exe', codesign })
     await t.init()
     assert.equal(t.updater.feed, null, codesign)
     assert.equal(t.last().status, 'off')
     assert.equal(t.last().reason, 'unofficial')
   }
+})
+
+// BUG-053: PowerShell that is slow, blocked or missing, or that can't load its Security module, says
+// nothing about who signed BridgeClip. That is "could not check": updates stay off, the person is told
+// so instead of "download the official app", and the check runs again later.
+const WINDOWS = { platform: 'win32', exe: 'C:/Apps/BridgeClip.exe' }
+const BRIDGEMIND = 'Valid|CN=BRIDGEMIND LLC, O=BRIDGEMIND LLC, L=Austin, C=US'
+const killed = () => Object.assign(new Error('Command failed: powershell.exe'), { killed: true, signal: 'SIGTERM', code: null })
+for (const [name, answer] of [
+  ['times out', () => ({ error: killed() })],
+  ['is missing', () => ({ error: Object.assign(new Error('spawn powershell.exe ENOENT'), { code: 'ENOENT' }) })],
+  ['fails to run its command', () => ({ error: Object.assign(new Error('Command failed'), { code: 1 }), out: 'Get-AuthenticodeSignature : The term is not recognized' })],
+  ['cannot build the certificate chain', () => ({ out: 'UnknownError|CN=BRIDGEMIND LLC' })],
+  ['prints something unexpected', () => ({ out: '' })]
+]) {
+  test(`when PowerShell ${name}, updates stay off as unverified and the signature is checked again later (BUG-053)`, async () => {
+    const t = setup({ ...WINDOWS, probe: answer })
+    await t.init()
+    assert.equal(t.last().status, 'off')
+    assert.equal(t.last().reason, 'unverified', 'could not check, which is not "unofficial"')
+    assert.equal(t.updater.feed, null, 'never updates without a verified signature')
+    assert.equal(t.updater.autoDownload, false)
+    assert.equal(t.updater.autoInstallOnAppQuit, false)
+    assert.equal((await t.invoke('update:check')).status, 'off')
+    assert.equal(t.updater.checks, 0)
+    assert.equal(t.timers.length, 1, 'one check of the signature is scheduled')
+    const logged = t.logs.find((line) => line.event === 'update.off')
+    assert.equal(logged.context.off, 'unverified', 'logged under a field name the logger keeps')
+    assert.equal('reason' in logged.context, false)
+  })
+}
+
+test('when a later signature check verifies BridgeMind, updates turn on once (BUG-053)', async () => {
+  let tries = 0
+  const t = setup({ ...WINDOWS, probe: () => (++tries === 1 ? { error: killed() } : { out: BRIDGEMIND }) })
+  await t.init()
+  assert.equal(t.last().reason, 'unverified')
+  const pending = t.invoke('update:check')
+  t.timers.shift()()
+  await flush()
+  assert.equal(tries, 2)
+  assert.equal(t.updater.feed.provider, 'custom')
+  assert.equal(t.updater.autoDownload, true)
+  assert.equal(t.updater.autoInstallOnAppQuit, true)
+  assert.equal(t.last().status, 'idle', 'Settings no longer says updates are off')
+  assert.equal(t.timers.length, 2, 'the usual first check and the repeating one, and no further signature check')
+  assert.equal(t.updater.listenerCount('update-downloaded'), 1)
+  await pending
+})
+
+test('signature checks that keep failing back off, and a verdict ends them (BUG-053)', async () => {
+  const t = setup({ ...WINDOWS, probe: () => ({ error: killed() }) })
+  await t.init()
+  for (let round = 0; round < 7; round++) {
+    assert.equal(t.timers.length, 1, 'never more than one check pending')
+    t.timers.shift()()
+    await flush()
+  }
+  assert.equal(t.execs.length, 8)
+  const minutes = t.delays.map((ms) => ms / 60_000)
+  assert.deepEqual(minutes, [5, 10, 20, 40, 80, 160, 240, 240], 'from 5 minutes, doubling, up to the four-hour check interval')
+  t.answers.probe = () => ({ out: 'NotSigned|' })
+  t.timers.shift()()
+  await flush()
+  assert.equal(t.last().reason, 'unofficial')
+  assert.equal(t.timers.length, 0, 'not signed is an answer: nothing is checked again')
+})
+
+test('the signature check runs Windows PowerShell from System32 without an inherited module path (BUG-053)', async () => {
+  // A PowerShell 7 module path stops Windows PowerShell loading its Security module (electron-builder issue 7127).
+  const env = { SystemRoot: 'C:\\Windows', PSModulePath: 'C:\\Program Files\\PowerShell\\7\\Modules', PsModulePath: 'C:\\Other', Path: 'C:\\Tools' }
+  const t = setup({ ...WINDOWS, env, probe: () => ({ out: BRIDGEMIND }) })
+  await t.init()
+  const [{ cmd, options }] = t.execs
+  assert.equal(cmd, 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', 'not whichever powershell.exe is first on PATH')
+  assert.deepEqual(Object.keys(options.env).filter((name) => name.toLowerCase() === 'psmodulepath'), [])
+  assert.equal(options.env.Path, 'C:\\Tools', 'the rest of the environment is kept')
+  assert.equal(options.env.BRIDGECLIP_EXE, 'C:/Apps/BridgeClip.exe')
+  assert.equal(t.updater.feed.provider, 'custom')
 })
 
 test('a check that finds an update downloads it, then it is ready to install', async () => {

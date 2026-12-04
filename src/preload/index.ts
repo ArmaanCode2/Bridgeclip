@@ -342,6 +342,10 @@ export interface BridgeClipAPI {
     openPath: (path: string) => Promise<boolean>
     showItemInFolder: (path: string) => Promise<boolean>
   }
+  clipboard: {
+    /** Copies text (up to 100,000 characters). The window's permission policy refuses the browser's clipboard API. */
+    writeText: (text: string) => Promise<boolean>
+  }
   dialog: {
     selectVideo: () => Promise<string | null>
     selectChat: () => Promise<string | null>
@@ -718,6 +722,9 @@ const api: BridgeClipAPI = {
   shell: {
     openPath: (path) => ipcRenderer.invoke('shell:openPath', path),
     showItemInFolder: (path) => ipcRenderer.invoke('shell:showItemInFolder', path)
+  },
+  clipboard: {
+    writeText: (text) => ipcRenderer.invoke('clipboard:writeText', text)
   },
   dialog: {
     selectVideo: () => ipcRenderer.invoke('dialog:selectVideo'),
