@@ -148,6 +148,51 @@ test('zips with a "..", a link, a program, two skills or a bad name are refused 
   }
 })
 
+// Skills with footage, fonts or sample renders run past 20 MB: zips up to 80 MB are accepted, and they
+// may unpack to 200 MB (raised from 20 MB and 50 MB at the user's request, 2026-12-04).
+test('a skill zip up to 80 MB installs, a bigger one is refused before it is opened, and unpacking stops at 200 MB', { skip: !CAN_ZIP && 'needs the engine Python' }, async () => {
+  const { app, dir, cleanup } = workspace()
+  /** A zip with SKILL.md and one `mb` MB file: random bytes stored as they are, or zeros compressed to almost nothing. */
+  const bigZip = (name, mb, kind) => {
+    const file = path.join(dir, name)
+    const made = spawnSync(PYTHON, ['-I', '-c', [
+      'import os, sys, zipfile',
+      'out, mb, kind = sys.argv[1], int(sys.argv[2]), sys.argv[3]',
+      'method = zipfile.ZIP_STORED if kind == "random" else zipfile.ZIP_DEFLATED',
+      'with zipfile.ZipFile(out, "w", compression=method) as z:',
+      '    z.writestr("SKILL.md", sys.stdin.read())',
+      '    with z.open("assets/footage.bin", "w") as f:',
+      '        for _ in range(mb): f.write(os.urandom(1 << 20) if kind == "random" else bytes(1 << 20))'
+    ].join('\n'), file, String(mb), kind], { input: SKILL_MD })
+    assert.equal(made.status, 0, made.stderr?.toString())
+    return file
+  }
+  try {
+    const footage = bigZip('footage.zip', 70, 'random')
+    assert.ok(fs.statSync(footage).size > 50 * 1024 * 1024, 'over both old limits')
+    const review = await app.skills.stageSkillZip(footage)
+    assert.deepEqual(review.problems, [])
+    assert.equal(review.name, 'brand-colors')
+    assert.ok(review.files.some((entry) => entry.path === 'assets/footage.bin' && entry.size === 70 * 1024 * 1024))
+    app.skills.cancelSkillImport(review.stagingId)
+
+    const huge = path.join(dir, 'huge.zip')
+    const fd = fs.openSync(huge, 'w')
+    fs.ftruncateSync(fd, 80 * 1024 * 1024 + 1)
+    fs.closeSync(fd)
+    assert.deepEqual((await app.skills.stageSkillZip(huge)).problems, ['The zip is over 80 MB.'])
+
+    const bomb = bigZip('bomb.zip', 201, 'zeros')
+    assert.ok(fs.statSync(bomb).size < 2 * 1024 * 1024, 'a small zip')
+    const refused = await app.skills.stageSkillZip(bomb)
+    assert.equal(refused.stagingId, null)
+    assert.match(refused.problems.join(' '), /at most 200 MB is allowed/)
+    assert.deepEqual(app.skills.importedSkills(), [])
+  } finally {
+    await cleanup()
+  }
+})
+
 /** A fake Claude Code that records its prompt and whether the imported skill's copy was there. */
 function fakeClaude(dir) {
   const bin = path.join(dir, 'bin')

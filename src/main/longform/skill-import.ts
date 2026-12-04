@@ -21,7 +21,8 @@ import type { SkillImportReview, StyleSkill } from '../../shared/longform-style-
  * gets a fresh copy in the style's .chat/skills/ before each message.
  */
 
-const ZIP_MAX = 20 * 1024 * 1024
+/** The zip itself; skill_zip.py lets it unpack to 200 MB. Raised from 20 MB for skills with footage or fonts. */
+const ZIP_MAX = 80 * 1024 * 1024
 const SKILL_MD_MAX = 256 * 1024
 const UNPACK_TIMEOUT_MS = 2 * 60 * 1000
 const NAME = /^[a-z0-9-]{1,64}$/
@@ -144,7 +145,7 @@ export async function stageSkillZip(zip: string): Promise<SkillImportReview> {
   const refused = (problems: string[]): SkillImportReview => ({ stagingId: null, zipName, name: null, description: '', skillMd: '', files: [], licence: null, scripts: [], conflict: null, problems })
   const info = statSync(zip)
   if (!info.isFile()) return refused(['That isn’t a file.'])
-  if (info.size > ZIP_MAX) return refused(['The zip is over 20 MB.'])
+  if (info.size > ZIP_MAX) return refused([`The zip is over ${ZIP_MAX / 1024 / 1024} MB.`])
   clearSkillImportStaging()
   const id = randomUUID().replace(/-/g, '')
   const dir = join(stagingRoot(), id)

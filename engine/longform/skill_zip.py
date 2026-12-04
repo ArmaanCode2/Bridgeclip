@@ -10,7 +10,7 @@ skill's own folder, without any top folder the zip wraps it in):
 Otherwise nothing is unpacked and every reason is listed:
     {"ok": false, "problems": [...]}
 
-Refused: more than 500 files or 50 MB unpacked, absolute paths, "..", ":" (drive letters and NTFS
+Refused: more than 500 files or 200 MB unpacked, absolute paths, "..", ":" (drive letters and NTFS
 streams), Windows device names (CON, NUL, COM1 ...), links, encrypted entries, programs (.exe, .dll,
 .msi, .so, .dylib ...), two entries that are the same file on Windows (case, trailing dots and spaces),
 no SKILL.md or more than one at the top, and a SKILL.md without a "name" (lowercase letters, digits and
@@ -26,7 +26,7 @@ import sys
 import zipfile
 
 MAX_FILES = 500
-MAX_TOTAL = 50 * 1024 * 1024
+MAX_TOTAL = 200 * 1024 * 1024  # main accepts zips up to 80 MB
 MAX_SKILL_MD = 256 * 1024
 PROGRAMS = {".exe", ".dll", ".msi", ".so", ".dylib", ".com", ".scr", ".sys", ".cpl"}
 SCRIPTS = {".py", ".js", ".mjs", ".cjs", ".ts", ".sh", ".bash", ".ps1", ".bat", ".cmd", ".vbs", ".rb", ".pl"}
@@ -90,7 +90,7 @@ def main():
         problems.append("It has %d files; at most %d are allowed." % (len(files), MAX_FILES))
     total = sum(entry.file_size for entry in files)
     if total > MAX_TOTAL:
-        problems.append("It unpacks to %.1f MB; at most 50 MB is allowed." % (total / 1024 / 1024))
+        problems.append("It unpacks to %.1f MB; at most %d MB is allowed." % (total / 1024 / 1024, MAX_TOTAL // (1024 * 1024)))
 
     seen = {}
     for entry in entries:
@@ -157,7 +157,7 @@ def main():
         if not target.startswith(real_out + os.sep) or os.path.exists(target):
             done({"ok": False, "problems": ["%s would land outside the skill or on another file." % entry.filename[:120]]})
         os.makedirs(os.path.dirname(target), exist_ok=True)
-        # The sizes in a zip can lie: stop at the real bytes, never past the declared size or 50 MB in all.
+        # The sizes in a zip can lie: stop at the real bytes, never past the declared size or MAX_TOTAL in all.
         with archive.open(entry) as source, open(target, "wb") as sink:
             size = 0
             while True:
