@@ -1,7 +1,7 @@
 import { normalizeVideoSource, twitchSourceError, twitchVodId, youtubeSourceUrl } from '../../shared/video-source'
 import { useCallback, useRef, useState } from 'react'
 import { FileVideo, FolderOpen, Link2, UploadCloud, X, Youtube, Twitch } from 'lucide-react'
-import { basename, cn, formatTimecode, isUrl, localFileUrl, youtubeId } from '../lib/utils'
+import { basename, cn, errorMessage, formatTimecode, isUrl, localFileUrl, youtubeId } from '../lib/utils'
 import { getApi } from '../lib/ipc'
 import { Button } from './ui/Button'
 import { TextInput } from './ui/Field'
@@ -34,17 +34,26 @@ function displaySourceLink(value: string): string {
   }
 }
 
+/**
+ * Main's own file picker: a renderer-supplied path cannot grant file access. A refusal shows the reason
+ * main gives, such as a file type BridgeClip can't use; the fallback covers a failure without one (BUG-060).
+ */
+export async function chooseLocalVideo(fallback: string): Promise<{ file: string | null; error: string | null }> {
+  try {
+    return { file: await getApi().dialog.selectVideo(), error: null }
+  } catch (err) {
+    return { file: null, error: errorMessage(err, fallback) }
+  }
+}
+
 export function SourcePicker({ value, onChange, disabled }: SourcePickerProps): React.JSX.Element {
   const [pickerError, setPickerError] = useState<string | null>(null)
   const browse = useCallback(async () => {
-    try {
-      const file = await getApi().dialog.selectVideo()
-      if (file) {
-        setPickerError(null)
-        onChange(file)
-      }
-    } catch {
-      setPickerError('Could not open the file picker. Please try again.')
+    const { file, error } = await chooseLocalVideo('Could not open the file picker. Please try again.')
+    if (error) setPickerError(error)
+    else if (file) {
+      setPickerError(null)
+      onChange(file)
     }
   }, [onChange])
 
@@ -94,15 +103,13 @@ function DropZone({
     if (disabled) return
 
     if (e.dataTransfer.files?.length) {
-      try {
-        // A renderer-supplied path cannot grant file access. Let Electron's
-        // native picker make the local selection in the main process.
-        const path = await getApi().dialog.selectVideo()
-        if (!path) return
+      // A renderer-supplied path cannot grant file access. Let Electron's
+      // native picker make the local selection in the main process.
+      const { file, error } = await chooseLocalVideo('Could not open that video. Try another file or use Browse.')
+      if (error) setError(error)
+      else if (file) {
         setError(null)
-        onChange(path)
-      } catch {
-        setError('Could not open that video. Try another file or use Browse.')
+        onChange(file)
       }
       return
     }

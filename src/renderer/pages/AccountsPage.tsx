@@ -86,6 +86,7 @@ function ZernioSetup(): React.JSX.Element {
               value={keys.drafts.zernioApiKey}
               onChange={(v) => keys.setDraft('zernioApiKey', v)}
               onBlur={() => void keys.persist()}
+              problem={keys.problems.zernioApiKey}
               placeholder="sk_…"
               description="Encrypted with your system keychain. You can change it later in Settings."
             />

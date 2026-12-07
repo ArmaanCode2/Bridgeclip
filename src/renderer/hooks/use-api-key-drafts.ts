@@ -1,96 +1,47 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useSettingsStore } from '../store/use-settings-store'
-import { errorMessage } from '../lib/utils'
+import { createKeyDrafts, EMPTY_DRAFTS, type Drafts, type KeyName, type KeyProblems } from '../lib/api-key-drafts'
 
-type KeyName = 'openrouterApiKey' | 'zernioApiKey' | 'geminiApiKey' | 'openaiCompatibleApiKey' | 'transcriptionEndpointApiKey'
-type Drafts = Record<KeyName, string>
-
-/** Keep edited fields local until saved; never persist untouched stale keys. */
+/**
+ * Keep edited fields local until saved; never persist untouched stale keys. A key is saved when its field
+ * is left (blur or Enter) or the form closes, never after a pause in typing (BUG-056): the rules are in
+ * lib/api-key-drafts.ts.
+ */
 export function useApiKeyDrafts(): {
   drafts: Drafts
   setDraft: (key: KeyName, value: string) => void
-  persist: () => Promise<void>
+  /** Resolves to why a key wasn't saved (refused or failed), or null. */
+  persist: () => Promise<string | null>
   remove: (key: KeyName) => Promise<void>
+  /** Refused drafts, for each key field to show. */
+  problems: KeyProblems
   savedAt: number | null
   error: string | null
 } {
   const replaceApiKey = useSettingsStore((s) => s.replaceApiKey)
-  const [drafts, setDrafts] = useState<Drafts>({
-    openrouterApiKey: '',
-    zernioApiKey: '',
-    geminiApiKey: '',
-    openaiCompatibleApiKey: '',
-    transcriptionEndpointApiKey: ''
-  })
+  const replace = useRef(replaceApiKey)
+  replace.current = replaceApiKey
+  const [drafts, setDrafts] = useState<Drafts>(EMPTY_DRAFTS)
+  const [problems, setProblems] = useState<KeyProblems>({})
   const [savedAt, setSavedAt] = useState<number | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const dirty = useRef(new Set<KeyName>())
-  const draftsRef = useRef(drafts)
-  draftsRef.current = drafts
-
   const mounted = useRef(true)
+  const [keys] = useState(() => createKeyDrafts({
+    replaceApiKey: (key, value) => replace.current(key, value),
+    onChange: (next) => { if (mounted.current) setDrafts(next) },
+    onProblems: (next) => { if (mounted.current) setProblems(next) },
+    onSaved: () => { if (mounted.current) setSavedAt(Date.now()) },
+    onError: (message) => { if (mounted.current) setError(message) }
+  }))
+
   useEffect(() => {
     mounted.current = true
+    // Navigation may unmount this form while a key is still in its field.
     return () => {
       mounted.current = false
+      void keys.persist()
     }
-  }, [])
+  }, [keys])
 
-  const persist = useCallback(async (): Promise<void> => {
-    const next = [...dirty.current].filter((key) => draftsRef.current[key].trim())
-    if (next.length === 0) return
-    try {
-      for (const key of next) {
-        const value = draftsRef.current[key].trim()
-        await replaceApiKey(key, value)
-        if (draftsRef.current[key].trim() === value) {
-          dirty.current.delete(key)
-          draftsRef.current = { ...draftsRef.current, [key]: '' }
-          if (mounted.current) setDrafts(draftsRef.current)
-        }
-      }
-      if (mounted.current) {
-        setError(null)
-        setSavedAt(Date.now())
-      }
-    } catch (err) {
-      if (mounted.current) {
-        setError(errorMessage(err, 'Could not save your API keys'))
-      }
-    }
-  }, [replaceApiKey])
-
-  useEffect(() => {
-    const timeout = setTimeout(() => void persist(), 600)
-    return () => clearTimeout(timeout)
-  }, [drafts, persist])
-
-  // Navigation may unmount this form before the debounce fires.
-  useEffect(() => () => { void persist() }, [persist])
-
-  const setDraft = useCallback((key: KeyName, value: string) => {
-    dirty.current.add(key)
-    draftsRef.current = { ...draftsRef.current, [key]: value }
-    setDrafts(draftsRef.current)
-  }, [])
-
-  const remove = useCallback(async (key: KeyName): Promise<void> => {
-    try {
-      await persist()
-      await replaceApiKey(key, '')
-      dirty.current.delete(key)
-      draftsRef.current = { ...draftsRef.current, [key]: '' }
-      if (mounted.current) {
-        setDrafts(draftsRef.current)
-        setError(null)
-        setSavedAt(Date.now())
-      }
-    } catch (err) {
-      if (mounted.current) {
-        setError(errorMessage(err, 'Could not remove the API key'))
-      }
-    }
-  }, [persist, replaceApiKey])
-
-  return { drafts, setDraft, persist, remove, savedAt, error }
+  return { drafts, setDraft: keys.setDraft, persist: keys.persist, remove: keys.remove, problems, savedAt, error }
 }

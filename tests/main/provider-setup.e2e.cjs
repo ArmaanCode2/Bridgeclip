@@ -66,8 +66,17 @@ test('provider setup: a Gemini user finishes from the Create page, and Settings 
   // With no OpenRouter key, choosing Gemini moves speech to text to Local Whisper, and the card says so.
   await card.getByText('Transcription now uses Local Whisper on this computer', { exact: false }).waitFor()
   await shot('provider-setup-2-gemini-local-transcription.png')
-  // The key is saved as you type; with it, setup is complete and the card goes away.
+  // The key is saved when you press Enter or leave the field, never half-typed (BUG-056); with it, setup is
+  // complete and the card goes away.
   await card.getByLabel('Google Gemini API key').fill('AIzaE2eSecretKey')
+  await card.getByText('Not saved yet', { exact: true }).waitFor()
+  // Switching to another window blurs the field but leaves it focused in the page: that saves nothing,
+  // so half a key pasted before fetching the rest is never stored.
+  await card.getByLabel('Google Gemini API key').evaluate((input) => input.dispatchEvent(new FocusEvent('focusout', { bubbles: true })))
+  await page.waitForTimeout(800)
+  assert.equal(await card.getByLabel('Google Gemini API key').inputValue(), 'AIzaE2eSecretKey')
+  assert.ok(!saved().geminiApiKey, 'nothing is stored on a window switch')
+  await card.getByLabel('Google Gemini API key').press('Enter')
   await card.waitFor({ state: 'detached' })
   await page.getByRole('button', { name: 'Ready to clip' }).waitFor()
 

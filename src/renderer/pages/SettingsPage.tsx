@@ -226,6 +226,7 @@ export function SettingsPage({ showUpdates = 0 }: { showUpdates?: number }): Rea
                 onChange={(v) => keys.setDraft('zernioApiKey', v)}
                 onRemove={() => void keys.remove('zernioApiKey')}
                 onBlur={() => void keys.persist()}
+                problem={keys.problems.zernioApiKey}
                 placeholder="sk_…"
                 description="Connects your social accounts so you can post and schedule clips. Manage them under Accounts."
                 getKeyUrl={PROVIDER_LINKS.zernio}

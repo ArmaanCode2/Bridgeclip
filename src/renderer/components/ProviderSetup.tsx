@@ -367,7 +367,12 @@ function TestConnection({ provider, keys, onModels, preset }: {
   const run = async (): Promise<void> => {
     setTesting(true)
     try {
-      await keys?.persist()
+      // A key that wasn't saved (refused or failed) would test the old one, or none.
+      const problem = await keys?.persist()
+      if (problem) {
+        setResult({ ok: false, message: problem, models: [], checks: [], readsImages: null, subject: '' })
+        return
+      }
       await whenSettingsSaved()
       const outcome = await getApi().settings.testAiProvider(provider, preset?.id)
       setResult(outcome)
@@ -434,6 +439,7 @@ export function ProviderFields({ commit, keys, compact = false }: { commit: Comm
             onChange={(v) => keys.setDraft('openrouterApiKey', v)}
             onRemove={() => void keys.remove('openrouterApiKey')}
             onBlur={() => void keys.persist()}
+            problem={keys.problems.openrouterApiKey}
             placeholder="sk-or-…"
             description="Transcribes with MAI Transcribe 2 and picks the moments worth clipping."
             getKeyUrl={PROVIDER_LINKS.openrouter}
@@ -476,6 +482,7 @@ export function ProviderFields({ commit, keys, compact = false }: { commit: Comm
             onChange={(v) => keys.setDraft('geminiApiKey', v)}
             onRemove={() => void keys.remove('geminiApiKey')}
             onBlur={() => void keys.persist()}
+            problem={keys.problems.geminiApiKey}
             placeholder="AIzaSy…"
             description="Picks the moments worth clipping and looks at video frames for smart framing."
             getKeyUrl={PROVIDER_LINKS.gemini}
@@ -668,7 +675,12 @@ function TestTranscription({ keys }: { keys: Keys }): React.JSX.Element {
   const run = async (): Promise<void> => {
     setTesting(true)
     try {
-      await keys.persist()
+      // A key that wasn't saved (refused or failed) would test the old one, or none.
+      const problem = await keys.persist()
+      if (problem) {
+        setResult({ ok: false, message: problem, checks: [], words: [], subject: '' })
+        return
+      }
       await whenSettingsSaved()
       setResult(await getApi().settings.testTranscriptionEndpoint())
     } catch (err) {
@@ -733,6 +745,7 @@ function TranscriptionEndpointFields({ commit, keys }: { commit: CommitSettings;
           onChange={(v) => keys.setDraft('transcriptionEndpointApiKey', v)}
           onRemove={() => void keys.remove('transcriptionEndpointApiKey')}
           onBlur={() => void keys.persist()}
+          problem={keys.problems.transcriptionEndpointApiKey}
           placeholder="sk-…"
           description="Leave it empty if your service needs no key. Moving the URL to another server removes the saved key."
         />
@@ -826,6 +839,7 @@ export function TranscriptionSettings({ commit, keys, compact = false }: { commi
                   onChange={(v) => keys.setDraft('openrouterApiKey', v)}
                   onRemove={() => void keys.remove('openrouterApiKey')}
                   onBlur={() => void keys.persist()}
+                  problem={keys.problems.openrouterApiKey}
                   placeholder="sk-or-…"
                   description="Used only to transcribe audio. Clip selection stays on your chosen provider."
                   getKeyUrl={PROVIDER_LINKS.openrouter}

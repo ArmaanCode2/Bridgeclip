@@ -33,6 +33,10 @@ export function isWithinDirectory(path: string, directory: string): boolean {
 }
 
 const mediaExtensions = new Set(['.mp4', '.m4v', '.mkv', '.webm', '.avi', '.mov', '.flv', '.jpg', '.jpeg', '.png', '.webp'])
+/** Whether a path has one of the file types authorizeMedia accepts. */
+export function hasMediaExtension(path: string): boolean {
+  return mediaExtensions.has(extname(path).toLowerCase())
+}
 const selectedMedia = new Map<string, { dev: number; ino: number }>()
 export function authorizeMedia(path: string): string {
   const canonical = realpathSync(path)

@@ -10,7 +10,10 @@ interface ApiKeyInputProps {
   configured?: boolean
   onChange: (value: string) => void
   onRemove?: () => void
+  /** Saves the key: called when the field is left (blur or Enter), never on a window switch. */
   onBlur?: () => void
+  /** Why the typed key wasn't saved, shown under the field. */
+  problem?: string | null
   placeholder?: string
   description?: string
   /** Where to create a key; shown as a link next to the label. */
@@ -25,6 +28,7 @@ export function ApiKeyInput({
   onChange,
   onRemove,
   onBlur,
+  problem,
   placeholder,
   description,
   getKeyUrl,
@@ -33,6 +37,8 @@ export function ApiKeyInput({
   const id = useId()
   const [visible, setVisible] = useState(false)
   const hasValue = value.trim().length > 0
+  // A model card saves its key with its own button; only a field that saves on leaving says so.
+  const savesOnLeave = Boolean(onBlur)
 
   return (
     <Field
@@ -40,7 +46,12 @@ export function ApiKeyInput({
       label={
         <>
           {label}
-          {(hasValue || configured) && (
+          {/* Added only for a stored key; a key still in the field isn't saved yet (BUG-056). */}
+          {hasValue ? (
+            <span className="inline-flex h-5 items-center rounded-full bg-warning/[0.12] px-2 text-2xs font-medium text-warning shadow-[inset_0_0_0_1px_rgb(var(--warning)/0.28)] animate-fade-in">
+              Not saved yet
+            </span>
+          ) : configured && (
             <span className="inline-flex h-5 items-center gap-1 rounded-full bg-success/[0.12] px-2 text-2xs font-medium text-success shadow-[inset_0_0_0_1px_rgb(var(--success)/0.28)] animate-fade-in">
               <Check className="h-3 w-3" strokeWidth={3} />
               Added
@@ -71,14 +82,20 @@ export function ApiKeyInput({
           )}
         </span>
       }
-      hint={description}
+      hint={problem ? undefined : hasValue && savesOnLeave ? 'Press Enter or click outside the field to save it.' : description}
     >
       <TextInput
         id={id}
         type={visible ? 'text' : 'password'}
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        onBlur={onBlur}
+        onBlur={onBlur && ((e) => {
+          // Switching to another window blurs the field but leaves it focused in the page. That isn't
+          // leaving it: half a key pasted before fetching the rest must not be saved (BUG-056).
+          if (e.currentTarget.ownerDocument.activeElement === e.currentTarget) return
+          onBlur()
+        })}
+        onKeyDown={savesOnLeave ? (e) => { if (e.key === 'Enter') e.currentTarget.blur() } : undefined}
         placeholder={configured ? 'Saved securely. Paste a new key to replace.' : placeholder}
         disabled={disabled}
         mono={visible && hasValue}
@@ -97,6 +114,7 @@ export function ApiKeyInput({
           />
         }
       />
+      {problem && <p role="alert" className="text-xs text-danger">{problem}</p>}
     </Field>
   )
 }

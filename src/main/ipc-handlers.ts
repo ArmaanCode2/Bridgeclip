@@ -2,6 +2,7 @@ import { openEditor, saveEditor, runEditor, cancelEditor, replaceEditorSource } 
 import { anyEditorOperation, editorCloseReady, freeEditorMedia, readEditorProgress } from './clip-editor'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron'
 import { existsSync, realpathSync } from 'fs'
+import { extname } from 'path'
 import {
   deleteModelPreset, forgetUnreadableKeys, getSettingsPath, loadSettings, publicSettings, replaceApiKey, saveModelPreset, savePublicSettings, setAsideSettingsFile,
   settingsFileProblem, settingsWithModelPreset, type ApiKeyName, type PublicSettings
@@ -18,7 +19,7 @@ import type { WhisperSetupProgress } from '../shared/whisper-models'
 import { cancelTrackedJob, dismissJob, initJobManager, listJobs, liveJobIds } from './job-manager'
 import { rerunClipJobRequest, resumeClipJobRequest, startClipJobRequest } from './job-start'
 import { logger, getLogFilePath } from './logger'
-import { assertAbsolutePath, assertMediaPath, assertTrustedSender, authorizeChatFile, authorizeMedia, isTrustedExternalUrl, isWebUrl, isWithinDirectory, openAuthorizedMedia } from './security'
+import { assertAbsolutePath, assertMediaPath, assertTrustedSender, authorizeChatFile, authorizeMedia, hasMediaExtension, isTrustedExternalUrl, isWebUrl, isWithinDirectory, openAuthorizedMedia } from './security'
 import { getModelCatalog } from './openrouter-models'
 import { getYouTubePreview } from './youtube-preview'
 import { resolveBinary, supportsCaptionFilter } from './tools'
@@ -54,6 +55,29 @@ import {
   retryPost
 } from './zernio/posts'
 import { registerLongformIpc } from './longform/ipc'
+
+/** The video types the picker offers; authorizeMedia decides what it accepts. */
+const VIDEO_EXTENSIONS = ['mp4', 'm4v', 'mkv', 'webm', 'avi', 'mov', 'flv']
+
+/**
+ * Why the picker refused a file, in words the Create page shows as they are, never with a path (BUG-060):
+ * a type BridgeClip can't use is named, with the types it can; any other failure (a file that has gone,
+ * one that can't be read) asks for the file again.
+ */
+function videoRefusal(file: string): Error {
+  const unreadable = new Error('BridgeClip couldn’t open that file. Choose it again, or try another one.')
+  // The file a link points at, as authorizeMedia judges it.
+  let real: string
+  try {
+    real = realpathSync(file)
+  } catch {
+    return unreadable
+  }
+  if (hasMediaExtension(real)) return unreadable
+  const type = extname(real).toLowerCase()
+  const named = !type ? 'files without an extension' : /^\.[\p{L}\p{N}]{1,16}$/u.test(type) ? `${type} files` : 'this type of file'
+  return new Error(`BridgeClip can’t use ${named}. Choose an MP4, M4V, MKV, WebM, AVI, MOV or FLV video, or convert it to MP4.`)
+}
 
 export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): void {
   const selectedOutputDirectories = new Set<string>()
@@ -334,13 +358,18 @@ export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): 
       properties: ['openFile'],
       title: 'Choose a Video',
       filters: [
-        { name: 'Video Files', extensions: ['mp4', 'm4v', 'mkv', 'webm', 'avi', 'mov', 'flv'] },
+        { name: 'Video Files', extensions: VIDEO_EXTENSIONS },
+        // Kept, so any file can be chosen: one BridgeClip can't use gets a message that names its type.
         { name: 'All Files', extensions: ['*'] }
       ]
     })
 
     if (result.canceled || result.filePaths.length === 0) return null
-    return authorizeMedia(result.filePaths[0])
+    try {
+      return authorizeMedia(result.filePaths[0])
+    } catch {
+      throw videoRefusal(result.filePaths[0])
+    }
   })
 
   handle('dialog:selectChat', async () => {

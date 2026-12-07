@@ -13,7 +13,7 @@ const bundled = buildSync({
   stdin: {
     contents: `export { localFileUrl, youtubeId, sourceLabel, errorMessage } from './src/renderer/lib/utils';
       export { clipFilePath } from './src/renderer/lib/thumbnails';
-      export { SourcePicker } from './src/renderer/components/SourcePicker';
+      export { SourcePicker, chooseLocalVideo } from './src/renderer/components/SourcePicker';
       export { ClipList } from './src/renderer/components/ClipList';
       export { PostsPage } from './src/renderer/pages/PostsPage';
       export { AccountsPage } from './src/renderer/pages/AccountsPage';
@@ -56,7 +56,7 @@ globalThis.window = {
 const mod = { exports: {} }
 new Function('module', 'exports', 'require', bundled)(mod, mod.exports, require)
 const {
-  localFileUrl, youtubeId, sourceLabel, errorMessage, clipFilePath, SourcePicker, ClipList, PostsPage, AccountsPage, SettingsPage,
+  localFileUrl, youtubeId, sourceLabel, errorMessage, clipFilePath, SourcePicker, chooseLocalVideo, ClipList, PostsPage, AccountsPage, SettingsPage,
   SettingsLoadError, UnreadableKeysNotice, AutomationAccountChips, PhaseRow, approveBlock, ModelRow, canDeleteRun, restartRequestFor,
   usePostsStore, useAccountsStore, useSettingsStore, parseJobOutput
 } = mod.exports
@@ -441,4 +441,22 @@ test('no renderer code copies with navigator.clipboard, which the window\'s perm
   }
   walk(root)
   assert.deepEqual(offenders, [])
+})
+
+// BUG-060: Browse, Replace and a dropped file showed a fixed sentence about the picker failing, whatever main said.
+test('a refused file shows the reason main gives; a failure without one keeps the fallback', async () => {
+  const refusal = 'BridgeClip can’t use .wmv files. Choose an MP4, M4V, MKV, WebM, AVI, MOV or FLV video, or convert it to MP4.'
+  const answer = (selectVideo) => { window.bridgeclip.dialog = { selectVideo } }
+  try {
+    answer(async () => { throw new Error(`Error invoking remote method 'dialog:selectVideo': Error: ${refusal}`) })
+    assert.deepEqual(await chooseLocalVideo('Could not open the file picker. Please try again.'), { file: null, error: refusal })
+    answer(async () => { throw new Error('') })
+    assert.deepEqual(await chooseLocalVideo('Could not open that video. Try another file or use Browse.'), { file: null, error: 'Could not open that video. Try another file or use Browse.' })
+    answer(async () => 'C:\\videos\\clip.mp4')
+    assert.deepEqual(await chooseLocalVideo('unused'), { file: 'C:\\videos\\clip.mp4', error: null })
+    answer(async () => null)
+    assert.deepEqual(await chooseLocalVideo('unused'), { file: null, error: null })
+  } finally {
+    delete window.bridgeclip.dialog
+  }
 })

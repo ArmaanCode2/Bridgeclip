@@ -171,6 +171,7 @@ test('the native picker authorizes media and shell opening rejects aliased appli
     fs.mkdirSync(library)
     const video = path.join(root, 'selected.mp4')
     fs.writeFileSync(video, '')
+    let picked = video
     const handlers = new Map()
     const frame = {}
     const contents = { mainFrame: frame }
@@ -181,7 +182,7 @@ test('the native picker authorizes media and shell opening rejects aliased appli
         app: { isPackaged: false },
         shell: { openPath: async () => { throw new Error('Unexpected shell launch') }, openExternal: async (url) => openedLinks.push(url) },
         ipcMain: { handle: (channel, listener) => handlers.set(channel, listener) },
-        dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: [video] }) }
+        dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: [picked] }) }
       },
       './settings-store': { loadSettings: () => ({ outputDirectory: library }) },
       './file-manager': {},
@@ -234,6 +235,23 @@ test('the native picker authorizes media and shell opening rejects aliased appli
     const picker = handlers.get('dialog:selectVideo')
     assert.throws(() => picker({ sender: contents, senderFrame: {} }), /Unauthorized application request/)
     assert.equal(await picker({ sender: contents, senderFrame: frame }), fs.realpathSync(video))
+    // BUG-060: a file type BridgeClip can't use is named, with the types it can use, and no path reaches the page.
+    const pick = async (file) => { picked = file; try { return await picker({ sender: contents, senderFrame: frame }) } finally { picked = video } }
+    const types = 'Choose an MP4, M4V, MKV, WebM, AVI, MOV or FLV video, or convert it to MP4.'
+    for (const [name, refusal] of [['recording.wmv', `BridgeClip can’t use .wmv files. ${types}`], ['Broadcast.TS', `BridgeClip can’t use .ts files. ${types}`],
+      ['no-extension', `BridgeClip can’t use files without an extension. ${types}`], ['odd.extension-that-is-long', `BridgeClip can’t use this type of file. ${types}`],
+      ['clip.vidéo', `BridgeClip can’t use .vidéo files. ${types}`]]) {
+      fs.writeFileSync(path.join(root, name), '')
+      await assert.rejects(pick(path.join(root, name)), (error) => error.message === refusal)
+    }
+    await assert.rejects(pick(path.join(root, 'gone.mp4')), (error) => error.message === 'BridgeClip couldn’t open that file. Choose it again, or try another one.')
+    // A link named like a video is judged by the file it points at, as authorizeMedia judges it.
+    if (fileLinksAvailable) {
+      fs.writeFileSync(path.join(root, 'target.wmv'), '')
+      fs.symlinkSync(path.join(root, 'target.wmv'), path.join(root, 'link.mp4'), 'file')
+      await assert.rejects(pick(path.join(root, 'link.mp4')), (error) => error.message === `BridgeClip can’t use .wmv files. ${types}`)
+    } else t.diagnostic('File links unavailable; the linked-type assertion is skipped')
+    assert.equal(await pick(video), fs.realpathSync(video))
     assert.doesNotThrow(() => security.assertMediaPath(video, library))
     const bundle = path.join(library, 'unsafe.app')
     fs.mkdirSync(bundle)

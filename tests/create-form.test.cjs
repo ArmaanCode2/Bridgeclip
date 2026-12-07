@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict')
 const { test } = require('node:test')
+const fs = require('node:fs')
 const path = require('node:path')
 const { buildSync } = require('esbuild')
 const React = require('react')
@@ -15,6 +16,7 @@ const bundled = buildSync({
       export { RunStats } from './src/renderer/components/RunStats';
       export { ProviderPicker, ProviderFields, TranscriptionSettings, CheckList, ModelPresetForm } from './src/renderer/components/ProviderSetup';
       export { useApiKeyDrafts } from './src/renderer/hooks/use-api-key-drafts';
+      export { ApiKeyInput } from './src/renderer/components/ApiKeyInput';
       export { useSettingsStore, useSetupState } from './src/renderer/store/use-settings-store';
       export { useDraftStore } from './src/renderer/store/use-draft-store';
       export { SourcePicker, isValidSourceLink } from './src/renderer/components/SourcePicker';
@@ -806,4 +808,119 @@ test('the visual evidence option is off limits for a text-only custom model, and
   assert.equal(isDisabled(box(reads)), false)
   assert.doesNotMatch(withSettings({ loaded: true, aiProvider: 'gemini' }, () => render(form.exports.JevSettings)), /text-only/)
   assert.doesNotMatch(withSettings({ loaded: true, aiProvider: 'gemini' }, () => render(form.exports.JevSettings)), /&amp;amp;/)
+})
+
+// BUG-056: a pause while typing a key saved the part typed so far and emptied the field; "Added" showed for
+// anything typed. The saving rules live in lib/api-key-drafts.ts, loaded on its own so a missing module
+// fails only these tests.
+const loadKeyDrafts = () => {
+  const out = buildSync({ entryPoints: [path.resolve(__dirname, '../src/renderer/lib/api-key-drafts.ts')], bundle: true,
+    platform: 'node', format: 'cjs', packages: 'external', write: false }).outputFiles[0].text
+  const keyDrafts = { exports: {} }
+  new Function('module', 'exports', 'require', out)(keyDrafts, keyDrafts.exports, require)
+  return keyDrafts.exports
+}
+
+test('a key typed with pauses is saved once, whole, when the field is left', async (t) => {
+  const { createKeyDrafts } = loadKeyDrafts()
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const saved = []
+  let drafts = null
+  const keys = createKeyDrafts({ replaceApiKey: async (key, value) => { saved.push([key, value]) }, onChange: (next) => { drafts = next }, onSaved() {}, onError() {} })
+  const whole = `sk-or-v1-${'a'.repeat(64)}`
+  keys.setDraft('openrouterApiKey', whole.slice(0, 20))
+  t.mock.timers.tick(700)
+  keys.setDraft('openrouterApiKey', whole)
+  t.mock.timers.tick(700)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(saved, [], 'nothing is saved while the key is being typed')
+  assert.equal(drafts.openrouterApiKey, whole, 'the field keeps what was typed')
+  await keys.persist()
+  assert.deepEqual(saved, [['openrouterApiKey', whole]])
+  assert.equal(drafts.openrouterApiKey, '', 'the field empties once the whole key is stored')
+})
+
+test('the key drafts hook saves when the field is left or the form closes, never on a timer', () => {
+  const hook = fs.readFileSync(path.join(__dirname, '../src/renderer/hooks/use-api-key-drafts.ts'), 'utf8')
+  assert.doesNotMatch(hook, /setTimeout|setInterval/)
+})
+
+test('a hosted key with a space inside is refused at its own field and stays there; a custom server key is not checked', async () => {
+  const { createKeyDrafts } = loadKeyDrafts()
+  const saved = [], errors = []
+  let drafts = null, problems = {}, savedCount = 0
+  const keys = createKeyDrafts({ replaceApiKey: async (key, value) => { saved.push([key, value]) }, onChange: (next) => { drafts = next }, onProblems: (next) => { problems = next },
+    onSaved: () => { savedCount += 1 }, onError: (message) => errors.push(message) })
+  const refusal = 'That isn’t a whole Gemini key: it has a space in it. Paste the key again.'
+  keys.setDraft('geminiApiKey', 'AIzaSyFirstHalf AIzaSecondHalf')
+  assert.equal(await keys.persist(), refusal, 'Test connection learns the key was not saved')
+  assert.deepEqual(saved, [])
+  assert.deepEqual(problems, { geminiApiKey: refusal })
+  assert.notEqual(errors.at(-1), refusal, 'the refusal is shown at its field, not as the page error')
+  assert.equal(drafts.geminiApiKey, 'AIzaSyFirstHalf AIzaSecondHalf')
+  assert.equal(savedCount, 0)
+  keys.setDraft('geminiApiKey', 'AIzaSyFirstHalf')
+  assert.deepEqual(problems, {}, 'editing the key clears its refusal')
+  keys.setDraft('geminiApiKey', '  AIzaSyWholeKey  ')
+  keys.setDraft('transcriptionEndpointApiKey', 'Bearer local key')
+  assert.equal(await keys.persist(), null)
+  assert.deepEqual(saved, [['geminiApiKey', 'AIzaSyWholeKey'], ['transcriptionEndpointApiKey', 'Bearer local key']])
+  assert.equal(savedCount, 1)
+  // A refusal in one field stays with that field: it isn't reported again for another key's save.
+  keys.setDraft('openrouterApiKey', 'sk-part one')
+  await keys.persist()
+  keys.setDraft('zernioApiKey', 'sk_part two')
+  await keys.persist()
+  assert.deepEqual(Object.keys(problems).sort(), ['openrouterApiKey', 'zernioApiKey'])
+  assert.match(problems.openrouterApiKey, /whole OpenRouter key/)
+  assert.match(problems.zernioApiKey, /whole Zernio key/)
+  await keys.remove('zernioApiKey')
+  assert.deepEqual(Object.keys(problems), ['openrouterApiKey'], 'removing one key leaves the other refusal')
+  assert.equal(saved.filter(([key, value]) => key !== 'transcriptionEndpointApiKey' && value.includes(' ')).length, 0, 'no refused key was saved')
+})
+
+test('Test connection waits for a save already under way, and the key is saved once', async () => {
+  const { createKeyDrafts } = loadKeyDrafts()
+  const saved = []
+  let release = null
+  const keys = createKeyDrafts({ replaceApiKey: (key, value) => { saved.push([key, value]); return new Promise((resolve) => { release = resolve }) }, onChange() {}, onSaved() {}, onError() {} })
+  keys.setDraft('zernioApiKey', `sk_${'b'.repeat(40)}`)
+  const leaving = keys.persist()
+  let tested = false
+  const testing = keys.persist().then(() => { tested = true })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(tested, false, 'the test waits for the save')
+  release()
+  await Promise.all([leaving, testing])
+  assert.equal(tested, true)
+  assert.deepEqual(saved, [['zernioApiKey', `sk_${'b'.repeat(40)}`]])
+})
+
+test('the key field says how to save a typed key only where leaving the field saves it, and shows a refusal at the field', () => {
+  const { ApiKeyInput } = form.exports
+  const field = (props) => renderToStaticMarkup(React.createElement(ApiKeyInput, { label: 'OpenRouter', value: '', onChange() {}, description: 'Picks the moments.', ...props }))
+  const saving = field({ value: 'sk-or-v1-half', onBlur() {} })
+  assert.match(saving, /Press Enter or click outside the field to save it\./)
+  assert.doesNotMatch(saving, /Picks the moments/)
+  // A model card saves its key with its own Save button, so the field says nothing about Enter.
+  const card = field({ value: 'sk-or-v1-half' })
+  assert.doesNotMatch(card, /Press Enter/)
+  assert.match(card, /Not saved yet/)
+  assert.match(card, /Picks the moments/)
+  const refused = field({ value: 'sk-or part', onBlur() {}, problem: 'That isn’t a whole OpenRouter key: it has a space in it. Paste the key again.' })
+  assert.match(refused, /role="alert"[^>]*>That isn’t a whole OpenRouter key/)
+  assert.doesNotMatch(refused, /Press Enter/)
+  assert.match(field({ onBlur() {} }), /Picks the moments/)
+})
+
+test('the key field says Added only for a stored key, and Not saved yet for a key still in the field', () => {
+  const { ApiKeyInput } = form.exports
+  const field = (props) => renderToStaticMarkup(React.createElement(ApiKeyInput, { label: 'OpenRouter', value: '', onChange() {}, ...props }))
+  assert.match(field({ value: 'sk-or-v1-half' }), /Not saved yet/)
+  assert.doesNotMatch(field({ value: 'sk-or-v1-half' }), /Added/)
+  assert.match(field({ configured: true }), /Added/)
+  assert.doesNotMatch(field({ configured: true }), /Not saved yet/)
+  assert.match(field({ value: 'sk-or-v1-new', configured: true }), /Not saved yet/)
+  assert.doesNotMatch(field({ value: 'sk-or-v1-new', configured: true }), /Added/)
+  assert.doesNotMatch(field({}), /Added|Not saved yet/)
 })

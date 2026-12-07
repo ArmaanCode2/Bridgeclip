@@ -193,6 +193,47 @@ test('review editor refines candidates, restores discards, edits captions and ba
   assert.equal(await page.getByRole('button', { name: 'Extend to playhead', exact: true }).isDisabled(), true)
   await page.getByRole('checkbox', { name: 'Play cuts only' }).check()
   await page.getByRole('button', { name: 'Framing', exact: true }).click()
+  // BUG-057: one drag of a slider is one undo step, so the trim made before it can still be undone.
+  const cutStart = page.getByLabel('Cut 1 start', { exact: true })
+  const cutStartIs = (value) => page.waitForFunction((v) => document.querySelector('input[aria-label="Cut 1 start"]').value === v, value)
+  const startBefore = await cutStart.inputValue()
+  await page.getByRole('button', { name: 'Trim start of cut 1', exact: true }).press('ArrowRight')
+  await page.waitForFunction((v) => document.querySelector('input[aria-label="Cut 1 start"]').value !== v, startBefore)
+  const startAfter = await cutStart.inputValue()
+  const panSlider = page.getByRole('slider', { name: 'Horizontal crop position' })
+  const panBefore = await panSlider.inputValue()
+  const panBox = await panSlider.boundingBox()
+  await page.mouse.move(panBox.x + panBox.width * .1, panBox.y + panBox.height / 2); await page.mouse.down()
+  await page.mouse.move(panBox.x + panBox.width * .9, panBox.y + panBox.height / 2, { steps: 12 }); await page.mouse.up()
+  assert.notEqual(await panSlider.inputValue(), panBefore)
+  await page.getByRole('button', { name: 'Undo', exact: true }).click()
+  await page.waitForFunction((v) => document.querySelector('input[aria-label="Horizontal crop position"]').value === v, panBefore)
+  await page.getByRole('button', { name: 'Undo', exact: true }).click()
+  await cutStartIs(startBefore)
+  // Pressing a trim handle without moving adds no step, so Redo is still there.
+  const startGrip = await page.getByRole('button', { name: 'Trim start of cut 1', exact: true }).boundingBox()
+  await page.mouse.move(startGrip.x + startGrip.width / 2, startGrip.y + startGrip.height / 2); await page.mouse.down(); await page.mouse.up()
+  assert.equal(await page.getByRole('button', { name: 'Redo', exact: true }).isDisabled(), false)
+  // BUG-058: Ctrl+Shift+Z redoes (Windows and Linux report 'Z' with Shift held), and so does Ctrl+Y.
+  const modifier = process.platform === 'darwin' ? 'Meta' : 'Control'
+  await page.keyboard.press(`${modifier}+Shift+Z`)
+  await cutStartIs(startAfter)
+  await page.keyboard.press(`${modifier}+Z`)
+  await cutStartIs(startBefore)
+  if (process.platform !== 'darwin') {
+    await page.keyboard.press('Control+Y')
+    await cutStartIs(startAfter)
+    await page.keyboard.press('Control+Z')
+    await cutStartIs(startBefore)
+  }
+  // BUG-057: typing in the title is one undo step.
+  const titleField = page.getByLabel('Title', { exact: true })
+  const titleBefore = await titleField.inputValue()
+  await titleField.focus(); await page.keyboard.press('End'); await page.keyboard.type(' again')
+  assert.equal(await titleField.inputValue(), `${titleBefore} again`)
+  await page.getByRole('button', { name: 'Undo', exact: true }).click()
+  await page.waitForFunction((v) => document.getElementById('editor-title').value === v, titleBefore)
+  await cutStartIs(startBefore)
   const crops = () => page.locator('.editor-crop').evaluateAll(nodes => nodes.map(el => [el.style.left, el.style.top, el.style.width, el.style.height].map(n => parseFloat(n) / 100)))
   const closeCrop = (actual, expected) => actual.forEach((n, i) => assert.ok(Math.abs(n - expected[i]) < 1e-7, `${actual} != ${expected}`))
   const resizeCorner = async (name, corner, scale) => {
@@ -534,6 +575,28 @@ test('review editor refines candidates, restores discards, edits captions and ba
   await page.getByRole('button', { name: 'Open editor', exact: true }).click()
   await editor.waitFor()
   assert.equal(await stage.innerText(), 'Baked')
+  // BUG-059: undoing a drag on a baked clip brings Baked back. Each drag is checked on a freshly opened
+  // editor, before any other edit of this bake: an edit made another way would note the render first.
+  const undoBakedDrag = async (target, dx, dy) => {
+    const box = await target.boundingBox()
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2); await page.mouse.down()
+    await page.mouse.move(box.x + box.width / 2 + dx, box.y + box.height / 2 + dy, { steps: 4 }); await page.mouse.up()
+    await page.getByText('All changes saved', { exact: true }).waitFor()
+    assert.equal(await stage.innerText(), 'Refining')
+    await page.getByRole('button', { name: 'Undo', exact: true }).click()
+    await page.getByText('All changes saved', { exact: true }).waitFor()
+    assert.equal(await stage.innerText(), 'Baked')
+    assert.equal(JSON.parse(fs.readFileSync(path.join(run, 'editor-project.json'))).candidates[0].status, 'baked')
+  }
+  await undoBakedDrag(page.getByRole('button', { name: 'Trim start of cut 1', exact: true }), 30, 0)
+  await editor.getByRole('button', { name: 'Library', exact: true }).click()
+  await libraryCard.getByRole('button', { name: `Open ${project.title}`, exact: true }).click()
+  await page.getByRole('button', { name: 'Open editor', exact: true }).click()
+  await editor.waitFor()
+  assert.equal(await stage.innerText(), 'Baked')
+  await page.getByRole('button', { name: 'Framing', exact: true }).click()
+  assert.notEqual(JSON.parse(fs.readFileSync(path.join(run, 'editor-project.json'))).candidates[0].scenes[0].layout, 'fit', 'the baked clip has a crop to drag')
+  await undoBakedDrag(page.getByRole('button', { name: /^Move .*crop$/ }).first(), 20, 12)
   // A correction after baking returns to Refining; undoing it restores the
   // untouched bake, and both states save cleanly.
   await seek(3300)
