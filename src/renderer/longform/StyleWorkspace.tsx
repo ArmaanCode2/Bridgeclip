@@ -126,6 +126,7 @@ export function StyleChatPanel({ name, onChanged, onRunning, draft }: { name: st
   return (
     <Panel className="flex max-h-[calc(100vh-140px)] min-h-[520px] flex-col">
       <PanelHeader title="Chat" description="Claude Code works inside this style’s folder. Every reply that changes files makes a new version." />
+      {view?.notice && <p role="status" className="mt-2 text-xs leading-relaxed text-warning" data-selectable>{view.notice}</p>}
       <ol ref={list} aria-label="Chat messages" className="mt-3 min-h-0 flex-1 space-y-3 overflow-y-auto pr-1"
         onScroll={(event) => { const element = event.currentTarget; atBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 48 }}>
         {view && view.messages.length === 0 && (

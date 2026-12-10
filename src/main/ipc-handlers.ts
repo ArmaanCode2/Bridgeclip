@@ -20,7 +20,7 @@ import type { WhisperSetupProgress } from '../shared/whisper-models'
 import { cancelTrackedJob, dismissJob, initJobManager, listJobs, liveJobIds } from './job-manager'
 import { rerunClipJobRequest, resumeClipJobRequest, startClipJobRequest } from './job-start'
 import { logger, getLogFilePath } from './logger'
-import { assertAbsolutePath, assertMediaPath, assertTrustedSender, authorizeChatFile, authorizeMedia, hasMediaExtension, isTrustedExternalUrl, isWebUrl, isWithinDirectory, openAuthorizedMedia } from './security'
+import { assertAbsolutePath, assertMediaPath, assertTrustedSender, authorizeChatFile, authorizeMedia, hasMediaExtension, isTrustedExternalUrl, isWebUrl, isWithinDirectory, longformFileAuthorized, openAuthorizedMedia } from './security'
 import { getModelCatalog } from './openrouter-models'
 import { getYouTubePreview } from './youtube-preview'
 import { resolveBinary, supportsCaptionFilter } from './tools'
@@ -346,7 +346,8 @@ export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): 
 
   handle('shell:showItemInFolder', (_event, path: string) => {
     assertAbsolutePath(path)
-    if (!isWithinDirectory(path, loadSettings().outputDirectory)) assertMediaPath(path, loadSettings().outputDirectory)
+    // A finished Long-form video sits in the Long-form storage folder; its page authorised it (BUG-100).
+    if (!isWithinDirectory(path, loadSettings().outputDirectory) && !longformFileAuthorized(path)) assertMediaPath(path, loadSettings().outputDirectory)
     if (!existsSync(path)) return false
     shell.showItemInFolder(path)
     return true

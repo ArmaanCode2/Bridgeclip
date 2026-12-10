@@ -132,12 +132,18 @@ test('zips with a "..", a link, a program, two skills or a bad name are refused 
       [zip('link.zip', [['SKILL.md', SKILL_MD]], 'shortcut'), /is a link/],
       [zip('exe.zip', [['SKILL.md', SKILL_MD], ['tool.exe', 'MZ']]), /is a program/],
       [zip('two.zip', [['a/SKILL.md', SKILL_MD], ['b/SKILL.md', SKILL_MD]]), /more than one skill/],
-      [zip('name.zip', [['SKILL.md', '---\nname: Bad Name\ndescription: x\n---\n']]), /lowercase letters, digits or dashes/]
+      [zip('name.zip', [['SKILL.md', '---\nname: Bad Name\ndescription: x\n---\n']]), /lowercase letters, digits or dashes/],
+      // Windows drops a trailing dot or space: these would land as tool.exe, run.ps1 and run.py (BUG-095).
+      [zip('dot-exe.zip', [['SKILL.md', SKILL_MD], ['tool.exe.', 'MZ']]), /ends in a dot or a space/],
+      [zip('space-exe.zip', [['SKILL.md', SKILL_MD], ['tool.exe ', 'MZ']]), /ends in a dot or a space/],
+      [zip('space-ps1.zip', [['SKILL.md', SKILL_MD], ['scripts/run.ps1 ', 'x']]), /ends in a dot or a space/],
+      [zip('dot-folder.zip', [['SKILL.md', SKILL_MD], ['a./run.py', 'x']]), /ends in a dot or a space/]
     ]
     for (const [file, why] of cases) {
       const review = await app.skills.stageSkillZip(file)
       assert.equal(review.stagingId, null, path.basename(file))
       assert.match(review.problems.join(' '), why)
+      if (path.basename(file) === 'dotdot.zip') assert.doesNotMatch(review.problems.join(' '), /ends in a dot/, '".." is said once, as reaching outside')
     }
     const fake = path.join(path.dirname(cases[0][0]), 'not-a-zip.zip')
     fs.writeFileSync(fake, 'hello')

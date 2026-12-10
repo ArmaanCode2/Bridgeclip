@@ -32,7 +32,7 @@ import { attachReport, checkQuotes, chooseAngle, openVideoFile, removeReport, re
 import { openLongformLink } from './open-link'
 import { saveScript, scriptView } from './script'
 import { narrationView } from './voice'
-import { deleteStyle, openStyleFolder, styleLibrary } from './styles'
+import { deleteStyle, openStyleFolder, styleLibrary, sweepDeletingStyles } from './styles'
 import { storyboardView } from './storyboard'
 import { imagesView } from './images-view'
 import { addFreesound, addMusic, removeLibrarySound, searchLibraryFreesound, soundLibraryView, updateMusic } from './sound-library'
@@ -59,6 +59,8 @@ export function registerLongformIpc(handle: typeof ipcMain.handle, getMainWindow
   sweepBoardVideoWork()
   // Video deletes a locked file or a crash left part-way finish now, in the background (BUG-086).
   void sweepDeletingVideos()
+  // And style deletes, the same way (BUG-098).
+  void sweepDeletingStyles()
   onAgyAccountAction((state) => {
     const window = getMainWindow()
     if (window && !window.isDestroyed()) window.webContents.send('longform:agyAccountAction', state)

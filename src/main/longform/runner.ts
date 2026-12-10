@@ -14,7 +14,8 @@ import { onVoiceTurnFree, voiceChanging, voiceLabBusy } from './qwen-turn'
 import { setLongformWindow, longformWindow, sendToWindow } from './events'
 import { checkedChoice, loadLongformSettings, longformDataFolder } from './settings'
 import { interruptedOutcome, outcome, type AgyRunReport, type TaskContext, type TaskOutcome } from './task-common'
-import { chapterRenderView, glitchWhere, rescanInFlight, rescansRunning, scanChapterRender, stopRescans } from './chapter-render'
+import { chapterRenderView, glitchReason, glitchWhere, rescanInFlight, rescansRunning, scanChapterRender, stopRescans } from './chapter-render'
+import { frameCountMismatch } from '../../shared/longform-final'
 import { checkedNoteText, markNoteUsed, readChapterNote, saveChapterNote } from './chapter-notes'
 import { chapterSource, renderChapterVideo, renderWorkers } from './hyperframes-cli'
 import { backUpNotes, markFixRun, notesProblem, openNoteCount } from './review-notes'
@@ -648,7 +649,7 @@ async function scanAndFinish(video: VideoEntry, def: PhaseDef, chapter: string, 
       // A flagged frame is often the picture itself (a fast move, a one-frame flash), which renders
       // again identically, so the person decides: keep the render or redo the chapter.
       const reason = scan.glitch
-        ? `BridgeClip’s frame scan flagged ${glitchWhere(scan)}. A fast move or a one-frame flash can look like a lost frame. Open the chapter and watch that moment: if it looks right, Keep this render; if a picture is missing or broken, Redo the chapter.`
+        ? glitchReason(scan)
         : stale
           ? `BridgeClip’s frame scan didn’t run: ${scan.detail} Open the chapter and Keep this render to scan and keep the existing file, or Redo the chapter to render it again.`
           : `BridgeClip’s frame scan could not check the render: ${scan.detail.split('\n').find((line) => line.trim()) ?? 'no reason given'} Fix that, then Continue to scan again.`
@@ -1307,6 +1308,18 @@ export async function keepChapterRender(id: unknown, phaseId: unknown): Promise<
     if (!scan.ok && !scan.glitch) {
       throw new Error(`The render could not be scanned, so it was not kept: ${scan.detail.split('\n').find((line) => line.trim()) ?? 'no reason given'}`)
     }
+    // A render of the wrong length is a fact, not a flash that looks like a glitch: it is never kept (BUG-097).
+    if (scan.glitch && frameCountMismatch(scan.detail)) {
+      // Saved, so the chapter says why and Keep isn't offered again for it.
+      const reason = glitchReason(scan)
+      // The fresh-render flag is about this scan's request, not something to save.
+      const savedScan = { ...scan, stale: undefined }
+      await updateProject(video, (file) => {
+        const phase = phaseState(file, def.id)
+        if (phase.status === 'blocked') Object.assign(phase, { scan: savedScan, reason })
+      }).catch(warnWrite)
+      throw new Error(`${reason} A render of the wrong length can’t be kept.`)
+    }
     let kept = false
     await updateProject(video, (file) => {
       // Checked again inside the write, without this request counting as busy: a run started during the scan wins.
@@ -1512,7 +1525,11 @@ const FIRST_START_RETRY_MS = 5000
 const MAX_START_RETRY_MS = 60_000
 let startRetryMs = FIRST_START_RETRY_MS
 
-export function startLongformRunner(getWindow: Parameters<typeof setLongformWindow>[0]): void {
+/**
+ * `ready`: start-up work recovery waits for, such as ending the processes a crash left running (BUG-091).
+ * The window and gate hooks are set up at once either way.
+ */
+export function startLongformRunner(getWindow: Parameters<typeof setLongformWindow>[0], ready?: Promise<unknown>): void {
   if (started || quitting) return
   if (!wired) {
     wired = true
@@ -1521,6 +1538,10 @@ export function startLongformRunner(getWindow: Parameters<typeof setLongformWind
     try { recoverAgyGate() } catch (error) { logger.warn('longform.agy_gate.recover_failed', errorSummary(error)) }
     onAgyGateChange(() => sendToWindow('longform:runner', runnerSnapshot()))
     onVoiceTurnFree(() => pump())
+  }
+  if (ready) {
+    void ready.catch(() => {}).finally(() => startLongformRunner(getWindow))
+    return
   }
   // What a quit cut short is read before anything changes. If it can't be read (a damaged video list),
   // nothing is marked, saved or started, and start-up is tried again shortly (BUG-088).

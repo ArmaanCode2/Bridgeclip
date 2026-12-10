@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Check, Play, RotateCcw, ScanSearch } from 'lucide-react'
-import type { ChapterRenderView, ChapterScan } from '../../shared/longform-final'
+import { frameCountMismatch, type ChapterRenderView, type ChapterScan } from '../../shared/longform-final'
 import { getApi } from '../lib/ipc'
 import { errorMessage, formatTimecode } from '../lib/utils'
 import { BackLink } from '../components/ClipList'
@@ -198,7 +198,8 @@ export function ChapterView({ videoId, chapter }: { videoId: string; chapter: st
   // A blocked chapter with a render its animate task finished: in this run, or by its log (a task that
   // found the chapter built can end without writing its log). The person may keep it after watching.
   // Review changes are in the sources but not rendered: the render below is out of date, so it isn't kept.
-  const canKeep = phase?.status === 'blocked' && !!view.render && !phase.renderPending && !phase.fixRun && (phase.canKeep || view.taskStatus === 'done')
+  // A render of the wrong length is never kept (BUG-097).
+  const canKeep = phase?.status === 'blocked' && !!view.render && !phase.renderPending && !phase.fixRun && (phase.canKeep || view.taskStatus === 'done') && !frameCountMismatch(view.appScan?.detail ?? '')
   const length = view.start !== null && view.end !== null ? Math.max(0, view.end - view.start) : null
   const notePanel = detail && phase && (
     <ChapterNotePanel video={detail} phase={phase} live={live} history={view.noteHistory} draft={draft} onDraft={setDraft} onSaved={() => void reload()} />
@@ -242,9 +243,9 @@ export function ChapterView({ videoId, chapter }: { videoId: string; chapter: st
           </Callout>
         )}
         {renderError && <Callout tone="danger" title="Could not render this chapter" onDismiss={() => setRenderError(null)}>{renderError}</Callout>}
-        {canKeep && phase?.reason && (
+        {phase?.status === 'blocked' && phase.reason && (
           <Callout tone="warning" title="This chapter is blocked">
-            {phase.reason}{phase.reason.includes('Keep this render') ? '' : ' If the render below looks right, Keep this render; to make a new one, Redo the chapter.'}
+            {phase.reason}{canKeep && !phase.reason.includes('Keep this render') ? ' If the render below looks right, Keep this render; to make a new one, Redo the chapter.' : ''}
           </Callout>
         )}
         {view.checkErrors !== null && view.checkErrors > 0 && (

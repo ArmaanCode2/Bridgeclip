@@ -8,6 +8,15 @@
 // ---- Chapters and review (Phase 7) -------------------------------------------------------------------
 
 /** BridgeClip's own all-frames scan of a chapter render (the skill's scripts/frame_scan.py). */
+/**
+ * The length a frame scan found wrong (BUG-097), from frame_scan.py's "FRAME COUNT: expected N, got M"
+ * line: the render has a different number of frames from video/chapters.json. Null otherwise.
+ */
+export function frameCountMismatch(detail: string): { expected: number; got: number } | null {
+  const match = /^FRAME COUNT: expected (\d+), got (\d+)/m.exec(detail)
+  return match ? { expected: Number(match[1]), got: Number(match[2]) } : null
+}
+
 export interface ChapterScan {
   ok: boolean
   /** The scan found a glitch (its verdict says so). False when it only could not run or decode. */

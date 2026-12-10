@@ -61,16 +61,22 @@ function plainTitle(line: string): string {
     .trim()
 }
 
-/** Numbered lines when the file has any, else top-level bullets. At most MAX_TITLES. */
+/** A bullet that explains the title above it ("Why it works: …", "Why:"), not a title (BUG-096). */
+const EXPLANATION = /^why\b[^:]{0,30}:/i
+
+/**
+ * Numbered lines when the file has any, else top-level bullets. At most MAX_TITLES. A numbered line is
+ * always a title: explanations are never numbered, and a title may well start with "Why" (BUG-096).
+ */
 function parseTitles(text: string): string[] {
   const lines = text.split('\n').map((line) => (line.length > MAX_TITLE_LINE ? line.slice(0, MAX_TITLE_LINE) : line))
   const numbered = lines.map((line) => /^\s{0,3}\d{1,2}[.)]\s+(.+)$/.exec(line)?.[1])
   const bulleted = lines.map((line) => /^\s{0,1}[-*+]\s+(.+)$/.exec(line)?.[1])
-  const picked = numbered.some(Boolean) ? numbered : bulleted
-  return picked
+  const useNumbered = numbered.some(Boolean)
+  return (useNumbered ? numbered : bulleted)
     .filter((line): line is string => !!line)
     .map(plainTitle)
-    .filter((title) => title.length > 0 && !/^why\b/i.test(title))
+    .filter((title) => title.length > 0 && (useNumbered || !EXPLANATION.test(title)))
     .slice(0, MAX_TITLES)
 }
 

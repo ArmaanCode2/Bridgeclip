@@ -821,3 +821,11 @@ test('the Delete dialog says what to do for each outcome: retry, wait, or remove
   const failed = render(React.createElement(DeleteResultView, { result: { ...base, removedFolder: true, failures: ['C:\\claude\\projects\\x\\session.jsonl'] } }))
   assert.match(failed, /by hand/)
 })
+
+test('a chapter blocked for its length isn’t told to keep the render (BUG-097)', () => {
+  const reason = 'The render has 870 frames, but video/chapters.json says 900 (1.0 s short). Redo the chapter, or correct chapters.json and Continue to scan again.'
+  const blocked = phaseRow('blocked', { id: 'ch01', kind: 'chapter', label: 'Chapter 1', chapter: 'ch01', approval: null, tasks: ['animate'], reason, canKeep: false })
+  assert.doesNotMatch(blocked.html, /keep it/)
+  const keepable = phaseRow('blocked', { id: 'ch01', kind: 'chapter', label: 'Chapter 1', chapter: 'ch01', approval: null, tasks: ['animate'], reason: 'A frame looked odd.', canKeep: true })
+  assert.match(keepable.html, /keep it or redo it/)
+})

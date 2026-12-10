@@ -1,4 +1,5 @@
 import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'fs'
+import { isDeepStrictEqual } from 'util'
 import { basename, isAbsolute, join, relative, sep } from 'path'
 import { randomUUID } from 'crypto'
 import { shell } from 'electron'
@@ -256,6 +257,26 @@ export function phaseInputs(folder: string): PhaseInputs {
     // A note that can't be read shows as none here; the run itself reports why (taskPrompt reads it again).
     chapterNote: (chapterId) => {
       try { return readChapterNote(folder, chapterId) || null } catch { return null }
+    }
+  }
+}
+
+const isPlain = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
+
+/**
+ * Undoes a change to project.json where nothing changed it since (BUG-093): each field still holding
+ * the value `after` gave it goes back to its value in `before`, and anything another write changed in
+ * the meantime (an approval, a script edit) is left as it is. `before` and `after` are copies of the
+ * same top-level parts taken around the change.
+ */
+export function revertWhereUnchanged(current: Record<string, unknown>, before: Record<string, unknown>, after: Record<string, unknown>): void {
+  for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    const now = current[key]
+    if (isDeepStrictEqual(now, after[key])) {
+      if (before[key] === undefined) delete current[key]
+      else current[key] = structuredClone(before[key])
+    } else if (isPlain(now) && isPlain(before[key]) && isPlain(after[key])) {
+      revertWhereUnchanged(now, before[key] as Record<string, unknown>, after[key] as Record<string, unknown>)
     }
   }
 }

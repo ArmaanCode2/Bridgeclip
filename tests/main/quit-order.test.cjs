@@ -37,7 +37,9 @@ function launch({ installing = false, runnerThrows = false } = {}) {
       stopLongformForQuit: () => calls.push('stopLongformForQuit')
     },
     './automations': { isAutomationMedia: () => false, startAutomationScheduler: () => () => calls.push('stopAutomations') },
-    './zernio/service': { cancelZernioConnect: () => calls.push('cancelZernioConnect') }
+    './zernio/service': { cancelZernioConnect: () => calls.push('cancelZernioConnect') },
+    './cli-reaper': { reapLeftoverCliRuns: () => Promise.resolve() },
+    './assistant/cli-ledger': { setCliLedgerPath: () => {} }
   }
   // Other modules record each function start-up or a quit calls on them.
   const local = (id) => new Proxy({}, {
@@ -53,6 +55,7 @@ function launch({ installing = false, runnerThrows = false } = {}) {
   const appFields = {
     isPackaged: true,
     requestSingleInstanceLock: () => true,
+    getPath: () => require('node:os').tmpdir(),
     quit: () => { calls.push('app.quit') },
     on: (event, handler) => { (handlers[event] ??= []).push(handler) },
     whenReady: () => ({ then: (callback) => { ready.push(callback) } })

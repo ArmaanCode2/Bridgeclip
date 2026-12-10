@@ -24,6 +24,7 @@ function researchVideo() {
   const app = loadMain(`
     export * from './src/main/longform/research'
     export { forgetVideo } from './src/main/longform/runner'
+    export { youtubeView } from './src/main/longform/youtube-view'
   `, { electron })
   fs.mkdirSync(path.join(folder, 'research'), { recursive: true })
   fs.writeFileSync(path.join(folder, 'project.json'), JSON.stringify({
@@ -38,7 +39,7 @@ function researchVideo() {
   writeSources(SOURCES)
   const checkFile = path.join(folder, 'research', 'quote-check.json')
   return {
-    app, writeSources, checkFile,
+    app, folder, writeSources, checkFile,
     cleanup: () => { app.forgetVideo(VIDEO_ID); cleanup() }
   }
 }
@@ -80,4 +81,56 @@ test('a quote check saved before results were tied to their quotes is shown as o
     assert.equal(view.quoteCheck.outdated, 2)
     assert.ok(!view.problems.some((problem) => /not found on/.test(problem)), 'no "not found" warning from a result that may belong to another quote')
   } finally { cleanup() }
+})
+
+// BUG-096: a title that starts with "Why" is a title; only an explanation line ("Why it works: …") is skipped.
+test('YouTube titles that start with "Why" are listed; explanation lines are not', () => {
+  const { app, folder, cleanup } = researchVideo()
+  try {
+    fs.mkdirSync(path.join(folder, 'upload'), { recursive: true })
+    const titles = (text) => {
+      fs.writeFileSync(path.join(folder, 'upload', 'title-options.md'), text)
+      return app.youtubeView(VIDEO_ID).titles
+    }
+    assert.deepEqual(titles('1. Why the Moon Is Drifting Away\n   Why it works: curiosity\n2. The Moon Is Leaving\n   Why it works: keyword\n'), ['Why the Moon Is Drifting Away', 'The Moon Is Leaving'])
+    assert.deepEqual(titles('- Why the Moon Is Drifting Away\n- Why it works: curiosity\n- The Moon Is Leaving\n- **Why:** clear\n- Why this title works: it asks\n'), ['Why the Moon Is Drifting Away', 'The Moon Is Leaving'])
+    assert.deepEqual(titles('1. Why Cats Purr\n2. Why Dogs Bark\n'), ['Why Cats Purr', 'Why Dogs Bark'], 'all of them, when every title starts with Why')
+  } finally { cleanup() }
+})
+
+// BUG-092: the quote check finds quotes that are on the page, and says "unreadable" for a page longer
+// than it reads instead of "not found".
+const quoteCheck = () => loadMain("export * from './src/main/longform/quote-check'", { undici: { Agent: class { close() { return Promise.resolve() } } } })
+
+test('footnote markers, named entities and elided quotes match the words on the page', () => {
+  const check = quoteCheck()
+  const found = (html, quote) => check.findQuote(check.normalizeForMatch(check.htmlToText(html)), quote).found
+  assert.equal(found('<p>It ended the war.<sup><a href="#n1">[1]</a></sup> The next year began.</p>', 'It ended the war. The next year began.'), true, 'a bracketed footnote')
+  assert.equal(found('<p>It ended the war.<sup><a href="#n12">12</a></sup> The next year began.</p>', 'It ended the war. The next year began.'), true, 'a footnote number that links to its note')
+  assert.equal(found('<p>The war ended.[note 1] Peace came.</p>', 'The war ended. Peace came.'), true, 'a named note marker')
+  assert.equal(found('<p>It covers 5 km<sup>2</sup> of forest.</p>', 'It covers 5 km² of forest.'), true, 'an exponent stays part of the text')
+  assert.equal(found('<p>About 10<sup>6</sup> people live there.</p>', 'About 10 people live there.'), false, 'an exponent is never dropped into a different number')
+  assert.equal(found('<p>It cost &pound;5 million and &euro;3, &frac12; of it &mdash; mostly&hellip;</p>', 'It cost £5 million and €3, ½ of it — mostly'), true, 'named entities')
+  assert.equal(found('<p>The quick brown fox jumps over the lazy dog.</p>', 'The quick [...] lazy dog.'), true, 'an elided quote still matches')
+  assert.equal(found('<p>The quick brown fox jumps over the lazy dog.</p>', 'The slow brown fox.'), false, 'words not on the page')
+})
+
+test('a long page is read as text, so a quote after a big script is found, and one past the cut is unreadable', async () => {
+  const check = quoteCheck()
+  const fetchBefore = globalThis.fetch
+  const pages = new Map()
+  globalThis.fetch = async (url) => new Response(pages.get(String(url)), { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } })
+  try {
+    const intro = '<p>' + 'An introduction to the story. '.repeat(20) + '</p>'
+    pages.set('http://93.184.216.34/script', `<html><body>${intro}<script>${'x'.repeat(1_200_000)}</script><p>The bridge opened in 1932 to great crowds.</p></body></html>`)
+    pages.set('http://93.184.216.34/long', `<html><body><p>${'Words fill the page. '.repeat(55_000)}</p><p>The bridge opened in 1932 to great crowds.</p></body></html>`)
+    const results = await check.checkSourceQuotes([
+      { id: 'S1', title: 'Script', url: 'http://93.184.216.34/script', quotes: [{ text: 'The bridge opened in 1932 to great crowds.' }, { text: 'The tunnel closed in 1950.' }] },
+      { id: 'S2', title: 'Long', url: 'http://93.184.216.34/long', quotes: [{ text: 'The bridge opened in 1932 to great crowds.' }] }
+    ])
+    assert.deepEqual(results.map((result) => [result.source, result.status]), [['S1', 'found'], ['S1', 'not-found'], ['S2', 'unreadable']])
+    assert.match(results[2].detail, /longer than BridgeClip reads/)
+  } finally {
+    globalThis.fetch = fetchBefore
+  }
 })

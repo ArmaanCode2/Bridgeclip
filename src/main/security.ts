@@ -163,6 +163,18 @@ export function isLongformAuthorized(path: string): boolean {
     return false
   }
 }
+/**
+ * True when this file is one Long-form authorised, checked as strictly as when it is served (the same
+ * file, still in its folder). Show in folder uses it for finished videos outside the Library (BUG-100).
+ */
+export function longformFileAuthorized(path: unknown): boolean {
+  try {
+    assertAuthorizedAudio(path)
+    return true
+  } catch {
+    return false
+  }
+}
 function assertAuthorizedAudio(path: unknown): asserts path is string {
   if (typeof path !== 'string' || !isAbsolute(path) || !isLongformFile(path)) throw new Error('Invalid media path')
   const canonical = realpathSync(path)

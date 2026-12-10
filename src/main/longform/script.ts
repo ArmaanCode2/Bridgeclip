@@ -4,7 +4,7 @@ import { join } from 'path'
 import { redoMarks, type PhaseState } from './phases'
 import { logRestarted } from './activity'
 import { assertIdle, writeTextAtomic } from './research'
-import { findVideo, phaseState, readFactcheck, readProject, updateProject, videoPhases, type VideoEntry } from './videos'
+import { findVideo, phaseState, readFactcheck, readProject, revertWhereUnchanged, updateProject, videoPhases, type VideoEntry } from './videos'
 import { readJson } from './json-file'
 import type {
   ClaimVerdict, ScriptChapter, ScriptClaim, ScriptParagraph, ScriptView
@@ -302,9 +302,10 @@ function rewriteBlock(lines: Line[], block: Block, edit: CheckedParagraph, fileE
 }
 
 /**
- * Saves the edited paragraphs into script.md. Only their lines change. Then project.json records the
- * edit, and when the script was approved the approval is cleared and finished phases after it are
- * marked out of date.
+ * Saves the edited paragraphs into script.md. Only their lines change. project.json records the edit
+ * first (when the script was approved, the approval is cleared and phases after it are marked), then
+ * script.md is written (BUG-093): if project.json can't be updated nothing changes, and if script.md
+ * can't be written project.json goes back. Either way the edits stay on the page and Save works again.
  */
 export async function saveScript(id: unknown, rawEdit: unknown): Promise<ScriptView> {
   const video = findVideo(id)
@@ -327,23 +328,36 @@ export async function saveScript(id: unknown, rawEdit: unknown): Promise<ScriptV
   const text = parsed.lines.map((line) => line.text + line.eol).join('')
   if (text === file.text) return scriptView(video.id)
 
-  writeTextAtomic(join(video.folder, 'script', 'script.md'), (file.bom ? '\uFEFF' : '') + text)
+  let restarted: string[] = []
+  let labels = new Map<string, string>()
+  let before: Record<string, unknown> | null = null
+  let after: Record<string, unknown> | null = null
   try {
-    let restarted: string[] = []
-    let labels = new Map<string, string>()
     await updateProject(video, (project) => {
-      (phaseState(project, 'script') as PhaseState & { editedAt?: string }).editedAt = new Date().toISOString()
+      before = structuredClone({ phases: project.phases, approvals: project.approvals, tasks: project.tasks })
+      restarted = []
+      ;(phaseState(project, 'script') as PhaseState & { editedAt?: string }).editedAt = new Date().toISOString()
       // Later phases are marked, and part-way ones start again, as after a redo (BUG-085).
       if (project.approvals.script) {
         const defs = videoPhases(video, project, new Map()).defs
         restarted = redoMarks(project, defs, 'script')
         labels = new Map(defs.map((def) => [def.id, def.label]))
       }
+      after = structuredClone({ phases: project.phases, approvals: project.approvals, tasks: project.tasks })
     })
-    logRestarted(video, restarted, labels, 'The script was edited')
-  } catch {
-    throw new Error('The script was saved, but BridgeClip couldn’t note the change in the video’s project.json. Reload the script and save again.')
+  } catch (error) {
+    throw new Error(`Nothing was saved: BridgeClip couldn’t update the video’s project.json (${error instanceof Error ? error.message : 'unknown error'}). Your edits are still here; save again.`)
   }
+  try {
+    writeTextAtomic(join(video.folder, 'script', 'script.md'), (file.bom ? '\uFEFF' : '') + text)
+  } catch (error) {
+    // Put back what this save changed (and nothing changed since), so the approval matches the unchanged script.
+    const was = before as Record<string, unknown> | null
+    const set = after as Record<string, unknown> | null
+    if (was && set) await updateProject(video, (project) => { revertWhereUnchanged(project as unknown as Record<string, unknown>, was, set) }).catch(() => {})
+    throw new Error(`The script wasn’t saved: ${error instanceof Error ? error.message : 'unknown error'}. Your edits are still here; save again.`)
+  }
+  logRestarted(video, restarted, labels, 'The script was edited')
   return scriptView(video.id)
 }
 

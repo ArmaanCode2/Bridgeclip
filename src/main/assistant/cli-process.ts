@@ -2,6 +2,7 @@ import { execFile, spawn, type ChildProcess } from 'child_process'
 import { accessSync, constants, existsSync, readdirSync, readFileSync, statSync } from 'fs'
 import { homedir, userInfo } from 'os'
 import { delimiter, dirname, isAbsolute, join } from 'path'
+import { recordCliRun } from './cli-ledger'
 
 // GUI apps on macOS start with a minimal PATH (/usr/bin:/bin:/usr/sbin:/sbin),
 // so `claude` and `codex` installed by their installers, Homebrew, npm or a
@@ -235,6 +236,7 @@ function signalTree(child: ChildProcess, signal: NodeJS.Signals): void {
 const liveRuns = new Set<CliRun>()
 
 export function spawnCli(cli: ResolvedCli, args: string[], options: { cwd: string; env: Record<string, string> }): CliRun {
+  const spawnedAfter = Date.now()
   const child = spawn(cli.command, [...cli.prefixArgs, ...args], {
     cwd: options.cwd,
     env: options.env,
@@ -243,10 +245,13 @@ export function spawnCli(cli: ResolvedCli, args: string[], options: { cwd: strin
     stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true
   })
+  // Recorded, so the next start can end it if a crash leaves it running (BUG-091).
+  const ledger = recordCliRun(child.pid, cli.command, [...cli.prefixArgs, ...args], spawnedAfter, Date.now())
+  child.once('exit', ledger.exited)
   let finished = false
   const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => {
-    child.once('error', () => { finished = true; resolve({ code: null, signal: null }) })
-    child.once('close', (code, signal) => { finished = true; resolve({ code, signal }) })
+    child.once('error', () => { finished = true; ledger.closed(); resolve({ code: null, signal: null }) })
+    child.once('close', (code, signal) => { finished = true; ledger.closed(); resolve({ code, signal }) })
   })
   let stopping = false
   const run: CliRun = {

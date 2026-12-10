@@ -1,7 +1,10 @@
-import { existsSync, lstatSync, readdirSync, realpathSync, rmSync, statSync } from 'fs'
+import { randomUUID } from 'crypto'
+import { existsSync, lstatSync, readdirSync, realpathSync, renameSync, rmSync, statSync, type Dirent } from 'fs'
+import { readdir, rm } from 'fs/promises'
 import { dirname, join } from 'path'
 import { shell } from 'electron'
 import { readJson } from './json-file'
+import { logger } from '../logger'
 import { readTextFile } from './research'
 import { styleChatBusy, videoLinkRunning } from './style-busy'
 import { isVideoBusy, runnerSnapshot } from './runner'
@@ -318,15 +321,67 @@ export function assertStyleIdle(name: string): void {
 }
 
 /** Removes the style's folder from the storage folder. Videos made with it keep their own copies. Returns the new list. */
+/** A style folder being deleted: renamed beside itself first, so a delete is all-or-nothing (BUG-098). */
+const DELETING_STYLE = /^\.deleting-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+
+/**
+ * All or nothing (BUG-098): the style folder is renamed aside in one step first (style names can't
+ * start with ".", so nothing lists it). If that fails (a file in it is open), nothing has changed.
+ * Then its files go; any still in use are removed later by sweepDeletingStyles.
+ */
 export function deleteStyle(name: unknown): StyleSummary[] {
   const folder = workspaceStyleFolder(name)
   if (styleChatBusy(name as string)) throw new Error('The Style workspace is changing this style right now. Wait for its reply to finish, or stop it.')
   if (videoLinkRunning(name as string)) throw new Error('A video link is being read for this style’s reference board. Stop it first, then delete the style.')
   assertStyleIdle(name as string)
-  rmSync(folder, { recursive: true, maxRetries: 2 })
+  void sweepDeletingStyles()
+  const trash = join(dirname(folder), `.deleting-${randomUUID()}`)
+  try {
+    renameSync(folder, trash)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code ?? 'unknown'
+    if (code === 'EBUSY' || code === 'EPERM' || code === 'EACCES') throw new Error('A file in this style is open in another program. Close it, then delete the style again.')
+    throw new Error(`The style couldn’t be moved aside to delete it (${code}).`)
+  }
+  try {
+    rmSync(trash, { recursive: true, maxRetries: 2 })
+  } catch (error) {
+    logger.warn('longform.style.delete_deferred', { code: (error as NodeJS.ErrnoException).code ?? 'unknown' })
+  }
   // The chat's image-run settings, logs and temp files for this style.
-  rmSync(join(longformDataFolder(), 'style-work', name as string), { recursive: true, force: true, maxRetries: 2 })
+  try {
+    rmSync(join(longformDataFolder(), 'style-work', name as string), { recursive: true, force: true, maxRetries: 2 })
+  } catch (error) {
+    logger.warn('longform.style.work_not_removed', { code: (error as NodeJS.ErrnoException).code ?? 'unknown' })
+  }
   return styleLibrary()
+}
+
+/**
+ * Finishes style deletes a locked file or a crash left part-way (BUG-098): only real folders named
+ * .deleting-<uuid> directly inside the styles folder. Runs in the background and never throws.
+ */
+export async function sweepDeletingStyles(): Promise<void> {
+  try {
+    const storage = loadLongformSettings().storageFolder
+    if (!storage) return
+    const root = join(storage, 'styles')
+    let entries: Dirent[]
+    try { entries = await readdir(root, { withFileTypes: true }) } catch { return }
+    for (const entry of entries) {
+      if (!DELETING_STYLE.test(entry.name) || !entry.isDirectory()) continue
+      const path = join(root, entry.name)
+      try {
+        const info = lstatSync(path)
+        if (!info.isDirectory() || info.isSymbolicLink()) continue
+        await rm(path, { recursive: true, maxRetries: 2 })
+      } catch (error) {
+        logger.warn('longform.style.sweep_failed', { code: (error as NodeJS.ErrnoException).code ?? 'unknown' })
+      }
+    }
+  } catch (error) {
+    logger.warn('longform.style.sweep_failed', { message: error instanceof Error ? error.message : 'unknown' })
+  }
 }
 
 export async function openStyleFolder(name: unknown): Promise<boolean> {

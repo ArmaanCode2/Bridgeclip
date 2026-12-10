@@ -11,7 +11,8 @@ Otherwise nothing is unpacked and every reason is listed:
     {"ok": false, "problems": [...]}
 
 Refused: more than 500 files or 200 MB unpacked, absolute paths, "..", ":" (drive letters and NTFS
-streams), Windows device names (CON, NUL, COM1 ...), links, encrypted entries, programs (.exe, .dll,
+streams), Windows device names (CON, NUL, COM1 ...), a name part ending in a dot or a space (Windows
+drops them, so "tool.exe." would land as a program), links, encrypted entries, programs (.exe, .dll,
 .msi, .so, .dylib ...), two entries that are the same file on Windows (case, trailing dots and spaces),
 no SKILL.md or more than one at the top, and a SKILL.md without a "name" (lowercase letters, digits and
 dashes, at most 64) and a "description". The folders and files macOS adds (__MACOSX/, .DS_Store, ._*)
@@ -105,6 +106,10 @@ def main():
             problems.append("%s reaches outside the skill (\"..\")." % shown)
         if any(DEVICE.match(part.rstrip(". ")) for part in parts):
             problems.append("%s uses a name Windows keeps for devices." % shown)
+        # Windows drops a trailing dot or space, so the program and script checks would read the wrong
+        # name (BUG-095). "." alone (a zip made with ./SKILL.md) stays allowed.
+        if any(part not in (".", "..") and part != part.rstrip(". ") for part in parts):
+            problems.append("%s ends in a dot or a space, which Windows drops from file names." % shown)
         if stat.S_ISLNK((entry.external_attr >> 16) & 0xFFFF):
             problems.append("%s is a link." % shown)
         if entry.flag_bits & 0x1:

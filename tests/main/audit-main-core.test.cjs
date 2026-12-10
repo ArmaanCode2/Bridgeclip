@@ -27,6 +27,7 @@ const security = loadSource('security.ts', { electron: {}, '../shared/brand': lo
 function ipcWithLibrary(library) {
   const handlers = new Map()
   const opened = []
+  const revealed = []
   const copied = []
   const focus = { value: true }
   const frame = {}
@@ -35,7 +36,7 @@ function ipcWithLibrary(library) {
   const ipc = loadSource('ipc-handlers.ts', {
     electron: {
       app: { isPackaged: false },
-      shell: { openPath: async (target) => { opened.push(target); return '' } },
+      shell: { openPath: async (target) => { opened.push(target); return '' }, showItemInFolder: (target) => { revealed.push(target) } },
       clipboard: { writeText: (text) => { copied.push(text) } },
       ipcMain: { handle: (channel, listener) => handlers.set(channel, listener) },
       dialog: {}
@@ -73,6 +74,7 @@ function ipcWithLibrary(library) {
   const event = { sender: contents, senderFrame: frame }
   return {
     openPath: (target) => handlers.get('shell:openPath')(event, target), opened,
+    showItemInFolder: (target) => handlers.get('shell:showItemInFolder')(event, target), revealed,
     copyText: (text, from = event) => handlers.get('clipboard:writeText')(from, text), copied, focus
   }
 }
@@ -142,4 +144,28 @@ test('MAIN-1: ordinary library folders, including dotted names, still open', asy
     assert.equal(await openPath(library), true)
     assert.deepEqual(opened, [fs.realpathSync(runDir), fs.realpathSync(library)])
   } finally { fs.rmSync(root, { recursive: true, force: true }) }
+})
+
+// BUG-100: a finished Long-form video lives in the Long-form storage folder, not the Library, and was
+// authorised when its page showed it: Show in folder reveals it.
+test('Show in folder reveals a Long-form video BridgeClip authorised, and still refuses other files outside the Library', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bridgeclip-show-'))
+  try {
+    const library = path.join(root, 'library')
+    const videoFolder = path.join(root, 'storage', 'projects', 'video')
+    fs.mkdirSync(library, { recursive: true })
+    fs.mkdirSync(path.join(videoFolder, 'renders'), { recursive: true })
+    const final = path.join(videoFolder, 'renders', 'final.mp4')
+    fs.writeFileSync(final, 'video')
+    const other = path.join(videoFolder, 'renders', 'other.mp4')
+    fs.writeFileSync(other, 'video')
+    const ipc = ipcWithLibrary(library)
+    security.authorizeVideo(final, videoFolder)
+    assert.equal(ipc.showItemInFolder(final), true)
+    assert.deepEqual(ipc.revealed, [final])
+    assert.throws(() => ipc.showItemInFolder(other), /outside the library/i, 'a file never authorised is still refused')
+    assert.deepEqual(ipc.revealed, [final])
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
 })

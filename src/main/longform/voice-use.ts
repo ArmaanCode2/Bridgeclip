@@ -8,7 +8,7 @@ import { voiceChanging, whileVoiceChanges } from './qwen-turn'
 import { getVideo, isVideoBusy } from './runner'
 import { assertStyleWritable } from './style-busy'
 import { styleFolder, styleLibrary } from './styles'
-import { findVideo, updateProject, videoPhases } from './videos'
+import { findVideo, revertWhereUnchanged, updateProject, videoPhases } from './videos'
 import { wavSeconds } from './voice/audio'
 import { VOICE_NAME, checkedTitle, createVoice, readWords, replaceFile, setVideoVoiceFiles, usableVoice, videoVoice } from './voices'
 import { VOICE_LIMITS, type SavedVoice } from '../../shared/longform-voices'
@@ -114,10 +114,16 @@ export async function setVideoVoice(id: unknown, voiceName: unknown): Promise<Vi
   // An unfinished change is never "the same voice": picking it again finishes the copy.
   if (voiceName === null ? !current : current?.name === voiceName && !current.broken) return getVideo(video.id)
   await whileVoiceChanges(`video:${video.id}`, async () => {
-    const use = await setVideoVoiceFiles(video.folder, voiceName as string | null)
+    // project.json first, then the files (BUG-093): if project.json can't be updated nothing changes, and
+    // if the files can't be copied it goes back. A copy that fails part-way reads as unfinished, and
+    // choosing the voice again finishes it.
+    const use = voiceName === null ? null : usableVoice(voiceName).use
     let restarted: string[] = []
     let labels = new Map<string, string>()
+    let before: Record<string, unknown> | null = null
+    let after: Record<string, unknown> | null = null
     await updateProject(video, (project) => {
+      before = structuredClone({ voice: project.voice, phases: project.phases, approvals: project.approvals, tasks: project.tasks })
       restarted = []
       project.voice = {
         ...record(project.voice),
@@ -133,7 +139,20 @@ export async function setVideoVoice(id: unknown, voiceName: unknown): Promise<Vi
         labels = new Map(defs.map((def) => [def.id, def.label]))
         saved.outOfDate = true
       }
+      after = structuredClone({ voice: project.voice, phases: project.phases, approvals: project.approvals, tasks: project.tasks })
     })
+    try {
+      await setVideoVoiceFiles(video.folder, voiceName as string | null)
+    } catch (error) {
+      // Files that already match the choice (going back to the style's voice got past removing ref.wav)
+      // keep the record that says so; otherwise what this change set goes back.
+      const now = videoVoice(video.folder)
+      const filesMatch = voiceName === null ? !now : now?.name === voiceName && !now.broken
+      const was = before as Record<string, unknown> | null
+      const set = after as Record<string, unknown> | null
+      if (!filesMatch && was && set) await updateProject(video, (project) => { revertWhereUnchanged(project as unknown as Record<string, unknown>, was, set) }).catch(() => {})
+      throw error
+    }
     logRestarted(video, restarted, labels, 'The video’s voice changed')
   })
   return getVideo(video.id)

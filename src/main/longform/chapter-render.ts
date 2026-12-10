@@ -11,7 +11,7 @@ import { chapterSource } from './hyperframes-cli'
 import { isVideoBusy } from './runner'
 import { skillFolder } from './skill'
 import { findVideo, phaseState, tryReadProject, updateProject } from './videos'
-import type { ChapterRenderView, ChapterScan, SheetImage } from '../../shared/longform-final'
+import { frameCountMismatch, type ChapterRenderView, type ChapterScan, type SheetImage } from '../../shared/longform-final'
 
 /**
  * A chapter's render (docs/LONGFORM_PLAN.md § 3 Phase 7): BridgeClip's own all-frames glitch scan
@@ -143,10 +143,26 @@ export function glitchWhere(scan: ChapterScan): string {
 }
 
 /**
+ * Why a chapter whose scan found a glitch is blocked, in plain words (BUG-097). A render of the wrong
+ * length is said as that, with both counts: there is no moment to watch, and keeping it would carry
+ * the wrong length into the final video. Flagged frames come after it.
+ */
+export function glitchReason(scan: ChapterScan): string {
+  const mismatch = frameCountMismatch(scan.detail)
+  if (mismatch) {
+    const frames = Math.abs(mismatch.expected - mismatch.got)
+    const gap = frames < CHAPTER_FPS ? `${frames} frame${frames === 1 ? '' : 's'}` : `${(frames / CHAPTER_FPS).toFixed(1)} s`
+    const flagged = [...scan.detail.matchAll(FLAGGED_FRAME)].length ? ` The scan also flagged ${glitchWhere(scan)}.` : ''
+    return `The render has ${mismatch.got} frames, but video/chapters.json says ${mismatch.expected} (${gap} ${mismatch.got < mismatch.expected ? 'short' : 'long'}).${flagged} Redo the chapter, or correct chapters.json and Continue to scan again.`
+  }
+  return `BridgeClip’s frame scan flagged ${glitchWhere(scan)}. A fast move or a one-frame flash can look like a lost frame. Open the chapter and watch that moment: if it looks right, Keep this render; if a picture is missing or broken, Redo the chapter.`
+}
+
+/**
  * Runs frame_scan.py on renders/chapters/<chapter>.mp4 with BridgeClip's engine Python (it has numpy)
  * and ffmpeg first on PATH. Exit 0 is clean; exit 1 is a glitch only when the output carries the
- * script's glitch verdict (a missing numpy or ffmpeg, a decode failure or a frame count mismatch also
- * exit 1). `notBefore` (epoch ms) is when the animate task started: an older render wasn't made by it.
+ * script's glitch verdict (a missing numpy or ffmpeg, or a decode failure, also exit 1). A frame count
+ * mismatch carries the verdict too, and frameCountMismatch tells it apart. `notBefore` (epoch ms) is when the animate task started: an older render wasn't made by it.
  * A scan that can't run, is stopped or times out comes back as a failed scan; it never throws.
  */
 export async function scanChapterRender(videoFolder: string, chapter: string, signal?: AbortSignal, notBefore?: number): Promise<ChapterScan> {

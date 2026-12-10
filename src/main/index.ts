@@ -20,6 +20,8 @@ import { isAutomationMedia, startAutomationScheduler } from './automations'
 import { sweepDeletingRuns } from './library-management'
 import { registerAssistant, type AssistantRuntime } from './assistant/ipc'
 import { guardQuit, startLongformRunner, stopLongformForQuit } from './longform/runner'
+import { reapLeftoverCliRuns } from './cli-reaper'
+import { setCliLedgerPath } from './assistant/cli-ledger'
 import { agyRunActive, holdAgyGateForQuit } from './longform/agy-gate'
 import { clipJobsHoldQuit, guardClipJobsQuit } from './clip-jobs-quit'
 
@@ -313,6 +315,13 @@ app.whenReady().then(() => {
     optimizer.watchWindowShortcuts(window)
   })
 
+  // Every CLI process started from here on is recorded, so a crash's leftovers can be found (BUG-091).
+  // The record is extra safety: it never stops start-up.
+  try {
+    setCliLedgerPath(join(app.getPath('userData'), 'cli-runs.json'))
+  } catch (error) {
+    logger.warn('cli.ledger.unavailable', errorSummary(error))
+  }
   registerIpcHandlers(() => mainWindow)
   assistant = registerAssistant(() => mainWindow)
   stopAutomations = startAutomationScheduler()
@@ -328,10 +337,11 @@ app.whenReady().then(() => {
   app.on('before-quit', (event) => {
     if (!agyRunActive() && !hiddenForTests && !installingUpdate()) guardClipJobsQuit(event, mainWindow, () => { closeIntent = null; if (!mainWindow) createWindow() })
   })
-  // Long-form: recover what a quit cut short, re-arm waits for limits, and start queued phases. It tries
-  // again by itself if it can't; nothing it throws may stop the rest of start-up.
+  // CLI processes a crash left running are ended first (BUG-091). Then Long-form recovers what a quit cut
+  // short, re-arms waits for limits and starts queued phases. It tries again by itself if it can't;
+  // nothing it throws may stop the rest of start-up.
   try {
-    startLongformRunner(() => mainWindow)
+    startLongformRunner(() => mainWindow, reapLeftoverCliRuns().catch((error: unknown) => logger.warn('cli.reap.failed', errorSummary(error))))
   } catch (error) {
     logger.error('longform.runner.start_failed', errorSummary(error))
   }

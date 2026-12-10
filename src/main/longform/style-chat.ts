@@ -1,4 +1,4 @@
-import { cpSync, existsSync, lstatSync, mkdirSync, rmSync, statSync } from 'fs'
+import { cpSync, existsSync, lstatSync, mkdirSync, renameSync, rmSync, statSync } from 'fs'
 import { createInterface } from 'readline'
 import { join } from 'path'
 import { randomUUID } from 'crypto'
@@ -50,6 +50,8 @@ interface Conversation {
   /** The skills the current session was last told about. */
   skillsSent: string[] | null
   messages: StyleChatMessage[]
+  /** The saved file exists but can't be read: nothing may be saved over it before it is kept aside (BUG-099). */
+  problem?: string | null
 }
 
 interface Turn {
@@ -96,6 +98,33 @@ function checkedMessage(raw: unknown): StyleChatMessage | null {
   }
 }
 
+/**
+ * Why the saved chat can't be read, or null (BUG-099): a chat file that exists but can't be read or
+ * parsed is never taken for an empty chat. The next change keeps it aside (keepDamagedChat).
+ */
+function conversationProblem(folder: string, raw: unknown): string | null {
+  const record = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : null
+  if (record && (record.messages === undefined || Array.isArray(record.messages))) return null
+  try {
+    if (!lstatSync(conversationPath(folder)).isFile()) return null
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+  }
+  return 'The chat history (.chat/conversation.json) can’t be read. Sending a message or changing the skills keeps it as conversation.damaged-<time>.json beside it and starts a new chat.'
+}
+
+/** Before a chat that couldn't be read is replaced: keep the old file aside, or refuse (BUG-099). */
+function keepDamagedChat(folder: string, conversation: Conversation): void {
+  if (!conversation.problem) return
+  const aside = join(folder, '.chat', `conversation.damaged-${new Date().toISOString().replace(/[:.]/g, '-')}.json`)
+  try {
+    renameSync(conversationPath(folder), aside)
+  } catch (error) {
+    throw new Error(`The chat history (.chat/conversation.json) can’t be read, and BridgeClip couldn’t keep it aside (${(error as NodeJS.ErrnoException).code ?? 'unknown error'}), so nothing was saved over it. Close any program using it, then try again.`)
+  }
+  conversation.problem = null
+}
+
 function loadConversation(folder: string): Conversation {
   const raw = readJson(conversationPath(folder), 16 * 1024 * 1024, folder) as Record<string, unknown> | null
   const fallback = defaultChoice()
@@ -108,12 +137,15 @@ function loadConversation(folder: string): Conversation {
     effort,
     skills: strings(raw?.skills),
     skillsSent: Array.isArray(raw?.skillsSent) ? strings(raw?.skillsSent) : null,
-    messages: Array.isArray(raw?.messages) ? raw!.messages.map(checkedMessage).filter((message): message is StyleChatMessage => !!message).slice(-MAX_MESSAGES) : []
+    messages: Array.isArray(raw?.messages) ? raw!.messages.map(checkedMessage).filter((message): message is StyleChatMessage => !!message).slice(-MAX_MESSAGES) : [],
+    problem: conversationProblem(folder, raw)
   }
 }
 
 function conversationFile(conversation: Conversation): Record<string, unknown> {
-  return { version: 1, ...conversation, messages: conversation.messages.slice(-MAX_MESSAGES) }
+  // Field by field: `problem` describes the file as it was read and is never saved into it.
+  const { sessionId, model, effort, skills, skillsSent, messages } = conversation
+  return { version: 1, sessionId, model, effort, skills, skillsSent, messages: messages.slice(-MAX_MESSAGES) }
 }
 
 function saveConversation(folder: string, conversation: Conversation): void {
@@ -140,7 +172,7 @@ function saveConversationSoon(folder: string, conversation: Conversation): Promi
 }
 
 function viewOf(name: string, conversation: Conversation): StyleChatView {
-  return { style: name, messages: conversation.messages, model: conversation.model, effort: conversation.effort, running: turns.has(name), skills: conversation.skills }
+  return { style: name, messages: conversation.messages, model: conversation.model, effort: conversation.effort, running: turns.has(name), skills: conversation.skills, notice: conversation.problem ?? null }
 }
 
 /** A reply left "running" by a quit or a crash says so. */
@@ -183,7 +215,13 @@ export function createStyle(rawName: unknown, rawTitle: unknown): string {
   const folder = join(root, rawName)
   try {
     mkdirSync(folder)
-  } catch {
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code !== 'EEXIST') throw new Error(`BridgeClip couldn’t make the style’s folder (${code ?? 'unknown error'}).`)
+    // A folder without a style in it is a leftover (a delete that couldn't finish), not a style (BUG-098).
+    if (!existsSync(join(folder, 'style.json')) && !existsSync(join(folder, '.versions', 'index.json'))) {
+      throw new Error(`A folder named ${rawName} is left in the styles folder, without a style in it. Remove it by hand, or pick another name.`)
+    }
     throw new Error('A style with that name already exists. Open it from the Styles page, or pick another name.')
   }
   writeJsonAtomic(join(folder, 'style.json'), {
@@ -228,6 +266,7 @@ export function setStyleSkills(name: unknown, raw: unknown): StyleSkillsView {
   const chosen = [...new Set(raw)]
   if (chosen.some((skill) => !isSkillName(skill) || !available.some((entry) => entry.name === skill))) throw new Error('That skill isn’t installed.')
   const conversation = loadConversation(folder)
+  keepDamagedChat(folder, conversation)
   conversation.skills = chosen as string[]
   saveConversation(folder, conversation)
   return styleSkills(name)
@@ -510,6 +549,7 @@ export function sendStyleMessage(name: unknown, raw: unknown): StyleChatView {
   conversation.messages.push({ id: randomUUID(), role: 'user', text, createdAt: now }, reply)
   conversation.model = model
   conversation.effort = effort
+  keepDamagedChat(folder, conversation)
   saveConversation(folder, conversation)
   const turn: Turn = { abort: new AbortController(), conversation }
   turns.set(style, turn)

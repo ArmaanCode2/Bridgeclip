@@ -295,3 +295,156 @@ test('a script edit that restarts a part-way later phase says so in the Activity
     assert.ok(edits.activityEntries().some((entry) => entry.phaseId === 'sound' && entry.event === 'stopped' && /starts again/.test(entry.detail ?? '')), 'and the Activity log says so')
   } finally { cleanup() }
 })
+
+// BUG-093: project.json is updated before the script or voice files change, so a save that fails leaves
+// both as they were and saving again works.
+function editsFor(dir, fsMock) {
+  const { electron } = fakeElectron(dir)
+  electron.app.getVersion = () => '0.1.19'
+  return loadMain(`
+    export { saveScript, scriptView } from './src/main/longform/script'
+    export { setVideoVoice } from './src/main/longform/voice-use'
+  `, fsMock ? { electron, fs: fsMock } : { electron })
+}
+
+function writeScript(folder) {
+  fs.mkdirSync(path.join(folder, 'script'), { recursive: true })
+  const file = path.join(folder, 'script', 'script.md')
+  fs.writeFileSync(file, '# T\n\n## One\n<!-- p01 -->\nOld words.\n')
+  return file
+}
+
+const NEW_WORDS = (revision) => ({ revision, paragraphs: [{ id: 'p01', text: 'New words.', visuals: [] }] })
+
+test('a script save that can’t be recorded in project.json saves nothing, and saving again records it (BUG-093)', async () => {
+  const { dir, folder, project, cleanup } = approveVideo()
+  try {
+    const edits = editsFor(dir)
+    const scriptFile = writeScript(folder)
+    const { revision } = edits.scriptView(VIDEO_ID)
+    const good = fs.readFileSync(path.join(folder, 'project.json'), 'utf8')
+    fs.writeFileSync(path.join(folder, 'project.json'), '{')
+    await assert.rejects(edits.saveScript(VIDEO_ID, NEW_WORDS(revision)), /Nothing was saved/)
+    assert.match(fs.readFileSync(scriptFile, 'utf8'), /Old words\./, 'script.md still matches its approval')
+    fs.writeFileSync(path.join(folder, 'project.json'), good)
+    await edits.saveScript(VIDEO_ID, NEW_WORDS(revision))
+    assert.match(fs.readFileSync(scriptFile, 'utf8'), /New words\./)
+    assert.equal(project().approvals.script, null)
+    assert.equal(project().phases.voice.outOfDate, true)
+    assert.ok(project().phases.script.editedAt)
+  } finally { cleanup() }
+})
+
+test('a script file that can’t be written leaves project.json as it was (BUG-093)', async () => {
+  const { dir, folder, project, cleanup } = approveVideo()
+  try {
+    const failing = { ...fs, renameSync: (from, to) => { if (path.basename(to) === 'script.md') throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' }); return fs.renameSync(from, to) } }
+    const edits = editsFor(dir, failing)
+    const scriptFile = writeScript(folder)
+    const { revision } = edits.scriptView(VIDEO_ID)
+    await assert.rejects(edits.saveScript(VIDEO_ID, NEW_WORDS(revision)), /wasn’t saved/)
+    assert.match(fs.readFileSync(scriptFile, 'utf8'), /Old words\./)
+    assert.ok(project().approvals.script, 'the approval still stands: the script didn’t change')
+    assert.ok(!project().phases.voice.outOfDate)
+  } finally { cleanup() }
+})
+
+test('a voice change that can’t be recorded in project.json copies no voice files, and choosing it again records it (BUG-093)', async () => {
+  const { dir, folder, project, cleanup } = approveVideo()
+  const rootBefore = process.env.ARMAAN_LONGFORM_ROOT
+  try {
+    const storage = path.join(dir, 'storage')
+    process.env.ARMAAN_LONGFORM_ROOT = storage
+    const voice = path.join(storage, 'voices', 'calm')
+    fs.mkdirSync(voice, { recursive: true })
+    fs.writeFileSync(path.join(voice, 'ref.wav'), 'RIFF')
+    fs.writeFileSync(path.join(voice, 'ref.txt'), 'Hello there.')
+    fs.writeFileSync(path.join(voice, 'voice.json'), JSON.stringify({ name: 'calm', title: 'Calm' }))
+    const edits = editsFor(dir)
+    const good = fs.readFileSync(path.join(folder, 'project.json'), 'utf8')
+    fs.writeFileSync(path.join(folder, 'project.json'), '{')
+    await assert.rejects(edits.setVideoVoice(VIDEO_ID, 'calm'))
+    assert.equal(fs.existsSync(path.join(folder, 'voice', 'ref.wav')), false, 'the narration still matches project.json')
+    fs.writeFileSync(path.join(folder, 'project.json'), good)
+    await edits.setVideoVoice(VIDEO_ID, 'calm')
+    assert.ok(fs.existsSync(path.join(folder, 'voice', 'ref.wav')))
+    assert.equal(project().voice.preset, 'calm')
+    assert.equal(project().phases.voice.outOfDate, true)
+  } finally {
+    if (rootBefore === undefined) delete process.env.ARMAAN_LONGFORM_ROOT
+    else process.env.ARMAAN_LONGFORM_ROOT = rootBefore
+    cleanup()
+  }
+})
+
+// BUG-097: a render of the wrong length is said as that, and is never kept on advice written for flashes.
+const MISMATCH = 'frames decoded: 870\nFRAME COUNT: expected 900, got 870\nsingle-frame glitches: 0\nverdict: GLITCH, render again'
+const ENGINE_PYTHON = path.join(__dirname, '..', '..', 'engine-venv', process.platform === 'win32' ? 'python.exe' : 'bin/python3')
+
+test('a frame-count mismatch is said as a render of the wrong length, naming both counts and chapters.json', () => {
+  const { dir, cleanup } = tempDir('bridgeclip-glitch-')
+  try {
+    const { electron } = fakeElectron(dir)
+    const render = loadMain("export { glitchReason } from './src/main/longform/chapter-render'", { electron })
+    const reason = render.glitchReason({ ok: false, glitch: true, exitCode: 1, frames: 870, detail: MISMATCH, scannedAt: '2026-12-10T00:00:00.000Z' })
+    assert.match(reason, /870/)
+    assert.match(reason, /900/)
+    assert.match(reason, /chapters\.json/)
+    assert.doesNotMatch(reason, /one-frame flash|watch that moment/)
+    const both = render.glitchReason({ ok: false, glitch: true, exitCode: 1, frames: 870, detail: `${MISMATCH}\n  frame 400  diff to previous 3.30`, scannedAt: '2026-12-10T00:00:00.000Z' })
+    assert.match(both, /870/, 'a flagged frame doesn’t hide the length')
+    const oneShort = render.glitchReason({ ok: false, glitch: true, exitCode: 1, frames: 899, detail: 'FRAME COUNT: expected 900, got 899\nverdict: GLITCH, render again', scannedAt: '2026-12-10T00:00:00.000Z' })
+    assert.match(oneShort, /1 frame short/)
+  } finally { cleanup() }
+})
+
+test('a chapter blocked for its length can’t be kept, and Keep this render refuses when its scan finds the wrong length', { skip: !fs.existsSync(ENGINE_PYTHON) && 'needs the engine Python' }, async () => {
+  const scan = { ok: false, glitch: true, exitCode: 1, frames: 870, detail: MISMATCH, scannedAt: '2026-12-10T00:00:00.000Z' }
+  const { app, dir, folder, project, cleanup } = approveVideo({ phases: { ch01: { status: 'blocked', startedAt: '2026-11-21T09:00:00.000Z', reason: 'Wrong length.', rendered: true, scan } } })
+  try {
+    assert.equal(app.getVideo(VIDEO_ID).phases.find((phase) => phase.id === 'ch01').canKeep, false)
+    fs.mkdirSync(path.join(folder, 'renders', 'chapters'), { recursive: true })
+    fs.writeFileSync(path.join(folder, 'renders', 'chapters', 'ch01.mp4'), 'render')
+    const scripts = path.join(dir, 'claude', 'skills', 'armaan-longform', 'scripts')
+    fs.mkdirSync(scripts, { recursive: true })
+    fs.writeFileSync(path.join(scripts, 'frame_scan.py'), 'import sys\nprint(' + JSON.stringify(MISMATCH) + ')\nsys.exit(1)\n')
+    fs.writeFileSync(path.join(dir, 'userData', 'settings.json'), JSON.stringify({ version: 6, openrouterApiKey: '', zernioApiKey: '', outputDirectory: path.join(dir, 'out'), pythonPath: ENGINE_PYTHON }))
+    await assert.rejects(app.keepChapterRender(VIDEO_ID, 'ch01'), /870/)
+    assert.equal(project().phases.ch01.status, 'blocked')
+    assert.match(project().phases.ch01.reason, /870 frames/, 'the reason now says why, so Keep isn’t offered again')
+  } finally { cleanup() }
+})
+
+test('a voice whose files can’t be copied leaves project.json as it was, task rows included (BUG-093)', async () => {
+  const { dir, folder, project, cleanup } = approveVideo({ phases: { sound: { status: 'interrupted', task: 'sound', startedAt: '2026-11-21T09:00:00.000Z', reason: 'Stopped by you.' } } })
+  const rootBefore = process.env.ARMAAN_LONGFORM_ROOT
+  try {
+    const storage = path.join(dir, 'storage')
+    process.env.ARMAAN_LONGFORM_ROOT = storage
+    const voice = path.join(storage, 'voices', 'calm')
+    fs.mkdirSync(voice, { recursive: true })
+    fs.writeFileSync(path.join(voice, 'ref.wav'), 'RIFF')
+    fs.writeFileSync(path.join(voice, 'ref.txt'), 'Hello there.')
+    fs.writeFileSync(path.join(voice, 'voice.json'), JSON.stringify({ name: 'calm', title: 'Calm' }))
+    const saved = JSON.parse(fs.readFileSync(path.join(folder, 'project.json'), 'utf8'))
+    saved.tasks = { sound: { status: 'paused' } }
+    fs.writeFileSync(path.join(folder, 'project.json'), JSON.stringify(saved))
+    const fsp = require('node:fs/promises')
+    // Only the voice clip's copy fails, as when the page holds voice/ref.wav open.
+    const failing = { ...fsp, rename: async (from, to) => { if (path.basename(to) === 'ref.wav') throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' }); return fsp.rename(from, to) } }
+    const { electron } = fakeElectron(dir)
+    electron.app.getVersion = () => '0.1.19'
+    const edits = loadMain("export { setVideoVoice } from './src/main/longform/voice-use'", { electron, 'fs/promises': failing })
+    await assert.rejects(edits.setVideoVoice(VIDEO_ID, 'calm'), /EBUSY/)
+    const after = project()
+    assert.ok(!after.voice?.preset, 'the voice is as it was')
+    assert.ok(!after.phases.voice.outOfDate)
+    assert.equal(after.phases.sound.status, 'interrupted')
+    assert.equal(after.phases.sound.task, 'sound', 'Sound wasn’t restarted')
+    assert.equal(after.tasks.sound.status, 'paused', 'and its task row is as it was')
+  } finally {
+    if (rootBefore === undefined) delete process.env.ARMAAN_LONGFORM_ROOT
+    else process.env.ARMAAN_LONGFORM_ROOT = rootBefore
+    cleanup()
+  }
+})

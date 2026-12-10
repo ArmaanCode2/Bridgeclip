@@ -10,7 +10,7 @@ const { loadMain, tempDir, fakeElectron, ROOT } = require('../zernio/support/loa
 const ENGINE_PYTHON = fs.existsSync(path.join(ROOT, 'engine-venv', process.platform === 'win32' ? 'python.exe' : 'bin/python3'))
 
 /** A storage folder with one style, its own Claude config folder (skill 1.4.0 with style-chat.md), and the Style modules in one bundle. */
-function workspace() {
+function workspace(fsMock = null) {
   const { dir, cleanup } = tempDir('bridgeclip-style-')
   const storage = path.join(dir, 'storage')
   fs.mkdirSync(path.join(storage, 'styles'), { recursive: true })
@@ -34,7 +34,7 @@ function workspace() {
     export * as styles from './src/main/longform/styles'
     export { styleCopyFilter } from './src/main/longform/videos'
     export { stopTaskTools } from './src/main/longform/mcp-tools'
-  `, { electron })
+  `, fsMock ? { electron, fs: fsMock } : { electron })
   return {
     app, dir, storage, claude,
     cleanup: async () => {
@@ -365,4 +365,116 @@ test('a video’s copy of a style leaves the workspace’s own folders out', asy
   } finally {
     await cleanup()
   }
+})
+
+// BUG-098: Delete style is all-or-nothing. BUG-099: an unreadable chat file is never replaced by an empty one.
+const busyError = () => Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' })
+
+/** fs whose rename and rm can fail on cue. */
+function hookedFs() {
+  const hooks = { rename: null, rm: null }
+  const wrapped = {
+    ...fs,
+    renameSync: (...args) => (hooks.rename ? hooks.rename(...args) : fs.renameSync(...args)),
+    rmSync: (...args) => (hooks.rm ? hooks.rm(...args) : fs.rmSync(...args))
+  }
+  return { hooks, wrapped }
+}
+
+const listed = (app, name) => app.styles.styleLibrary().some((style) => style.name === name)
+
+test('deleting a style with a file held open changes nothing, and Delete works once it is closed', async () => {
+  const { hooks, wrapped } = hookedFs()
+  const { app, storage, cleanup } = workspace(wrapped)
+  try {
+    app.chat.createStyle('look', 'Look')
+    const folder = path.join(storage, 'styles', 'look')
+    hooks.rename = (from, to) => {
+      if (path.resolve(from) === path.resolve(folder)) throw busyError()
+      return fs.renameSync(from, to)
+    }
+    // Deleting it in place would get as far as style.json.
+    hooks.rm = (target, options) => {
+      if (path.resolve(target) === path.resolve(folder)) {
+        fs.rmSync(path.join(folder, 'style.json'), { force: true })
+        throw busyError()
+      }
+      return fs.rmSync(target, options)
+    }
+    assert.throws(() => app.styles.deleteStyle('look'), /open in another program/)
+    assert.ok(fs.existsSync(path.join(folder, 'style.json')), 'nothing was removed')
+    assert.ok(listed(app, 'look'))
+    hooks.rename = null
+    hooks.rm = null
+    app.styles.deleteStyle('look')
+    assert.equal(fs.existsSync(folder), false)
+    assert.ok(!listed(app, 'look'))
+  } finally { await cleanup() }
+})
+
+test('a deleted style’s files still in use are removed later, and its name is free at once', async () => {
+  const { hooks, wrapped } = hookedFs()
+  const { app, storage, cleanup } = workspace(wrapped)
+  try {
+    app.chat.createStyle('look', 'Look')
+    hooks.rm = (target, options) => {
+      if (path.basename(target).startsWith('.deleting-')) throw busyError()
+      return fs.rmSync(target, options)
+    }
+    app.styles.deleteStyle('look')
+    assert.ok(!listed(app, 'look'))
+    const trash = () => fs.readdirSync(path.join(storage, 'styles')).filter((name) => name.startsWith('.deleting-'))
+    assert.equal(trash().length, 1)
+    hooks.rm = null
+    app.chat.createStyle('look', 'Look again')
+    assert.ok(listed(app, 'look'))
+    await app.styles.sweepDeletingStyles()
+    assert.deepEqual(trash(), [])
+  } finally { await cleanup() }
+})
+
+test('a leftover folder by a style’s name is told apart from a real style', async () => {
+  const { app, storage, cleanup } = workspace()
+  try {
+    fs.mkdirSync(path.join(storage, 'styles', 'ghost', 'images'), { recursive: true })
+    assert.throws(() => app.chat.createStyle('ghost', 'Ghost'), /left in the styles folder/)
+    app.chat.createStyle('real', 'Real')
+    assert.throws(() => app.chat.createStyle('real', 'Again'), /already exists/)
+  } finally { await cleanup() }
+})
+
+test('an unreadable chat file is shown as a problem, kept aside on the next change, and never replaced by an empty chat', async () => {
+  const { app, storage, cleanup } = workspace()
+  try {
+    app.chat.createStyle('broken', 'Broken')
+    const chat = path.join(storage, 'styles', 'broken', '.chat')
+    fs.writeFileSync(path.join(chat, 'conversation.json'), '{not json')
+    const view = app.chat.styleChatView('broken')
+    assert.match(view.notice ?? '', /can’t be read/)
+    assert.equal(fs.readFileSync(path.join(chat, 'conversation.json'), 'utf8'), '{not json', 'looking at it changes nothing')
+    app.chat.setStyleSkills('broken', [])
+    const kept = fs.readdirSync(chat).filter((name) => /^conversation\.damaged-.*\.json$/.test(name))
+    assert.equal(kept.length, 1)
+    assert.equal(fs.readFileSync(path.join(chat, kept[0]), 'utf8'), '{not json')
+    assert.equal(app.chat.styleChatView('broken').notice ?? null, null, 'the new chat reads fine')
+    // Readable, but not a chat: kept aside the same way.
+    fs.writeFileSync(path.join(chat, 'conversation.json'), JSON.stringify({ messages: 'oops' }))
+    assert.match(app.chat.styleChatView('broken').notice ?? '', /can’t be read/)
+  } finally { await cleanup() }
+})
+
+test('an unreadable chat file that can’t be moved aside is never written over', async () => {
+  const { hooks, wrapped } = hookedFs()
+  const { app, storage, cleanup } = workspace(wrapped)
+  try {
+    app.chat.createStyle('stuck', 'Stuck')
+    const file = path.join(storage, 'styles', 'stuck', '.chat', 'conversation.json')
+    fs.writeFileSync(file, '{not json')
+    hooks.rename = (from, to) => {
+      if (path.resolve(from) === path.resolve(file)) throw busyError()
+      return fs.renameSync(from, to)
+    }
+    assert.throws(() => app.chat.setStyleSkills('stuck', []), /can’t be read/)
+    assert.equal(fs.readFileSync(file, 'utf8'), '{not json')
+  } finally { await cleanup() }
 })

@@ -36,6 +36,8 @@ export interface StyleChatView {
   running: boolean
   /** Skills ticked for this style. */
   skills: string[]
+  /** Said above the chat: its saved history can't be read, and what the next change does about it (BUG-099). */
+  notice?: string | null
 }
 
 export interface StyleChatSend {

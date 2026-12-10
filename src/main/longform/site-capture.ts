@@ -3,6 +3,7 @@ import { lookup } from 'dns/promises'
 import { isIP } from 'net'
 import { assertPublicWebUrl, isPublicAddress } from '../network-policy'
 import { logger, errorSummary } from '../logger'
+import { startCaptureProxy, type CaptureProxy } from './capture-proxy'
 import type { StyleRefColour } from '../../shared/longform-style-chat'
 
 /**
@@ -33,7 +34,8 @@ export interface SiteCapture {
 
 /**
  * Answers are kept for a minute only, so a name that later points somewhere private isn't trusted for
- * long; a lookup that fails isn't kept at all. Chromium resolves names itself, so a short window remains.
+ * long; a lookup that fails isn't kept at all. This is the first filter: the connection itself goes
+ * through the capture proxy, which checks the address it connects to (BUG-094).
  */
 const HOST_TTL_MS = 60_000
 /** Distinct hosts one capture may reach: a page asking for thousands would tie up the app's lookups. */
@@ -74,6 +76,36 @@ async function allowed(url: string, contentsId: number | undefined): Promise<boo
 }
 
 let sessionReady = false
+
+/** The checking proxy (BUG-094): one for the captures running now, closed when the last one ends. */
+let proxy: Promise<CaptureProxy> | null = null
+let proxyUsers = 0
+
+/** Sends the capture session through the checking proxy; the function returned lets it go. */
+async function throughProxy(ses: Electron.Session): Promise<() => void> {
+  proxyUsers++
+  let released = false
+  const release = (): void => {
+    if (released) return
+    released = true
+    proxyUsers--
+    if (proxyUsers === 0 && proxy) {
+      const running = proxy
+      proxy = null
+      void running.then((open) => open.close(), () => {})
+    }
+  }
+  try {
+    proxy ??= startCaptureProxy()
+    const { port } = await proxy
+    // <-loopback>: names like localhost go to the proxy too, which refuses them, instead of straight out.
+    await ses.setProxy({ proxyRules: `http://127.0.0.1:${port}`, proxyBypassRules: '<-loopback>' })
+  } catch (error) {
+    release()
+    throw error
+  }
+  return release
+}
 
 function captureSession(): Electron.Session {
   const ses = session.fromPartition(PARTITION)
@@ -142,13 +174,26 @@ export async function captureSite(url: string, signal?: AbortSignal): Promise<Si
     throw new Error('Only public web addresses can be captured.')
   }
   if (signal?.aborted) throw new Error('Stopped.')
+  const ses = captureSession()
+  let releaseProxy: () => void
+  try {
+    releaseProxy = await throughProxy(ses)
+  } catch (error) {
+    logger.warn('longform.site_capture.proxy_failed', errorSummary(error))
+    throw new Error('The page couldn’t be captured: BridgeClip couldn’t start its safe connection for it.')
+  }
+  // A Stop while the connection was being set up.
+  if (signal?.aborted) {
+    releaseProxy()
+    throw new Error('Stopped.')
+  }
   const window = new BrowserWindow({
     show: false,
     width: WIDTH,
     height: HEIGHT,
     useContentSize: true,
     paintWhenInitiallyHidden: true,
-    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, session: captureSession(), backgroundThrottling: false, spellcheck: false, disableDialogs: true }
+    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, session: ses, backgroundThrottling: false, spellcheck: false, disableDialogs: true }
   })
   const contents = window.webContents
   const contentsId = contents.id
@@ -202,5 +247,6 @@ export async function captureSite(url: string, signal?: AbortSignal): Promise<Si
     if (onAbort) signal?.removeEventListener('abort', onAbort)
     hostsPerPage.delete(contentsId)
     if (!window.isDestroyed()) window.destroy()
+    releaseProxy()
   }
 }
