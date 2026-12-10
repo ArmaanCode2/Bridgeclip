@@ -120,6 +120,7 @@ export function registerAssistant(getMainWindow: () => BrowserWindow | null): As
   handle('assistant:conversation', (id) => typeof id === 'string' ? service.getConversation(id) : null)
   handle('assistant:deleteConversation', (id) => { service.deleteConversation(String(id)); return service.listConversations() })
   handle('assistant:running', () => service.runningConversationIds())
+  handle('assistant:approvals', () => service.pendingApprovals())
   handle('assistant:send', (raw) => {
     if (!raw || typeof raw !== 'object') throw new Error('Invalid message')
     const input = raw as Record<string, unknown>

@@ -300,7 +300,7 @@ test('Post the next clip now reports what happened to the clip, never Posted whe
 
 // ---- BUG-014: repeating post_clip goes through the same attempt, so it cannot post twice ----
 
-function loadPostingTools(t) {
+function loadPostingTools(t, { probe = async () => ({}) } = {}) {
   const { dir, cleanup } = tempDir('bridgeclip-assistant-post-')
   t.after(cleanup)
   const { electron } = fakeElectron(dir)
@@ -308,9 +308,12 @@ function loadPostingTools(t) {
   fs.mkdirSync(path.join(library, RUN_ID), { recursive: true })
   const clipPath = path.join(library, RUN_ID, 'clip_01.mp4')
   fs.writeFileSync(clipPath, 'clip')
-  const output = { clips: [{ clip_index: 0, s3_url: `file://${clipPath}`, duration_ms: 4000, summary: 'Why agents need tests', tags: ['ai'] }] }
+  const output = { clips: [{ clip_index: 0, s3_url: `file://${clipPath}`, duration_ms: 4000, start_time_ms: 0, end_time_ms: 4000, virality_score: 0.8, summary: 'Why agents need tests', tags: ['ai'] }] }
+  // The run's result file, as the Library keeps it: a card rests on it (BUG-074).
+  const outputPath = path.join(library, RUN_ID, 'job_output.json')
+  fs.writeFileSync(outputPath, JSON.stringify({ source_video_title: 'Source', ...output }))
   const account = (id, platform) => ({ id, platform, username: id, displayName: null, profileId: 'profile-1', isActive: true, health: 'healthy', needsReconnect: false, issue: null, canPost: true })
-  const accounts = [account('acc-yt', 'youtube'), account('acc-ig', 'instagram')]
+  const accounts = [account('acc-yt', 'youtube'), account('acc-ig', 'instagram'), account('acc-fb', 'facebook'), account('acc-th', 'threads')]
   const published = []
   const released = []
   const mod = loadMain("export * from './src/main/assistant/bridgeclip-tools'; export * as settings from './src/main/settings-store'", {
@@ -320,14 +323,108 @@ function loadPostingTools(t) {
     '../zernio/posts': {
       publishClip: async (request) => { published.push(request); return { outcome: 'published', message: 'Posted', warnings: [], post: null } },
       releaseAttempt: (attemptId, options) => released.push([attemptId, options]),
-      probeClipForPosting: async () => ({}), listPosts: () => [], refreshPosts: async () => [], cancelPost: async () => null, reschedulePost: async () => null, retryPost: async () => null
+      probeClipForPosting: (...args) => probe(...args), listPosts: () => [], refreshPosts: async () => [], cancelPost: async () => null, reschedulePost: async () => null, retryPost: async () => null
     }
   })
   mod.settings.replaceApiKey('zernioApiKey', 'zernio-test-key')
   mod.settings.savePublicSettings({ outputDirectory: library, pythonPath: 'python3' })
   const tools = mod.createBridgeClipTools({ getMainWindow: () => null, dataChanged: () => {}, navigate: () => {} })
-  return { post: tools.find((tool) => tool.name === 'post_clip'), published, released }
+  return { post: tools.find((tool) => tool.name === 'post_clip'), reschedule: tools.find((tool) => tool.name === 'reschedule_post'), published, released, output, outputPath, clipPath }
 }
+
+// ---- BUG-074: the post_clip card showed 280 characters of the caption and left several options out ----
+
+test('the post_clip card shows the whole caption and every option, exactly as they are posted', async (t) => {
+  const { post, published } = loadPostingTools(t)
+  const caption = `${'Long caption line. '.repeat(52)}The end, with #hashtags and a link at the very bottom.`
+  const scheduleAt = new Date(Date.now() + 2 * 86_400_000).toISOString()
+  const input = { runId: RUN_ID, clipIndex: 0, accountIds: ['acc-yt', 'acc-ig', 'acc-fb', 'acc-th'], caption, youtubeMadeForKids: true,
+    instagramShareToFeed: false, threadsTopicTag: 'AI tools', scheduleAt, timezone: 'America/New_York', newPost: true }
+  const lines = await post.confirm(input)
+  const card = lines.join('\n')
+  assert.ok(card.includes(`│ ${caption}`), 'the whole caption, not its first 280 characters')
+  const zoned = new Date(scheduleAt).toLocaleString('en-US', { timeZone: 'America/New_York', weekday: 'short', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' })
+  assert.ok(card.includes(`${zoned} (America/New_York)`))
+  assert.match(card, /made for kids/i)
+  assert.match(card, /Instagram: Reels only, not shared to the feed/)
+  assert.match(card, /Facebook: a feed video, because BridgeClip couldn’t measure the clip/)
+  assert.match(card, /Threads topic: AI tools/)
+  // A long caption can't push the options or the duplicate warning out of sight: they come first.
+  const captionAt = lines.findIndex((line) => line.startsWith('Caption ('))
+  for (const pattern of [/^YouTube:/, /^Instagram:/, /^Facebook:/, /^Threads topic:/, /^A new post:/]) {
+    assert.ok(lines.findIndex((line) => pattern.test(line)) < captionAt, `${pattern} comes before the caption`)
+  }
+  assert.equal(lines[captionAt], `Caption (${[...caption].length.toLocaleString('en-US')} characters, 1 line):`)
+  await post.run(input, {})
+  const sent = published.at(-1)
+  assert.equal(sent.caption, caption)
+  assert.ok(card.includes(`“${sent.options.youtube.title}”`), 'the YouTube title on the card is the one posted')
+  assert.equal(sent.options.youtube.madeForKids, true)
+  assert.equal(sent.options.instagram.shareToFeed, false)
+  assert.equal(sent.options.facebook.format, 'feed')
+  assert.equal(sent.options.threads.topicTag, 'AI tools')
+  assert.deepEqual(sent.timing, { mode: 'schedule', scheduledFor: input.scheduleAt, timezone: 'America/New_York' })
+})
+
+test('a caption can’t pose as a card line or hide lines in blank space', async (t) => {
+  const { post } = loadPostingTools(t)
+  const caption = `Nice clip\nYouTube: “Nice clip”, private, not made for kids${'\n'.repeat(30)}spam link`
+  const lines = await post.confirm({ runId: RUN_ID, clipIndex: 0, accountIds: ['acc-yt'], caption })
+  const captionAt = lines.findIndex((line) => line.startsWith('Caption ('))
+  assert.equal(lines[captionAt], `Caption (${[...caption].length} characters, 32 lines):`)
+  assert.deepEqual(lines.slice(captionAt + 1), ['│ Nice clip', '│ YouTube: “Nice clip”, private, not made for kids', '│ (29 empty lines)', '│ spam link'])
+  assert.match(lines.find((line) => line.startsWith('YouTube:')), /public/, 'the real YouTube line, above the caption')
+})
+
+test('the post goes out as its card showed it, even if measuring the clip gives another answer later', async (t) => {
+  let measured = 0
+  const vertical = { durationMs: 30_000, width: 1080, height: 1920, sizeBytes: 1_000_000 }
+  const { post, published } = loadPostingTools(t, { probe: async () => (measured++ === 0 ? {} : vertical) })
+  const input = { runId: RUN_ID, clipIndex: 0, accountIds: ['acc-fb'] }
+  assert.match((await post.confirm(input)).join('\n'), /Facebook: a feed video, because BridgeClip couldn’t measure the clip/)
+  await post.run(input, {})
+  assert.equal(published.at(-1).options.facebook.format, 'feed', 'what the card said, not a second measurement')
+  const { post: reels } = loadPostingTools(t, { probe: async () => vertical })
+  assert.match((await reels.confirm(input)).join('\n'), /Facebook: a Reel \(chosen from the clip\)/)
+})
+
+test('post_clip and reschedule_post refuse a time or time zone they cannot read, before any card', async (t) => {
+  const { post, reschedule } = loadPostingTools(t)
+  const base = { runId: RUN_ID, clipIndex: 0, accountIds: ['acc-yt'] }
+  await assert.rejects(async () => post.confirm({ ...base, scheduleAt: 'next Tuesday' }), /isn’t a date and time BridgeClip can read/)
+  await assert.rejects(async () => post.confirm({ ...base, scheduleAt: '2026-12-20T09:00:00Z', timezone: 'Mars/Olympus' }), /isn’t a time zone/)
+  await assert.rejects(async () => reschedule.confirm({ postId: 'p'.repeat(24), scheduleAt: 'soon' }), /isn’t a date and time BridgeClip can read/)
+  await assert.rejects(async () => reschedule.confirm({ postId: 'p'.repeat(24), scheduleAt: '2026-12-20T09:00:00Z', timezone: 'Mars/Olympus' }), /isn’t a time zone/)
+  const soon = new Date(Date.now() + 86_400_000)
+  soon.setUTCHours(14, 0, 0, 0)
+  const zoned = soon.toLocaleString('en-US', { timeZone: 'UTC', weekday: 'short', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' })
+  assert.ok((await reschedule.confirm({ postId: 'p'.repeat(24), scheduleAt: soon.toISOString(), timezone: 'UTC' })).join('\n').includes(`${zoned} (UTC)`))
+  // Times the post itself would refuse are refused before any card.
+  await assert.rejects(async () => post.confirm({ ...base, scheduleAt: new Date(Date.now() - 3_600_000).toISOString() }), /at least 5 minutes/)
+  await assert.rejects(async () => post.confirm({ ...base, scheduleAt: new Date(Date.now() + 8 * 86_400_000).toISOString() }), /6½ days/)
+  await assert.rejects(async () => reschedule.confirm({ postId: 'p'.repeat(24), scheduleAt: new Date(Date.now() - 3_600_000).toISOString() }), /at least 5 minutes/)
+  // Values the post request refuses are refused before any card too.
+  await assert.rejects(async () => post.confirm({ ...base, youtubeTitle: 'Big <b>news</b>' }), /< or >/)
+})
+
+test('a clip or result file changed while the post_clip card is open voids the Allow', (t) => {
+  const { post, outputPath, clipPath, output } = loadPostingTools(t)
+  const input = { runId: RUN_ID, clipIndex: 0, accountIds: ['acc-yt'] }
+  assert.equal(typeof post.fingerprint, 'function')
+  const other = { ...output.clips[0], clip_index: 1, s3_url: output.clips[0].s3_url.replace('clip_01', 'clip_02'), summary: 'Another clip' }
+  fs.writeFileSync(outputPath, JSON.stringify({ source_video_title: 'Source', clips: [output.clips[0], other] }))
+  const shown = post.fingerprint(input)
+  assert.equal(post.fingerprint(input), shown, 'nothing changed')
+  // Another clip of the run deleted: not what the card is about.
+  fs.writeFileSync(outputPath, JSON.stringify({ source_video_title: 'Source', clips: [output.clips[0]] }))
+  assert.equal(post.fingerprint(input), shown, 'a change to another clip leaves the card standing')
+  // The clip's title edited in the Library: the default caption and YouTube title would change.
+  fs.writeFileSync(outputPath, JSON.stringify({ source_video_title: 'Source', clips: [{ ...output.clips[0], summary: 'A new title' }] }))
+  const edited = post.fingerprint(input)
+  assert.notEqual(edited, shown)
+  fs.writeFileSync(clipPath, 'a re-exported clip')
+  assert.notEqual(post.fingerprint(input), edited, 'the clip file itself changed')
+})
 
 test('repeating post_clip for the same clip and accounts reuses one attempt (BUG-014)', async (t) => {
   const { post, published } = loadPostingTools(t)

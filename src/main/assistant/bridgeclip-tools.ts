@@ -1,15 +1,17 @@
 import { createHash } from 'crypto'
-import { basename, join } from 'path'
+import { lstatSync, readFileSync } from 'fs'
+import { basename, isAbsolute, join, relative, resolve, sep } from 'path'
 import { dialog, shell, type BrowserWindow } from 'electron'
 import { CAPTION_PRESETS, CAPTION_PRESET_IDS, DEFAULT_CAPTION_PRESET } from '../../shared/caption-presets'
 import { DURATION_IDS, DURATION_OPTIONS, VIDEO_SPEED_OPTIONS, CLIP_REQUEST_MAX_CHARS } from '../../shared/job-contract'
 import type { ClipJobRequest, JobSnapshot } from '../../shared/jobs'
 import { isActiveJobStatus } from '../../shared/jobs'
-import type { JobOutput } from '../../shared/job-output'
+import { parseJobOutput, type JobOutput } from '../../shared/job-output'
 import type { Automation, AutomationContent, AutomationUpdate } from '../../shared/automations'
 import { AUTOMATION_PLATFORMS, nextAutomationContent, reorderQueuedContent } from '../../shared/automations'
 import type { CandidateEdit } from '../../shared/clip-editor'
-import { defaultCaption, defaultFacebookFormat, youtubeTitleFor, type PostClipRequest, type PostRecord } from '../../shared/zernio-posts'
+import { defaultCaption, defaultFacebookFormat, isValidTimeZone, scheduleError, youtubeTitleFor, type PostClipRequest, type PostRecord } from '../../shared/zernio-posts'
+import { parsePostClipRequest } from '../zernio/posts-payload'
 import { isPostableAccount, ZERNIO_PLATFORM_NAMES, type ZernioAccount, type ZernioPlatform } from '../../shared/zernio'
 import { loadSettings, publicSettings, savePublicSettings } from '../settings-store'
 import { getJobHistory, getJobOutput } from '../file-manager'
@@ -200,6 +202,174 @@ function accountLabel(account: ZernioAccount): string {
 function postAttemptId(clipPath: string, targets: readonly { accountId: string }[]): string {
   const key = JSON.stringify([clipPath, targets.map((target) => target.accountId).sort()])
   return `assistant-${createHash('sha256').update(key).digest('hex').slice(0, 40)}`
+}
+
+/** A time a card can show, or an error saying what the tool was given instead. */
+function checkedSchedule(scheduleAt: unknown, timezone: unknown, uploadedAt?: number): { scheduledFor: string; timezone: string } {
+  const zone = typeof timezone === 'string' ? timezone : Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+  const at = Date.parse(String(scheduleAt))
+  if (!Number.isFinite(at)) {
+    throw new AssistantToolError(`“${String(scheduleAt)}” isn’t a date and time BridgeClip can read. Use ISO 8601, e.g. 2026-10-02T09:00:00-04:00.`)
+  }
+  if (!isValidTimeZone(zone)) throw new AssistantToolError(`“${zone}” isn’t a time zone. Use an IANA name such as America/New_York.`)
+  // The window the post itself enforces, checked before a card asks about a time it would refuse.
+  const outside = scheduleError(at, Date.now(), uploadedAt)
+  if (outside) throw new AssistantToolError(outside)
+  return { scheduledFor: String(scheduleAt), timezone: zone }
+}
+
+/** A scheduled time in its own zone, and on this computer when the clock differs. */
+function scheduleText(scheduledFor: string, timezone: string): string {
+  const at = new Date(Date.parse(scheduledFor))
+  const format = (zone?: string): string => at.toLocaleString('en-US', { timeZone: zone, weekday: 'short', month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' })
+  const zoned = format(timezone)
+  const local = format()
+  return zoned === local ? `${zoned} (${timezone})` : `${zoned} (${timezone}), ${local} on this computer`
+}
+
+interface PreparedPost {
+  request: PostClipRequest
+  title: string
+  accountLabels: string[]
+  /** How the Facebook format was settled: given in the call, measured from the clip, or a fallback when the clip couldn't be measured. */
+  facebookChoice: 'given' | 'measured' | 'unmeasured' | null
+}
+
+/**
+ * The request each post_clip card was built from, kept for the post: what goes out is exactly what
+ * the card showed, and the card's fingerprint guards what it was built from (BUG-074).
+ */
+const preparedPosts = new WeakMap<Record<string, unknown>, PreparedPost>()
+
+/**
+ * The request post_clip sends, built the same way for its approval card and for the post, so the
+ * card lists exactly what goes out (BUG-074). The card rests on postFingerprint: what this reads
+ * can't change between the card and the post without voiding the Allow.
+ */
+async function preparePost(input: Record<string, unknown>): Promise<PreparedPost> {
+  const { output } = await runOutput(input.runId)
+  const clip = output.clips.find((item) => item.clip_index === input.clipIndex)
+  if (!clip) throw new AssistantToolError('No clip with that clipIndex in this run.')
+  const accounts = await socialAccounts()
+  const chosen = (input.accountIds as string[]).map((id) => {
+    const account = accounts.find((item) => item.id === id)
+    if (!account) throw new AssistantToolError(`No connected account ${id}. Call list_social_accounts.`)
+    if (account.platform === 'tiktok') throw new AssistantToolError('TikTok posts need the user to confirm TikTok’s settings in the app. Ask them to use Post in the Library for TikTok.')
+    if (!isPostableAccount(account)) throw new AssistantToolError(`${accountLabel(account)} can’t post right now (it may need reconnecting in Accounts).`)
+    return account
+  })
+  const targets = chosen.map((account) => ({ platform: account.platform as ZernioPlatform, accountId: account.id }))
+  const timing: PostClipRequest['timing'] = input.scheduleAt ? { mode: 'schedule', ...checkedSchedule(input.scheduleAt, input.timezone) } : { mode: 'now' }
+  const title = clip.summary || `Clip ${clip.clip_index + 1}`
+  const clipPath = clipFile(clip)
+  const platforms = new Set(targets.map((target) => target.platform))
+  let facebookFormat = input.facebookFormat as 'feed' | 'reel' | undefined
+  let facebookChoice: PreparedPost['facebookChoice'] = platforms.has('facebook') ? 'given' : null
+  if (platforms.has('facebook') && !facebookFormat) {
+    const media = await probeClipForPosting(clipPath, clip.duration_ms).catch(() => null)
+    const measured = Boolean(media && media.durationMs != null && media.width != null && media.height != null)
+    facebookFormat = measured && media ? defaultFacebookFormat(media) : 'feed'
+    facebookChoice = measured ? 'measured' : 'unmeasured'
+  }
+  const built: PostClipRequest = {
+    attemptId: postAttemptId(clipPath, targets),
+    clipPath,
+    clipTitle: title,
+    durationMs: clip.duration_ms,
+    caption: (input.caption as string | undefined) ?? defaultCaption(title, clip.tags),
+    targets,
+    timing,
+    options: {
+      ...(platforms.has('youtube') ? { youtube: { title: (input.youtubeTitle as string | undefined) ?? (youtubeTitleFor(title) || 'Untitled clip'), visibility: (input.youtubeVisibility as 'public' | 'unlisted' | 'private' | undefined) ?? 'public', madeForKids: input.youtubeMadeForKids === true, ...(clip.tags.length ? { tags: clip.tags.slice(0, 15) } : {}) } } : {}),
+      ...(platforms.has('instagram') ? { instagram: { shareToFeed: input.instagramShareToFeed !== false } } : {}),
+      ...(platforms.has('facebook') ? { facebook: { format: facebookFormat ?? 'feed' } } : {}),
+      ...(platforms.has('threads') ? { threads: typeof input.threadsTopicTag === 'string' && input.threadsTopicTag.trim() ? { topicTag: input.threadsTopicTag.trim() } : {} } : {})
+    }
+  }
+  // The card shows the request as the post will read it, after the same checks and clean-up.
+  let request: PostClipRequest
+  try { request = parsePostClipRequest(built) } catch (error) { throw new AssistantToolError(error instanceof Error ? error.message : 'The post request isn’t valid.') }
+  return { title, accountLabels: chosen.map(accountLabel), facebookChoice, request }
+}
+
+/**
+ * The caption as card lines: its size first, then every line marked, so a line inside the caption
+ * can't pose as a card line, and runs of empty lines are counted instead of hiding what follows.
+ */
+function captionBlock(caption: string): string[] {
+  if (!caption) return ['Caption: (none)']
+  const lines = caption.replace(/\r\n?/g, '\n').split('\n')
+  const block = [`Caption (${[...caption].length.toLocaleString('en-US')} characters, ${lines.length.toLocaleString('en-US')} line${lines.length === 1 ? '' : 's'}):`]
+  let empty = 0
+  const flush = (): void => {
+    if (empty === 1) block.push('│ ')
+    else if (empty > 1) block.push(`│ (${empty} empty lines)`)
+    empty = 0
+  }
+  for (const line of lines) {
+    if (!line.trim()) { empty++; continue }
+    flush()
+    block.push(`│ ${line}`)
+  }
+  flush()
+  return block
+}
+
+/**
+ * Every line of a post_clip card. The options and the new-post warning come before the caption, so a
+ * long caption can't push them out of sight; the caption comes last, whole (BUG-074).
+ */
+function postCardLines({ request, title, accountLabels, facebookChoice }: PreparedPost, newPost: boolean): string[] {
+  const { youtube, instagram, facebook, threads } = request.options
+  const facebookFormat = facebook?.format === 'reel' ? 'a Reel' : 'a feed video'
+  return [
+    `${request.timing.mode === 'schedule' ? `Schedule for ${scheduleText(request.timing.scheduledFor, request.timing.timezone)}` : 'Publish now'}: “${title}”`,
+    `To: ${accountLabels.join(', ')}`,
+    ...(youtube ? [`YouTube: “${youtube.title}”, ${youtube.visibility}, ${youtube.madeForKids ? 'made for kids' : 'not made for kids'}${youtube.tags?.length ? `, ${youtube.tags.length} tag${youtube.tags.length === 1 ? '' : 's'}` : ''}`] : []),
+    ...(instagram ? [instagram.shareToFeed ? 'Instagram: a Reel, also shared to the feed' : 'Instagram: Reels only, not shared to the feed'] : []),
+    ...(facebook ? [facebookChoice === 'unmeasured' ? 'Facebook: a feed video, because BridgeClip couldn’t measure the clip'
+      : `Facebook: ${facebookFormat}${facebookChoice === 'measured' ? ' (chosen from the clip)' : ''}`] : []),
+    ...(threads?.topicTag ? [`Threads topic: ${threads.topicTag}`] : []),
+    ...(newPost ? ['A new post: the earlier one Zernio didn’t confirm is not replayed. Allow only if your Zernio dashboard shows it didn’t go out.'] : []),
+    ...captionBlock(request.caption)
+  ]
+}
+
+const MAX_FINGERPRINT_OUTPUT_BYTES = 20 * 1024 * 1024
+
+/** `file` is inside `directory` by its path alone: nothing is opened or resolved, so no share or link is reached. */
+function pathInside(file: string, directory: string): boolean {
+  const rel = relative(resolve(directory), resolve(file))
+  return rel !== '' && !isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`)
+}
+
+/**
+ * What a post_clip card rests on: the call, the run's result file and the clip file. Editing the
+ * clip in the Library while the card is open changes the post, so it voids the Allow (BUG-074).
+ */
+function postFingerprint(input: Record<string, unknown>): string {
+  let entry: unknown = null
+  let clip: unknown = null
+  try {
+    const library = loadSettings().outputDirectory
+    const outputPath = join(libraryPath(input.runId), 'job_output.json')
+    const file = lstatSync(outputPath)
+    // Only a regular file of a sane size is read; anything else is stamped as it stands.
+    if (!file.isFile() || file.size > MAX_FINGERPRINT_OUTPUT_BYTES) entry = [file.isFile(), file.size, file.mtimeMs, file.ino]
+    else {
+      // This clip's own entry: a change to another clip of the run leaves the card standing.
+      const found = parseJobOutput(JSON.parse(readFileSync(outputPath, 'utf8')))?.clips.find((item) => item.clip_index === input.clipIndex)
+      if (found) {
+        entry = found
+        const path = clipFile(found)
+        if (pathInside(path, library)) {
+          const media = lstatSync(path)
+          clip = media.isFile() ? [media.size, media.mtimeMs, media.ino] : 'not a file'
+        }
+      }
+    }
+  } catch { /* The card's own lookup explains a missing run or clip. */ }
+  return JSON.stringify([input, entry, clip])
 }
 
 /** update_automation fields that change where, when or how an automation publishes. */
@@ -664,7 +834,7 @@ export function createBridgeClipTools(host: ToolHost): AssistantToolSpec[] {
     },
     {
       name: 'show_in_bridgeclip',
-      title: 'Opened a page in BridgeClip',
+      title: 'Show a page in BridgeClip',
       description: 'Show a page in the BridgeClip window, e.g. a Library run after it finishes, or Automations after editing one.',
       inputSchema: object({
         page: { type: 'string', enum: ['clip', 'library', 'jobs', 'accounts', 'posts', 'automations', 'settings'], description: 'clip is the Create page.' },
@@ -673,7 +843,8 @@ export function createBridgeClipTools(host: ToolHost): AssistantToolSpec[] {
       run: async (input) => {
         const page = input.page as AppPage
         host.navigate(page, page === 'library' && input.runId ? libraryPath(input.runId) : undefined)
-        return { shown: page, summary: `Opened ${page === 'clip' ? 'Create' : page}` }
+        // The window doesn't move while a dialog is open there, such as a post in progress (BUG-072).
+        return { requested: page, note: 'BridgeClip shows it unless a dialog is open in the app, such as a post in progress; then it stays where it is.', summary: `Asked to open ${page === 'clip' ? 'Create' : page}` }
       }
     },
     {
@@ -1118,61 +1289,17 @@ export function createBridgeClipTools(host: ToolHost): AssistantToolSpec[] {
       }, ['runId', 'clipIndex', 'accountIds']),
       describe: (input) => input.scheduleAt ? 'Schedule a post' : 'Post a clip',
       confirm: async (input) => {
-        const { output } = await runOutput(input.runId)
-        const clip = output.clips.find((item) => item.clip_index === input.clipIndex)
-        const accounts = await socialAccounts()
-        const labels = (input.accountIds as string[]).map((id) => { const account = accounts.find((item) => item.id === id); return account ? accountLabel(account) : id })
-        const title = clip?.summary || `Clip ${(input.clipIndex as number) + 1}`
-        const caption = (input.caption as string | undefined) ?? defaultCaption(title, clip?.tags ?? [])
-        return [
-          `${input.scheduleAt ? `Schedule for ${new Date(String(input.scheduleAt)).toLocaleString()}` : 'Publish now'}: “${title}”`,
-          `To: ${labels.join(', ')}`,
-          `Caption: ${caption.length > 280 ? `${caption.slice(0, 279)}…` : caption}`,
-          ...((input.accountIds as string[]).some((id) => accounts.find((item) => item.id === id)?.platform === 'youtube')
-            ? [`YouTube: “${(input.youtubeTitle as string | undefined) ?? youtubeTitleFor(title)}”, ${(input.youtubeVisibility as string | undefined) ?? 'public'}`]
-            : []),
-          ...(input.newPost === true ? ['A new post: the earlier one Zernio didn’t confirm is not replayed. Allow only if your Zernio dashboard shows it didn’t go out.'] : [])
-        ]
+        const prepared = await preparePost(input)
+        preparedPosts.set(input, prepared)
+        return postCardLines(prepared, input.newPost === true)
       },
+      fingerprint: (input) => postFingerprint(input),
       run: async (input) => {
-        const { output } = await runOutput(input.runId)
-        const clip = output.clips.find((item) => item.clip_index === input.clipIndex)
-        if (!clip) throw new AssistantToolError('No clip with that clipIndex in this run.')
-        const accounts = await socialAccounts()
-        const targets = (input.accountIds as string[]).map((id) => {
-          const account = accounts.find((item) => item.id === id)
-          if (!account) throw new AssistantToolError(`No connected account ${id}. Call list_social_accounts.`)
-          if (account.platform === 'tiktok') throw new AssistantToolError('TikTok posts need the user to confirm TikTok’s settings in the app. Ask them to use Post in the Library for TikTok.')
-          if (!isPostableAccount(account)) throw new AssistantToolError(`${accountLabel(account)} can’t post right now (it may need reconnecting in Accounts).`)
-          return { platform: account.platform as ZernioPlatform, accountId: id }
-        })
-        const title = clip.summary || `Clip ${clip.clip_index + 1}`
-        const clipPath = clipFile(clip)
-        const platforms = new Set(targets.map((target) => target.platform))
-        let facebookFormat = input.facebookFormat as 'feed' | 'reel' | undefined
-        if (platforms.has('facebook') && !facebookFormat) {
-          facebookFormat = await probeClipForPosting(clipPath, clip.duration_ms).then(defaultFacebookFormat, () => 'feed' as const)
-        }
-        const attemptId = postAttemptId(clipPath, targets)
+        // The request the card was built from, when there was a card; its fingerprint held, or nothing would run.
+        const { request } = preparedPosts.get(input) ?? await preparePost(input)
+        preparedPosts.delete(input)
         // A finished earlier attempt starts clean; one Zernio never confirmed is replayed (BUG-014).
-        releaseAttempt(attemptId, { startNew: input.newPost === true })
-        const request: PostClipRequest = {
-          attemptId,
-          clipPath,
-          clipTitle: title,
-          durationMs: clip.duration_ms,
-          caption: (input.caption as string | undefined) ?? defaultCaption(title, clip.tags),
-          targets,
-          timing: input.scheduleAt
-            ? { mode: 'schedule', scheduledFor: String(input.scheduleAt), timezone: (input.timezone as string | undefined) ?? (Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC') }
-            : { mode: 'now' },
-          options: {
-            ...(platforms.has('youtube') ? { youtube: { title: (input.youtubeTitle as string | undefined) ?? (youtubeTitleFor(title) || 'Untitled clip'), visibility: (input.youtubeVisibility as 'public' | 'unlisted' | 'private' | undefined) ?? 'public', madeForKids: input.youtubeMadeForKids === true, ...(clip.tags.length ? { tags: clip.tags.slice(0, 15) } : {}) } } : {}),
-            ...(platforms.has('instagram') ? { instagram: { shareToFeed: input.instagramShareToFeed !== false } } : {}),
-            ...(platforms.has('facebook') ? { facebook: { format: facebookFormat ?? 'feed' } } : {}),
-            ...(platforms.has('threads') ? { threads: typeof input.threadsTopicTag === 'string' && input.threadsTopicTag.trim() ? { topicTag: input.threadsTopicTag.trim() } : {} } : {})
-          }
-        }
+        releaseAttempt(request.attemptId, { startNew: input.newPost === true })
         const result = await publishClip(request, () => {})
         host.dataChanged('posts')
         host.dataChanged('library')
@@ -1216,10 +1343,13 @@ export function createBridgeClipTools(host: ToolHost): AssistantToolSpec[] {
       inputSchema: object({ postId: { type: 'string', pattern: ID_PATTERN }, scheduleAt: { type: 'string', maxLength: 40 }, timezone: { type: 'string', maxLength: 64 } }, ['postId', 'scheduleAt']),
       confirm: (input) => {
         const post = listPosts().find((item) => item.id === input.postId)
-        return [`Reschedule “${post?.clipTitle ?? input.postId}” to ${new Date(String(input.scheduleAt)).toLocaleString()}.`]
+        const { scheduledFor, timezone } = checkedSchedule(input.scheduleAt, input.timezone, post ? Date.parse(post.uploadedAt) : undefined)
+        return [`Reschedule “${post?.clipTitle ?? input.postId}” to ${scheduleText(scheduledFor, timezone)}.`]
       },
       run: async (input) => {
-        await reschedulePost(input.postId, input.scheduleAt, (input.timezone as string | undefined) ?? (Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'))
+        const post = listPosts().find((item) => item.id === input.postId)
+        const { scheduledFor, timezone } = checkedSchedule(input.scheduleAt, input.timezone, post ? Date.parse(post.uploadedAt) : undefined)
+        await reschedulePost(input.postId, scheduledFor, timezone)
         host.dataChanged('posts')
         return { rescheduled: true, summary: 'Post rescheduled' }
       }

@@ -27,6 +27,7 @@ import type { YouTubePreview } from '../shared/youtube-preview'
 import type {
   AppDataScope,
   AssistantConversation,
+  AssistantApprovalRequest,
   AssistantConversationSummary,
   AssistantEvent,
   AssistantNavigationPage,
@@ -167,6 +168,8 @@ export interface BridgeClipAPI {
     send: (message: { conversationId: string | null; provider: AssistantProviderId; model: string; text: string }) => Promise<{ conversationId: string; messageId: string }>
     stop: (conversationId: string) => Promise<void>
     approve: (requestId: string, allowed: boolean) => Promise<void>
+    /** Approval cards still waiting in main, for a window that reloaded (BUG-078). */
+    approvals: () => Promise<AssistantApprovalRequest[]>
     /** Copy the provider's install or sign-in command. */
     copyCommand: (provider: AssistantCliProviderId, which: 'install' | 'signIn') => Promise<boolean>
     onEvent: (cb: (event: AssistantEvent) => void) => () => void
@@ -591,6 +594,7 @@ const api: BridgeClipAPI = {
     send: (message) => ipcRenderer.invoke('assistant:send', message),
     stop: (conversationId) => ipcRenderer.invoke('assistant:stop', conversationId),
     approve: (requestId, allowed) => ipcRenderer.invoke('assistant:approve', requestId, allowed),
+    approvals: () => ipcRenderer.invoke('assistant:approvals'),
     copyCommand: (provider, which) => ipcRenderer.invoke('assistant:copyCommand', provider, which),
     onEvent: (callback) => subscribe('assistant:event', callback),
     signIn: {

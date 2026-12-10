@@ -168,6 +168,11 @@ export interface AssistantMessage {
   parts: AssistantMessagePart[]
   /** Set when the turn ended with an error. */
   error?: string | null
+  /**
+   * Still being written. Saved while a reply streams and cleared when it ends, so a reply still
+   * marked when a chat loads was cut off by a crash or a forced quit (BUG-079).
+   */
+  inProgress?: boolean
   /** Who wrote an assistant reply. A chat can switch models between turns; older replies fall back to the chat's. */
   provider?: AssistantProviderId
   model?: string

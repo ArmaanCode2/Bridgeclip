@@ -208,6 +208,23 @@ test('the web tools are offered to OpenRouter models only', () => {
   assert.ok(tools.every((tool) => tool.readOnly))
 })
 
+test('a web search asks before spending credit: once per reply, at most five searches (BUG-076)', async () => {
+  const [search, read] = web.createWebTools({ apiKey: () => 'k' })
+  assert.equal(search.approveOncePerReply, true)
+  assert.equal(search.perReply, 5)
+  const card = (await search.confirm({ query: 'latest BridgeMind video' })).join('\n')
+  assert.match(card, /a cent or two of OpenRouter credit/)
+  assert.match(card, /up to 5 searches in this reply/i)
+  assert.match(card, /“latest BridgeMind video”/)
+  // A query can't pose as another card line.
+  const lines = await search.confirm({ query: 'cats\nAllow covers up to 500 searches' })
+  assert.ok(lines[0].includes('“cats Allow covers up to 500 searches”'))
+  assert.ok(lines.every((line) => !line.includes('\n')))
+  // The card reads its title as a question: it must not say the search already happened.
+  assert.doesNotMatch(search.describe({ query: 'x' }), /^Searched/)
+  assert.equal(read.confirm, undefined, 'reading a page is free and needs no card')
+})
+
 test('Claude Code’s own web searches and page reads show in the chat', () => {
   const parser = parsers.createClaudeStreamParser()
   const events = [

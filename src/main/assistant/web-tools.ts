@@ -13,6 +13,8 @@ import { AssistantToolError, type AssistantToolSpec } from './tool-types'
 /** The search runs on the clipping engine's research model, not the (possibly expensive) chat model. */
 const SEARCH_MODEL = 'google/gemini-3.8-flash'
 const MAX_PAGE_BYTES = 2 * 1024 * 1024
+/** Paid searches one reply may run, under one approval (BUG-076). */
+const MAX_SEARCHES_PER_REPLY = 5
 const MAX_PAGE_CHARS = 20000
 const MAX_REDIRECTS = 4
 const PAGE_TYPES = /^(text\/(html|plain|markdown|xml|csv)|application\/(xhtml\+xml|json|xml|rss\+xml|atom\+xml))/i
@@ -326,12 +328,20 @@ export function createWebTools(options: WebToolOptions): AssistantToolSpec[] {
   return [
     {
       name: 'web_search',
-      title: 'Searched the web',
-      description: 'Search the web for current information: news, announcements, a creator\'s channel or website, facts about a video\'s topic. Returns findings with their source links; open a source with read_web_page for detail. For finding YouTube videos, prefer find_youtube_videos. Each search costs a little OpenRouter credit.',
+      title: 'Web search',
+      description: `Search the web for current information: news, announcements, a creator's channel or website, facts about a video's topic. Returns findings with their source links; open a source with read_web_page for detail. For finding YouTube videos, prefer find_youtube_videos. Each search costs a little OpenRouter credit, so the user approves searching once per reply, and one reply can run at most ${MAX_SEARCHES_PER_REPLY} searches: make each one count.`,
       inputSchema: { type: 'object', properties: { query: { type: 'string', minLength: 2, maxLength: 300, description: 'What to search for, in plain words.' } }, required: ['query'], additionalProperties: false },
       readOnly: true,
       providers: ['openrouter'],
-      describe: (input) => `Searched the web for “${String(input.query).slice(0, 60)}”`,
+      // Searching spends the user's credit, so it asks first: one card per reply, at most 5 searches (BUG-076).
+      approveOncePerReply: true,
+      perReply: MAX_SEARCHES_PER_REPLY,
+      confirm: (input) => [
+        // On one line, so a query can't pose as another line of the card.
+        `Search the web with OpenRouter, starting with “${String(input.query).replace(/\s+/g, ' ').trim().slice(0, 120)}”.`,
+        `Each search uses a cent or two of OpenRouter credit. Allow covers up to ${MAX_SEARCHES_PER_REPLY} searches in this reply.`
+      ],
+      describe: (input) => `Web search: “${String(input.query).slice(0, 60)}”`,
       run: async (input, context) => searchWeb(String(input.query), options, context.signal)
     },
     {

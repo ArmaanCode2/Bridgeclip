@@ -32,7 +32,10 @@ const bundled = buildSync({
       export { postSendingStage } from './src/renderer/lib/post-progress';
       export { rebaseDraft, changedElsewhere, withEnabled } from './src/renderer/lib/automation-draft';
       export { registerUnsavedWork, unsavedKinds, saveAllUnsavedWork } from './src/renderer/lib/unsaved-work';
-      export { SettingDraft } from './src/renderer/lib/setting-draft';`,
+      export { SettingDraft } from './src/renderer/lib/setting-draft';
+      export { ApprovalCard } from './src/renderer/components/assistant/MessageView';
+      export { modalOpen } from './src/renderer/lib/navigation';
+      export { useAssistantStore } from './src/renderer/store/use-assistant-store';`,
     resolveDir: path.resolve(__dirname, '..'),
     loader: 'ts'
   },
@@ -64,7 +67,7 @@ const {
   localFileUrl, youtubeId, sourceLabel, errorMessage, clipFilePath, SourcePicker, chooseLocalVideo, ClipList, PostsPage, AccountsPage, SettingsPage,
   SettingsLoadError, UnreadableKeysNotice, AutomationAccountChips, PhaseRow, approveBlock, ModelRow, canDeleteRun, restartRequestFor,
   usePostsStore, useAccountsStore, useSettingsStore, parseJobOutput, formatScheduled, postSendingStage, rebaseDraft, changedElsewhere, withEnabled,
-  registerUnsavedWork, unsavedKinds, saveAllUnsavedWork, SettingDraft
+  registerUnsavedWork, unsavedKinds, saveAllUnsavedWork, SettingDraft, ApprovalCard, modalOpen, useAssistantStore
 } = mod.exports
 
 const HOSTILE_TEXT = '<img src=x onerror=alert(1)>"onmouseover="alert(2)'
@@ -551,6 +554,49 @@ test('each post action error shows in its own row; one for a post no longer list
   usePostsStore.setState({ posts: published, actionErrors: { 'recent-11': { action: 'dismiss', title: 'Recent 11', message: 'Could not remove the post.' } } })
   const hidden = render(React.createElement(PostsPage, { onNavigate() {} }))
   assert.match(hidden, /“Recent 11”: Could not remove the post\./)
+})
+
+// BUG-078: approval cards were built only from events, so a reloaded window had none.
+test('a reloaded window gets back the approval cards still waiting, not ones answered while it loaded', async () => {
+  const card = (id) => ({ id, conversationId: 'c1', toolCallId: `t-${id}`, tool: 'post_clip', title: 'Post a clip', details: ['Publish now'] })
+  let releaseConversations
+  const saved = window.bridgeclip.assistant
+  window.bridgeclip.assistant = {
+    preferences: () => Promise.reject(new Error('use the defaults')),
+    conversations: () => new Promise((resolve) => { releaseConversations = () => resolve([]) }),
+    running: async () => ['c1'],
+    approvals: async () => [card('a'), card('b')],
+    status: async () => []
+  }
+  try {
+    useAssistantStore.setState({ initialized: false, approvals: [] })
+    const starting = useAssistantStore.getState().init()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    useAssistantStore.getState().apply({ type: 'approval-resolved', conversationId: 'c1', requestId: 'b' })
+    releaseConversations()
+    await starting
+    assert.deepEqual(useAssistantStore.getState().approvals.map((request) => request.id), ['a'])
+  } finally {
+    window.bridgeclip.assistant = saved
+  }
+})
+
+// BUG-072: the Assistant opening a run remounted the Library under an open Post dialog.
+test('navigation waits while a dialog is open, whoever asks for it', () => {
+  const asked = []
+  const doc = (open) => ({ querySelector: (selector) => { asked.push(selector); return open ? {} : null } })
+  assert.equal(modalOpen(doc(true)), true)
+  assert.equal(modalOpen(doc(false)), false)
+  assert.deepEqual([...new Set(asked)], ['[role="dialog"][aria-modal="true"]'])
+})
+
+// BUG-074: the approval card is the only thing the person reads before allowing a post.
+test('an approval card shows long details in full, in a box that scrolls', () => {
+  const caption = `Caption: ${'word '.repeat(220)}last words`
+  const html = render(React.createElement(ApprovalCard, { request: { id: 'r1', conversationId: 'c1', toolCallId: 't1', tool: 'post_clip', title: 'Post a clip', details: ['Publish now: “Clip”', caption] }, onAnswer() {} }))
+  assert.ok(html.includes(caption.trim()), 'nothing is cut')
+  assert.match(html, /<ul(?=[^>]*tabindex="0")(?=[^>]*overflow-y-auto)/, 'the details scroll, and can be scrolled from the keyboard')
+  assertEscaped(html)
 })
 
 /** Runs `check` with the computer's time zone set to `zone`. Node re-reads TZ when it is assigned. */

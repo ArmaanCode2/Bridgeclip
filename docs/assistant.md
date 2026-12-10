@@ -30,7 +30,7 @@ You can switch models, or even providers, partway through a chat. Each reply sho
 It works only through BridgeClip's tools, the same functions the app's pages use:
 
 - **Find videos:** list a channel's newest uploads and live streams (by @handle, link or name, e.g. "BridgeMind") or search YouTube, so "clip the latest BridgeMind video" works without pasting a link. This reads YouTube's listing pages with the bundled yt-dlp (metadata only, nothing downloaded). Streams that are live, upcoming or still processing are marked and can't be clipped yet.
-- **The web:** search the web and read public pages for current information. Claude Code uses its own WebSearch and WebFetch tools and Codex its live web search, both on your subscription. OpenRouter models get BridgeClip's `web_search` (OpenRouter's web search, about a cent or two per search on your key) and `read_web_page`.
+- **The web:** search the web and read public pages for current information. Claude Code uses its own WebSearch and WebFetch tools and Codex its live web search, both on your subscription. OpenRouter models get BridgeClip's `web_search` (OpenRouter's web search, about a cent or two per search on your key) and `read_web_page`. Searching asks once per reply, and one reply runs at most 5 searches.
 - **Clip:** start Automatic or Review & edit jobs from a link, or a file you choose in a picker; follow progress; cancel.
 - **Library:** browse runs and clips, read transcripts, bookmark, mark clips posted, delete runs or clips, reveal files, open a run in the app.
 - **Review & edit:** list candidates, rename them, mark them ready or discarded, change captions, export one or all ready clips.
@@ -42,7 +42,7 @@ It cannot read or change API keys, the Library folder, app updates or social acc
 
 ## Approvals
 
-Every action that **publishes**, **deletes** or **spends OpenRouter credit** stops and shows an approval card in the chat, describing exactly what will happen: the video, the accounts, the caption, the time. Nothing happens until you choose **Allow**. **Don't allow**, stopping the reply or 15 minutes without an answer all decline. Chat's sidebar item shows a badge while a card is waiting.
+Every action that **publishes**, **deletes** or **spends OpenRouter credit** stops and shows an approval card in the chat, describing exactly what will happen: the video, the accounts, the caption, the time. Web searches ask once per reply: that card covers up to 5 searches in the reply, and the chat lists each search as it runs. Nothing happens until you choose **Allow**. **Don't allow**, stopping the reply or 15 minutes without an answer all decline. Chat's sidebar item shows a badge while a card is waiting.
 
 Changing what a switched-on automation will post counts as publishing too: adding clips to its queue, editing a queued clip's title or caption, reordering the queue, and changing its accounts, profile, times, time zone, captions or YouTube visibility. A card rests on what it showed: if the automation changes while the card is open, **Allow** does nothing and the assistant has to ask again. **Post the next clip now** names the clip the schedule would post (clips waiting for a TikTok review or a caption draft are skipped) and posts exactly that clip.
 

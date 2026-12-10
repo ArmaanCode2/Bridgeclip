@@ -155,8 +155,9 @@ export function ApprovalCard({ request, onAnswer }: { request: AssistantApproval
           <IconTile tone="warning" size="sm"><ShieldQuestion /></IconTile>
           <div className="min-w-0 flex-1">
             <p className="text-sm font-semibold text-ink">{request.title}?</p>
-            <ul className="mt-1 space-y-0.5 text-xs text-ink-muted [overflow-wrap:anywhere]">
-              {details.map((line, index) => <li key={index}>{line}</li>)}
+            {/* The person reads this before allowing a post: show every line in full, scrolling when long (BUG-074). */}
+            <ul tabIndex={0} aria-label="What will happen" className="mt-1 max-h-72 space-y-0.5 overflow-y-auto pr-1 text-xs text-ink-muted [overflow-wrap:anywhere] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/20 rounded-md">
+              {details.map((line, index) => <li key={index} className="whitespace-pre-wrap">{line}</li>)}
             </ul>
             <div className="mt-3 flex gap-2">
               <Button variant="primary" size="sm" onClick={() => answer(true)} disabled={answered}>Allow</Button>

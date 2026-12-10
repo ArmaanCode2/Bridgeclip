@@ -31,6 +31,14 @@ export interface AssistantToolSpec {
    * runs, so what runs is what the card showed.
    */
   fingerprint?: (input: Record<string, unknown>) => string
+  /**
+   * With confirm: one card covers every call of this tool in the same reply. A call that arrives
+   * while the card is open waits for the same answer, and Don't allow refuses the reply's later
+   * calls without asking again (paid web searches, BUG-076).
+   */
+  approveOncePerReply?: boolean
+  /** The most calls of this tool one reply may run; later calls are refused before anything is sent. */
+  perReply?: number
   /** A short label for the chat, e.g. "Started a clipping job". */
   describe?: (input: Record<string, unknown>) => string
   run: (input: Record<string, unknown>, context: AssistantToolContext) => Promise<unknown>

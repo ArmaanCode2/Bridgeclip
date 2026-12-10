@@ -278,7 +278,7 @@ test('sign-in only relays links to the provider’s own sign-in hosts', () => {
   assert.equal(signIn.signInUrl('claude', 'https://user:pw@claude.ai/login'), null)
 })
 
-function serviceHarness(t, provider = 'claude', extraTools = [], { openRouter, model = '' } = {}) {
+function serviceHarness(t, provider = 'claude', extraTools = [], { openRouter, model = '', streamSaveMs } = {}) {
   const { dir, cleanup } = tempDir('bridgeclip-assistant-service-')
   const events = []
   const waiters = []
@@ -300,7 +300,8 @@ function serviceHarness(t, provider = 'claude', extraTools = [], { openRouter, m
       for (const waiter of [...waiters]) if (waiter.match(event)) { waiters.splice(waiters.indexOf(waiter), 1); waiter.resolve(event) }
     },
     resolveCli: async () => ({ command: process.execPath, prefixArgs: [FAKE_CLI], pathValue: process.env.PATH ?? '' }),
-    openRouter
+    openRouter,
+    streamSaveMs
   })
   t.after(async () => { await service.shutdown(); cleanup() })
   const next = (match, timeout = 15000) => {
@@ -369,6 +370,169 @@ test('actions that need approval wait for the user and respect a refusal', async
   assert.deepEqual(calls, [['publish']])
 })
 
+// BUG-078: approval cards lived only in the window, so a reload lost them and the reply hung.
+test('waiting approval cards can be listed again, so a reloaded window gets them back (BUG-078)', async (t) => {
+  const { service, events, next, turnEnd, send } = serviceHarness(t)
+  const first = send('CALL publish {}')
+  const approval = await next((event) => event.type === 'approval')
+  assert.deepEqual(service.pendingApprovals(), [approval.request])
+  service.respondToApproval(approval.request.id, false)
+  assert.deepEqual(service.pendingApprovals(), [], 'an answered card is gone')
+  await turnEnd(first.conversationId)
+  const mark = events.length
+  send('CALL publish {}', first.conversationId)
+  await next((event) => event.type === 'approval' && events.indexOf(event) >= mark)
+  assert.equal(service.pendingApprovals().length, 1)
+  service.stop(first.conversationId)
+  await turnEnd(first.conversationId, mark)
+  assert.deepEqual(service.pendingApprovals(), [], 'a stopped reply’s card is gone')
+})
+
+// BUG-077: a tool that finished after its reply ended saved the reply's old copy of the chat.
+const deferred = () => { let resolve; const promise = new Promise((done) => { resolve = done }); return { promise, resolve } }
+const slowTool = (gate) => ({ name: 'slow', title: 'Slow', description: 'Takes a while and does not stop', inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  run: async () => { await gate.promise; return { summary: 'finished late' } } })
+const slowRow = (conversation) => conversation.messages[1].parts.find((part) => part.tool?.name === 'slow')?.tool
+
+test('a tool still running when its reply ends says so, and its late result keeps the newer chat (BUG-077)', async (t) => {
+  const gate = deferred()
+  const { service, events, next, turnEnd, send } = serviceHarness(t, 'claude', [slowTool(gate)])
+  const first = send('CALL slow {}')
+  await next((event) => event.type === 'tool' && event.tool.name === 'slow' && event.tool.status === 'running')
+  service.stop(first.conversationId)
+  await turnEnd(first.conversationId)
+  const stopped = slowRow(service.getConversation(first.conversationId))
+  assert.equal(stopped.status, 'running', 'the action may still finish, so it is not called interrupted')
+  assert.match(stopped.summary, /Still finishing/)
+
+  const mark = events.length
+  send('hello again', first.conversationId)
+  assert.equal((await turnEnd(first.conversationId, mark)).error, null)
+  gate.resolve()
+  await next((event) => event.type === 'tool' && event.tool.name === 'slow' && event.tool.status === 'done')
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  const saved = service.store.get(first.conversationId)
+  assert.equal(saved.messages.length, 4, 'the second exchange is kept')
+  assert.equal(slowRow(saved).status, 'done')
+})
+
+test('a late result that lands while a newer reply runs in the chat is kept (BUG-077)', async (t) => {
+  const gate = deferred()
+  const { service, events, next, turnEnd, send } = serviceHarness(t, 'claude', [slowTool(gate)])
+  const first = send('CALL slow {}')
+  await next((event) => event.type === 'tool' && event.tool.name === 'slow' && event.tool.status === 'running')
+  service.stop(first.conversationId)
+  await turnEnd(first.conversationId)
+  const mark = events.length
+  send('HANG', first.conversationId)
+  await next((event) => event.type === 'turn-start' && events.indexOf(event) >= mark)
+  gate.resolve()
+  await next((event) => event.type === 'tool' && event.tool.name === 'slow' && event.tool.status === 'done')
+  service.stop(first.conversationId)
+  await turnEnd(first.conversationId, mark)
+  const saved = service.store.get(first.conversationId)
+  assert.equal(saved.messages.length, 4)
+  assert.equal(slowRow(saved).status, 'done', 'the newer reply saved the late result with its own copy')
+})
+
+test('continuing a chat whose last reply was cut off settles that reply first (BUG-079)', async (t) => {
+  const { service, events, turnEnd, send } = serviceHarness(t)
+  const first = send('hello')
+  await turnEnd(first.conversationId)
+  const saved = service.store.get(first.conversationId)
+  saved.messages[1].inProgress = true
+  saved.messages[1].error = null
+  service.store.save(saved)
+  const mark = events.length
+  send('hello again', first.conversationId)
+  await turnEnd(first.conversationId, mark)
+  assert.equal(service.store.get(first.conversationId).messages[1].error, 'This reply was interrupted.')
+})
+
+test('a tool finishing after its chat was deleted does not bring the chat back (BUG-077)', async (t) => {
+  const gate = deferred()
+  const { service, next, turnEnd, send } = serviceHarness(t, 'claude', [slowTool(gate)])
+  const first = send('CALL slow {}')
+  await next((event) => event.type === 'tool' && event.tool.name === 'slow' && event.tool.status === 'running')
+  service.stop(first.conversationId)
+  await turnEnd(first.conversationId)
+  service.deleteConversation(first.conversationId)
+  gate.resolve()
+  await next((event) => event.type === 'tool' && event.tool.name === 'slow' && event.tool.status === 'done')
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  assert.equal(service.store.get(first.conversationId), null)
+  assert.deepEqual(service.listConversations(), [])
+})
+
+// BUG-079: a quit or crash mid-reply left a blank reply or rows spinning forever.
+test('a reply cut off by a crash loads as interrupted, with no rows left spinning (BUG-079)', async (t) => {
+  const { service } = serviceHarness(t)
+  const id = '7b1f6a52-3c0e-4a8e-9d55-0d3c2f4b1a90'
+  const at = '2026-12-10T10:00:00.000Z'
+  const message = (role, extra) => ({ id: `${role}-${Math.random()}`, role, createdAt: at, parts: [], ...extra })
+  service.store.save({ id, title: 'Cut off', provider: 'claude', model: '', resumeId: null, createdAt: at, updatedAt: at, messages: [
+    message('user', { parts: [{ kind: 'text', text: 'post it' }] }),
+    message('assistant', { error: null, inProgress: true, provider: 'claude', model: '', parts: [
+      { kind: 'text', text: 'Half an ans' },
+      { kind: 'tool', tool: { id: 't1', name: 'publish', title: 'Publish', input: {}, status: 'awaiting-approval', summary: null } }
+    ] }),
+    message('user', { parts: [{ kind: 'text', text: 'and a reply that ended normally, empty' }] }),
+    message('assistant', { error: null, provider: 'claude', model: '', parts: [] }),
+    // A reply that ended normally while an upload went on, then the app closed before it returned.
+    message('user', { parts: [{ kind: 'text', text: 'post it, then I stopped the reply' }] }),
+    message('assistant', { error: null, provider: 'claude', model: '', parts: [
+      { kind: 'tool', tool: { id: 't2', name: 'post_clip', title: 'Post a clip', input: {}, status: 'running', summary: 'Still finishing after the reply ended' } }
+    ] })
+  ] })
+  const loaded = service.getConversation(id)
+  assert.equal(loaded.messages[1].error, 'This reply was interrupted.')
+  assert.equal(loaded.messages[1].inProgress, undefined)
+  assert.deepEqual([loaded.messages[1].parts[1].tool.status, loaded.messages[1].parts[1].tool.summary], ['error', 'Interrupted'])
+  assert.equal(loaded.messages[3].error, null, 'a reply that finished, even empty, is left alone')
+  assert.deepEqual([loaded.messages[5].parts[0].tool.status, loaded.messages[5].parts[0].tool.summary], ['error', 'Interrupted'], 'a row left finishing when the app closed reads as interrupted, not as finishing')
+  assert.equal(loaded.messages[5].error, null, 'its reply did finish')
+  assert.equal(service.store.get(id).messages[1].error, 'This reply was interrupted.', 'saved settled')
+})
+
+test('closing BridgeClip mid-reply saves the reply as closed before anything else (BUG-079)', async (t) => {
+  const gate = deferred()
+  const { service, next, send } = serviceHarness(t, 'claude', [slowTool(gate)])
+  const first = send('CALL slow {}')
+  await next((event) => event.type === 'tool' && event.tool.name === 'slow' && event.tool.status === 'running')
+  const closing = service.shutdown()
+  const saved = service.store.get(first.conversationId)
+  assert.equal(saved.messages[1].error, 'BridgeClip was closed before this reply finished.')
+  assert.equal(saved.messages[1].inProgress, undefined)
+  assert.ok(saved.messages[1].parts.every((part) => !part.tool || !['running', 'awaiting-approval'].includes(part.tool.status)), 'no row left spinning')
+  await closing
+  gate.resolve()
+})
+
+test('streamed text and the new session id are saved while the reply is still coming (BUG-079)', async (t) => {
+  const { service, next, turnEnd, send } = serviceHarness(t, 'claude', [], { streamSaveMs: 50 })
+  const first = send('TEXT_THEN_HANG')
+  await next((event) => event.type === 'text-delta')
+  await new Promise((resolve) => setTimeout(resolve, 300))
+  const saved = service.store.get(first.conversationId)
+  assert.match(saved.messages[1].parts.map((part) => part.text ?? '').join(''), /Partial answer so far/)
+  assert.equal(saved.resumeId, 'session-1')
+  assert.equal(saved.messages[1].inProgress, true, 'a crash now would load it as interrupted')
+  service.stop(first.conversationId)
+  await turnEnd(first.conversationId)
+  assert.equal(service.store.get(first.conversationId).messages[1].inProgress, undefined)
+})
+
+test('a save still pending when a reply ends cannot bring back the chat deleted after it (BUG-079)', async (t) => {
+  const { service, next, turnEnd, send } = serviceHarness(t, 'claude', [], { streamSaveMs: 400 })
+  const first = send('TEXT_THEN_HANG')
+  await next((event) => event.type === 'text-delta')
+  service.stop(first.conversationId)
+  await turnEnd(first.conversationId)
+  service.deleteConversation(first.conversationId)
+  await new Promise((resolve) => setTimeout(resolve, 600))
+  assert.equal(service.store.get(first.conversationId), null)
+})
+
 test('bad tool input is reported to the agent without running the tool', async (t) => {
   const { service, calls, turnEnd, send } = serviceHarness(t)
   const first = send('CALL echo {"text":5}')
@@ -424,7 +588,7 @@ const toolChunks = (id, name, args) => [
 
 const openRouterOnlyTool = { name: 'web_only', title: 'Web only', description: 'Only for OpenRouter models', inputSchema: { type: 'object', properties: {}, additionalProperties: false }, readOnly: true, providers: ['openrouter'], run: async () => ({ ok: true }) }
 
-function openRouterHarness(t, replies, { key = 'sk-or-test', model = 'vendor/model-1' } = {}) {
+function openRouterHarness(t, replies, { key = 'sk-or-test', model = 'vendor/model-1', tools = [] } = {}) {
   const requests = []
   const fetch = async (url, init) => {
     const body = JSON.parse(init.body)
@@ -433,7 +597,7 @@ function openRouterHarness(t, replies, { key = 'sk-or-test', model = 'vendor/mod
     if (!reply) throw new Error('unexpected request')
     return typeof reply === 'function' ? reply(init, body) : reply
   }
-  const harness = serviceHarness(t, 'openrouter', [openRouterOnlyTool], { model, openRouter: { apiKey: () => key, url: 'https://openrouter.test/chat', fetch } })
+  const harness = serviceHarness(t, 'openrouter', [openRouterOnlyTool, ...tools], { model, openRouter: { apiKey: () => key, url: 'https://openrouter.test/chat', fetch } })
   return { ...harness, requests }
 }
 
@@ -546,6 +710,59 @@ test('tools limited to OpenRouter models are neither listed nor callable from a 
 const toolBatchChunks = (...calls) => [
   { choices: [{ delta: { tool_calls: calls.map(([id, name, args], index) => ({ index, id, type: 'function', function: { name, arguments: args } })) }, finish_reason: 'tool_calls' }] }
 ]
+
+// BUG-076: web_search spent OpenRouter credit with no card, up to 24 steps of 16 calls in one reply.
+const paidSearchTool = (searched) => ({
+  name: 'paid_search', title: 'Web search', description: 'Costs a little credit',
+  inputSchema: { type: 'object', properties: { q: { type: 'string' } }, required: ['q'], additionalProperties: false },
+  readOnly: true, providers: ['openrouter'], approveOncePerReply: true, perReply: 5,
+  confirm: (input) => [`Search the web, starting with “${input.q}”. Up to 5 searches in this reply.`],
+  run: async (input) => { searched.push(input.q); return { summary: 'found' } }
+})
+const sevenSearches = () => toolBatchChunks(...Array.from({ length: 7 }, (_, i) => [`call_${i}`, 'paid_search', JSON.stringify({ q: `query ${i}` })]))
+
+test('openrouter: a paid search asks once per reply and runs at most five times in it (BUG-076)', async (t) => {
+  const searched = []
+  const { service, events, next, turnEnd, send, requests } = openRouterHarness(t, [
+    () => sse(sevenSearches()),
+    () => sse(textChunks('Here is what I found.')),
+    () => sse(toolBatchChunks(['call_n', 'paid_search', '{"q":"next message"}'])),
+    () => sse(textChunks('Again.'))
+  ], { tools: [paidSearchTool(searched)] })
+  const first = send('research this')
+  const approval = await next((event) => event.type === 'approval')
+  assert.deepEqual(approval.request.details, ['Search the web, starting with “query 0”. Up to 5 searches in this reply.'])
+  service.respondToApproval(approval.request.id, true)
+  assert.equal((await turnEnd(first.conversationId)).error, null)
+  assert.equal(events.filter((event) => event.type === 'approval').length, 1, 'one card covers the reply')
+  assert.deepEqual(searched, ['query 0', 'query 1', 'query 2', 'query 3', 'query 4'])
+  const results = requests[1].body.messages.filter((message) => message.role === 'tool').map((message) => message.content)
+  assert.equal(results.filter((content) => /already ran 5 of these/.test(content)).length, 2, 'the sixth and seventh are refused, nothing sent')
+
+  // The next message is a new reply: it asks again.
+  const mark = events.length
+  send('one more', first.conversationId)
+  const again = await next((event) => event.type === 'approval' && events.indexOf(event) >= mark)
+  service.respondToApproval(again.request.id, true)
+  assert.equal((await turnEnd(first.conversationId, mark)).error, null)
+  assert.deepEqual(searched.at(-1), 'next message')
+})
+
+test('openrouter: declining a paid search sends none in that reply and asks no more (BUG-076)', async (t) => {
+  const searched = []
+  const { service, events, next, turnEnd, send, requests } = openRouterHarness(t, [
+    () => sse(sevenSearches()),
+    () => sse(textChunks('Okay, no searching.'))
+  ], { tools: [paidSearchTool(searched)] })
+  const first = send('research this')
+  const approval = await next((event) => event.type === 'approval')
+  service.respondToApproval(approval.request.id, false)
+  assert.equal((await turnEnd(first.conversationId)).error, null)
+  assert.deepEqual(searched, [])
+  assert.equal(events.filter((event) => event.type === 'approval').length, 1, 'no card per call after the person said no')
+  const results = requests[1].body.messages.filter((message) => message.role === 'tool').map((message) => message.content)
+  assert.ok(results.every((content) => /did not approve/.test(content)))
+})
 
 test('openrouter: after Stop, the rest of the step does not run and no new card appears (BUG-015)', async (t) => {
   const { service, events, calls, next, turnEnd, send } = openRouterHarness(t, [

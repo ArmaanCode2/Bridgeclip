@@ -72,6 +72,8 @@ export function chosenProvider(state: Pick<AssistantState, 'preferences' | 'stat
 }
 
 let statusRequest = 0
+/** Approval cards answered while init loads: the waiting list it reads may still include them (BUG-078). */
+let resolvedWhileLoading: Set<string> | null = null
 let openRequest = 0
 
 export const useAssistantStore = create<AssistantState>((set, get) => ({
@@ -93,12 +95,22 @@ export const useAssistantStore = create<AssistantState>((set, get) => ({
     if (get().initialized) return
     set({ initialized: true })
     const api = getApi().assistant
-    const [preferences, conversations, running] = await Promise.all([
-      api.preferences().catch(() => DEFAULT_ASSISTANT_PREFERENCES),
-      api.conversations().catch(() => []),
-      api.running().catch(() => [])
-    ])
-    set({ preferences, conversations, running })
+    const resolved = new Set<string>()
+    resolvedWhileLoading = resolved
+    try {
+      const [preferences, conversations, running, waiting] = await Promise.all([
+        api.preferences().catch(() => DEFAULT_ASSISTANT_PREFERENCES),
+        api.conversations().catch(() => []),
+        api.running().catch(() => []),
+        api.approvals().catch(() => [] as AssistantApprovalRequest[])
+      ])
+      // Cards still waiting in main come back after a reload (BUG-078); one answered or timed out
+      // while this loaded stays gone, and cards that arrived as events meanwhile are kept.
+      const shown = new Set(get().approvals.map((request) => request.id))
+      set({ preferences, conversations, running, approvals: [...get().approvals, ...waiting.filter((request) => !shown.has(request.id) && !resolved.has(request.id))] })
+    } finally {
+      if (resolvedWhileLoading === resolved) resolvedWhileLoading = null
+    }
     void get().refreshStatus()
   },
 
@@ -271,6 +283,7 @@ export const useAssistantStore = create<AssistantState>((set, get) => ({
         set({ approvals: [...state.approvals.filter((request) => request.id !== event.request.id), event.request] })
         return
       case 'approval-resolved':
+        resolvedWhileLoading?.add(event.requestId)
         set({ approvals: state.approvals.filter((request) => request.id !== event.requestId) })
         return
       case 'turn-end': {

@@ -1,4 +1,4 @@
-import { commitBeforeNavigation } from './lib/navigation'
+import { commitBeforeNavigation, modalOpen } from './lib/navigation'
 import { reportUnsavedWork, saveAllUnsavedWork, unsavedKinds } from './lib/unsaved-work'
 import { Fragment, useCallback, useEffect, useState } from 'react'
 import { Layout } from './components/Layout'
@@ -59,7 +59,7 @@ export default function App(): React.JSX.Element {
   // In-page navigation keeps setPage so links to a specific job retain focus.
   const navigateRoot = useCallback((destination: AppPage): void => {
     // Keep a modal's progress and cancel controls mounted during an upload.
-    if (document.querySelector('[role="dialog"][aria-modal="true"]')) return
+    if (modalOpen()) return
     const go = (): void => {
       if (destination.startsWith('lf-')) {
         useModeStore.getState().setMode('longform')
@@ -86,7 +86,7 @@ export default function App(): React.JSX.Element {
   /** Switching mode keeps each mode's page; a pending editor save finishes first. */
   const switchMode = useCallback((next: AppMode): void => {
     if (useModeStore.getState().mode === next) return
-    if (document.querySelector('[role="dialog"][aria-modal="true"]')) return
+    if (modalOpen()) return
     const go = (): void => {
       useModeStore.getState().setMode(next)
       setPageVisit((visit) => visit + 1)
@@ -176,7 +176,8 @@ export default function App(): React.JSX.Element {
       }),
       api.zernio.onReset(() => usePostsStore.getState().resetActionErrors()),
       api.app.onNavigate(({ page: destination, runDir }) => {
-        if (runDir) viewLibraryRun(runDir)
+        // The Assistant opening a run waits out an open dialog too, as the sidebar does (BUG-072).
+        if (runDir) { if (!modalOpen()) viewLibraryRun(runDir) }
         else navigateRoot(destination)
       })
     ]

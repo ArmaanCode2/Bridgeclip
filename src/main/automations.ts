@@ -3,18 +3,18 @@ import { app, shell } from 'electron'
 import { createHash, randomUUID } from 'crypto'
 import { createWriteStream, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'fs'
 import { open, unlink } from 'fs/promises'
-import { basename, extname, join } from 'path'
+import { basename, extname, isAbsolute, join } from 'path'
 import { pipeline } from 'stream/promises'
 import { MAX_ENHANCEMENT_GUIDANCE, MAX_RESEARCH_URL, needsTikTokReview, AUTOMATION_PLATFORMS, dueSlots, type Automation, type AutomationAccount, type AutomationContent, type AutomationUpdate, type GeneratedPlatformMetadata, type AutomationSourceContext, type MetadataEnhancement, type MetadataResearch, type AutomationSourceGroup, type AutomationBatchResult, nextAutomationContent, type AutomationTikTokReview, type AutomationTikTokReviewUpdate } from '../shared/automations'
 import { isPostableAccount, isZernioId, type ZernioOverview } from '../shared/zernio'
-import { checkCaption, checkClip, defaultFacebookFormat, isValidTimeZone, tiktokOptionsError, youtubeTitleFor, type PostClipRequest } from '../shared/zernio-posts'
+import { UPLOAD_RETENTION_MS, checkCaption, checkClip, defaultFacebookFormat, isValidTimeZone, tiktokOptionsError, youtubeTitleFor, type PostClipRequest } from '../shared/zernio-posts'
 import { loadSettings } from './settings-store'
 import { metadataWriterGap } from '../shared/providers'
 import { setupInputFromSettings } from './job-gates'
 import { assertMediaPath, authorizeMedia, isWithinDirectory, openAuthorizedMedia } from './security'
 import { getJobOutput } from './file-manager'
 import { getZernioOverview, readCachedOverview } from './zernio/service'
-import { getTikTokCreatorInfo, inspectAutomationPost, probeClipForPosting, publishClip, relinkAutomationPosts } from './zernio/posts'
+import { getTikTokCreatorInfo, inspectAutomationPost, listPostingHistory, probeClipForPosting, publishClip, relinkAutomationPosts } from './zernio/posts'
 import type { AutomationReviewResult } from '../shared/automations'
 import { parsePostClipRequest, parseTikTokOptions } from './zernio/posts-payload'
 import { classifyPostFailure, PostBlockedError } from './zernio/post-failure'
@@ -403,9 +403,73 @@ export function showAutomationContentInFolder(id: unknown, contentId: unknown): 
   const item = automation.content.find((entry) => entry.id === contentId)
   if (!item) throw new Error('Clip not found.')
   const path = join(bankPath(workspace, automation.id), item.fileName)
-  if (!isAutomationMedia(path)) return false
-  shell.showItemInFolder(path)
-  return true
+  if (isAutomationMedia(path)) {
+    shell.showItemInFolder(path)
+    return true
+  }
+  // A Submitted clip's copy goes once it is posted (BUG-073): show the original the clip was added
+  // from, wherever that folder is, if it is still a file on this computer (never a network path).
+  // A queued clip with no copy says so instead, since its next run would fail.
+  const original = item.sourceClipPath
+  if (item.status === 'posted' && original && isAbsolute(original) && !/^(\\\\|\/\/)/.test(original)) {
+    try {
+      if (lstatSync(original).isFile()) {
+        shell.showItemInFolder(original)
+        return true
+      }
+    } catch { /* gone */ }
+  }
+  return false
+}
+
+const RELEASE_BANK_EVERY_MS = 60 * 60_000
+let bankReleasedAt = 0
+
+/**
+ * A Submitted clip's bank copy is a staging copy. Once its post is published, or a week after
+ * posting (Zernio keeps an upload that long, so nothing can post from the copy later), the copy is
+ * removed and the clip stays listed as Submitted (BUG-073). Every post history entry that points at
+ * the copy (the clip's earlier failed posts too) moves to the original first, all in one rewrite;
+ * a copy whose history still points at it after that (the post was being changed, or the disk is
+ * full) is tried again on the next sweep. With the original gone there is nothing to point at, and
+ * the copy goes anyway. A clip from before originals were recorded keeps its copy: the Library
+ * matches it to its clip by the copy's bytes, and without them the clip would read as unposted.
+ */
+export function releasePostedBankCopies(now = Date.now()): void {
+  try {
+    const { workspace, automations } = data()
+    let history: ReturnType<typeof listPostingHistory> | null = null
+    const due: { automationId: string; copy: string; original: string }[] = []
+    for (const automation of automations) {
+      if (busy.has(automation.id)) continue
+      for (const item of automation.content) {
+        if (item.status !== 'posted' || !item.postId || !item.sourceClipPath) continue
+        const copy = join(bankPath(workspace, automation.id), item.fileName)
+        if (!existsSync(copy)) continue
+        history ??= listPostingHistory()
+        const published = history.some((post) => post.id === item.postId && post.status === 'published')
+        const weekOld = now - Date.parse(item.postedAt ?? item.addedAt) > UPLOAD_RETENTION_MS
+        if (published || weekOld) due.push({ automationId: automation.id, copy, original: item.sourceClipPath })
+      }
+    }
+    if (!history || due.length === 0) return
+    const originals = new Map(due.filter((entry) => existsSync(entry.original)).map((entry) => [entry.copy, entry.original]))
+    const changes = history.filter((post) => originals.has(post.clipPath)).map((post) => ({ id: post.id, bankPath: post.clipPath, originalPath: originals.get(post.clipPath) }))
+    if (changes.length) relinkAutomationPosts(changes)
+    const after = changes.length ? listPostingHistory() : history
+    for (const { automationId, copy } of due) {
+      if (originals.has(copy) && after.some((post) => post.clipPath === copy)) continue
+      // One copy that can't be removed now (another program holds it) doesn't stop the rest.
+      try {
+        rmSync(copy, { force: true })
+        logger.info('automation.bank.released', { automationId })
+      } catch (error) {
+        logger.warn('automation.bank.release_failed', { automationId, message: error instanceof Error ? error.message : 'Unknown error' })
+      }
+    }
+  } catch (error) {
+    logger.warn('automation.bank.release_failed', { message: error instanceof Error ? error.message : 'Unknown error' })
+  }
 }
 
 export async function automationLibraryClip(id: unknown, contentId: unknown): Promise<LibraryClipTarget | null> {
@@ -1196,6 +1260,7 @@ export async function runAutomation(id: unknown, slot?: { time: string; date: st
     return listAutomations()
   }
   let submissionStarted = false
+  let releaseAfterSave = false
   // A failure that isn't the clip's leaves the clip's own last error in place.
   const previousError = item.error
   busy.add(automation.id)
@@ -1257,6 +1322,8 @@ export async function runAutomation(id: unknown, slot?: { time: string; date: st
       item.warningsAcknowledged = false
     }
     save(workspace)
+    // Only once the Submitted state is on disk may the copy go.
+    releaseAfterSave = item.status === 'posted'
   } catch (error) {
     if (currentWorkspace() === workspace && cached.includes(automation)) {
       const message = error instanceof Error ? error.message.slice(0, 500) : 'Posting failed. Check Zernio before retrying.'
@@ -1281,7 +1348,11 @@ export async function runAutomation(id: unknown, slot?: { time: string; date: st
       save(workspace)
     }
     logger.warn('automation.post.failed', { automationId: automation.id, contentId: item.id })
-  } finally { release(automation.id) }
+  } finally {
+    release(automation.id)
+    // Once the lock is free: the copy of a clip whose post is already published isn't needed any more (BUG-073).
+    if (releaseAfterSave) releasePostedBankCopies()
+  }
   return listAutomations()
 }
 
@@ -1290,6 +1361,11 @@ export function startAutomationScheduler(): () => void {
     try {
       if (!loadSettings().zernioApiKey) return
       const now = Date.now()
+      // At start and then hourly, Submitted clips whose copies nothing needs any more give them up (BUG-073).
+      if (now - bankReleasedAt > RELEASE_BANK_EVERY_MS) {
+        bankReleasedAt = now
+        releasePostedBankCopies(now)
+      }
       for (const automation of listAutomations()) {
         if (!automation.enabled) continue
         // Distinct automations can post together; one slow upload must not delay another account's slot.

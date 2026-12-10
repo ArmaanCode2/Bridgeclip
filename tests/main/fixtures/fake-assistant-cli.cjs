@@ -67,6 +67,12 @@ async function main() {
   if (codex) print({ type: 'thread.started', thread_id: session })
   else print({ type: 'system', subtype: 'init', session_id: session })
 
+  if (prompt.endsWith('TEXT_THEN_HANG')) {
+    if (!codex) claudeText('msg_1', 'Partial answer so far.')
+    setInterval(() => {}, 1000)
+    return
+  }
+
   if (prompt.endsWith('HANG')) {
     setInterval(() => {}, 1000)
     return

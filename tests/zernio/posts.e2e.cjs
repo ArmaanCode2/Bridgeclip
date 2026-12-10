@@ -292,6 +292,34 @@ test('retry displays a channel restriction instead of an unrelated API countdown
   assert.equal(posting.state.creates.length, 1, 'successful retry uses the existing post')
 })
 
+// BUG-072: Assistant activity remounted the Library under an open Post dialog, mid-upload.
+test('the Assistant opening a run, or changing the Library, during an upload leaves the Post dialog open', { timeout: 180_000 }, async (t) => {
+  const { app, page, mock, posting, openRun, userDataDir } = await start(t)
+  const upload = posting.routes.find((route) => route.method === 'PUT')
+  let release
+  const held = new Promise((resolve) => { release = resolve })
+  mock.route({ method: 'PUT', path: upload.path, auth: false, handler: async (ctx) => { await held; return upload.handler(ctx) } })
+  await openRun()
+  await page.getByRole('button', { name: `Actions for “${CLIP_TITLE}”` }).click()
+  await page.getByRole('menuitem', { name: 'Post or schedule', exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('checkbox', { name: /^YouTube/ }).check()
+  await dialog.getByRole('button', { name: 'Post now', exact: true }).click()
+  const cancelUpload = dialog.getByRole('button', { name: 'Cancel upload', exact: true })
+  await cancelUpload.waitFor()
+  const runDir = path.join(userDataDir, 'BridgeClip', '11111111-2222-3333-4444-555555555555')
+  await app.evaluate(({ BrowserWindow }, dir) => {
+    const contents = BrowserWindow.getAllWindows()[0].webContents
+    contents.send('app:dataChanged', 'library')
+    contents.send('app:navigate', { page: 'library', runDir: dir })
+  }, runDir)
+  await page.waitForTimeout(1000)
+  assert.equal(await cancelUpload.isVisible(), true, 'the dialog keeps its progress and Cancel upload')
+  release()
+  await dialog.getByRole('button', { name: 'Done', exact: true }).waitFor()
+  assert.equal(posting.state.creates.length, 1, 'the post went out once, and its result is shown')
+})
+
 test('without a Zernio key the dialog points to Accounts', { timeout: 300_000 }, async (t) => {
   const { page, mock, openRun } = await start(t, { key: false })
   await openRun()

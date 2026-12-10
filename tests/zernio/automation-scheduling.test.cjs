@@ -58,7 +58,7 @@ async function scheduledBank(t, colors) {
   const profile = mock.state.profiles[0]; const account = mock.addAccount('youtube', profile._id)
   await main.automations.updateAutomation(created.id, { name: created.name, enabled: true, profileId: profile._id, metadataMode: 'manual', timezone: 'UTC', times: ['12:00'], youtubeVisibility: 'unlisted', youtubeMadeForKids: false, accounts: [{ platform: 'youtube', accountId: account._id }] })
   await main.automations.addLibraryClipsToAutomation(created.id, run, colors.map((_, index) => index))
-  return { main, electron, mock, posting, chat, run, id: created.id, bank: () => main.automations.listAutomations()[0] }
+  return { main, electron, mock, posting, chat, run, dir, id: created.id, bank: () => main.automations.listAutomations()[0] }
 }
 
 test('a slot that comes due during a long enhancement posts when the lock frees, and a draft holds only its own clip', async (t) => {
@@ -295,6 +295,118 @@ test('a create request whose connection drops after sending still waits in Needs
   assert.equal(bank.content[0].status, 'needs_review')
   assert.match(bank.content[0].error, /didn’t confirm the post/)
   assert.equal(bank.lastSlots['12:00'], '2026-09-28')
+})
+
+// ---- BUG-073: a Submitted clip kept its full bank copy until the automation held 1,000 clips ----
+
+const DAY = 86_400_000
+const bankFileOf = (f, item) => {
+  const root = path.join(f.dir, 'userData', 'automation-bank')
+  return path.join(root, fs.readdirSync(root)[0], f.id, item.fileName)
+}
+const historyFileOf = (f) => path.join(f.dir, 'userData', `zernio-posts-${require('node:crypto').createHash('sha256').update('schedule-key').digest('hex')}.json`)
+const savedPost = (f, id) => JSON.parse(fs.readFileSync(historyFileOf(f), 'utf8')).posts.find((post) => post.id === id)
+
+test('a Submitted clip’s bank copy goes once its post is published, and its history points at the original (BUG-073)', async (t) => {
+  const f = await scheduledBank(t, ['red', 'blue'])
+  const [first, second] = f.bank().content
+  assert.ok(fs.existsSync(bankFileOf(f, first)))
+  await f.main.automations.runAutomation(f.id)
+  const posted = f.bank().content.find((item) => item.id === first.id)
+  assert.equal(posted.status, 'posted', 'the clip stays listed as Submitted')
+  assert.equal(fs.existsSync(bankFileOf(f, first)), false, 'its copy is removed')
+  assert.equal(savedPost(f, posted.postId).clipPath, first.sourceClipPath, 'post history points at the original clip')
+  assert.ok(fs.existsSync(first.sourceClipPath), 'the original is untouched')
+  assert.ok(fs.existsSync(bankFileOf(f, second)), 'a queued clip keeps its copy')
+
+  // Reveal shows the original once the copy is gone.
+  const revealed = []
+  f.electron.shell.showItemInFolder = (file) => revealed.push(file)
+  assert.equal(f.main.automations.showAutomationContentInFolder(f.id, first.id), true)
+  assert.deepEqual(revealed, [first.sourceClipPath])
+})
+
+test('a post not yet confirmed published keeps its clip’s copy for up to a week; a missing original does not keep it (BUG-073)', async (t) => {
+  const f = await scheduledBank(t, ['red'])
+  const [clip] = f.bank().content
+  await f.main.automations.runAutomation(f.id)
+  const posted = f.bank().content[0]
+  // Zernio still reports the post as publishing, and the copy is back on disk.
+  const history = JSON.parse(fs.readFileSync(historyFileOf(f), 'utf8'))
+  history.posts.find((post) => post.id === posted.postId).status = 'publishing'
+  fs.writeFileSync(historyFileOf(f), JSON.stringify(history))
+  fs.writeFileSync(bankFileOf(f, clip), 'copy')
+  f.main.automations.releasePostedBankCopies()
+  assert.ok(fs.existsSync(bankFileOf(f, clip)), 'kept while the post may still need it')
+
+  // A week on, nothing can use the copy, even with the original gone from the Library.
+  fs.rmSync(clip.sourceClipPath)
+  f.main.automations.releasePostedBankCopies(Date.now() + 8 * DAY)
+  assert.equal(fs.existsSync(bankFileOf(f, clip)), false)
+  const revealed = []
+  f.electron.shell.showItemInFolder = (file) => revealed.push(file)
+  assert.equal(f.main.automations.showAutomationContentInFolder(f.id, clip.id), false, 'nothing left to reveal')
+  assert.deepEqual(revealed, [])
+})
+
+/** Rewrites one bank item in the saved store, then starts the module again as after a restart. */
+function editStoredItem(f, change) {
+  const file = fs.readdirSync(path.join(f.dir, 'userData')).find((name) => /^automations-[a-f0-9]{64}\.json$/.test(name))
+  const stored = JSON.parse(fs.readFileSync(path.join(f.dir, 'userData', file), 'utf8'))
+  change(stored.automations[0].content[0])
+  fs.writeFileSync(path.join(f.dir, 'userData', file), JSON.stringify(stored))
+  f.main = loadMain(entry, { electron: f.electron })
+  f.bank = () => f.main.automations.listAutomations()[0]
+}
+
+test('a clip from before originals were recorded keeps its copy, its only link to the Library clip (BUG-073)', async (t) => {
+  const f = await scheduledBank(t, ['red'])
+  const [clip] = f.bank().content
+  editStoredItem(f, (item) => { delete item.sourceClipPath })
+  await f.main.automations.runAutomation(f.id)
+  assert.equal(f.bank().content[0].status, 'posted')
+  f.main.automations.releasePostedBankCopies(Date.now() + 30 * DAY)
+  assert.ok(fs.existsSync(bankFileOf(f, clip)), 'the Library matches this clip by the copy’s bytes, so the copy stays')
+})
+
+test('a posted clip whose original is gone gives up its copy; history keeps the copy’s path (BUG-073)', async (t) => {
+  const f = await scheduledBank(t, ['red'])
+  const [clip] = f.bank().content
+  fs.rmSync(clip.sourceClipPath)
+  await f.main.automations.runAutomation(f.id)
+  const posted = f.bank().content[0]
+  assert.equal(posted.status, 'posted')
+  assert.equal(fs.existsSync(bankFileOf(f, clip)), false)
+  assert.equal(savedPost(f, posted.postId).clipPath, bankFileOf(f, clip), 'nothing to point at instead')
+})
+
+test('Reveal shows a released clip’s original outside the Library too, never a network path (BUG-073)', async (t) => {
+  const f = await scheduledBank(t, ['red'])
+  const [clip] = f.bank().content
+  const outside = path.join(f.dir, 'elsewhere', 'picked.mp4')
+  fs.mkdirSync(path.dirname(outside), { recursive: true })
+  fs.copyFileSync(clip.sourceClipPath, outside)
+  editStoredItem(f, (item) => { item.sourceClipPath = outside })
+  await f.main.automations.runAutomation(f.id)
+  assert.equal(fs.existsSync(bankFileOf(f, clip)), false)
+  const revealed = []
+  f.electron.shell.showItemInFolder = (file) => revealed.push(file)
+  assert.equal(f.main.automations.showAutomationContentInFolder(f.id, clip.id), true)
+  assert.deepEqual(revealed, [outside])
+  editStoredItem(f, (item) => { item.sourceClipPath = '\\\\server\\share\\picked.mp4' })
+  f.electron.shell.showItemInFolder = (file) => revealed.push(file)
+  assert.equal(f.main.automations.showAutomationContentInFolder(f.id, clip.id), false)
+  assert.deepEqual(revealed, [outside], 'a network path is never touched')
+})
+
+test('a clip held for review keeps its copy (BUG-073)', async (t) => {
+  const f = await scheduledBank(t, ['red'])
+  const [clip] = f.bank().content
+  f.posting.state.nextPublish.youtube = { errorMessage: 'The video is too long for this channel' }
+  await f.main.automations.runAutomation(f.id)
+  assert.equal(f.bank().content[0].status, 'needs_review')
+  f.main.automations.releasePostedBankCopies(Date.now() + 30 * DAY)
+  assert.ok(fs.existsSync(bankFileOf(f, clip)), 'returning it to the queue needs the copy')
 })
 
 test('a slot missed while the app was closed still posts in its grace period (BUG-011 keeps this)', async (t) => {

@@ -27,6 +27,10 @@ import { AssistantToolError, type AssistantToolSpec } from './tool-types'
 const FIRST_OUTPUT_TIMEOUT_MS = 3 * 60 * 1000
 const SILENCE_TIMEOUT_MS = 30 * 60 * 1000
 const APPROVAL_TIMEOUT_MS = 15 * 60 * 1000
+/** A row whose action outlived its reply (BUG-077). */
+const STILL_FINISHING = 'Still finishing after the reply ended'
+/** Streamed text reaches disk at least this often, so a crash loses at most this much of a reply (BUG-079). */
+const STREAM_SAVE_MS = 2000
 const STOPPED_TOOL = 'This reply was stopped, so the tool did not run.'
 const CODEX_COMMAND_STOPPED = 'Codex tried to run a command on this computer, which the assistant isn’t allowed to do, so BridgeClip stopped the reply. Ask again, or use Claude Code or an OpenRouter model.'
 const MAX_ACTIVE_TURNS = 3
@@ -51,6 +55,8 @@ export interface AssistantServiceOptions {
     url?: string
     fetch?: typeof fetch
   }
+  /** How often streamed text is saved; tests shorten it. */
+  streamSaveMs?: number
 }
 
 export interface SendMessageInput {
@@ -68,11 +74,21 @@ interface ActiveTurn {
   busy: number
   lastActivity: number
   sawOutput: boolean
+  /** Tool name → the one approval that covers it for this reply (approveOncePerReply), and whether it is answered. */
+  onceApprovals: Map<string, { answer: Promise<boolean>; settled: boolean }>
+  /** Tool name → calls run or running in this reply (perReply). */
+  callsPerTool: Map<string, number>
+  /** Tool calls inside their run(), which some tools can't stop when the reply ends (BUG-077). */
+  inflight: Set<string>
+  /** The pending save of streamed text, if any (BUG-079). */
+  saveTimer: ReturnType<typeof setTimeout> | null
 }
 
 interface PendingApproval {
   conversationId: string
   resolve: (allowed: boolean) => void
+  /** Kept so a reloaded window can show the card again (BUG-078). */
+  request: AssistantApprovalRequest
 }
 
 function now(): string {
@@ -109,6 +125,8 @@ export class AssistantService {
   private readonly mcp: LoopbackMcpServer
   private readonly turns = new Map<string, ActiveTurn>()
   private readonly approvals = new Map<string, PendingApproval>()
+  /** Tool calls still running after their reply ended; their rows say so until they finish (BUG-077). */
+  private readonly lateCalls = new Set<string>()
 
   constructor(private readonly options: AssistantServiceOptions) {
     mkdirSync(options.root, { recursive: true, mode: 0o700 })
@@ -128,7 +146,41 @@ export class AssistantService {
 
   getConversation(id: string): AssistantConversation | null {
     if (!isConversationId(id)) return null
-    return this.turns.get(id)?.conversation ?? this.store.get(id)
+    return this.turns.get(id)?.conversation ?? this.settled(this.store.get(id))
+  }
+
+  /**
+   * A saved chat whose reply was cut off (a crash, a forced quit, a restart to update) reads as
+   * interrupted: rows left running or waiting say Interrupted and the reply gets an error, saved
+   * once. Rows of calls that are still finishing in this session are left as they are (BUG-079).
+   */
+  private settled(conversation: AssistantConversation | null): AssistantConversation | null {
+    if (!conversation) return null
+    let changed = false
+    for (const message of conversation.messages) {
+      if (message.role !== 'assistant') continue
+      const stuck = message.parts.filter((part) => part.tool && (part.tool.status === 'running' || part.tool.status === 'awaiting-approval') && !this.lateCalls.has(part.tool.id))
+      if (!message.inProgress && stuck.length === 0) continue
+      // A reply that finished while an action went on, then the app closed, did finish: only its row
+      // was cut off. Any other leftover row, or the in-progress mark, means the reply itself was.
+      const cutOff = message.inProgress === true || stuck.some((part) => part.tool!.summary !== STILL_FINISHING)
+      for (const part of stuck) {
+        part.tool!.status = 'error'
+        part.tool!.summary = !part.tool!.summary || part.tool!.summary === STILL_FINISHING ? 'Interrupted' : part.tool!.summary
+      }
+      if (cutOff) message.error ??= 'This reply was interrupted.'
+      delete message.inProgress
+      changed = true
+    }
+    if (changed) {
+      try { this.store.save(conversation) } catch { /* shown settled even if it can't be saved */ }
+    }
+    return conversation
+  }
+
+  /** Approval cards still waiting for an answer, for a window that reloaded (BUG-078). */
+  pendingApprovals(): AssistantApprovalRequest[] {
+    return [...this.approvals.values()].map((pending) => structuredClone(pending.request))
   }
 
   deleteConversation(id: string): void {
@@ -167,6 +219,21 @@ export class AssistantService {
   }
 
   async shutdown(): Promise<void> {
+    // First and synchronously, since quitting doesn't wait for the rest: each reply is saved as
+    // closed, with no row left running or waiting (BUG-079).
+    for (const turn of this.turns.values()) {
+      if (turn.saveTimer) { clearTimeout(turn.saveTimer); turn.saveTimer = null }
+      for (const part of turn.message.parts) {
+        if (part.tool && (part.tool.status === 'running' || part.tool.status === 'awaiting-approval')) {
+          part.tool.status = 'error'
+          part.tool.summary = part.tool.summary ?? 'Interrupted'
+        }
+      }
+      turn.message.error = 'BridgeClip was closed before this reply finished.'
+      delete turn.message.inProgress
+      turn.conversation.updatedAt = now()
+      try { this.store.save(turn.conversation) } catch { /* nothing more can be done while closing */ }
+    }
     for (const turn of this.turns.values()) turn.stop('BridgeClip is closing.')
     for (const [id, pending] of this.approvals) {
       this.approvals.delete(id)
@@ -189,7 +256,7 @@ export class AssistantService {
     if (input.conversationId) {
       if (!isConversationId(input.conversationId)) throw new Error('Invalid conversation id')
       if (this.turns.has(input.conversationId)) throw new Error('This chat is still replying.')
-      conversation = this.store.get(input.conversationId)
+      conversation = this.settled(this.store.get(input.conversationId))
       if (!conversation) throw new Error('This chat no longer exists.')
     }
     const timestamp = now()
@@ -218,7 +285,7 @@ export class AssistantService {
     }
     conversation.model = input.model
     const userMessage: AssistantMessage = { id: randomUUID(), role: 'user', createdAt: timestamp, parts: [{ kind: 'text', text }] }
-    const reply: AssistantMessage = { id: randomUUID(), role: 'assistant', createdAt: timestamp, parts: [], error: null, provider: input.provider, model: input.model }
+    const reply: AssistantMessage = { id: randomUUID(), role: 'assistant', createdAt: timestamp, parts: [], error: null, inProgress: true, provider: input.provider, model: input.model }
     conversation.messages.push(userMessage, reply)
     conversation.updatedAt = timestamp
     this.store.save(conversation)
@@ -231,7 +298,11 @@ export class AssistantService {
       stopReason: null,
       busy: 0,
       lastActivity: Date.now(),
-      sawOutput: false
+      sawOutput: false,
+      onceApprovals: new Map(),
+      callsPerTool: new Map(),
+      inflight: new Set(),
+      saveTimer: null
     }
     this.turns.set(conversation.id, turn)
     this.options.emit({ type: 'turn-start', conversationId: conversation.id, messageId: reply.id })
@@ -281,12 +352,22 @@ export class AssistantService {
           this.options.emit({ type: 'approval-resolved', conversationId: conversation.id, requestId: id })
         }
       }
+      if (turn.saveTimer) { clearTimeout(turn.saveTimer); turn.saveTimer = null }
       for (const part of turn.message.parts) {
-        if (part.tool && (part.tool.status === 'running' || part.tool.status === 'awaiting-approval')) {
+        if (!part.tool) continue
+        if (turn.inflight.has(part.tool.id) && part.tool.status === 'running') {
+          // Its action is still going (an upload, say) and may yet succeed: the row says so, and the
+          // late result is saved into the newest copy of the chat (BUG-077). A row shutdown() already
+          // closed stays closed.
+          part.tool.summary = STILL_FINISHING
+          this.lateCalls.add(part.tool.id)
+          this.options.emit({ type: 'tool', conversationId: conversation.id, messageId: turn.message.id, tool: { ...part.tool } })
+        } else if (part.tool.status === 'running' || part.tool.status === 'awaiting-approval') {
           part.tool.status = 'error'
           part.tool.summary = part.tool.summary ?? 'Interrupted'
         }
       }
+      delete turn.message.inProgress
       turn.message.error = error
       conversation.updatedAt = now()
       this.turns.delete(conversation.id)
@@ -319,7 +400,22 @@ export class AssistantService {
     if (last?.kind === 'text') last.text = (last.text ?? '') + textToAdd
     else turn.message.parts.push({ kind: 'text', text: textToAdd })
     turn.lastActivity = Date.now()
+    this.saveSoon(turn)
     this.options.emit({ type: 'text-delta', conversationId: turn.conversation.id, messageId: turn.message.id, text: textToAdd })
+  }
+
+  /**
+   * Saves a streaming reply within STREAM_SAVE_MS, so a crash keeps what was already on screen
+   * (BUG-079). The timer belongs to the reply: it is cleared when the reply ends, and saves nothing
+   * once its reply is no longer the chat's current one, so it can't undo a newer save or a delete.
+   */
+  private saveSoon(turn: ActiveTurn): void {
+    if (turn.saveTimer) return
+    turn.saveTimer = setTimeout(() => {
+      turn.saveTimer = null
+      if (this.turns.get(turn.conversation.id) !== turn) return
+      try { this.store.save(turn.conversation) } catch { /* saved again when the reply ends */ }
+    }, this.options.streamSaveMs ?? STREAM_SAVE_MS)
   }
 
   private async runOpenRouter(turn: ActiveTurn, text: string): Promise<string | null> {
@@ -428,6 +524,10 @@ export class AssistantService {
           if (commandStopped && event.kind !== 'done') continue
           if (event.kind === 'session') {
             conversation.resumeId = event.id
+            // Kept at once: a crash before the reply ends would otherwise start the next message without this session (BUG-079).
+            if (this.turns.get(conversation.id) === turn) {
+              try { this.store.save(conversation) } catch { /* saved again when the reply ends */ }
+            }
           } else if (event.kind === 'text-break') {
             pendingBreak = true
           } else if (event.kind === 'text-delta') {
@@ -441,6 +541,10 @@ export class AssistantService {
             // starts a new thread with the chat as context instead of resuming this one.
             commandStopped = true
             conversation.resumeId = null
+            // The thread with the command must not be resumed even after a crash (BUG-016 with BUG-079's early save).
+            if (this.turns.get(conversation.id) === turn) {
+              try { this.store.save(conversation) } catch { /* saved again when the reply ends */ }
+            }
             turn.stop(CODEX_COMMAND_STOPPED)
           } else if (event.kind === 'done') {
             doneError = event.error
@@ -525,9 +629,19 @@ export class AssistantService {
       const timer = setTimeout(() => this.respondToApproval(request.id, false), APPROVAL_TIMEOUT_MS)
       const onAbort = (): void => this.respondToApproval(request.id, false)
       signal.addEventListener('abort', onAbort, { once: true })
-      this.approvals.set(request.id, { conversationId: turn.conversation.id, resolve: finish })
+      this.approvals.set(request.id, { conversationId: turn.conversation.id, resolve: finish, request })
       this.options.emit({ type: 'approval', conversationId: turn.conversation.id, request })
     })
+  }
+
+  /** The card for an approveOncePerReply tool: shown once, and its answer covers the reply's later calls. */
+  private async askOncePerReply(turn: ActiveTurn, call: AssistantToolCall, spec: AssistantToolSpec, input: Record<string, unknown>, signal: AbortSignal): Promise<boolean> {
+    const details = spec.confirm ? await spec.confirm(input) : null
+    if (!details) return true
+    if (this.stopped(turn, signal)) return false
+    call.status = 'awaiting-approval'
+    this.upsertTool(turn, call)
+    return this.requestApproval(turn, call, details, signal)
   }
 
   private async callTool(turn: ActiveTurn, name: string, rawArgs: Record<string, unknown>, signal: AbortSignal): Promise<McpToolResult> {
@@ -536,6 +650,9 @@ export class AssistantService {
     if (this.stopped(turn, signal)) return { text: STOPPED_TOOL, isError: true }
     const call: AssistantToolCall = { id: randomUUID(), name, title: spec.title, input: rawArgs, status: 'running', summary: null }
     turn.busy += 1
+    // A per-reply slot taken by this call, given back if the call ends without running.
+    let slotTaken = false
+    let ran = false
     try {
       let input: Record<string, unknown>
       try {
@@ -544,15 +661,47 @@ export class AssistantService {
         return { text: error instanceof Error ? error.message : 'Invalid input', isError: true }
       }
       call.title = spec.describe?.(input) ?? spec.title
+      // Over a per-reply limit (paid web searches) nothing is sent (BUG-076). The slot is taken
+      // before any wait, so calls running side by side can't pass the limit together.
+      if (spec.perReply !== undefined) {
+        const used = turn.callsPerTool.get(name) ?? 0
+        if (used >= spec.perReply) {
+          call.status = 'error'
+          call.summary = `Limit of ${spec.perReply} in one reply reached`
+          this.upsertTool(turn, call)
+          return { text: `This reply already ran ${spec.perReply} of these, the most one reply may run. Answer with what you have, or ask the user to send another message.`, isError: true }
+        }
+        turn.callsPerTool.set(name, used + 1)
+        slotTaken = true
+      }
       // Read before confirm(), which reads the same state synchronously before any await (BUG-012).
       const shown = spec.confirm && spec.fingerprint ? spec.fingerprint(input) : null
-      const details = spec.confirm ? await spec.confirm(input) : null
-      // A confirm() that looks something up can finish after Stop: no card, and nothing runs.
-      if (this.stopped(turn, signal)) return { text: STOPPED_TOOL, isError: true }
-      if (details) {
-        call.status = 'awaiting-approval'
-        this.upsertTool(turn, call)
-        const allowed = await this.requestApproval(turn, call, details, signal)
+      let allowed: boolean | null = null
+      if (spec.approveOncePerReply && spec.confirm) {
+        let shared = turn.onceApprovals.get(name)
+        if (!shared) {
+          const entry = { answer: this.askOncePerReply(turn, call, spec, input, signal), settled: false }
+          const settle = (): void => { entry.settled = true }
+          entry.answer.then(settle, settle)
+          turn.onceApprovals.set(name, entry)
+          shared = entry
+        } else if (!shared.settled) {
+          // Waiting for the card another call raised: shown as waiting, not as running.
+          call.status = 'awaiting-approval'
+          this.upsertTool(turn, call)
+        }
+        allowed = await shared.answer
+      } else {
+        const details = spec.confirm ? await spec.confirm(input) : null
+        // A confirm() that looks something up can finish after Stop: no card, and nothing runs.
+        if (this.stopped(turn, signal)) return { text: STOPPED_TOOL, isError: true }
+        if (details) {
+          call.status = 'awaiting-approval'
+          this.upsertTool(turn, call)
+          allowed = await this.requestApproval(turn, call, details, signal)
+        }
+      }
+      if (allowed !== null) {
         if (!allowed) {
           call.status = 'denied'
           call.summary = 'Not approved'
@@ -569,6 +718,8 @@ export class AssistantService {
       }
       if (this.stopped(turn, signal)) return { text: STOPPED_TOOL, isError: true }
       this.upsertTool(turn, call)
+      ran = true
+      turn.inflight.add(call.id)
       const result = await spec.run(input, { conversationId: turn.conversation.id, signal })
       call.status = 'done'
       call.summary = summarize(result)
@@ -581,9 +732,32 @@ export class AssistantService {
       this.upsertTool(turn, call)
       return { text: message, isError: true }
     } finally {
+      turn.inflight.delete(call.id)
+      if (slotTaken && !ran) turn.callsPerTool.set(name, Math.max(0, (turn.callsPerTool.get(name) ?? 1) - 1))
       turn.busy -= 1
       turn.lastActivity = Date.now()
-      try { this.store.save(turn.conversation) } catch { /* saved again when the turn ends */ }
+      if (this.turns.get(turn.conversation.id) === turn) {
+        try { this.store.save(turn.conversation) } catch { /* saved again when the turn ends */ }
+      } else if (this.lateCalls.delete(call.id)) {
+        // The reply ended while this ran: never save its old copy of the chat (BUG-077).
+        this.saveLateCall(turn.conversation.id, turn.message.id, call)
+      }
+    }
+  }
+
+  /**
+   * A call that finished after its reply ended: its row is updated in the newest copy of the chat,
+   * which a reply now running in it saves later, and a deleted chat stays deleted (BUG-077).
+   */
+  private saveLateCall(conversationId: string, messageId: string, call: AssistantToolCall): void {
+    const active = this.turns.get(conversationId)
+    const conversation = active?.conversation ?? this.store.get(conversationId)
+    const tool = conversation?.messages.find((message) => message.id === messageId)?.parts.find((part) => part.tool?.id === call.id)?.tool
+    if (!conversation || !tool) return
+    tool.status = call.status
+    tool.summary = call.summary
+    if (!active) {
+      try { this.store.save(conversation) } catch { /* the event already reached an open chat */ }
     }
   }
 }
