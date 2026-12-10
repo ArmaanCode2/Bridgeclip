@@ -5,6 +5,7 @@ import { LibraryMetadataEditor } from './LibraryMetadataEditor'
 import { getApi } from '../lib/ipc'
 import { cn, errorMessage, localFileUrl } from '../lib/utils'
 import { loadThumbnail } from '../lib/thumbnails'
+import { postSendingStage } from '../lib/post-progress'
 import { useMetadataWriterGap, useSettingsStore } from '../store/use-settings-store'
 import { ensureAccountsLoaded, useAccountsStore } from '../store/use-accounts-store'
 import { usePostsStore } from '../store/use-posts-store'
@@ -15,8 +16,8 @@ import {
   TIKTOK_PRIVACY_LABELS,
   YOUTUBE_TITLE_MAX,
   captionLength,
-  checkCaption,
   checkClip,
+  checkTargetCaption,
   defaultCaption,
   defaultFacebookFormat,
   formatClipDuration,
@@ -111,11 +112,29 @@ function defaultScheduleValue(): string {
   return toLocalInput(Math.ceil((Date.now() + 60 * 60_000) / quarter) * quarter)
 }
 
+const SCHEDULE_DAY = { weekday: 'short', month: 'short', day: 'numeric' } as const
+const SCHEDULE_CLOCK = { hour: 'numeric', minute: '2-digit' } as const
+
+/**
+ * A post saved in another time zone shows that zone's clock time and name, then this computer's
+ * time (BUG-069). Zones compare by the clock they show, so another name for the local zone
+ * (Asia/Calcutta for Asia/Kolkata) needs no label.
+ */
 export function formatScheduled(iso: string, timeZone?: string | null): string {
-  const at = Date.parse(iso)
-  const text = new Date(at).toLocaleString('en-US', { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
-  const zone = timeZone && timeZone !== localTimeZone() ? ` (${zoneName(at, timeZone) || timeZone})` : ''
-  return `${text}${zone}`
+  const at = new Date(Date.parse(iso))
+  const local = at.toLocaleString('en-US', { ...SCHEDULE_DAY, ...SCHEDULE_CLOCK })
+  if (!timeZone) return local
+  let zoned: string
+  let zonedDay: string
+  try {
+    zoned = at.toLocaleString('en-US', { ...SCHEDULE_DAY, ...SCHEDULE_CLOCK, timeZone })
+    zonedDay = at.toLocaleDateString('en-US', { ...SCHEDULE_DAY, timeZone })
+  } catch {
+    return local
+  }
+  if (zoned === local) return local
+  const yours = at.toLocaleDateString('en-US', SCHEDULE_DAY) === zonedDay ? at.toLocaleTimeString('en-US', SCHEDULE_CLOCK) : local
+  return `${zoned} ${zoneName(at.getTime(), timeZone) || timeZone} (${yours} your time)`
 }
 
 function formatBytes(bytes: number): string {
@@ -298,7 +317,7 @@ export function PostDialog({ clips, onClose, onNavigate }: PostDialogProps): Rea
   const scheduleProblem = mode === 'schedule' ? scheduleError(scheduledAt, now) : null
   const bounds = scheduleWindow(now)
 
-  const captionProblems = platforms.map((p) => ({ platform: p, ...checkCaption(p, platformCaptions[p] ?? caption) }))
+  const captionProblems = platforms.map((p) => ({ platform: p, ...checkTargetCaption(p, platformCaptions[p], caption) }))
   const youtubeProblem = has('youtube')
     ? !youtube.title.trim() ? 'Add a YouTube title.' : [...youtube.title.trim()].length > YOUTUBE_TITLE_MAX ? `YouTube titles can be at most ${YOUTUBE_TITLE_MAX} characters.` : /[<>]/.test(youtube.title) ? 'YouTube titles can’t contain < or >.' : null
     : null
@@ -454,7 +473,7 @@ export function PostDialog({ clips, onClose, onNavigate }: PostDialogProps): Rea
   }, [close])
 
   const sending = phase === 'sending'
-  const uploading = sending && progress?.phase !== 'publishing'
+  const stage = postSendingStage(progress)
   const percent = progress && progress.total > 0 ? (progress.transferred / progress.total) * 100 : 0
 
   let body: ReactNode
@@ -627,7 +646,7 @@ export function PostDialog({ clips, onClose, onNavigate }: PostDialogProps): Rea
           {sending ? (
             <div className="flex items-center gap-3">
               <div className="min-w-0 flex-1" aria-live="polite">
-                {uploading ? (
+                {stage === 'uploading' ? (
                   <>
                     <ProgressBar value={percent} className="h-2" />
                     <p className="mt-2 flex justify-between font-mono text-2xs tabular text-ink-subtle">
@@ -638,13 +657,13 @@ export function PostDialog({ clips, onClose, onNavigate }: PostDialogProps): Rea
                 ) : (
                   <p className="flex items-center gap-2 text-sm text-ink-muted">
                     <Loader2 className="h-4 w-4 animate-spin text-accent" />
-                    {mode === 'now' ? `Publishing to ${selectedAccounts.length} account${selectedAccounts.length === 1 ? '' : 's'}…` : 'Scheduling…'}
+                    {stage === 'preparing' ? 'Preparing…' : mode === 'now' ? `Publishing to ${selectedAccounts.length} account${selectedAccounts.length === 1 ? '' : 's'}…` : 'Scheduling…'}
                   </p>
                 )}
               </div>
-              {uploading && (
+              {stage !== 'publishing' && (
                 <Button variant="ghost" onClick={() => void getApi().zernio.posts.cancelUpload(attemptId)}>
-                  Cancel upload
+                  {stage === 'uploading' ? 'Cancel upload' : 'Cancel'}
                 </Button>
               )}
             </div>

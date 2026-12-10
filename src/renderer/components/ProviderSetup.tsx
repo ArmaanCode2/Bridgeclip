@@ -1,4 +1,5 @@
 import { useEffect, useId, useState } from 'react'
+import { useSettingDraft } from '../hooks/use-setting-draft'
 import { Check, CircleAlert, CircleCheck, Loader2, Minus, Pencil, PlugZap, Plus, Trash2, X } from 'lucide-react'
 import { useSettingsStore, whenSettingsSaved, type SettingsPatch } from '../store/use-settings-store'
 import type { useApiKeyDrafts } from '../hooks/use-api-key-drafts'
@@ -237,7 +238,10 @@ export function ProviderPicker({ commit, compact = false }: { commit: CommitSett
   )
 }
 
-/** A text setting that checks itself, then saves when you leave the field. Errors show under it. */
+/**
+ * A text setting that checks itself, then saves when you leave the field, on a page shortcut and
+ * before the window closes (BUG-062). Errors show under it.
+ */
 function TextSetting({ label, hint, value, placeholder, mono = true, validate, commit, suggestions }: {
   label: string
   hint?: string
@@ -250,31 +254,21 @@ function TextSetting({ label, hint, value, placeholder, mono = true, validate, c
   commit: (value: string) => Promise<string | null>
   suggestions?: string[]
 }): React.JSX.Element {
-  const [draft, setDraft] = useState(value)
-  const [error, setError] = useState<string | null>(null)
+  const { text, setText, error, save } = useSettingDraft(value, { normalize: (typed) => typed.trim(), validate, commit })
   const listId = useId()
   const inputId = useId()
-  useEffect(() => { setDraft(value) }, [value])
-
-  const save = async (): Promise<void> => {
-    const next = draft.trim()
-    if (next === value) { setError(null); return }
-    const problem = validate?.(next) ?? null
-    if (problem) { setError(problem); return }
-    setError(await commit(next))
-  }
 
   return (
     <Field label={label} htmlFor={inputId} hint={error ? undefined : hint}>
       <TextInput
         id={inputId}
         mono={mono}
-        value={draft}
+        value={text}
         placeholder={placeholder}
         list={suggestions && suggestions.length > 0 ? listId : undefined}
         aria-invalid={error ? true : undefined}
-        onChange={(event) => { setDraft(event.target.value); if (error) setError(null) }}
-        onBlur={() => void save()}
+        onChange={(event) => setText(event.target.value)}
+        onBlur={() => void save().catch(() => {})}
         onKeyDown={(event) => event.key === 'Enter' && event.currentTarget.blur()}
       />
       {suggestions && suggestions.length > 0 && (

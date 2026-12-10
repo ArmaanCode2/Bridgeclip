@@ -17,6 +17,7 @@ import { getZernioOverview, readCachedOverview } from './zernio/service'
 import { getTikTokCreatorInfo, inspectAutomationPost, probeClipForPosting, publishClip, relinkAutomationPosts } from './zernio/posts'
 import type { AutomationReviewResult } from '../shared/automations'
 import { parsePostClipRequest, parseTikTokOptions } from './zernio/posts-payload'
+import { classifyPostFailure, PostBlockedError } from './zernio/post-failure'
 import { workspaceId } from './zernio/workspace-cache'
 import { logger } from './logger'
 import { generateAutomationMetadata, transcribeAutomationClip, researchAutomationTopic, generateAutomationMetadataBatch, metadataFailureCode, type MetadataBatchClip } from './automation-metadata'
@@ -348,12 +349,12 @@ function validatedUpdate(raw: unknown): AutomationUpdate {
 
 function checkProfileAccounts(overview: ZernioOverview, profileId: string, accounts: AutomationAccount[]): void {
   const profile = overview.profiles.find((item) => item.id === profileId)
-  if (!profile) throw new Error('The selected Zernio profile is no longer available. Choose another profile.')
-  if (profile.isOverLimit) throw new Error('The selected Zernio profile is over its account limit.')
+  if (!profile) throw new PostBlockedError('The selected Zernio profile is no longer available. Choose another profile.')
+  if (profile.isOverLimit) throw new PostBlockedError('The selected Zernio profile is over its account limit.')
   for (const selected of accounts) {
     const account = overview.accounts.find((item) => item.id === selected.accountId && item.platform === selected.platform)
-    if (!account || account.profileId !== profileId) throw new Error('A selected account is no longer in this Zernio profile. Review its accounts.')
-    if (!isPostableAccount(account)) throw new Error('A selected account needs reconnection. Check Accounts before the next run.')
+    if (!account || account.profileId !== profileId) throw new PostBlockedError('A selected account is no longer in this Zernio profile. Review its accounts.')
+    if (!isPostableAccount(account)) throw new PostBlockedError('A selected account needs reconnection. Check Accounts before the next run.')
   }
 }
 
@@ -1190,6 +1191,8 @@ export async function runAutomation(id: unknown, slot?: { time: string; date: st
     return listAutomations()
   }
   let submissionStarted = false
+  // A failure that isn't the clip's leaves the clip's own last error in place.
+  const previousError = item.error
   busy.add(automation.id)
   try {
     checkProfileAccounts(await getZernioOverview(), automation.profileId, automation.accounts)
@@ -1252,17 +1255,24 @@ export async function runAutomation(id: unknown, slot?: { time: string; date: st
   } catch (error) {
     if (currentWorkspace() === workspace && cached.includes(automation)) {
       const message = error instanceof Error ? error.message.slice(0, 500) : 'Posting failed. Check Zernio before retrying.'
+      const kind = classifyPostFailure(error, { submissionStarted })
       // A changed file revokes the exact TikTok review before any upload. Let
       // a fresh review use this due slot; keep reservations for other failures.
       if (slot && hadTikTokApproval && item.tiktokApproval == null && item.status === 'queued' &&
           !submissionStarted && automation.lastSlots[slot.time] === slot.date) delete automation.lastSlots[slot.time]
+      // Nothing was posted and it may pass in a moment: the next tick in the grace period tries the slot again (BUG-063).
+      if (slot && kind === 'temporary' && automation.lastSlots[slot.time] === slot.date) delete automation.lastSlots[slot.time]
+      // Only a problem with this clip marks it, which moves it behind the others. An account problem or
+      // a passing one leaves it in its place, still queued with its upload and TikTok approval (BUG-064).
+      const clipError = kind === 'clip' || kind === 'may_exist' ? message : null
       if (item.status === 'posting') {
-        item.status = submissionStarted ? 'needs_review' : 'queued'
-        item.error = message
-      } else if (item.status === 'queued') item.error = message
+        item.status = kind === 'may_exist' ? 'needs_review' : 'queued'
+        item.error = clipError ?? previousError
+      } else if (item.status === 'queued' && clipError) item.error = clipError
       automation.lastError = message
       automation.lastErrorAcknowledged = false
-      item.warningsAcknowledged = false
+      // An unmarked clip keeps a warning the person already dismissed.
+      if (clipError) item.warningsAcknowledged = false
       save(workspace)
     }
     logger.warn('automation.post.failed', { automationId: automation.id, contentId: item.id })

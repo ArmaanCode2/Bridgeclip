@@ -7,7 +7,6 @@ import { isZernioId, isZernioPlatform, type ZernioPlatform } from '../../shared/
 import {
   EMPTY_TIKTOK_ACCOUNT,
   YOUTUBE_TITLE_MAX,
-  PLATFORM_RULES,
   captionLength,
   isValidTimeZone,
   type FacebookFormat,
@@ -139,10 +138,10 @@ export function parsePostClipRequest(value: unknown): PostClipRequest {
     if (seen.has(key)) invalid('duplicate account')
     seen.add(key)
     const customContent = target.customContent
-    if (customContent !== undefined && (typeof customContent !== 'string' || !customContent.trim() || customContent.includes('\0') ||
-        captionLength(customContent) > MAX_CAPTION ||
-        (PLATFORM_RULES[target.platform].captionStrict && captionLength(customContent) > PLATFORM_RULES[target.platform].captionMax) ||
-        (target.platform === 'youtube' && Buffer.byteLength(customContent, 'utf8') > 5000))) invalid('platform caption')
+    // Shape only. Whether a caption suits its platform (empty, too long, YouTube's bytes) is checked
+    // with checkTargetCaption before uploading, so the refusal says which caption and why (BUG-068).
+    if (customContent !== undefined && (typeof customContent !== 'string' || customContent.includes('\0') ||
+        captionLength(customContent) > MAX_CAPTION)) invalid('platform caption')
     return { platform: target.platform, accountId: target.accountId, ...(customContent === undefined ? {} : { customContent }) }
   })
 

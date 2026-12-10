@@ -29,6 +29,7 @@ import { useAccountsStore } from '../store/use-accounts-store'
 import { useMetadataWriterGap, useSettingsStore } from '../store/use-settings-store'
 import { AI_PROVIDER_LABELS } from '../../shared/providers'
 import { getApi } from '../lib/ipc'
+import { changedElsewhere, rebaseDraft, sameDraft, withEnabled } from '../lib/automation-draft'
 import { useDataVersion } from '../store/use-data-version-store'
 import { cn, errorMessage, formatRelativeDate, isMac } from '../lib/utils'
 import type { Page as PageName } from '../components/Sidebar'
@@ -95,6 +96,8 @@ export function AutomationsPage({ onNavigate, onViewLibrary }: { onNavigate: (pa
   })
   const initialSelectionDone = useRef(false)
   const [draft, setDraft] = useState<AutomationUpdate | null>(null)
+  // The saved copy the draft started from, to tell edits from changes saved elsewhere (BUG-070).
+  const [draftBase, setDraftBase] = useState<AutomationUpdate | null>(null)
   const [creating, setCreating] = useState(false)
   const [newProfileOpen, setNewProfileOpen] = useState(false)
   const [newProfileName, setNewProfileName] = useState('')
@@ -135,6 +138,7 @@ export function AutomationsPage({ onNavigate, onViewLibrary }: { onNavigate: (pa
             const initial = result.find((item) => item.id === selectedId) ?? result[0]
             setSelectedId(initial?.id ?? null)
             setDraft(initial ? draftFor(initial) : null)
+            setDraftBase(initial ? draftFor(initial) : null)
             rememberSelection(initial?.id ?? null)
           }
         }
@@ -153,12 +157,27 @@ export function AutomationsPage({ onNavigate, onViewLibrary }: { onNavigate: (pa
     AUTOMATION_PLATFORMS.some((platform) => platform === account.platform)
   ), [accounts, draft?.profileId])
 
-  const dirty = Boolean(selected && draft && JSON.stringify(draft) !== JSON.stringify(draftFor(selected)))
+  const savedDraft = useMemo(() => selected ? draftFor(selected) : null, [selected])
+  // The Assistant can save this automation while the page is open: a draft without edits follows it.
+  useEffect(() => {
+    if (!savedDraft || !draft || !draftBase) return
+    const next = rebaseDraft(draft, draftBase, savedDraft)
+    if (next.draft !== draft) setDraft(next.draft)
+    if (next.base !== draftBase) setDraftBase(next.base)
+  }, [savedDraft, draft, draftBase])
+  const dirty = Boolean(savedDraft && draft && !sameDraft(draft, savedDraft))
+  const savedElsewhere = Boolean(savedDraft && draft && draftBase && changedElsewhere(draft, draftBase, savedDraft))
+
+  /** Starts the draft over from the saved copy. */
+  const resetDraft = (automation: Automation | null): void => {
+    setDraft(automation ? draftFor(automation) : null)
+    setDraftBase(automation ? draftFor(automation) : null)
+  }
 
   const select = (automation: Automation | null): void => {
     setSelectedId(automation?.id ?? null)
     rememberSelection(automation?.id ?? null)
-    setDraft(automation ? draftFor(automation) : null)
+    resetDraft(automation)
     setSourceGroups(null); setSourceGroupKey(''); setSourceGuidance({});
     setEditing(null); setTiktokReview(null); setNewProfileOpen(false)
   }
@@ -236,14 +255,16 @@ export function AutomationsPage({ onNavigate, onViewLibrary }: { onNavigate: (pa
     const next = pausing ? { ...draft, enabled: false } : draft
     const result = await mutate('save', () => getApi().automations.update(selected.id, next), pausing ? 'Saved and paused: it has no accounts left.' : 'Changes saved.')
     const updated = result?.find((automation) => automation.id === selected.id)
-    if (updated) setDraft(draftFor(updated))
+    if (updated) resetDraft(updated)
   }
 
   /** Saves only the on/off state, so other unsaved edits stay in the draft. */
   const setEnabled = async (enabled: boolean): Promise<void> => {
     if (!selected) return
     const result = await mutate('toggle', () => getApi().automations.update(selected.id, { ...draftFor(selected), enabled }), enabled ? `${selected.name} is on.` : `${selected.name} is paused.`)
-    if (result) setDraft((current) => current && { ...current, enabled })
+    if (!result?.some((automation) => automation.id === selected.id)) return
+    setDraft((current) => current && withEnabled(current, enabled))
+    setDraftBase((base) => base && withEnabled(base, enabled))
   }
 
   const runNow = async (): Promise<void> => {
@@ -289,7 +310,9 @@ export function AutomationsPage({ onNavigate, onViewLibrary }: { onNavigate: (pa
       const updatedDraft = { ...draft, profileId: profile.id, accounts: [], enabled: false }
       const result = await getApi().automations.update(selected.id, updatedDraft)
       setAutomations(result)
+      const updated = result.find((automation) => automation.id === selected.id)
       setDraft(updatedDraft)
+      setDraftBase(updated ? draftFor(updated) : updatedDraft)
       setNewProfileName(''); setNewProfileOpen(false)
       setNotice(`Profile “${profile.name}” created. Connect accounts to it, then select them here.`)
     } catch (cause) {
@@ -748,10 +771,12 @@ export function AutomationsPage({ onNavigate, onViewLibrary }: { onNavigate: (pa
               </Panel>
 
               {dirty && (
-                <div className="glass-thick sticky bottom-3 z-10 flex items-center justify-between gap-3 rounded-full py-1.5 pl-4 pr-1.5 animate-fade-in" role="region" aria-label="Unsaved changes">
-                  <p className="flex items-center gap-2 text-xs text-ink"><StatusDot tone="warning" className="h-1.5 w-1.5 [&>span]:h-1.5 [&>span]:w-1.5" />Unsaved changes</p>
-                  <div className="flex gap-1">
-                    <Button size="sm" variant="ghost" disabled={Boolean(busy)} onClick={() => setDraft(draftFor(selected))}>Discard</Button>
+                <div className={cn('glass-thick sticky bottom-3 z-10 flex items-center justify-between gap-3 py-1.5 pl-4 pr-1.5 animate-fade-in', savedElsewhere ? 'rounded-2xl' : 'rounded-full')} role="region" aria-label="Unsaved changes">
+                  <p className="flex items-center gap-2 text-xs text-ink"><StatusDot tone="warning" className="h-1.5 w-1.5 shrink-0 [&>span]:h-1.5 [&>span]:w-1.5" />
+                    {savedElsewhere ? 'This automation was changed elsewhere (for example by the Assistant). Save keeps your edits; Discard takes the saved version.' : 'Unsaved changes'}
+                  </p>
+                  <div className="flex shrink-0 gap-1">
+                    <Button size="sm" variant="ghost" disabled={Boolean(busy)} onClick={() => resetDraft(selected)}>Discard</Button>
                     <Button size="sm" variant="primary" loading={busy === 'save'} disabled={Boolean(busy)} onClick={() => void save()}>Save changes</Button>
                   </div>
                 </div>

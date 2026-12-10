@@ -62,6 +62,7 @@ function ipcWithLibrary(library) {
     './longform/ipc': { registerLongformIpc() {} },
     './automations': {},
     './clip-editor': {},
+    './unsaved-work': {},
     './output-storage': {},
     './edit-inspector': {},
     './youtube-preview': {},

@@ -331,6 +331,25 @@ test('captions: hard limits block, X only warns, hashtags come from tags', () =>
   assert.ok(shared.youtubeTitleFor('a'.repeat(120)).endsWith('…'))
 })
 
+// BUG-068: the dialog counted characters and had no empty rule; main refused the same captions with a raw error.
+test('one caption check per target: an empty platform caption, and YouTube’s 5,000-byte description limit', () => {
+  const devanagari = 'क'.repeat(1700) // 3 UTF-8 bytes each: 5,100 bytes in 1,700 characters
+  assert.match(shared.checkTargetCaption('youtube', undefined, devanagari).error, /5,000 bytes.*5,100 bytes/)
+  assert.match(shared.checkTargetCaption('youtube', devanagari, 'Short shared caption').error, /5,100 bytes/)
+  assert.equal(shared.checkTargetCaption('youtube', undefined, 'x'.repeat(1700)).error, null)
+  assert.equal(shared.checkTargetCaption('youtube', undefined, 'x'.repeat(5000)).error, null)
+  // Only YouTube counts bytes.
+  assert.equal(shared.checkTargetCaption('tiktok', undefined, 'क'.repeat(2000)).error, null)
+  // A platform caption that was cleared is an error; an empty shared caption is allowed.
+  assert.equal(shared.checkTargetCaption('youtube', '', 'Shared caption').error, 'The YouTube caption is empty. Write one before posting.')
+  assert.match(shared.checkTargetCaption('instagram', ' \n ', 'Shared caption').error, /^The Instagram caption is empty/)
+  assert.deepEqual(shared.checkTargetCaption('youtube', undefined, ''), { error: null, warning: null })
+  // The character limits still apply, to whichever caption the platform gets.
+  assert.match(shared.checkTargetCaption('threads', 'x'.repeat(501), '').error, /Threads allows 500/)
+  assert.match(shared.checkTargetCaption('threads', undefined, 'x'.repeat(501)).error, /Threads allows 500/)
+  assert.match(shared.checkTargetCaption('twitter', undefined, 'x'.repeat(300)).warning, /X Premium/)
+})
+
 test('TikTok choices are checked against creator info', () => {
   const info = payload.parseTikTokCreatorInfo('t'.repeat(24), DEFAULT_CREATOR_INFO)
   assert.deepEqual(info.privacyLevels.map((l) => l.value), ['PUBLIC_TO_EVERYONE', 'MUTUAL_FOLLOW_FRIENDS', 'SELF_ONLY'])
@@ -837,6 +856,62 @@ test('retry shows a channel cooldown without blocking other requests or changing
   assert.equal(posting.state.creates.length, 1, 'retry updates the original post')
 }))
 
+/** Ages every saved post's last refresh, so the next refresh may read it. */
+function ageRefreshStamps(userData, { createdAgoMs = null } = {}) {
+  const file = historyPath(userData)
+  const history = JSON.parse(fs.readFileSync(file, 'utf8'))
+  for (const post of history.posts) {
+    post.refreshedAt = new Date(Date.now() - 3_600_000).toISOString()
+    if (createdAgoMs !== null) post.createdAt = new Date(Date.now() - createdAgoMs).toISOString()
+  }
+  fs.writeFileSync(file, JSON.stringify(history))
+}
+
+/** Zernio retries the post on its side, as its dashboard or a request whose answer was lost would. */
+function retryOnZernio(mock, posting, postId) {
+  const route = posting.routes.find((r) => r.method === 'POST' && String(r.path).includes('retry'))
+  route.handler({ params: [postId], json: () => {}, mock, state: mock.state })
+}
+
+// BUG-066: a retry that timed out saved nothing, and no refresh ever read a failed post again.
+test('a Retry whose answer is lost leaves the post publishing; the next refresh finds it published', () => withPosting(async ({ mock, posting, main, publish, userData }) => {
+  posting.state.nextPublish.youtube = { errorMessage: 'Video processing failed' }
+  const failed = await publish()
+  assert.equal(failed.outcome, 'failed')
+  ageRefreshStamps(userData)
+  mock.route({ method: 'POST', path: /^\/api\/v1\/posts\/([^/]+)\/retry$/, handler: (ctx) => {
+    retryOnZernio(mock, posting, ctx.params[0])
+    ctx.req.socket.destroy()
+  } })
+
+  await assert.rejects(main.posts.retryPost(failed.post.id), (error) => error.message === 'Zernio didn’t confirm the retry. BridgeClip checks its status again shortly.')
+  assert.equal(main.posts.listPosts()[0].status, 'publishing')
+
+  const refreshed = await main.posts.refreshPosts(true)
+  assert.equal(refreshed.error, null)
+  assert.equal(refreshed.posts[0].status, 'published')
+  assert.equal(refreshed.posts[0].error, null)
+}))
+
+test('a forced refresh re-reads failed posts from the last day; ordinary refreshes and older posts are left alone', () => withPosting(async ({ mock, posting, main, publish, userData }) => {
+  posting.state.nextPublish.youtube = { errorMessage: 'Video processing failed' }
+  const failed = await publish()
+  ageRefreshStamps(userData)
+  retryOnZernio(mock, posting, failed.post.id) // retried in Zernio's dashboard
+  const gets = () => mock.requestsTo('GET', `/api/v1/posts/${failed.post.id}`).length
+
+  assert.equal((await main.posts.refreshPosts(false)).posts[0].status, 'failed')
+  assert.equal(gets(), 0, 'an ordinary refresh leaves a failed post alone')
+
+  ageRefreshStamps(userData, { createdAgoMs: 25 * 3_600_000 })
+  assert.equal((await main.posts.refreshPosts(true)).posts[0].status, 'failed')
+  assert.equal(gets(), 0, 'a failed post from before the last day is not read')
+
+  ageRefreshStamps(userData, { createdAgoMs: 3_600_000 })
+  assert.equal((await main.posts.refreshPosts(true)).posts[0].status, 'published')
+  assert.equal(gets(), 1)
+}))
+
 test('after a failed post or a 4xx, trying again keeps the upload but sends a new x-request-id', () => withPosting(async ({ mock, posting, publish }) => {
   posting.state.nextPublish.youtube = { errorMessage: 'Video processing failed' }
   const failed = await publish()
@@ -1101,6 +1176,22 @@ test('the main process re-checks the clip, the accounts and TikTok rules before 
   assert.equal(mock.requestsTo('POST', '/api/v1/media/presign').length, 0)
 }, { clip: { seconds: 4 } }))
 
+test('main refuses an empty platform caption and a YouTube caption over 5,000 bytes readably, before uploading (BUG-068)', () => withPosting(async ({ mock, posting, accounts, publish }) => {
+  const devanagari = 'क'.repeat(1700)
+  const youtube = (customContent) => [{ platform: 'youtube', accountId: accounts.youtube._id, ...(customContent === undefined ? {} : { customContent }) }]
+  // The shared caption had no byte rule at all.
+  await assert.rejects(publish({ caption: devanagari }), (error) => /YouTube allows 5,000 bytes/.test(error.message) && /5,100 bytes/.test(error.message))
+  // A platform caption was refused with "Invalid post request: platform caption".
+  await assert.rejects(publish({ targets: youtube(devanagari) }), (error) => /5,100 bytes/.test(error.message) && !/Invalid post request/.test(error.message))
+  await assert.rejects(publish({ targets: youtube('') }), (error) => error.message === 'The YouTube caption is empty. Write one before posting.')
+  await assert.rejects(publish({ targets: youtube('   ') }), /The YouTube caption is empty/)
+  assert.equal(posting.state.uploads.length, 0, 'nothing was uploaded')
+  assert.equal(mock.requestsTo('POST', '/api/v1/media/presign').length, 0)
+  // Latin text of the same length is well inside the limit, and an empty shared caption posts.
+  assert.equal((await publish({ attemptId: 'attempt-latin-1700', caption: 'x'.repeat(1700) })).outcome, 'published')
+  assert.equal((await publish({ attemptId: 'attempt-empty-shared', caption: '' })).outcome, 'published')
+}, { clip: { seconds: 3 } }))
+
 test('TikTok Business drafts and developer direct posts can keep creator-approved private visibility', () => withPosting(async ({ mock, posting, accounts, publish }) => {
   const target = [{ platform: 'tiktok', accountId: accounts.tiktok._id }]
   mock.setHealth(accounts.tiktok._id, { integrationLane: 'business' })
@@ -1143,6 +1234,51 @@ test('cancelling an upload stops the PUT and leaves no post', () => withPosting(
   release()
   assert.equal(posting.state.creates.length, 0)
   assert.equal(main.posts.listPosts().length, 0)
+}, { clip: { seconds: 3 } }))
+
+// Review of BUG-064: a full post history stopped the post after its request id was saved, so the
+// next try counted as a replay and, minutes later, was refused for good.
+test('a full post history stops a post before its request, and the next try starts clean', () => withPosting(async ({ publish, userData }) => {
+  await publish({ attemptId: 'attempt-history-seed' })
+  const file = historyPath(userData)
+  const original = fs.readFileSync(file, 'utf8')
+  const history = JSON.parse(original)
+  const template = history.posts[0]
+  const future = new Date(Date.now() + 3 * DAY).toISOString()
+  for (let i = 0; i < 300; i++) {
+    history.posts.push({ ...structuredClone(template), id: (0xabc000 + i).toString(16).padStart(24, '0'), status: 'scheduled', scheduledFor: future, timezone: 'UTC' })
+  }
+  fs.writeFileSync(file, JSON.stringify(history))
+  await assert.rejects(publish({ attemptId: 'attempt-history-full' }), /full of active posts/)
+  const journal = JSON.parse(fs.readFileSync(attemptPath(userData), 'utf8'))
+  const [, attempt] = journal.attempts.find(([id]) => id === 'attempt-history-full')
+  assert.equal(attempt.requestId, null, 'no request id is kept for a request never sent')
+
+  fs.writeFileSync(file, original)
+  const realNow = Date.now
+  Date.now = () => realNow() + 6 * MINUTE
+  try {
+    assert.equal((await publish({ attemptId: 'attempt-history-full' })).outcome, 'published')
+  } finally { Date.now = realNow }
+}, { clip: { seconds: 3 } }))
+
+// BUG-065: a try that reused an earlier upload had no upload step, so nothing looked at the cancel.
+test('Cancel during the checks before a reused upload stops the post; the upload is kept', () => withPosting(async ({ mock, posting, main, publish }) => {
+  mock.failNext('POST', '/api/v1/posts', 400, { error: 'platforms[0].platformSpecificData.title is invalid', type: 'invalid_request_error', code: 'invalid_field_value' })
+  await assert.rejects(publish({ attemptId: 'attempt-6500-reuse' }), /title is invalid/)
+  assert.equal(posting.state.uploads.length, 1)
+  const creates = mock.requestsTo('POST', '/api/v1/posts').length
+
+  const pending = publish({ attemptId: 'attempt-6500-reuse' })
+  main.posts.cancelUpload('attempt-6500-reuse')
+  await assert.rejects(pending, /Upload cancelled/)
+  assert.equal(mock.requestsTo('POST', '/api/v1/posts').length, creates, 'no create request was sent')
+  assert.equal(main.posts.listPosts().length, 0)
+
+  // Nothing was left in doubt: the next try reuses the upload and posts.
+  const posted = await publish({ attemptId: 'attempt-6500-reuse' })
+  assert.equal(posted.outcome, 'published')
+  assert.equal(posting.state.uploads.length, 1, 'no second upload')
 }, { clip: { seconds: 3 } }))
 
 test('a not-found cancellation cannot write into a newly selected workspace', () => withPosting(async ({ mock, main, accounts, publish }) => {

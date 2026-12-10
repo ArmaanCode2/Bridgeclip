@@ -50,7 +50,17 @@ export function isRunFavorite(outputDir: string): boolean {
 
 const MAX_JOB_OUTPUT_BYTES = 20 * 1024 * 1024
 
-async function readJobOutput(outputPath: string, libraryDir: string): Promise<{ data: JobOutput; modified: Date } | null> {
+interface FileIdentity { dev: number; ino: number; size: number; mtimeMs: number }
+
+/** The path, with any links followed, stays inside the library and is the file `file` describes. */
+function insideLibrary(outputPath: string, libraryDir: string, file: { dev: number; ino: number }): boolean {
+  const canonical = realpathSync(outputPath)
+  const rel = relative(realpathSync(libraryDir), canonical)
+  const current = statSync(canonical)
+  return !(isAbsolute(rel) || rel === '..' || rel.startsWith(`..${sep}`)) && file.dev === current.dev && file.ino === current.ino
+}
+
+async function readJobOutput(outputPath: string, libraryDir: string): Promise<{ data: JobOutput; modified: Date; identity: FileIdentity } | null> {
   const entry = lstatSync(outputPath)
   if (!entry.isFile() || entry.isSymbolicLink()) return null
   const handle = await open(outputPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
@@ -62,17 +72,54 @@ async function readJobOutput(outputPath: string, libraryDir: string): Promise<{ 
     const currentEntry = lstatSync(outputPath)
     if (!currentEntry.isFile() || currentEntry.isSymbolicLink() ||
         file.dev !== currentEntry.dev || file.ino !== currentEntry.ino) return null
-    const canonical = realpathSync(outputPath)
-    const library = realpathSync(libraryDir)
-    const rel = relative(library, canonical)
-    const current = statSync(canonical)
-    if (isAbsolute(rel) || rel === '..' || rel.startsWith(`..${sep}`) ||
-        file.dev !== current.dev || file.ino !== current.ino) return null
+    if (!insideLibrary(outputPath, libraryDir, file)) return null
     const data = parseJobOutput(JSON.parse(await handle.readFile('utf-8')))
-    return data ? { data, modified: file.mtime } : null
+    return data ? { data, modified: file.mtime, identity: { dev: file.dev, ino: file.ino, size: file.size, mtimeMs: file.mtimeMs } } : null
   } finally {
     await handle.close()
   }
+}
+
+/** What Jobs lists from a run's job_output.json. */
+interface RunSummary {
+  videoTitle: string
+  clipCount: number
+  editorProject: boolean
+  candidateCount: number | undefined
+  totalCostUsd: number | null
+  processingMs: number | null
+  modified: string
+}
+
+const summaries = new Map<string, FileIdentity & { summary: RunSummary }>()
+
+/**
+ * A run's summary, kept until its job_output.json changes (BUG-061), as readEditorProgress keeps
+ * the editor project's counts. A kept summary is used only when the file is still a regular file
+ * inside the library with the same identity; otherwise the file is opened and checked as before.
+ */
+async function readRunSummary(outputPath: string, libraryDir: string): Promise<RunSummary | null> {
+  const entry = lstatSync(outputPath)
+  if (!entry.isFile() || entry.isSymbolicLink()) return null
+  const kept = summaries.get(outputPath)
+  if (kept && kept.dev === entry.dev && kept.ino === entry.ino && kept.size === entry.size && kept.mtimeMs === entry.mtimeMs &&
+      insideLibrary(outputPath, libraryDir, entry)) return kept.summary
+  summaries.delete(outputPath)
+  const result = await readJobOutput(outputPath, libraryDir)
+  if (!result) return null
+  const { data } = result
+  const summary: RunSummary = {
+    videoTitle: data.source_video_title,
+    clipCount: data.clips.length,
+    editorProject: data.editor_project === true,
+    candidateCount: data.editor_project && typeof data.metrics?.planned_clip_count === 'number' ? data.metrics.planned_clip_count : undefined,
+    totalCostUsd: shownRunCost(data.metrics?.api_costs),
+    processingMs: typeof data.processing_time_seconds === 'number' ? Math.round(data.processing_time_seconds * 1000) : null,
+    modified: result.modified.toISOString()
+  }
+  summaries.set(outputPath, { ...result.identity, summary })
+  if (summaries.size > 1000) summaries.delete(summaries.keys().next().value!)
+  return summary
 }
 
 export function ensureOutputDir(baseDir: string): void {
@@ -95,23 +142,21 @@ export async function getJobHistory(baseDir: string, activeJobIds: ReadonlySet<s
       const durationMs = record?.finishedAt
         ? Math.max(0, Date.parse(record.finishedAt) - Date.parse(record.startedAt)) : null
       try {
-        const result = await readJobOutput(outputPath, baseDir)
-        if (!result) throw new Error('Unsupported result file')
-        const { data } = result
-        const costs = data.metrics?.api_costs
+        const summary = await readRunSummary(outputPath, baseDir)
+        if (!summary) throw new Error('Unsupported result file')
         entries.push({
           favorite: isRunFavorite(join(baseDir, dir.name)),
           jobId: dir.name,
-          date: record?.startedAt ?? result.modified.toISOString(),
-          videoTitle: data.source_video_title,
-          clipCount: data.clips.length,
-          editorProject: data.editor_project === true,
-          candidateCount: data.editor_project && typeof data.metrics?.planned_clip_count === 'number' ? data.metrics.planned_clip_count : undefined,
+          date: record?.startedAt ?? summary.modified,
+          videoTitle: summary.videoTitle,
+          clipCount: summary.clipCount,
+          editorProject: summary.editorProject,
+          candidateCount: summary.candidateCount,
           status: 'completed',
           outputDir: join(baseDir, dir.name),
-          totalCostUsd: shownRunCost(costs),
-          finishedAt: record?.finishedAt ?? result.modified.toISOString(),
-          durationMs: durationMs ?? (typeof data.processing_time_seconds === 'number' ? Math.round(data.processing_time_seconds * 1000) : null),
+          totalCostUsd: summary.totalCostUsd,
+          finishedAt: record?.finishedAt ?? summary.modified,
+          durationMs: durationMs ?? summary.processingMs,
           errorMessage: null
         })
       } catch (error) {

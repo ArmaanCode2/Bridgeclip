@@ -27,7 +27,12 @@ const bundled = buildSync({
       export { usePostsStore } from './src/renderer/store/use-posts-store';
       export { useAccountsStore } from './src/renderer/store/use-accounts-store';
       export { useSettingsStore } from './src/renderer/store/use-settings-store';
-      export { parseJobOutput } from './src/shared/job-output';`,
+      export { parseJobOutput } from './src/shared/job-output';
+      export { formatScheduled } from './src/renderer/components/PostDialog';
+      export { postSendingStage } from './src/renderer/lib/post-progress';
+      export { rebaseDraft, changedElsewhere, withEnabled } from './src/renderer/lib/automation-draft';
+      export { registerUnsavedWork, unsavedKinds, saveAllUnsavedWork } from './src/renderer/lib/unsaved-work';
+      export { SettingDraft } from './src/renderer/lib/setting-draft';`,
     resolveDir: path.resolve(__dirname, '..'),
     loader: 'ts'
   },
@@ -58,7 +63,8 @@ new Function('module', 'exports', 'require', bundled)(mod, mod.exports, require)
 const {
   localFileUrl, youtubeId, sourceLabel, errorMessage, clipFilePath, SourcePicker, chooseLocalVideo, ClipList, PostsPage, AccountsPage, SettingsPage,
   SettingsLoadError, UnreadableKeysNotice, AutomationAccountChips, PhaseRow, approveBlock, ModelRow, canDeleteRun, restartRequestFor,
-  usePostsStore, useAccountsStore, useSettingsStore, parseJobOutput
+  usePostsStore, useAccountsStore, useSettingsStore, parseJobOutput, formatScheduled, postSendingStage, rebaseDraft, changedElsewhere, withEnabled,
+  registerUnsavedWork, unsavedKinds, saveAllUnsavedWork, SettingDraft
 } = mod.exports
 
 const HOSTILE_TEXT = '<img src=x onerror=alert(1)>"onmouseover="alert(2)'
@@ -459,4 +465,168 @@ test('a refused file shows the reason main gives; a failure without one keeps th
   } finally {
     delete window.bridgeclip.dialog
   }
+})
+
+/** Runs `check` with the computer's time zone set to `zone`. Node re-reads TZ when it is assigned. */
+function inTimeZone(zone, check) {
+  const previous = process.env.TZ
+  process.env.TZ = zone
+  try { check() } finally {
+    if (previous === undefined) delete process.env.TZ
+    else process.env.TZ = previous
+  }
+}
+
+// BUG-069: the clock time was the computer's while the label named the post's saved zone.
+test('a scheduled time saved in another zone shows that zone\'s clock time, then the local time', () => {
+  inTimeZone('Asia/Kolkata', () => {
+    // 13:30 UTC is 9:30 AM in New York (EDT) and 7:00 PM in India.
+    assert.match(formatScheduled('2026-10-02T13:30:00.000Z', 'America/New_York'), /^Fri, Oct 2, 9:30\sAM EDT \(7:00\sPM your time\)$/)
+    // When the local day differs, the local part names its own day.
+    assert.match(formatScheduled('2026-10-03T01:30:00.000Z', 'America/New_York'), /^Fri, Oct 2, 9:30\sPM EDT \(Sat, Oct 3, 7:00\sAM your time\)$/)
+    // The computer's own zone, or another name for it, needs no label.
+    assert.match(formatScheduled('2026-10-02T13:30:00.000Z', 'Asia/Kolkata'), /^Fri, Oct 2, 7:00\sPM$/)
+    assert.match(formatScheduled('2026-10-02T13:30:00.000Z', 'Asia/Calcutta'), /^Fri, Oct 2, 7:00\sPM$/)
+    assert.match(formatScheduled('2026-10-02T13:30:00.000Z'), /^Fri, Oct 2, 7:00\sPM$/)
+    // A zone name this computer does not know falls back to the local time, unlabelled.
+    assert.match(formatScheduled('2026-10-02T13:30:00.000Z', 'Mars/Olympus_Mons'), /^Fri, Oct 2, 7:00\sPM$/)
+  })
+})
+
+// BUG-065: the dialog showed an upload bar and Cancel upload until publishing began, even when no upload ran.
+test('the Post dialog shows an upload only once main reports one', () => {
+  assert.equal(postSendingStage(null), 'preparing')
+  assert.equal(postSendingStage({ attemptId: 'a', phase: 'uploading', transferred: 0, total: 10 }), 'uploading')
+  assert.equal(postSendingStage({ attemptId: 'a', phase: 'publishing', transferred: 10, total: 10 }), 'publishing')
+})
+
+// BUG-070: the draft was copied once, so an Assistant change showed as unsaved and Save wrote the old values back.
+test('an automation saved elsewhere: an untouched draft follows it; an edited draft is kept and flagged', () => {
+  const saved = { name: 'Daily', enabled: true, profileId: 'p1', metadataMode: 'manual', accounts: [], times: ['09:00'], timezone: 'UTC', youtubeVisibility: 'public', youtubeMadeForKids: false }
+  const paused = { ...saved, enabled: false }
+
+  const followed = rebaseDraft(saved, saved, paused)
+  assert.deepEqual(followed, { draft: paused, base: paused })
+  assert.equal(changedElsewhere(followed.draft, followed.base, paused), false)
+
+  // Nothing new (a poll returns an equal copy): the same objects come back, so nothing re-renders.
+  const unchanged = rebaseDraft(saved, saved, { ...saved })
+  assert.equal(unchanged.draft, saved)
+  assert.equal(unchanged.base, saved)
+
+  const edited = { ...saved, times: ['09:00', '18:00'] }
+  const kept = rebaseDraft(edited, saved, paused)
+  assert.equal(kept.draft, edited, 'the person’s edits stay')
+  assert.equal(kept.base, saved)
+  assert.equal(changedElsewhere(kept.draft, kept.base, paused), true)
+  assert.equal(changedElsewhere(edited, saved, saved), false, 'edits alone are only unsaved')
+
+  // Edited to exactly what was saved elsewhere: nothing is left to save.
+  const met = rebaseDraft(paused, saved, { ...paused })
+  assert.deepEqual(met, { draft: paused, base: paused })
+
+  // The on/off switch saves only that field. It must not count the other change as seen, or Save
+  // would still write the old values back, now without a warning.
+  const elsewhere = { ...saved, times: ['07:00'] }
+  const toggled = { draft: withEnabled(edited, false), base: withEnabled(saved, false) }
+  assert.equal(toggled.draft.enabled, false)
+  assert.deepEqual(toggled.draft.times, edited.times)
+  assert.equal(changedElsewhere(toggled.draft, toggled.base, { ...elsewhere, enabled: false }), true)
+  const untouched = { draft: withEnabled(saved, false), base: withEnabled(saved, false) }
+  assert.equal(changedElsewhere(untouched.draft, untouched.base, paused), false)
+  assert.deepEqual(untouched.draft, paused)
+})
+
+// BUG-062: typed Settings text saved only on blur, so a shortcut or a close could drop it.
+test('unsaved work: main hears which kinds are unsaved, and Save before closing saves all of it', async () => {
+  const reports = []
+  window.bridgeclip.app = { setUnsavedWork: async (kinds) => { reports.push(kinds) } }
+  const unregister = []
+  try {
+    let editorDirty = true
+    const saved = []
+    unregister.push(registerUnsavedWork({ kind: 'editor', dirty: () => editorDirty, save: async () => { saved.push('editor'); editorDirty = false } }))
+    let settingsDirty = false
+    unregister.push(registerUnsavedWork({ kind: 'settings', dirty: () => settingsDirty, save: async () => { saved.push('settings'); settingsDirty = false } }))
+    assert.deepEqual(unsavedKinds(), ['editor'])
+    assert.deepEqual(reports.at(-1), ['editor'])
+    settingsDirty = true
+    assert.deepEqual(unsavedKinds(), ['editor', 'settings'])
+
+    assert.equal(await saveAllUnsavedWork(), true)
+    assert.deepEqual(saved.sort(), ['editor', 'settings'])
+    assert.deepEqual(unsavedKinds(), [])
+    assert.deepEqual(reports.at(-1), [], 'main hears that nothing is left unsaved')
+
+    // A save that fails keeps the window open: the result is false and the work stays unsaved.
+    settingsDirty = true
+    unregister.push(registerUnsavedWork({ kind: 'settings', dirty: () => true, save: async () => { throw new Error('Enter a full URL') } }))
+    assert.equal(await saveAllUnsavedWork(), false)
+    assert.deepEqual(unsavedKinds(), ['settings'])
+  } finally {
+    for (const stop of unregister) stop()
+    delete window.bridgeclip.app
+  }
+  assert.deepEqual(unsavedKinds(), [], 'unregistered work no longer counts')
+})
+
+test('a typed Settings value saves once, reads clean the moment it is saved, and refuses an invalid value', async () => {
+  const commits = []
+  const errors = []
+  let answer = null
+  let release
+  const draft = new SettingDraft('old terms', {
+    normalize: (text) => text.trim(),
+    validate: (value) => value.includes(' ') && value.startsWith('http') ? 'Enter a URL without spaces.' : null,
+    commit: async (value) => { commits.push(value); await new Promise((resolve) => { release = resolve }); return answer },
+    onError: (error) => errors.push(error)
+  })
+  assert.equal(draft.dirty(), false)
+  draft.type('  old terms ')
+  assert.equal(draft.dirty(), false, 'surrounding spaces are not a change')
+
+  draft.type('new terms')
+  assert.equal(draft.dirty(), true)
+  // Blur, then the field unmounts (or the window closes) while the first save runs: one save.
+  const blur = draft.save()
+  const unmount = draft.save()
+  assert.equal(commits.length, 1)
+  release()
+  await Promise.all([blur, unmount])
+  assert.deepEqual(commits, ['new terms'])
+  assert.equal(draft.dirty(), false, 'clean before the saved settings come back from main')
+  await draft.save()
+  assert.equal(commits.length, 1, 'nothing left to save')
+
+  // Main refuses the value: the save fails, the error reaches the field and the text stays unsaved.
+  draft.type('refused terms')
+  answer = 'Could not save this setting'
+  const refused = draft.save()
+  release()
+  await assert.rejects(refused, /Could not save this setting/)
+  assert.equal(draft.dirty(), true)
+  assert.equal(errors.at(-1), 'Could not save this setting')
+
+  // An invalid value is never sent.
+  draft.type('http://bad host')
+  assert.equal(draft.valid(), false)
+  await assert.rejects(draft.save(), /without spaces/)
+  assert.equal(commits.length, 2)
+  assert.equal(draft.dirty(), true)
+
+  // Main saves its own form of the text (one term per line) and that value comes back before the
+  // save resolves: the field shows it and reads clean.
+  const normalising = new SettingDraft('A', {
+    commit: async () => { normalising.reset('A\nB'); return null },
+    onError: () => {}
+  })
+  normalising.type('A, B')
+  await normalising.save()
+  assert.equal(normalising.value, 'A\nB')
+  assert.equal(normalising.dirty(), false)
+
+  // The saved value changed (loaded again, or saved elsewhere): the field shows it, clean.
+  draft.reset('from main')
+  assert.equal(draft.value, 'from main')
+  assert.equal(draft.dirty(), false)
 })

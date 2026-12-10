@@ -190,6 +190,41 @@ test('Jobs marks review runs as Editing until every candidate is baked or discar
     await row(run.title).waitFor()
     assert.equal(await row(run.title).locator('[aria-label^="Editing:"]').count(), 0)
   }
+  // BUG-061: every history reload brought new entry objects, and each editor row asked main for its
+  // progress again. Count both requests, then reload history the ways the page does on its own.
+  await new Promise((resolve) => setTimeout(resolve, 500))
+  const counting = await app.evaluate(({ ipcMain }) => {
+    const handlers = ipcMain._invokeHandlers
+    if (!(handlers instanceof Map)) return false
+    globalThis.ipcCounts = { 'editor:progress': 0, 'history:list': 0 }
+    for (const channel of Object.keys(globalThis.ipcCounts)) {
+      const original = handlers.get(channel)
+      handlers.set(channel, (...args) => { globalThis.ipcCounts[channel]++; return original(...args) })
+    }
+    return true
+  })
+  assert.ok(counting, 'Electron keeps invoke handlers in ipcMain._invokeHandlers')
+  const counts = () => app.evaluate(() => ({ ...globalThis.ipcCounts }))
+  const historyReload = async (count) => {
+    const deadline = Date.now() + 10_000
+    while ((await counts())['history:list'] < count) {
+      if (Date.now() > deadline) throw new Error(`history was not reloaded (${count})`)
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+    await new Promise((resolve) => setTimeout(resolve, 750)) // the rows render the reply
+  }
+  // A job starting reloads history.
+  const startedAt = new Date().toISOString()
+  await app.evaluate(({ BrowserWindow }, job) => BrowserWindow.getAllWindows()[0].webContents.send('jobs:update', job), {
+    id: '44444444-4444-4444-8444-444444444444', revision: 1, status: 'downloading', outputDir: path.join(library, 'reload-run'), output: null,
+    request: { videoUrl: 'reload.mp4' }, percent: 10, step: '', clipsDone: 0, clipsTotal: 0, error: null, errorHint: null,
+    queuedAt: startedAt, startedAt, finishedAt: null })
+  await historyReload(1)
+  assert.equal((await counts())['editor:progress'], 0, 'a history reload does not ask for editor progress again')
+  // So does the window regaining focus.
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await historyReload(2)
+  assert.equal((await counts())['editor:progress'], 0)
   if (process.env.BRIDGECLIP_E2E_SHOTS) {
     fs.mkdirSync(process.env.BRIDGECLIP_E2E_SHOTS, { recursive: true })
     await page.screenshot({ path: path.join(process.env.BRIDGECLIP_E2E_SHOTS, 'jobs-editing.png') })

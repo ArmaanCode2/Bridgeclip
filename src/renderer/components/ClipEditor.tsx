@@ -1,5 +1,6 @@
 import { SavedStageTimings } from './StageBreakdown'
 import { registerNavigationCommit } from '../lib/navigation'
+import { registerUnsavedWork, reportUnsavedWork } from '../lib/unsaved-work'
 import { nextCaptionRange } from '../lib/caption-ranges'
 import { createEditHistory, createGestures, editorShortcut, splitRanges, startTrimDrag } from '../lib/editor-history'
 import { cloneElement, isValidElement, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
@@ -156,18 +157,15 @@ export function ClipEditor({ outputDir, leading, onExports }: { outputDir: strin
   // Flush in-memory edits on page navigation; main owns the durable write.
   useEffect(() => () => { void save().catch(() => {}) }, [save])
   // Unsaved edits block unload; main then asks Save / Discard / Cancel and,
-  // for Save, asks this editor to save before it continues the close.
-  useEffect(() => {
-    const prevent = (event: BeforeUnloadEvent): void => { if (keyRef.current !== savedKey.current) event.preventDefault() }
-    window.addEventListener('beforeunload', prevent)
-    return () => window.removeEventListener('beforeunload', prevent)
-  }, [])
-  useEffect(() => getApi().editor.onSaveBeforeClose?.(() => {
-    void save().then(() => getApi().editor.closeReady(true), (e) => {
-      setError(errorMessage(e))
-      return getApi().editor.closeReady(false)
-    }).catch(() => {})
+  // for Save, the app saves this editor (and any other unsaved work) before the close continues.
+  useEffect(() => registerUnsavedWork({
+    kind: 'editor',
+    // Nothing can be edited, or saved, before the project loads.
+    dirty: () => sessionRef.current !== null && keyRef.current !== savedKey.current,
+    save: async () => { try { await save() } catch (e) { setError(errorMessage(e)); throw e } }
   }), [save])
+  // Main names the unsaved work in its prompt; each edit and each save can change it.
+  useEffect(() => { reportUnsavedWork() }, [key, session])
 
   /** One undo step before the selected clip changes. Every edit path, the drags too, takes it here (BUG-059). */
   const pushUndo = (): void => { setUndo(book.step(edits, selected)); setRedo([]) }

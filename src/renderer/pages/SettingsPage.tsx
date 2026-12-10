@@ -4,6 +4,7 @@ import { ArrowUpRight, BookA, Check, ChevronDown, Cpu, Crop, FolderOpen, Gavel, 
 import { useSettingsStore } from '../store/use-settings-store'
 import { useChangelogStore } from '../store/use-changelog-store'
 import { useApiKeyDrafts } from '../hooks/use-api-key-drafts'
+import { useSettingDraft } from '../hooks/use-setting-draft'
 import { getApi } from '../lib/ipc'
 import { cn, errorMessage, isMac } from '../lib/utils'
 import { APP_NAME, APP_VERSION, BRIDGEMIND_URL, ISSUES_URL, LICENSE_NAME, PROVIDER_LINKS, REPO_URL } from '../config/brand'
@@ -51,14 +52,18 @@ export function SettingsPage({ showUpdates = 0 }: { showUpdates?: number }): Rea
     getApi().system.isPackaged().then(setIsPackaged).catch(() => {})
   }, [])
 
-  const commit = async (patch: Partial<ClipSettings>, recheck = false): Promise<void> => {
+  /** Saves; the error shows in the header and comes back, so a close waiting on the save stays open. */
+  const commit = async (patch: Partial<ClipSettings>, recheck = false): Promise<string | null> => {
     try {
       await save(patch)
       setSaveError(null)
       setSavedAt(Date.now())
       if (recheck) checkTools()
+      return null
     } catch (err) {
-      setSaveError(errorMessage(err, 'Could not save settings'))
+      const message = errorMessage(err, 'Could not save settings')
+      setSaveError(message)
+      return message
     }
   }
 
@@ -592,18 +597,18 @@ function OutputFolder({ value, onCommit }: { value: string; onCommit: (dir: stri
   )
 }
 
-function VocabularyField({ value, onCommit }: { value: string; onCommit: (value: string) => void }): React.JSX.Element {
-  const [draft, setDraft] = useState(value)
-  useEffect(() => setDraft(value), [value])
+function VocabularyField({ value, onCommit }: { value: string; onCommit: (value: string) => Promise<string | null> }): React.JSX.Element {
+  // Saves on blur, on a page shortcut and before the window closes (BUG-062).
+  const { text, setText, save } = useSettingDraft(value, { commit: onCommit })
   return (
     <div className="mt-4">
       <TextArea
         rows={4}
-        value={draft}
+        value={text}
         placeholder={'GPT 6 Sol\nOpus 5.5\nBridgeMind'}
         aria-label="Custom vocabulary"
-        onChange={(e) => setDraft(e.target.value)}
-        onBlur={() => draft !== value && onCommit(draft)}
+        onChange={(e) => setText(e.target.value)}
+        onBlur={() => void save().catch(() => {})}
       />
       <p className="mt-2 px-1 text-xs text-ink-subtle">Up to five words per term. Applies to new transcriptions; generated metadata uses it right away.</p>
     </div>
@@ -619,18 +624,17 @@ function DevPathField({
   label: string
   value: string
   placeholder: string
-  onCommit: (value: string) => void
+  onCommit: (value: string) => Promise<string | null>
 }): React.JSX.Element {
-  const [draft, setDraft] = useState(value)
-  useEffect(() => setDraft(value), [value])
+  const { text, setText, save } = useSettingDraft(value, { normalize: (typed) => typed.trim(), commit: onCommit })
   return (
     <Field label={label} hint="Developer builds only">
       <TextInput
         mono
-        value={draft}
+        value={text}
         placeholder={placeholder}
-        onChange={(e) => setDraft(e.target.value)}
-        onBlur={() => draft.trim() !== value && onCommit(draft.trim())}
+        onChange={(e) => setText(e.target.value)}
+        onBlur={() => void save().catch(() => {})}
         onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
       />
     </Field>

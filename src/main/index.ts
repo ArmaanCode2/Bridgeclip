@@ -1,4 +1,5 @@
 import { awaitEditorSaveBeforeClose, stopEditorsForQuit } from './clip-editor'
+import { clearUnsavedWork, unsavedCloseMessage, unsavedWork, type UnsavedKind } from './unsaved-work'
 import { app, BrowserWindow, dialog, nativeTheme, shell, protocol } from 'electron'
 import { extname, join } from 'path'
 import { mkdirSync } from 'fs'
@@ -108,7 +109,7 @@ app.on('before-quit', () => {
   holdAgyGateForQuit()
 })
 
-function unsavedEditsChoice(window: BrowserWindow): 'save' | 'discard' | 'cancel' {
+function unsavedEditsChoice(window: BrowserWindow, kinds: readonly UnsavedKind[]): 'save' | 'discard' | 'cancel' {
   if (hiddenForTests) {
     // A native dialog would hang scripted runs; tests pick the answer.
     const choice = process.env.BRIDGECLIP_E2E_UNLOAD_CHOICE
@@ -116,8 +117,7 @@ function unsavedEditsChoice(window: BrowserWindow): 'save' | 'discard' | 'cancel
   }
   const response = dialog.showMessageBoxSync(window, {
     type: 'warning', buttons: ['Save', 'Discard', 'Cancel'], defaultId: 0, cancelId: 2, noLink: true,
-    message: 'Save your clip edits?',
-    detail: 'Your latest changes in the clip editor are not saved yet. If you discard them, the editor reopens at your last save.'
+    ...unsavedCloseMessage(kinds)
   })
   return (['save', 'discard', 'cancel'] as const)[response] ?? 'cancel'
 }
@@ -169,15 +169,19 @@ function createWindow(): void {
     mainWindow = null
   })
 
-  // The editor blocks unload while edits are unsaved. Without this handler
-  // Electron silently cancels the close (and a quit), so ask what to do.
+  // The renderer blocks unload while clip edits or typed Settings text are unsaved. Without this
+  // handler Electron silently cancels the close (and a quit), so ask what to do.
   const window = mainWindow
   window.on('close', () => { if (closeIntent !== 'quit') closeIntent = 'close' })
+  // A reload starts the renderer over, with nothing unsaved reported yet.
+  window.webContents.on('did-start-loading', clearUnsavedWork)
   window.webContents.on('will-prevent-unload', (event) => {
     const intent = closeIntent ?? 'reload'
     closeIntent = null
-    const choice = unsavedEditsChoice(window)
-    logger.info('editor.unsavedClose', { intent, choice })
+    const kinds = unsavedWork()
+    const choice = unsavedEditsChoice(window, kinds)
+    // The logger keeps plain strings only, so the kinds are joined.
+    logger.info('editor.unsavedClose', { intent, choice, unsaved: kinds.join('+') || 'unreported' })
     if (choice === 'discard') { event.preventDefault(); return }
     if (choice === 'save') {
       awaitEditorSaveBeforeClose(() => {

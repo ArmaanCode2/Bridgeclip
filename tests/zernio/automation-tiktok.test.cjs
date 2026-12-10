@@ -151,6 +151,52 @@ test('ordinary TikTok preflight failures keep the due slot reserved', () => with
   assert.equal(posting.state.uploads.length, 0, 'an ordinary failed attempt cannot repeat during the same slot')
 }))
 
+// BUG-064: a clear refusal parked the clip in Needs review, and returning it cost its upload and TikTok approval.
+test('a platform rate limit keeps the clip queued with its TikTok approval, and the next run reuses the upload', () => withTikTokBank(async ({ api, id, contentId, request, mock, posting }) => {
+  const slot = { time: '12:00', date: '2026-09-25' }
+  const review = await api.prepareAutomationTikTokReview(id, contentId)
+  await api.approveAutomationTikTokReview(id, contentId, request(review.reviewId))
+  mock.failNext('POST', '/api/v1/posts', 429, { error: 'TikTok daily posting limit reached for this account.', type: 'rate_limit_error', platform: 'tiktok' })
+
+  const [limited] = await api.runAutomation(id, slot)
+  const clip = limited.content[0]
+  assert.equal(clip.status, 'queued')
+  assert.equal(clip.error, null)
+  assert.ok(clip.tiktokApproval, 'the TikTok approval is kept')
+  assert.match(limited.lastError, /daily posting limit/)
+  assert.equal(limited.lastSlots[slot.time], slot.date, 'a platform limit does not clear in seconds, so the slot stays used')
+  assert.equal(posting.state.uploads.length, 1)
+
+  const [posted] = await api.runAutomation(id)
+  assert.equal(posted.content[0].status, 'posted')
+  assert.equal(posting.state.uploads.length, 1, 'the upload was reused')
+}))
+
+test('Zernio’s shared request limit frees the slot; once it resets the same slot posts, reusing the upload (BUG-063)', () => withTikTokBank(async ({ api, id, contentId, request, mock, posting }) => {
+  const slot = { time: '12:00', date: '2026-09-25' }
+  const review = await api.prepareAutomationTikTokReview(id, contentId)
+  await api.approveAutomationTikTokReview(id, contentId, request(review.reviewId))
+  mock.failNext('POST', '/api/v1/posts', 429, {}, { 'Retry-After': '1', 'X-RateLimit-Remaining': '0' })
+
+  const [limited] = await api.runAutomation(id, slot)
+  assert.equal(limited.content[0].status, 'queued')
+  assert.equal(limited.content[0].error, null)
+  assert.ok(limited.content[0].tiktokApproval)
+  assert.equal(limited.lastSlots[slot.time], undefined, 'nothing was posted, so the slot is tried again')
+  const creates = mock.requestsTo('POST', '/api/v1/posts').length
+
+  // While the limit lasts, ticks are refused locally and send nothing.
+  await api.runAutomation(id, slot)
+  assert.equal(mock.requestsTo('POST', '/api/v1/posts').length, creates)
+  await new Promise((resolve) => setTimeout(resolve, 1100))
+
+  const [posted] = await api.runAutomation(id, slot)
+  assert.equal(posted.content[0].status, 'posted')
+  assert.equal(posted.lastSlots[slot.time], slot.date)
+  assert.equal(posting.state.uploads.length, 1, 'the upload was reused')
+  assert.equal(posting.state.creates.length, 1)
+}))
+
 test('changing and restoring TikTok targets invalidates the original open review', () => withTikTokBank(async ({ api, id, contentId, update, request, posting }) => {
   const review = await api.prepareAutomationTikTokReview(id, contentId)
   await api.updateAutomation(id, { ...update, enabled: false, accounts: [] })

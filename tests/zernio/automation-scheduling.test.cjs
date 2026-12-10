@@ -58,7 +58,7 @@ async function scheduledBank(t, colors) {
   const profile = mock.state.profiles[0]; const account = mock.addAccount('youtube', profile._id)
   await main.automations.updateAutomation(created.id, { name: created.name, enabled: true, profileId: profile._id, metadataMode: 'manual', timezone: 'UTC', times: ['12:00'], youtubeVisibility: 'unlisted', youtubeMadeForKids: false, accounts: [{ platform: 'youtube', accountId: account._id }] })
   await main.automations.addLibraryClipsToAutomation(created.id, run, colors.map((_, index) => index))
-  return { main, electron, posting, chat, run, id: created.id, bank: () => main.automations.listAutomations()[0] }
+  return { main, electron, mock, posting, chat, run, id: created.id, bank: () => main.automations.listAutomations()[0] }
 }
 
 test('a slot that comes due during a long enhancement posts when the lock frees, and a draft holds only its own clip', async (t) => {
@@ -196,6 +196,105 @@ test('a slot that found the queue empty is used up, so clips added a minute late
   await tickAt(f, Date.parse('2026-09-28T12:02:00Z'), slot)
   assert.equal(f.posting.state.uploads.length, 0, 'the clip added at 12:02 does not post in the 12:00 slot')
   assert.equal(f.bank().content.at(-1).status, 'queued')
+})
+
+// ---- BUG-063 / BUG-064: what a failed post does to the clip and the slot ----
+
+test('no connection on the first try of a due slot: the next tick posts the first queued clip, unmarked (BUG-063)', async (t) => {
+  const f = await scheduledBank(t, ['red', 'blue'])
+  const [first, second] = f.bank().content
+  let offline = true
+  f.mock.route({ method: 'GET', path: '/api/v1/profiles', handler: (ctx) => {
+    if (offline) { offline = false; ctx.req.socket.destroy(); return }
+    ctx.json(200, { profiles: ctx.state.profiles })
+  } })
+  const slot = { time: '12:00', date: '2026-09-28' }
+
+  await f.main.automations.runAutomation(f.id, slot)
+  let bank = f.bank()
+  assert.match(bank.lastError, /Could not reach Zernio/)
+  assert.equal(bank.content[0].status, 'queued')
+  assert.equal(bank.content[0].error, null, 'the clip is not marked, so it keeps its place')
+  assert.equal(bank.lastSlots['12:00'], undefined, 'nothing was sent, so the slot is tried again')
+  assert.equal(f.posting.state.uploads.length, 0)
+
+  await f.main.automations.runAutomation(f.id, slot)
+  bank = f.bank()
+  assert.equal(bank.content.find((item) => item.id === first.id).status, 'posted', 'the first queued clip is the one posted')
+  assert.equal(bank.content.find((item) => item.id === first.id).error, null)
+  assert.equal(bank.content.find((item) => item.id === second.id).status, 'queued')
+  assert.equal(bank.lastError, null)
+  assert.equal(bank.lastSlots['12:00'], slot.date)
+  assert.equal(f.posting.state.creates.length, 1)
+})
+
+test('a payment refusal keeps the clip in its place, with its upload, and uses the slot (BUG-064)', async (t) => {
+  const f = await scheduledBank(t, ['red', 'blue'])
+  const [first, second] = f.bank().content
+  f.mock.failNext('POST', '/api/v1/posts', 402, { error: 'Payment required', code: 'PAYMENT_REQUIRED' })
+  const today = { time: '12:00', date: '2026-09-28' }
+
+  await f.main.automations.runAutomation(f.id, today)
+  let bank = f.bank()
+  const held = bank.content.find((item) => item.id === first.id)
+  assert.equal(held.status, 'queued', 'Zernio answered, so nothing waits in Needs review')
+  assert.equal(held.error, null)
+  assert.ok(bank.lastError, 'the automation shows why')
+  assert.equal(bank.lastErrorAcknowledged, false)
+  assert.equal(bank.lastSlots['12:00'], today.date, 'the slot stays used until the account is sorted out')
+  await f.main.automations.runAutomation(f.id, today)
+  assert.equal(f.mock.requestsTo('POST', '/api/v1/posts').length, 1)
+
+  await f.main.automations.runAutomation(f.id, { time: '12:00', date: '2026-09-29' })
+  bank = f.bank()
+  assert.equal(bank.content.find((item) => item.id === first.id).status, 'posted', 'the next slot posts the same clip')
+  assert.equal(bank.content.find((item) => item.id === second.id).status, 'queued')
+  assert.equal(f.posting.state.uploads.length, 1, 'its upload was reused')
+})
+
+test('a passing failure does not bring back a clip warning the person dismissed (BUG-063)', async (t) => {
+  const f = await scheduledBank(t, ['red'])
+  const [clip] = f.bank().content
+  f.mock.failNext('POST', '/api/v1/posts', 400, { error: 'platforms[0].platformSpecificData.title is invalid', type: 'invalid_request_error', code: 'invalid_field_value' })
+  await f.main.automations.runAutomation(f.id)
+  assert.match(f.bank().content[0].error, /title is invalid/)
+  f.main.automations.acknowledgeAutomationWarnings(f.id, clip.id)
+  assert.equal(f.bank().content[0].warningsAcknowledged, true)
+
+  let offline = true
+  f.mock.route({ method: 'GET', path: '/api/v1/profiles', handler: (ctx) => {
+    if (offline) { offline = false; ctx.req.socket.destroy(); return }
+    ctx.json(200, { profiles: ctx.state.profiles })
+  } })
+  await f.main.automations.retryAutomationContent(f.id, clip.id)
+  const bank = f.bank()
+  assert.match(bank.lastError, /Could not reach Zernio/)
+  assert.match(bank.content[0].error, /title is invalid/, 'the clip keeps its own last error')
+  assert.equal(bank.content[0].warningsAcknowledged, true, 'and stays dismissed')
+})
+
+test('an account refusal on a retried clip keeps that clip marked, with its Retry (BUG-064)', async (t) => {
+  const f = await scheduledBank(t, ['red'])
+  const [clip] = f.bank().content
+  f.mock.failNext('POST', '/api/v1/posts', 400, { error: 'platforms[0].platformSpecificData.title is invalid', type: 'invalid_request_error', code: 'invalid_field_value' })
+  await f.main.automations.runAutomation(f.id)
+  assert.match(f.bank().content[0].error, /title is invalid/)
+  f.mock.failNext('POST', '/api/v1/posts', 402, { error: 'Payment required', code: 'PAYMENT_REQUIRED' })
+  await f.main.automations.retryAutomationContent(f.id, clip.id)
+  const bank = f.bank()
+  assert.equal(bank.content[0].status, 'queued')
+  assert.match(bank.content[0].error, /title is invalid/, 'the clip keeps its own last error')
+  assert.notEqual(bank.lastError, null)
+})
+
+test('a create request whose connection drops after sending still waits in Needs review (BUG-064 keeps this)', async (t) => {
+  const f = await scheduledBank(t, ['red'])
+  f.mock.route({ method: 'POST', path: '/api/v1/posts', handler: (ctx) => { ctx.req.socket.destroy() } })
+  await f.main.automations.runAutomation(f.id, { time: '12:00', date: '2026-09-28' })
+  const bank = f.bank()
+  assert.equal(bank.content[0].status, 'needs_review')
+  assert.match(bank.content[0].error, /didn’t confirm the post/)
+  assert.equal(bank.lastSlots['12:00'], '2026-09-28')
 })
 
 test('a slot missed while the app was closed still posts in its grace period (BUG-011 keeps this)', async (t) => {

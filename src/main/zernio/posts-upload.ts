@@ -19,6 +19,9 @@ export class ZernioUploadCancelledError extends ZernioApiError {
   }
 }
 
+/** Sending the clip to Zernio's storage failed. `status` is storage's (0 when the connection broke), not Zernio's API's. */
+export class ZernioStorageError extends ZernioApiError {}
+
 const STALL_MS = 60_000
 /** Once every byte is sent, storage gets this long to confirm. */
 const CONFIRM_MS = 120_000
@@ -110,11 +113,11 @@ export async function putFile(uploadUrl: string, source: FileHandle, options: Up
       ...(dispatcher ? { dispatcher } : {})
     } as RequestInit & { duplex: 'half'; dispatcher?: Agent })
     await readResponseText(response, 64 * 1024)
-    if (!response.ok) throw new ZernioApiError(`Uploading the clip to Zernio's storage failed (HTTP ${response.status}).`, response.status)
+    if (!response.ok) throw new ZernioStorageError(`Uploading the clip to Zernio's storage failed (HTTP ${response.status}).`, response.status)
   } catch (error) {
     if (error instanceof ZernioApiError) throw error
     if (options.signal?.aborted) throw new ZernioUploadCancelledError()
-    throw new ZernioApiError(
+    throw new ZernioStorageError(
       stalled ? 'The upload stalled. Check your connection and try again.' : 'The upload was interrupted. Check your connection and try again.',
       0
     )

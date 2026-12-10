@@ -10,8 +10,9 @@ import { assertMediaPath, openAuthorizedMedia } from '../security'
 import { resolveBinary } from '../tools'
 import { logger } from '../logger'
 import { getClient, onZernioReset, readCachedOverview } from './service'
-import { ZernioApiError, ZernioDuplicatePostError, type CreatedPost, type ZernioClient } from './client'
-import { putFile, videoContentType } from './posts-upload'
+import { throwIfRateLimited, ZernioApiError, ZernioDuplicatePostError, type CreatedPost, type ZernioClient } from './client'
+import { putFile, videoContentType, ZernioUploadCancelledError } from './posts-upload'
+import { markNothingPosted, PostBlockedError } from './post-failure'
 import {
   applyZernioPost,
   buildCreatePostBody,
@@ -27,8 +28,8 @@ import {
   SCHEDULE_SAFETY_MARGIN_MS,
   TIKTOK_LEGAL_LINKS,
   UPLOAD_RETENTION_MS,
-  checkCaption,
   checkClip,
+  checkTargetCaption,
   isValidTimeZone,
   scheduleError,
   type ClipMediaInfo,
@@ -231,7 +232,11 @@ function isRetryable(error: unknown): boolean {
   return error instanceof ZernioApiError && !(error instanceof ZernioDuplicatePostError) && (error.status === 0 || error.status >= 500)
 }
 
-async function createWithRetry(client: ZernioClient, body: Record<string, unknown>, requestId: string, requestStartedAt: number, timeoutMs: number, generation: number, attemptState: Attempt): Promise<CreatedPost> {
+async function createWithRetry(client: ZernioClient, body: Record<string, unknown>, requestId: string, requestStartedAt: number, timeoutMs: number, generation: number, attemptState: Attempt, replaying: boolean): Promise<CreatedPost> {
+  // A post with this request id may exist while an earlier request with it got no answer or a 5xx:
+  // one from an earlier try (`replaying`) or from this loop. Until then, a refusal proves no post
+  // exists, and the automation can keep the clip queued instead of holding it for review (BUG-064).
+  let uncertain = replaying
   // A previous invocation may have stopped before Retry-After elapsed. A
   // repeat click with the same attempt must respect the same provider clock.
   const previousWait = Math.max(0, (attemptState.retryAfterAt ?? 0) - Date.now())
@@ -246,9 +251,16 @@ async function createWithRetry(client: ZernioClient, body: Record<string, unknow
     if (Date.now() - requestStartedAt >= REQUEST_REPLAY_SAFE_MS) {
       throw new Error('Zernio’s safe retry window ended. Check your Zernio dashboard before starting a new post.')
     }
+    // The client checks Zernio's shared request limit too; checked here, a refusal is known to be unsent.
+    try { throwIfRateLimited() } catch (error) {
+      logger.warn('zernio.post.request.blocked', { operation: 'posts', status: 429, scope: 'api' })
+      throw uncertain ? error : markNothingPosted(error)
+    }
     try {
       return await client.createPost(body, requestId, timeoutMs)
     } catch (error) {
+      if (isRetryable(error)) uncertain = true
+      else if (!uncertain && error instanceof ZernioApiError && !(error instanceof ZernioDuplicatePostError) && error.status >= 400 && error.status < 500) markNothingPosted(error)
       const retryAfterMs = error instanceof ZernioApiError && error.status === 503
         ? (error.retryAfterSeconds ?? 0) * 1000
         : 0
@@ -327,10 +339,10 @@ async function resolveTargets(client: ZernioClient, requested: PostClipRequest['
   if (found.some((account) => !account)) found = match(await client.listAccounts())
   return requested.map((target, i) => {
     const account = found[i]
-    if (!account) throw new Error(`That ${platformLabel(target.platform)} account is no longer connected. Refresh Accounts and try again.`)
+    if (!account) throw new PostBlockedError(`That ${platformLabel(target.platform)} account is no longer connected. Refresh Accounts and try again.`)
     if (!isPostableAccount(account)) {
       const who = account.username ? `${platformLabel(target.platform)} @${account.username}` : platformLabel(target.platform)
-      throw new Error(`Reconnect or check ${who} on the Accounts page before posting to it.`)
+      throw new PostBlockedError(`Reconnect or check ${who} on the Accounts page before posting to it.`)
     }
     return { ...target, handle: account.username ? `@${account.username}` : account.displayName }
   })
@@ -399,7 +411,7 @@ async function publish(request: PostClipRequest, signal: AbortSignal, notify: (p
   const problems: string[] = []
   for (const target of request.targets) {
     const platform = target.platform
-    const caption = checkCaption(platform, target.customContent ?? request.caption)
+    const caption = checkTargetCaption(platform, target.customContent, request.caption)
     const clips = platform === 'tiktok'
       ? tiktokInfos.map((info) => {
         const blocking = checkClip('tiktok', media, { tiktokMaxSec: info.maxVideoDurationSec }).blocking
@@ -439,6 +451,9 @@ async function publish(request: PostClipRequest, signal: AbortSignal, notify: (p
       logger.info('zernio.post.uploaded', { bytes: authorized.size, seconds: Math.round((Date.now() - started) / 1000) })
     } finally { await authorized.handle.close() }
   }
+  // Cancel holds until the create request starts, also on a try that reuses an earlier upload and
+  // so has no upload step to notice it (BUG-065). No request id is saved yet: nothing is in doubt.
+  if (signal.aborted) throw new ZernioUploadCancelledError()
 
   if (request.timing.mode === 'schedule' && Date.parse(request.timing.scheduledFor) < Date.now() + 60_000) {
     throw new Error('The scheduled time passed while the clip uploaded. Pick a later time and post again; the upload is kept.')
@@ -456,6 +471,8 @@ async function publish(request: PostClipRequest, signal: AbortSignal, notify: (p
   if (attempt.requestId && attempt.requestStartedAt && Date.now() - attempt.requestStartedAt >= REQUEST_REPLAY_SAFE_MS) {
     throw new Error('Zernio’s safe retry window ended. Check your Zernio dashboard before starting a new post.')
   }
+  // A kept request id got no answer before: this try replays that request.
+  const replaying = attempt.requestId !== null
   if (attempt.payloadKey !== payloadKey || !attempt.requestId) {
     attempt.requestId = randomUUID()
     attempt.payloadKey = payloadKey
@@ -492,12 +509,22 @@ async function publish(request: PostClipRequest, signal: AbortSignal, notify: (p
   // Fail before Zernio creates the post if its response could not be kept
   // locally. The reservation includes the largest fields accepted by the
   // history parser, so provider text and links cannot exhaust the cache.
-  const releaseHistoryReservation = posts().reserveActive(base)
+  let releaseHistoryReservation: () => void
+  try { releaseHistoryReservation = posts().reserveActive(base) } catch (error) {
+    // Nothing was sent. If an earlier request with this id went unanswered, its post may exist, so
+    // that stays as it was. Otherwise the id made for this try is dropped, so the next try starts
+    // clean, and nothing about this clip is wrong.
+    if (replaying) throw error
+    attempt.requestId = null
+    attempt.requestStartedAt = null
+    saveAttempts()
+    throw new PostBlockedError(error instanceof Error ? error.message : 'Post history is full. Finish or cancel a post before adding another.')
+  }
 
   try {
     let created: CreatedPost
     try {
-      created = await createWithRetry(client, body, attempt.requestId, attempt.requestStartedAt ?? Date.now(), request.timing.mode === 'now' ? PUBLISH_TIMEOUT_MS : SCHEDULE_TIMEOUT_MS, generation, attempt)
+      created = await createWithRetry(client, body, attempt.requestId, attempt.requestStartedAt ?? Date.now(), request.timing.mode === 'now' ? PUBLISH_TIMEOUT_MS : SCHEDULE_TIMEOUT_MS, generation, attempt, replaying)
     } catch (error) {
       // Zernio answered, so nothing is in doubt: the next try is a new request.
       // After a timeout or 5xx the id is kept, so a retry replays instead of posting twice.
@@ -591,10 +618,15 @@ function refreshDue(post: PostRecord, now: number, force: boolean): boolean {
     const due = post.scheduledFor ? Date.parse(post.scheduledFor) : 0
     return force || due <= now + 60_000 || now - last > REFRESH_FUTURE_EVERY_MS
   }
+  const recent = now - Date.parse(post.createdAt) < 86_400_000
+  // A forced refresh also reads failed and partial posts from the last day: Zernio may have retried
+  // them, from its dashboard or for a Retry whose answer never arrived (BUG-066).
+  if (post.status === 'failed') return force && recent
   if (post.status === 'published' || post.status === 'partial') {
-    const recent = now - Date.parse(post.createdAt) < 86_400_000
+    if (!recent) return false
+    if (force && post.status === 'partial') return true
     const waiting = post.targets.some((t) => ['pending', 'processing', 'uploading'].includes(t.status) || (t.status === 'published' && !t.url && !t.inbox))
-    return recent && waiting && (force || now - last > REFRESH_LINK_EVERY_MS)
+    return waiting && (force || now - last > REFRESH_LINK_EVERY_MS)
   }
   return false
 }
@@ -707,7 +739,17 @@ export async function retryPost(id: unknown): Promise<PostRecord[]> {
     if (Date.now() > Date.parse(post.uploadedAt) + UPLOAD_RETENTION_MS) {
       throw new Error('Zernio keeps uploads for 7 days, and this one has expired. Post the clip again from the Library.')
     }
-    const { post: remote, error } = await getClient().retryPost(post.id, PUBLISH_TIMEOUT_MS)
+    const { post: remote, error } = await getClient().retryPost(post.id, PUBLISH_TIMEOUT_MS).catch((failure: unknown) => {
+      // No answer (a timeout or a dropped connection) or a server error: the retry may still have run.
+      // Show the post as publishing, so the next refresh reads how it really ended, rather than leave
+      // it failed for good (BUG-066). A 4xx is Zernio's answer that nothing changed. The refresh
+      // stamp stays as it was, so that refresh can run straight away.
+      if (!(failure instanceof ZernioApiError) || (failure.status !== 0 && failure.status < 500)) throw failure
+      assertWorkspace(generation)
+      const current = posts().get(post.id)
+      if (current && (current.status === 'failed' || current.status === 'partial')) posts().save({ ...current, status: 'publishing' })
+      throw new Error('Zernio didn’t confirm the retry. BridgeClip checks its status again shortly.')
+    })
     assertWorkspace(generation)
     return posts().save(applyZernioPost(post, remote, { error, now: new Date().toISOString() }))
   })

@@ -184,6 +184,8 @@ export interface BridgeClipAPI {
     onDataChanged: (cb: (scope: AppDataScope) => void) => () => void
     /** The assistant asked the window to show a page. */
     onNavigate: (cb: (target: { page: AssistantNavigationPage; runDir: string | null }) => void) => () => void
+    /** Which kinds of work are unsaved, so a blocked close can name them. */
+    setUnsavedWork: (kinds: ('editor' | 'settings')[]) => Promise<void>
   }
   editor: {
     open: (path: string) => Promise<EditorSession>
@@ -194,7 +196,7 @@ export interface BridgeClipAPI {
     /** Status counts only; cheap enough for list rows and polling. */
     progress: (path: string) => Promise<EditorProgressSummary>
     freeMedia: (path: string, revision: number) => Promise<EditorSession>
-    /** Main asks the open editor to save before a close or quit continues. */
+    /** Main asks the renderer to save its unsaved work (clip edits, Settings text) before a close or quit continues. */
     onSaveBeforeClose: (callback: () => void) => () => void
     closeReady: (saved: boolean) => Promise<void>
   }
@@ -602,7 +604,8 @@ const api: BridgeClipAPI = {
   },
   app: {
     onDataChanged: (callback) => subscribe('app:dataChanged', callback),
-    onNavigate: (callback) => subscribe('app:navigate', callback)
+    onNavigate: (callback) => subscribe('app:navigate', callback),
+    setUnsavedWork: (kinds) => ipcRenderer.invoke('app:unsavedWork', kinds)
   },
   editor: {
     open: (path) => ipcRenderer.invoke('editor:open', path),

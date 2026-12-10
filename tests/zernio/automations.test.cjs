@@ -531,7 +531,8 @@ test('bank clips publish once to selected accounts and keep their used state aft
     const [repeatedFailure] = await main.automations.runAutomation(created.id)
     assert.equal(repeatedFailure.lastError, blocked.lastError)
     assert.equal(repeatedFailure.lastErrorAcknowledged, false, 'the same failure on a new attempt warns again')
-    assert.equal(repeatedFailure.content[0].warningsAcknowledged, false)
+    // A profile mismatch is the account's problem, not the clip's: the clip keeps its place, unmarked (BUG-064).
+    assert.equal(repeatedFailure.content[0].error, null)
     instagram.profileId = { _id: profile._id, name: profile.name }
 
     const [after] = await main.automations.runAutomation(created.id)

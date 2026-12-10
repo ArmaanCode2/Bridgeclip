@@ -188,6 +188,30 @@ export function checkCaption(platform: ZernioPlatform, caption: string): Caption
     : { error: null, warning: `${text} Only X Premium accounts can post longer captions.` }
 }
 
+/** YouTube counts a description in UTF-8 bytes, so text outside the Latin alphabet reaches it sooner. */
+const YOUTUBE_DESCRIPTION_MAX_BYTES = 5000
+
+/**
+ * The caption one account gets: its own (`customContent`, an enhanced caption) when set, otherwise
+ * the shared caption. A platform caption that was cleared is an error; the shared caption may be
+ * empty. The Post dialog and main's check before uploading both use this, so they refuse the same
+ * captions with the same words (BUG-068).
+ */
+export function checkTargetCaption(platform: ZernioPlatform, customContent: string | undefined, sharedCaption: string): CaptionCheck {
+  if (customContent !== undefined && !customContent.trim()) {
+    return { error: `The ${platformLabel(platform)} caption is empty. Write one before posting.`, warning: null }
+  }
+  const caption = customContent ?? sharedCaption
+  const check = checkCaption(platform, caption)
+  if (check.error || platform !== 'youtube') return check
+  const bytes = new TextEncoder().encode(caption).length
+  if (bytes <= YOUTUBE_DESCRIPTION_MAX_BYTES) return check
+  return {
+    error: `YouTube allows 5,000 bytes in a description, and this caption is ${bytes.toLocaleString('en-US')} bytes. Letters outside the basic Latin alphabet take 2 to 4 bytes each.`,
+    warning: null
+  }
+}
+
 // ---- Caption defaults -----------------------------------------------------
 
 /** "startup tips" → "#StartupTips", "ai" → "#ai". Drops tags with nothing usable. */

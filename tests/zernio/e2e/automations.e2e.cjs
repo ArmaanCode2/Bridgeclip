@@ -553,6 +553,15 @@ test('dismiss an upload error and retry that exact clip after Run now skips it',
     await page.getByRole('heading', { name: 'Content bank', exact: true }).waitFor()
   }
   await openBank()
+  // BUG-070: saved elsewhere while the page is open, as the Assistant's update_automation does. The
+  // untouched form follows it at the next poll instead of reporting unsaved changes.
+  await page.evaluate(async (id) => {
+    const bank = (await window.bridgeclip.automations.list()).find((item) => item.id === id)
+    await window.bridgeclip.automations.update(id, { name: bank.name, enabled: bank.enabled, profileId: bank.profileId, accounts: bank.accounts, metadataMode: bank.metadataMode,
+      times: [...bank.times, '18:00'], timezone: bank.timezone, youtubeVisibility: bank.youtubeVisibility, youtubeMadeForKids: bank.youtubeMadeForKids })
+  }, id)
+  await page.getByRole('button', { name: 'Remove 6:00 PM', exact: true }).waitFor()
+  assert.equal(await page.getByRole('region', { name: 'Unsaved changes' }).count(), 0, 'a change saved elsewhere is not an unsaved edit')
   const failedRow = page.locator('[data-rfd-draggable-id]').filter({ has: page.getByText('Failed clip', { exact: true }) })
   posting.state.failNextUpload = 503
   await page.getByRole('button', { name: 'Run now', exact: true }).click()

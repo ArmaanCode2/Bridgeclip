@@ -76,6 +76,8 @@ export function JobsPage({ onNavigate, onViewLibrary }: {
   // A double click lands before the state update renders; the ref stops the second start.
   const startingRef = useRef(false)
   const requestId = useRef(0)
+  // Rows read editor progress again on Refresh jobs, not on every history reload (BUG-061).
+  const [progressKey, setProgressKey] = useState(0)
 
   const load = useCallback(async (manual = false) => {
     const request = ++requestId.current
@@ -102,10 +104,14 @@ export function JobsPage({ onNavigate, onViewLibrary }: {
     }
   }, [])
 
+  // History also reloads when a job starts or finishes (below) and when the window regains focus,
+  // so the timer only catches runs changed some other way. Each reload lists the whole library.
   useEffect(() => {
     void load()
-    const timer = window.setInterval(() => { void load() }, 10000)
-    return () => { window.clearInterval(timer); requestId.current++ }
+    const timer = window.setInterval(() => { void load() }, 60_000)
+    const onFocus = (): void => { void load() }
+    window.addEventListener('focus', onFocus)
+    return () => { window.clearInterval(timer); window.removeEventListener('focus', onFocus); requestId.current++ }
   }, [load])
 
   // A job finishing moves it from Active to Previous; refresh the list then.
@@ -216,7 +222,8 @@ export function JobsPage({ onNavigate, onViewLibrary }: {
       onFilter={setFilter}
       onQuery={setQuery}
       onDismissError={() => setError(null)}
-      onRefresh={() => { void load(true) }}
+      progressKey={progressKey}
+      onRefresh={() => { setProgressKey((key) => key + 1); void load(true) }}
       onNew={() => onNavigate('clip')}
       onOpenJob={(job) => { focusJob(job.id); document.getElementById('page-scroll')?.scrollTo({ top: 0 }) }}
       onCancel={(job) => { void cancel(job) }}
@@ -235,13 +242,14 @@ export function JobsPage({ onNavigate, onViewLibrary }: {
   )
 }
 
-function JobsList({ active, entries, filter, query, error, refreshing, onFilter, onQuery, onDismissError, onRefresh, onNew, onOpenJob, onCancel, onOpenEntry, onOpenFolder, onRunEntryAgain, onDeleteEntry }: {
+function JobsList({ active, entries, filter, query, error, refreshing, progressKey, onFilter, onQuery, onDismissError, onRefresh, onNew, onOpenJob, onCancel, onOpenEntry, onOpenFolder, onRunEntryAgain, onDeleteEntry }: {
   active: Job[]
   entries: HistoryEntry[] | null
   filter: Filter
   query: string
   error: string | null
   refreshing: boolean
+  progressKey: number
   onFilter: (filter: Filter) => void
   onQuery: (query: string) => void
   onDismissError: () => void
@@ -382,7 +390,7 @@ function JobsList({ active, entries, filter, query, error, refreshing, onFilter,
               ) : (
                 <ul className="divide-y divide-white/[0.05]">
                   {visible.map((entry) => (
-                    <PreviousJobRow key={entry.jobId} entry={entry} hasDetails={Boolean(sessionJobs[entry.jobId])} onOpen={() => onOpenEntry(entry)} onOpenFolder={() => onOpenFolder(entry.outputDir)}
+                    <PreviousJobRow key={entry.jobId} entry={entry} progressKey={progressKey} hasDetails={Boolean(sessionJobs[entry.jobId])} onOpen={() => onOpenEntry(entry)} onOpenFolder={() => onOpenFolder(entry.outputDir)}
                       onRunAgain={() => onRunEntryAgain(entry, false)} onContinue={() => onRunEntryAgain(entry, true)} onDelete={() => onDeleteEntry(entry)} />
                   ))}
                 </ul>
@@ -477,25 +485,27 @@ const STATUS_TEXT: Record<HistoryEntry['status'], string> = {
 }
 
 /** One line per run: status, title, then clips, run time, cost and date in aligned columns. */
-function PreviousJobRow({ entry, hasDetails, onOpen, onOpenFolder, onRunAgain, onContinue, onDelete }: {
-  entry: HistoryEntry; hasDetails: boolean; onOpen: () => void; onOpenFolder: () => void; onRunAgain: () => void; onContinue: () => void; onDelete: () => void
+function PreviousJobRow({ entry, progressKey, hasDetails, onOpen, onOpenFolder, onRunAgain, onContinue, onDelete }: {
+  entry: HistoryEntry; progressKey: number; hasDetails: boolean; onOpen: () => void; onOpenFolder: () => void; onRunAgain: () => void; onContinue: () => void; onDelete: () => void
 }): React.JSX.Element {
   const [inspecting, setInspecting] = useState(false)
   const [progress, setProgress] = useState<{ outputDir: string; remaining: number } | null>(null)
   const closeInspector = useCallback(() => setInspecting(false), [])
   const status = STATUS[entry.status]
   const completed = entry.status === 'completed'
+  const { outputDir, editorProject } = entry
   useEffect(() => {
-    if (!completed || !entry.editorProject) { setProgress(null); return }
+    if (!completed || !editorProject) { setProgress(null); return }
     let active = true
     // Read saved candidate states, as Library does. Export counts cannot tell
     // whether an earlier export has since been edited or marked ready again.
-    // Counts only, cached by main until the project file changes.
-    getApi().editor.progress(entry.outputDir).then(({ remaining }) => {
-      if (active) setProgress({ outputDir: entry.outputDir, remaining })
+    // Counts only, cached by main until the project file changes. Keyed on the fields it reads,
+    // since every history reload brings new entry objects (BUG-061).
+    getApi().editor.progress(outputDir).then(({ remaining }) => {
+      if (active) setProgress({ outputDir, remaining })
     }).catch(() => { if (active) setProgress(null) })
     return () => { active = false }
-  }, [entry, completed])
+  }, [outputDir, editorProject, completed, progressKey])
   const remaining = completed && entry.editorProject && progress?.outputDir === entry.outputDir ? progress.remaining : 0
   const editing = remaining > 0
   // Failed and cancelled jobs from this session keep their options, so they can run again.

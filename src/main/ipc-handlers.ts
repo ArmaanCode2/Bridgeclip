@@ -1,5 +1,6 @@
 import { openEditor, saveEditor, runEditor, cancelEditor, replaceEditorSource } from './clip-editor'
 import { anyEditorOperation, editorCloseReady, freeEditorMedia, readEditorProgress } from './clip-editor'
+import { setUnsavedWork } from './unsaved-work'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron'
 import { existsSync, realpathSync } from 'fs'
 import { extname } from 'path'
@@ -298,6 +299,7 @@ export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): 
   handle('editor:progress', (_event, path: unknown) => readEditorProgress(path))
   handle('editor:freeMedia', (_event, path: unknown, revision: unknown) => freeEditorMedia(path, revision))
   handle('editor:closeReady', (_event, saved: unknown) => editorCloseReady(saved))
+  handle('app:unsavedWork', (_event, kinds: unknown) => setUnsavedWork(kinds))
 
   handle('edits:inspect', (_event, outputDir: string) => inspectEdits(outputDir, loadSettings().outputDirectory))
 

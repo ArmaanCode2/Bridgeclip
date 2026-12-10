@@ -188,6 +188,7 @@ test('the native picker authorizes media and shell opening rejects aliased appli
       './file-manager': {},
       './output-storage': { measureOutputStorage: async (directory) => ({ outputDirectory: directory, bytes: 0 }) },
       './clip-editor': {},
+      './unsaved-work': {},
       './edit-inspector': { inspectEdits: async () => ({}) },
       './run-history': runHistory,
       './pipeline-runner': {},
