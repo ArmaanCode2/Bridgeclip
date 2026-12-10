@@ -1284,6 +1284,7 @@ const RESULT_TITLES: Record<PostClipResult['outcome'], string> = {
 }
 
 function ResultView({ result }: { result: PostClipResult }): React.JSX.Element {
+  const [openError, setOpenError] = useState<string | null>(null)
   const failed = result.outcome === 'failed' || result.outcome === 'partial' || result.outcome === 'duplicate'
   const post = result.post
   const inboxOnly = result.outcome === 'published' && Boolean(post?.targets.every((t) => t.inbox))
@@ -1316,7 +1317,10 @@ function ResultView({ result }: { result: PostClipResult }): React.JSX.Element {
                   </span>
                   <Badge tone={badge.tone}>{badge.label}</Badge>
                   {target.url && (
-                    <Button size="sm" variant="ghost" trailingIcon={<ArrowUpRight className="h-3.5 w-3.5" />} onClick={() => usePostsStore.getState().open(post.id, i)}>
+                    <Button size="sm" variant="ghost" trailingIcon={<ArrowUpRight className="h-3.5 w-3.5" />} onClick={() => {
+                      setOpenError(null)
+                      getApi().zernio.posts.open(post.id, i).catch((err) => setOpenError(errorMessage(err, 'Could not open the post.')))
+                    }}>
                       Open
                     </Button>
                   )}
@@ -1327,6 +1331,7 @@ function ResultView({ result }: { result: PostClipResult }): React.JSX.Element {
           })}
         </ul>
       )}
+      {openError && <p role="alert" className="mt-2 text-xs text-danger" data-selectable>{openError}</p>}
 
       {result.warnings.length > 0 && (
         <ul className="mt-3 space-y-1 text-xs text-warning">

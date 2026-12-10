@@ -72,7 +72,7 @@ export function PostsPage({ onNavigate }: { onNavigate: (page: Page) => void }):
 
 /** Posts made from BridgeClip: scheduled, failed and recent, with cancel, retry and links. */
 function PostsList({ onNavigate }: { onNavigate: (page: Page) => void }): React.JSX.Element {
-  const { posts, loaded, refreshing, error, clearError, refresh } = usePostsStore()
+  const { posts, loaded, refreshing, error, clearError, refresh, actionErrors, clearActionError } = usePostsStore()
   const [showAll, setShowAll] = useState(false)
 
   useEffect(() => {
@@ -95,6 +95,9 @@ function PostsList({ onNavigate }: { onNavigate: (page: Page) => void }): React.
     return { scheduled, attention, recent }
   }, [posts])
   const recent = showAll ? groups.recent : groups.recent.slice(0, RECENT_LIMIT)
+  // A failed action on a post with no row on screen (gone from the list, or past the first Recent ones) shows at the top.
+  const shown = new Set([...groups.scheduled, ...groups.attention, ...recent].map((post) => post.id))
+  const unlisted = Object.entries(actionErrors).filter(([id]) => !shown.has(id))
 
   return (
     <>
@@ -120,6 +123,11 @@ function PostsList({ onNavigate }: { onNavigate: (page: Page) => void }): React.
             {error}
           </Callout>
         )}
+        {unlisted.map(([id, failure]) => (
+          <Callout key={id} tone="danger" onDismiss={() => clearActionError(id)}>
+            {failure.title ? `“${failure.title}”: ${failure.message}` : failure.message}
+          </Callout>
+        ))}
 
         {!loaded ? (
           <Panel padded={false}>
@@ -200,7 +208,8 @@ function PostThumb({ clipPath }: { clipPath: string }): React.JSX.Element {
 
 function PostRow({ post }: { post: PostRecord }): React.JSX.Element {
   const busy = usePostsStore((s) => s.busy[post.id])
-  const { cancel, reschedule, retry, dismiss, open } = usePostsStore.getState()
+  const actionError = usePostsStore((s) => s.actionErrors[post.id])
+  const { cancel, reschedule, retry, dismiss, open, clearActionError } = usePostsStore.getState()
   const [confirming, setConfirming] = useState(false)
   const [editing, setEditing] = useState<string | null>(null)
   const [now, setNow] = useState(() => Date.now())
@@ -317,6 +326,15 @@ function PostRow({ post }: { post: PostRecord }): React.JSX.Element {
           )}
           {capacity && (
             <p className="mt-1 text-xs text-ink-subtle">TikTok direct posting is busy. Retry in a few hours, or post the clip again with “Send to your TikTok inbox” on.</p>
+          )}
+          {actionError && (
+            <div role="alert" className="mt-1.5 flex items-start gap-1.5 text-xs text-danger">
+              <span className="min-w-0 flex-1" data-selectable>{actionError.message}</span>
+              <button type="button" onClick={() => clearActionError(post.id)} aria-label="Dismiss this message" title="Dismiss"
+                className="shrink-0 rounded-full p-0.5 text-ink-subtle transition-colors hover:bg-white/[0.08] hover:text-ink">
+                <X className="h-3 w-3" />
+              </button>
+            </div>
           )}
 
           {editing !== null && (

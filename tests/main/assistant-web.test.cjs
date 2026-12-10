@@ -87,6 +87,70 @@ test('HTML becomes readable text without scripts, styles or markup', () => {
   assert.equal(page.text, 'Hello there\nOne two\nthree — ☃')
 })
 
+// BUG-080: the old converter, kept here as the reference for what a page should read as.
+const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: '\'', nbsp: ' ', mdash: '—', ndash: '–', hellip: '…', rsquo: '’', lsquo: '‘', rdquo: '”', ldquo: '“' }
+function regexHtmlToText(html) {
+  const decode = (text) => text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (match, code) => {
+    if (code[0] === '#') {
+      const point = code[1].toLowerCase() === 'x' ? parseInt(code.slice(2), 16) : parseInt(code.slice(1), 10)
+      return Number.isFinite(point) && point > 0 && point <= 0x10ffff ? String.fromCodePoint(point) : match
+    }
+    return ENTITIES[code.toLowerCase()] ?? match
+  })
+  const title = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1]
+  const body = html
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<(script|style|noscript|svg|template|iframe|head)\b[\s\S]*?<\/\1\s*>/gi, ' ')
+    .replace(/<(br|hr)\b[^>]*>/gi, '\n')
+    .replace(/<\/?(p|div|section|article|header|footer|main|aside|nav|li|ul|ol|h[1-6]|tr|table|blockquote|pre|figure|figcaption)\b[^>]*>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ')
+  const text = decode(body).split('\n').map((line) => line.replace(/[\t\f\v \u00a0]+/g, ' ').trim()).filter(Boolean).join('\n')
+  return { title: title ? decode(title).replace(/\s+/g, ' ').trim().slice(0, 300) || null : null, text }
+}
+
+test('pages read the same as before: blocks, skipped content, comments, odd and unclosed markup (BUG-080)', () => {
+  const pages = [
+    '<!DOCTYPE html><html><head><meta charset="utf-8"><title>News &amp; Notes</title><link rel="x"></head><body><nav><ul><li>Home</li><li>About</li></ul></nav><main><article><h1>Big story</h1><p>First <a href="/x">para</a>.</p><pre>code  here</pre><p>Second</p></article></main><footer>© 2026</footer></body></html>',
+    '<HTML><HEAD><TITLE>Upper</TITLE></HEAD><BODY><SCRIPT type="text/javascript">var a = "<p>";</SCRIPT ><P>Shown</P><STYLE>p{}</style><Header>Top</Header><head-x>odd</head-x></BODY></HTML>',
+    // The end of the head is optional in HTML, and many minified pages leave it out.
+    '<html><head prefix="og: x"><title>No head end</title><meta name="d"><body><p>Article text stays.</p></body></html>',
+    '<?xml version="1.0"?><rss><channel><title>Feed</title><item><title>One</title><description>&lt;b&gt;Hi&lt;/b&gt;</description></item></channel></rss>',
+    '<div>a < b and c > d, <> stays, x<<b>y</b></div><br/><hr><table><tr><td>1</td><td>2</td></tr></table>',
+    '<p>Before<!-- a <p> inside a comment --> after <!--> odd <!-- never closed <p>still read</p></p>',
+    '<p>Unclosed <svg><path d="M0"/> text after svg <template>t</template> <iframe src="x">frame</iframe> end</p>',
+    '<blockquote>Quote</blockquote><figure><img src="a.png" alt="x"><figcaption>Cap</figcaption></figure><section><aside>Side</aside></section>',
+    '<p>&#8212; &#x2603; &copy; &unknown; &nbsp;space</p><a title="x>y">t</a><h7>not a block</h7><p_x>word</p_x>',
+    '<noscript>Enable JS</noscript><p>Text</p><script>unclosed script at the end',
+    '<title>Only a title, never closed<p>body',
+    '<svg><script>x</script>y</svg>z<script><svg>a</svg>b</script>c',
+    '<!-- <title>Fake</title> --><title>Real</title><p>text</p>',
+    '<title>Spaced</title ><p>x</p>',
+    '<script>x</script\u00a0><p>after</p><style>s</style\u2003><p>more</p>',
+    '<ScRiPt>x</sCrIpT><P>y</p><HeAd><TiTlE>Mixed</tItLe></hEaD>'
+  ]
+  for (const page of pages) assert.deepEqual(web.htmlToText(page), regexHtmlToText(page), page)
+})
+
+test('markup that never closes converts quickly instead of freezing the app (BUG-080)', () => {
+  for (const unit of ['<svg ', '<!--', '<script', '<a', '<br', '<title', '<head x', '</p']) {
+    const html = unit.repeat(Math.ceil(100_000 / unit.length))
+    const started = Date.now()
+    web.htmlToText(html)
+    // Before the fix each of these took seconds; linear code takes a few milliseconds.
+    assert.ok(Date.now() - started < 500, `${JSON.stringify(unit)} took ${Date.now() - started} ms`)
+  }
+})
+
+test('two megabytes of unclosed markup, the page reader\'s limit, converts in well under the time a freeze took (BUG-080)', () => {
+  for (const unit of ['<svg ', '<!--', '<script', '<a', '<title', '< b']) {
+    const html = unit.repeat(Math.ceil(2 * 1024 * 1024 / unit.length))
+    const started = Date.now()
+    web.htmlToText(html)
+    // About 0.2 s each here; quadratic code needed minutes.
+    assert.ok(Date.now() - started < 3000, `${JSON.stringify(unit)} took ${Date.now() - started} ms`)
+  }
+})
+
 test('the page reader refuses local and private addresses, including through redirects', async () => {
   const signal = new AbortController().signal
   const never = async () => { throw new Error('must not fetch') }

@@ -174,6 +174,7 @@ export default function App(): React.JSX.Element {
         if (scope === 'settings') void useSettingsStore.getState().load().catch(() => {})
         if (scope === 'posts') void usePostsStore.getState().load().catch(() => {})
       }),
+      api.zernio.onReset(() => usePostsStore.getState().resetActionErrors()),
       api.app.onNavigate(({ page: destination, runDir }) => {
         if (runDir) viewLibraryRun(runDir)
         else navigateRoot(destination)

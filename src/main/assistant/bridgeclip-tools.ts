@@ -33,6 +33,7 @@ import {
   removeAutomationContent,
   reorderAutomationContent,
   runAutomation,
+  automationBusy,
   updateAutomation,
   updateAutomationContent
 } from '../automations'
@@ -152,6 +153,9 @@ function automationView(automation: Automation, includeContent = true): Record<s
     } : {})
   }
 }
+
+/** runAutomation returns without posting while another task holds the automation, which may be its own scheduled post (BUG-075). */
+const AUTOMATION_BUSY = 'This automation is busy with another task, which may be its scheduled post. Nothing was posted by this request; check the automation, and try again when it has finished.'
 
 function findAutomation(id: unknown): Automation {
   const automation = listAutomations().find((item) => item.id === id)
@@ -1030,6 +1034,7 @@ export function createBridgeClipTools(host: ToolHost): AssistantToolSpec[] {
       // The card names the clip the queue would post, chosen the way the scheduler chooses (BUG-013).
       confirm: async (input) => {
         const automation = findAutomation(input.automationId)
+        if (automationBusy(automation.id)) throw new AssistantToolError(AUTOMATION_BUSY)
         const next = nextAutomationContent(automation)
         if (!next) throw new AssistantToolError(`No clip in “${automation.name}” is ready to post. Clips waiting for a TikTok review or with an unapplied caption draft are skipped.`)
         return [
@@ -1043,11 +1048,25 @@ export function createBridgeClipTools(host: ToolHost): AssistantToolSpec[] {
         // The fingerprint held, so this is the clip on the card: post exactly that one.
         const next = nextAutomationContent(findAutomation(input.automationId))
         if (!next) throw new AssistantToolError('No clip in this automation is ready to post.')
+        // Checked in the same tick as runAutomation's own check, which would return without posting (BUG-075).
+        if (automationBusy(input.automationId as string)) throw new AssistantToolError(AUTOMATION_BUSY)
         const automations = await runAutomation(input.automationId, undefined, next.id)
         host.dataChanged('automations')
         host.dataChanged('posts')
+        // The result comes from what happened to this clip, not from the automation's last message.
         const automation = automations.find((item) => item.id === input.automationId)
-        return { lastError: automation?.lastError ?? null, lastRunAt: automation?.lastRunAt ?? null, summary: automation?.lastError ? 'Posting failed' : 'Posted' }
+        const item = automation?.content.find((entry) => entry.id === next.id)
+        if (!automation || !item || item.status === 'posting') {
+          // The workspace changed during the run: the post may have gone out.
+          throw new AssistantToolError('The Zernio workspace changed while posting, so BridgeClip can’t tell whether the clip went out. Check Posts or your Zernio dashboard before posting it again.')
+        }
+        if (item.status === 'posted') return { posted: true, clip: item.title, postId: item.postId, summary: 'Posted' }
+        if (item.status === 'needs_review') {
+          const reason = (item.error ?? 'Zernio didn’t confirm the post.').trim()
+          const sentence = /[.!?]$/.test(reason) ? reason : `${reason}.`
+          throw new AssistantToolError(`“${item.title}” needs review: ${sentence}${/check posts/i.test(sentence) ? '' : ' It may have gone out; check Posts before returning it to the queue.'}`)
+        }
+        throw new AssistantToolError(`“${item.title}” was not posted: ${automation.lastError ?? 'the run stopped before posting.'}`)
       }
     },
 

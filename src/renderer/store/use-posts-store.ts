@@ -5,12 +5,25 @@ import type { PostRecord } from '../../shared/zernio-posts'
 
 export type PostAction = 'cancel' | 'reschedule' | 'retry' | 'dismiss'
 
+/** Why the last action on one post failed: shown with that post until dismissed or a later action on it works. */
+export interface PostActionError {
+  action: PostAction | 'open'
+  /** The post's title when it failed, for a message whose post is no longer on screen. */
+  title: string | null
+  message: string
+}
+
 interface PostsState {
   posts: PostRecord[]
   loaded: boolean
   refreshing: boolean
-  /** A refresh or action that failed; the list itself is still current. */
+  /** A refresh or a read of the list that failed; the list itself is still current. */
   error: string | null
+  /**
+   * Post id → why the last action on it failed. Kept apart from `error`, so a background refresh
+   * or reload can't wipe a failure the person hasn't read yet (BUG-071).
+   */
+  actionErrors: Record<string, PostActionError>
   /** Post id → the action running on it. */
   busy: Record<string, PostAction>
   load: () => Promise<void>
@@ -24,6 +37,20 @@ interface PostsState {
   dismiss: (id: string) => Promise<void>
   open: (id: string, targetIndex: number) => void
   clearError: () => void
+  clearActionError: (id: string) => void
+  /** Another Zernio workspace: its posts, and so their messages, are gone. */
+  resetActionErrors: () => void
+}
+
+function titleOf(posts: readonly PostRecord[], id: string): string | null {
+  return posts.find((post) => post.id === id)?.clipTitle || null
+}
+
+function withoutKey<T>(record: Record<string, T>, key: string): Record<string, T> {
+  if (!(key in record)) return record
+  const next = { ...record }
+  delete next[key]
+  return next
 }
 
 let refreshRequest: Promise<void> | null = null
@@ -48,9 +75,10 @@ export const usePostsStore = create<PostsState>((set, get) => {
           : state.posts.filter((post) => post.id !== id) }))
       }
       postsRevision += 1
+      set((state) => ({ actionErrors: withoutKey(state.actionErrors, id) }))
       return true
     } catch (err) {
-      set({ error: errorMessage(err, fallback) })
+      set((state) => ({ actionErrors: { ...state.actionErrors, [id]: { action, title: titleOf(state.posts, id), message: errorMessage(err, fallback) } } }))
       // The action may have changed the post (e.g. it published meanwhile).
       const failedAtRevision = postsRevision
       getApi().zernio.posts.list().then((posts) => {
@@ -74,6 +102,7 @@ export const usePostsStore = create<PostsState>((set, get) => {
     loaded: false,
     refreshing: false,
     error: null,
+    actionErrors: {},
     busy: {},
 
     load: async () => {
@@ -127,9 +156,16 @@ export const usePostsStore = create<PostsState>((set, get) => {
     },
 
     open: (id, targetIndex) => {
-      getApi().zernio.posts.open(id, targetIndex).catch((err) => set({ error: errorMessage(err, 'Could not open the post.') }))
+      getApi().zernio.posts.open(id, targetIndex).then(
+        () => set((state) => ({ actionErrors: withoutKey(state.actionErrors, id) })),
+        (err) => set((state) => ({
+          actionErrors: { ...state.actionErrors, [id]: { action: 'open', title: titleOf(state.posts, id), message: errorMessage(err, 'Could not open the post.') } }
+        }))
+      )
     },
 
-    clearError: () => set({ error: null })
+    clearError: () => set({ error: null }),
+    clearActionError: (id) => set((state) => ({ actionErrors: withoutKey(state.actionErrors, id) })),
+    resetActionErrors: () => set({ actionErrors: {} })
   }
 })

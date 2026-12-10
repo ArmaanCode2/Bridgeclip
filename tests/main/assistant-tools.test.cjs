@@ -152,7 +152,15 @@ function loadAutomationTools(t, automation, { zernioAccounts = null } = {}) {
     updateAutomationContent: (...args) => { state.calls.push(['edit', ...args]); return list() },
     reorderAutomationContent: (...args) => { state.calls.push(['move', ...args]); return list() },
     updateAutomation: async (...args) => { state.calls.push(['update', ...args]); return list() },
-    runAutomation: async (...args) => { state.calls.push(['run', ...args]); return list() }
+    // A run posts the chosen clip, unless a test sets onRun to say what happened instead.
+    runAutomation: async (...args) => {
+      state.calls.push(['run', ...args])
+      if (state.onRun) return state.onRun(...args)
+      const item = state.automations[0].content.find((entry) => entry.id === args[2])
+      if (item) Object.assign(item, { status: 'posted', postId: 'p'.repeat(24), postedAt: '2026-11-02T00:00:00.000Z' })
+      return list()
+    },
+    automationBusy: (id) => state.busy === id
   }
   const mod = loadMain("export * from './src/main/assistant/bridgeclip-tools'; export * as settings from './src/main/settings-store'", {
     electron: { ...electron, dialog: {} },
@@ -250,6 +258,44 @@ test('Post the next clip now names, and posts, the clip the queue would post (BU
 
   const empty = loadAutomationTools(t, automationFixture({ content: [content('c1', { metadataDraft: { id: 'd1' } })] }))
   await assert.rejects(async () => empty.tool('run_automation_now').confirm({ automationId: 'auto-1' }), /ready to post/)
+})
+
+// BUG-075: the result was read from lastError alone, so a run that never happened came back as Posted.
+test('Post the next clip now reports what happened to the clip, never Posted when it was not', async (t) => {
+  const run = (tools) => tools.tool('run_automation_now').run({ automationId: 'auto-1' }, {})
+
+  const busy = loadAutomationTools(t, automationFixture())
+  busy.state.busy = 'auto-1'
+  await assert.rejects(async () => busy.tool('run_automation_now').confirm({ automationId: 'auto-1' }), /busy with another task/, 'no card while it is busy')
+  await assert.rejects(run(busy), (error) => /busy with another task, which may be its scheduled post/.test(error.message) && /Nothing was posted by this request/.test(error.message))
+  assert.equal(busy.state.calls.filter(([name]) => name === 'run').length, 0, 'nothing is started while it is busy')
+
+  const failed = loadAutomationTools(t, automationFixture())
+  failed.state.onRun = () => { failed.state.automations[0].lastError = 'Could not reach Zernio. Check your internet connection and try again.'; return structuredClone(failed.state.automations) }
+  await assert.rejects(run(failed), /“Clip c1” was not posted: Could not reach Zernio/)
+
+  const held = loadAutomationTools(t, automationFixture())
+  held.state.onRun = () => {
+    Object.assign(held.state.automations[0].content[0], { status: 'needs_review', error: 'Zernio didn’t confirm the post.' })
+    return structuredClone(held.state.automations)
+  }
+  await assert.rejects(run(held), (error) => /needs review: Zernio didn’t confirm the post\./.test(error.message) && /may have gone out/.test(error.message))
+  const partial = loadAutomationTools(t, automationFixture())
+  partial.state.onRun = () => {
+    Object.assign(partial.state.automations[0].content[0], { status: 'needs_review', error: 'Some accounts failed. Check Posts before returning this clip to the queue.' })
+    return structuredClone(partial.state.automations)
+  }
+  await assert.rejects(run(partial), (error) => error.message === '“Clip c1” needs review: Some accounts failed. Check Posts before returning this clip to the queue.', 'the advice is not repeated')
+
+  // The workspace changed mid-run: the clip may have gone out, so the answer must not say it didn't.
+  const changed = loadAutomationTools(t, automationFixture())
+  changed.state.onRun = () => []
+  await assert.rejects(run(changed), (error) => /check Posts or your Zernio dashboard/i.test(error.message) && !/nothing was posted/i.test(error.message))
+
+  const posted = loadAutomationTools(t, automationFixture())
+  const result = await run(posted)
+  assert.equal(result.summary, 'Posted')
+  assert.equal(result.clip, 'Clip c1')
 })
 
 // ---- BUG-014: repeating post_clip goes through the same attempt, so it cannot post twice ----

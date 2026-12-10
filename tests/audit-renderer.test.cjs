@@ -467,6 +467,92 @@ test('a refused file shows the reason main gives; a failure without one keeps th
   }
 })
 
+// BUG-071: action failures and refresh results shared one error slot, so the next refresh wiped them.
+const failedPost = (id, title) => ({
+  id, clipPath: `/clips/run/${id}.mp4`, clipTitle: title, scheduledFor: null, timezone: null, status: 'failed', error: null,
+  targets: [{ platform: 'youtube', accountId: 'y1', handle: '@channel', status: 'failed', error: null, url: null, inbox: false }],
+  createdAt: '2026-09-24T10:00:00.000Z', uploadedAt: '2026-09-24T10:00:00.000Z', refreshedAt: null
+})
+
+test('a failed post action keeps its message through later refreshes, one message per post', async () => {
+  const posts = [failedPost('post-a', 'Clip A'), failedPost('post-b', 'Clip B'), failedPost('post-c', 'Clip C')]
+  const api = window.bridgeclip.zernio.posts
+  const saved = { retry: api.retry, refresh: api.refresh, list: api.list, load: api.load }
+  let retryAnswer = (id) => Promise.reject(new Error(`Error invoking remote method 'zernio:posts:retry': Error: Zernio refused ${id}`))
+  api.retry = (id) => retryAnswer(id)
+  api.list = async () => posts
+  api.refresh = async () => ({ posts, error: null })
+  try {
+    usePostsStore.setState({ posts, loaded: true, error: null, busy: {}, actionErrors: {} })
+    await Promise.all(posts.map((post) => usePostsStore.getState().retry(post.id)))
+    await usePostsStore.getState().refresh(false)
+    await usePostsStore.getState().load()
+    const { actionErrors, error } = usePostsStore.getState()
+    assert.equal(error, null)
+    assert.deepEqual(Object.keys(actionErrors).sort(), ['post-a', 'post-b', 'post-c'], 'all three failures survive the refresh and the reload')
+    assert.equal(actionErrors['post-a'].message, 'Zernio refused post-a')
+
+    // Success on another post leaves this one's message; success on this post clears it.
+    retryAnswer = async () => posts
+    await usePostsStore.getState().retry('post-b')
+    assert.deepEqual(Object.keys(usePostsStore.getState().actionErrors).sort(), ['post-a', 'post-c'])
+    usePostsStore.getState().clearActionError('post-c')
+    assert.deepEqual(Object.keys(usePostsStore.getState().actionErrors), ['post-a'])
+    assert.equal(usePostsStore.getState().actionErrors['post-a'].title, 'Clip A', 'the message remembers its post')
+
+    // A failed action never lands in the refresh banner; starting one clears a stale refresh banner, as before.
+    usePostsStore.setState({ error: 'Could not refresh your posts.' })
+    retryAnswer = () => Promise.reject(new Error('Refused again'))
+    await usePostsStore.getState().retry('post-b')
+    assert.equal(usePostsStore.getState().error, null)
+    assert.equal(usePostsStore.getState().actionErrors['post-b'].message, 'Refused again')
+
+    // Opening a link: a failure is kept with its post, and a later open that works clears it.
+    let openAnswer = () => Promise.reject(new Error('Could not open that link.'))
+    api.open = (...args) => openAnswer(...args)
+    usePostsStore.getState().open('post-c', 0)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    assert.deepEqual(usePostsStore.getState().actionErrors['post-c'], { action: 'open', title: 'Clip C', message: 'Could not open that link.' })
+    openAnswer = async () => {}
+    usePostsStore.getState().open('post-c', 0)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    assert.equal(usePostsStore.getState().actionErrors['post-c'], undefined)
+
+    // Another Zernio workspace's posts are gone, and so are their messages.
+    usePostsStore.getState().resetActionErrors()
+    assert.deepEqual(usePostsStore.getState().actionErrors, {})
+  } finally {
+    Object.assign(api, saved)
+    delete api.open
+    api.open = record('posts.open')
+  }
+})
+
+test('each post action error shows in its own row; one for a post no longer listed shows at the top', () => {
+  useSettingsStore.setState({ zernioConfigured: true })
+  usePostsStore.setState({
+    posts: [failedPost('post-a', 'Clip A'), failedPost('post-b', 'Clip B')], loaded: true, error: null, busy: {},
+    actionErrors: {
+      'post-a': { action: 'retry', message: `Zernio: channel blocked ${HOSTILE_SCRIPT}` },
+      'post-gone': { action: 'dismiss', title: 'Gone clip', message: 'That post is no longer in your history.' }
+    }
+  })
+  const html = render(React.createElement(PostsPage, { onNavigate() {} }))
+  const rowA = html.slice(html.indexOf('Clip A'), html.indexOf('Clip B'))
+  assert.match(rowA, /Zernio: channel blocked &lt;\/span&gt;&lt;script&gt;/, 'the message sits in its post’s row')
+  assert.doesNotMatch(html.slice(html.indexOf('Clip B')), /channel blocked/)
+  assert.match(html, /“Gone clip”: That post is no longer in your history\./, 'a banner names its post')
+  assertEscaped(html)
+
+  // A post past the first ten Recent ones has no row on screen: its message shows at the top instead.
+  const published = Array.from({ length: 12 }, (_, i) => ({ ...failedPost(`recent-${i}`, `Recent ${i}`), status: 'published',
+    targets: [{ platform: 'youtube', accountId: 'y1', handle: '@channel', status: 'published', error: null, url: null, inbox: false }],
+    createdAt: new Date(Date.parse('2026-09-24T10:00:00.000Z') - i * 60_000).toISOString() }))
+  usePostsStore.setState({ posts: published, actionErrors: { 'recent-11': { action: 'dismiss', title: 'Recent 11', message: 'Could not remove the post.' } } })
+  const hidden = render(React.createElement(PostsPage, { onNavigate() {} }))
+  assert.match(hidden, /“Recent 11”: Could not remove the post\./)
+})
+
 /** Runs `check` with the computer's time zone set to `zone`. Node re-reads TZ when it is assigned. */
 function inTimeZone(zone, check) {
   const previous = process.env.TZ

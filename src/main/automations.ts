@@ -1136,6 +1136,11 @@ async function runDeferredSlot(automationId: string, entry: { slot: { time: stri
   logger.warn('automation.slot.missed', { automationId })
 }
 
+/** Another post, a clip copy or a caption batch holds this automation; runAutomation would return without posting (BUG-075). */
+export function automationBusy(id: string): boolean {
+  return busy.has(id)
+}
+
 /** Retry one pre-submit failure without changing queue order or post identity. */
 export async function retryAutomationContent(id: unknown, contentId: unknown): Promise<Automation[]> {
   const { automation } = find(id)

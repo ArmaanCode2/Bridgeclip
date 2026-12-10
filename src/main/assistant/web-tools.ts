@@ -36,16 +36,127 @@ function decodeEntities(text: string): string {
   })
 }
 
+/** Elements whose content is never page text. */
+const SKIPPED_ELEMENTS = new Set(['script', 'style', 'noscript', 'svg', 'template', 'iframe', 'head'])
+const LINE_BREAK_ELEMENTS = new Set(['br', 'hr'])
+const BLOCK_ELEMENTS = new Set(['p', 'div', 'section', 'article', 'header', 'footer', 'main', 'aside', 'nav', 'li', 'ul', 'ol',
+  'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'tr', 'table', 'blockquote', 'pre', 'figure', 'figcaption'])
+
+const isWordCode = (code: number): boolean => (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95
+
+/** The tag name at `from`, lower-cased: letters, digits and _ up to the first other character. */
+function nameAt(html: string, from: number): string {
+  let end = from
+  while (end < html.length && isWordCode(html.charCodeAt(end))) end++
+  return html.slice(from, end).toLowerCase()
+}
+
+/** The text between the first `<title…>` and the `</title>` after it. */
+function titleOf(html: string): string | null {
+  for (let at = html.indexOf('<'); at !== -1; at = html.indexOf('<', at + 1)) {
+    if (html.slice(at + 1, at + 6).toLowerCase() !== 'title') continue
+    const open = html.indexOf('>', at + 6)
+    if (open === -1) return null
+    let close = html.indexOf('</', open + 1)
+    while (close !== -1 && html.slice(close + 2, close + 8).toLowerCase() !== 'title>') close = html.indexOf('</', close + 2)
+    return close === -1 ? null : html.slice(open + 1, close)
+  }
+  return null
+}
+
+/** Finds tokens in one string and remembers misses: nothing after a miss can match either. */
+function finder(html: string): (token: string, from: number) => number {
+  const absentFrom = new Map<string, number>()
+  return (token, from) => {
+    const absent = absentFrom.get(token)
+    if (absent !== undefined && from >= absent) return -1
+    const at = html.indexOf(token, from)
+    if (at === -1) absentFrom.set(token, from)
+    return at
+  }
+}
+
+/** One global replace: at each `start`, `matchEnd` gives the end of a match there, or -1. */
+function replaceEach(html: string, start: string, matchEnd: (at: number) => number, replacement: string): string {
+  const parts: string[] = []
+  let textFrom = 0
+  for (let at = html.indexOf(start); at !== -1; at = html.indexOf(start, at + 1)) {
+    const end = matchEnd(at)
+    if (end === -1) continue
+    parts.push(html.slice(textFrom, at), replacement)
+    textFrom = end
+    at = end - 1
+  }
+  parts.push(html.slice(textFrom))
+  return parts.join('')
+}
+
+/** `<!-- … -->` becomes a space. */
+function withoutComments(html: string): string {
+  const find = finder(html)
+  return replaceEach(html, '<!--', (at) => {
+    const close = find('-->', at + 4)
+    return close === -1 ? -1 : close + 3
+  }, ' ')
+}
+
+/** A skipped element and its content, up to `</name>` (any case, spaces before `>`), becomes a space. */
+function withoutSkippedElements(html: string): string {
+  const absentFrom = new Map<string, number>()
+  const closeOf = (name: string, from: number): number => {
+    const absent = absentFrom.get(name)
+    if (absent !== undefined && from >= absent) return -1
+    for (let at = html.indexOf('</', from); at !== -1; at = html.indexOf('</', at + 2)) {
+      if (html.slice(at + 2, at + 2 + name.length).toLowerCase() !== name) continue
+      let end = at + 2 + name.length
+      while (end < html.length && /\s/.test(html[end])) end++
+      if (html[end] === '>') return end + 1
+    }
+    absentFrom.set(name, from)
+    return -1
+  }
+  return replaceEach(html, '<', (at) => {
+    const name = nameAt(html, at + 1)
+    return SKIPPED_ELEMENTS.has(name) ? closeOf(name, at + 1 + name.length) : -1
+  }, ' ')
+}
+
+/** A tag named in `names`, up to the first `>`, becomes `replacement`. */
+function withTagsReplaced(html: string, names: ReadonlySet<string>, closingToo: boolean, replacement: string): string {
+  const find = finder(html)
+  return replaceEach(html, '<', (at) => {
+    const closing = closingToo && html[at + 1] === '/'
+    if (!names.has(nameAt(html, at + (closing ? 2 : 1)))) return -1
+    const gt = find('>', at + 1)
+    return gt === -1 ? -1 : gt + 1
+  }, replacement)
+}
+
+/** Any other `<…>` with something between becomes a space; `<>` and a `<` with no `>` after it stay text. */
+function withoutTags(html: string): string {
+  const find = finder(html)
+  return replaceEach(html, '<', (at) => {
+    if (at + 1 >= html.length || html[at + 1] === '>') return -1
+    const gt = find('>', at + 1)
+    return gt === -1 ? -1 : gt + 1
+  }, ' ')
+}
+
+/**
+ * The page without markup, read as the earlier pattern-based version did (comments, then skipped
+ * elements, line breaks, block tags and any other tag, each over the whole page), but each pass is
+ * linear: a search that finds no closing `-->`, `</name>` or `>` is remembered, so markup that never
+ * closes can't freeze the app (BUG-080).
+ */
+function stripMarkup(html: string): string {
+  return withoutTags(withTagsReplaced(withTagsReplaced(withoutSkippedElements(withoutComments(html)),
+    LINE_BREAK_ELEMENTS, false, '\n'), BLOCK_ELEMENTS, true, '\n'))
+}
+
 /** Readable text of an HTML page: no scripts, styles or markup, one block per line. */
 export function htmlToText(html: string): { title: string | null; text: string } {
-  const title = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1]
-  const body = html
-    .replace(/<!--[\s\S]*?-->/g, ' ')
-    .replace(/<(script|style|noscript|svg|template|iframe|head)\b[\s\S]*?<\/\1\s*>/gi, ' ')
-    .replace(/<(br|hr)\b[^>]*>/gi, '\n')
-    .replace(/<\/?(p|div|section|article|header|footer|main|aside|nav|li|ul|ol|h[1-6]|tr|table|blockquote|pre|figure|figcaption)\b[^>]*>/gi, '\n')
-    .replace(/<[^>]+>/g, ' ')
-  const text = decodeEntities(body)
+  const title = titleOf(html)
+  const text = decodeEntities(stripMarkup(html))
     .split('\n')
     .map((line) => line.replace(/[\t\f\v \u00a0]+/g, ' ').trim())
     .filter(Boolean)
