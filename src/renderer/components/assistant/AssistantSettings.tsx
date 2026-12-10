@@ -191,9 +191,10 @@ function ProviderRow({ id, status, signIn, preferred, model, onPrefer, onModel }
 
       {status?.state === 'not-installed' && (
         <div className="mt-2.5 space-y-1.5">
-          <p className="text-xs text-ink-muted">Install {info.name} in Terminal, then come back and choose Check again:</p>
+          <p className="text-xs text-ink-muted">Install {info.name} in {status.terminal}, then come back and choose Check again:</p>
+          {status.installNote && <p className="text-2xs text-ink-subtle">{status.installNote}</p>}
           <div className="glass-well flex items-center gap-2 rounded-xl py-1 pl-3 pr-1">
-            <code className="min-w-0 flex-1 truncate font-mono text-xs text-ink">{info.installCommand}</code>
+            <code className="min-w-0 flex-1 truncate font-mono text-xs text-ink">{status.installCommand}</code>
             <Button size="sm" variant="ghost" icon={copied === 'install' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />} onClick={() => void copy('install')}>
               {copied === 'install' ? 'Copied' : 'Copy'}
             </Button>
@@ -226,7 +227,7 @@ function ProviderRow({ id, status, signIn, preferred, model, onPrefer, onModel }
 
       {status?.state === 'signed-out' && !waiting && (
         <p className="mt-2 text-2xs text-ink-subtle">
-          Or run <button type="button" className="font-mono text-ink-muted underline decoration-white/20 underline-offset-2 hover:text-ink" onClick={() => void copy('signIn')}>{info.signInCommand}</button> in Terminal{copied === 'signIn' ? ' (copied)' : ''}.
+          Or run <button type="button" className="font-mono text-ink-muted underline decoration-white/20 underline-offset-2 hover:text-ink" onClick={() => void copy('signIn')}>{status.signInCommand}</button> in {status.terminal}{copied === 'signIn' ? ' (copied)' : ''}.
         </p>
       )}
     </div>

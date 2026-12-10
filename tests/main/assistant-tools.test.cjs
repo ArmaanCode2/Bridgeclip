@@ -21,6 +21,15 @@ function loadTools(t) {
   return { mod, tools, host, dir }
 }
 
+test('update_review_candidates input with unused fields sent as null keeps only the fields given (BUG-081)', (t) => {
+  const { tools } = loadTools(t)
+  const { validateToolInput } = loadMain("export { validateToolInput } from './src/main/assistant/tool-input'")
+  const tool = tools.find((entry) => entry.name === 'update_review_candidates')
+  const runId = '01234567-89ab-4def-8123-456789abcdef'
+  const input = validateToolInput({ runId, changes: [{ candidateId: 'cand-1', status: 'ready', title: null, captions: null, captionStyle: null }] }, tool.inputSchema)
+  assert.deepEqual(input.changes, [{ candidateId: 'cand-1', status: 'ready' }])
+})
+
 test('every BridgeClip tool has a strict schema, and anything that publishes, deletes or spends asks first', (t) => {
   const { tools } = loadTools(t)
   const names = tools.map((tool) => tool.name)

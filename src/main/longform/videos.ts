@@ -1,4 +1,4 @@
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'fs'
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'fs'
 import { basename, isAbsolute, join, relative, sep } from 'path'
 import { randomUUID } from 'crypto'
 import { shell } from 'electron'
@@ -13,7 +13,7 @@ import { styleChatBusy } from './style-busy'
 import { recordKitBase } from './style-kit'
 import { logger, errorSummary } from '../logger'
 import {
-  chapterAssetsReady, chaptersFromJson, chaptersFromScript, currentPhase, phaseDefs, phaseViews, videoStatus,
+  chapterAssetsReady, chaptersFromJson, chaptersFromScript, currentPhase, factcheckSummaryProblem, phaseDefs, phaseViews, videoStatus,
   type Approval, type LivePhase, type PhaseDef, type PhaseInputs, type PhaseState, type ProjectFile, type SavedPhaseStatus
 } from './phases'
 import {
@@ -133,6 +133,10 @@ function normalizedPhase(raw: unknown): PhaseState {
   if (typeof value.noRenderRuns !== 'number' || !Number.isInteger(value.noRenderRuns) || value.noRenderRuns < 1) delete phase.noRenderRuns
   if (value.restoredRender !== true) delete phase.restoredRender
   if (value.styleRedo !== true) delete phase.styleRedo
+  if (typeof value.earlyPauses !== 'number' || !Number.isInteger(value.earlyPauses) || value.earlyPauses < 1) delete phase.earlyPauses
+  if (typeof value.blindRetries !== 'number' || !Number.isInteger(value.blindRetries) || value.blindRetries < 1) delete phase.blindRetries
+  if (value.inputsChanged !== true) delete phase.inputsChanged
+  if (value.redoPending !== 'run' && value.redoPending !== 'render') delete phase.redoPending
   const choices = record(value.choices)
   if (choices) {
     for (const key of Object.keys(choices)) {
@@ -258,6 +262,27 @@ export function phaseInputs(folder: string): PhaseInputs {
 
 export function readFactcheck(folder: string): unknown {
   return readJson(join(folder, 'script', 'factcheck.json'))
+}
+
+/**
+ * Why the fact-check that started at `sinceMs` left no usable result, or null (BUG-089): the file
+ * must exist, be written during that run (a little slack for coarse file times, as readTaskLog
+ * allows) and be readable, with a summary that gives its counts.
+ */
+export function factcheckProblem(folder: string, sinceMs: number): string | null {
+  const again = ' Continue runs the fact-check again.'
+  const file = join(folder, 'script', 'factcheck.json')
+  let modified: number
+  try {
+    modified = lstatSync(file).mtimeMs
+  } catch {
+    return `The fact-check didn’t write script/factcheck.json.${again}`
+  }
+  if (modified < sinceMs - 2000) return `The fact-check didn’t update script/factcheck.json, so it may describe an older script.${again}`
+  const factcheck = readFactcheck(folder)
+  if (factcheck === null) return `script/factcheck.json can’t be read.${again}`
+  const problem = factcheckSummaryProblem(factcheck)
+  return problem ? `${problem}${again}` : null
 }
 
 /** The phase table and views for one video as it is now. */

@@ -195,6 +195,23 @@ test('a run stopped by the person and then ended by the time limit says it was s
   } finally { cleanup() }
 })
 
+test('an image run with a damaged agy pacing record says how to fix it instead of waiting forever (BUG-087)', { timeout: 30000 }, async () => {
+  const { app, bin, folder, cleanup } = hangingAgy()
+  try {
+    await assertFakeAgy(app, bin)
+    fs.writeFileSync(path.join(app.longformDataFolder(), 'agy-runs.json'), '{ not json')
+    const request = { id: 'a1', prompt: 'A red circle on white.', aspect: '16:9', refs: [], out: 'assets/a1.png', outFile: path.join(folder, 'assets', 'a1.png') }
+    let timer
+    const result = await Promise.race([
+      app.images.makeImages({ videoId: '00000000-0000-4000-8000-000000000026', videoFolder: folder, onAgyRun: () => {}, agyRunLimitMs: 1500 }, [request], new AbortController().signal),
+      new Promise((resolve) => { timer = setTimeout(() => resolve('still waiting'), 8000) })
+    ]).finally(() => clearTimeout(timer))
+    assert.notEqual(result, 'still waiting')
+    assert.equal(result.status, 'error')
+    assert.match(result.reason, /damaged\. Delete .*agy-runs\.json/)
+  } finally { cleanup() }
+})
+
 test('an image run past its time limit is ended, says why, and frees the gate', { timeout: 30000 }, async () => {
   const { app, bin, folder, cleanup } = hangingAgy()
   try {

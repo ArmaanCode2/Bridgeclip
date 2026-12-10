@@ -52,6 +52,52 @@ export interface PhaseState {
   restoredRender?: boolean
   /** Apply style (Next plan, Phase 9) replaced the video's style since this phase last finished: its next run makes everything again for the new style. */
   styleRedo?: boolean
+  /** Pauses in a row that asked to continue within minutes (BUG-090). Three block the phase. */
+  earlyPauses?: number
+  /** Pauses in a row on agy's limit with no reset time, each an hour's guess (BUG-090). Six block the phase. */
+  blindRetries?: number
+  /** A phase it was made from was redone or edited since: its next run makes its work again instead of skipping what exists (BUG-085). */
+  inputsChanged?: boolean
+  /**
+   * A run refused before it started (BUG-084) would have been a redo: whichever retry runs it marks later
+   * phases as the redo would have. 'run': a Claude run (Start over, a redo); 'render': Render chapter.
+   */
+  redoPending?: 'run' | 'render'
+}
+
+/** The shortest wait before an automatic continue (BUG-090), as agy's own retry wait. */
+const MIN_AUTO_WAIT_MS = 5 * 60 * 1000
+/** A pause asking for less than this counts as early: agy's own 5-minute wait, set a moment earlier, doesn't. */
+const EARLY_PAUSE_MS = MIN_AUTO_WAIT_MS - 30 * 1000
+const MAX_EARLY_PAUSES = 3
+const MAX_BLIND_RETRIES = 6
+
+/**
+ * When a paused phase continues by itself, and whether it may (BUG-090). An automatic continue waits
+ * at least 5 minutes. Pauses that asked for less, three in a row, or six hourly retries in a row on
+ * agy's limit with no reset time, block the phase instead of continuing again. A real reset time
+ * (agy's, the daily image cap, the pacing gate's) clears the counts, and no time at all waits for the
+ * person. The counts returned replace the saved ones; a missing count is cleared.
+ */
+export function nextPause(saved: Pick<PhaseState, 'earlyPauses' | 'blindRetries'>, resumeAfter: string | null, guessed: boolean, now: number): { resumeAfter: string | null; earlyPauses?: number; blindRetries?: number; blocked: string | null } {
+  const at = resumeAfter ? Date.parse(resumeAfter) : Number.NaN
+  if (!Number.isFinite(at)) return { resumeAfter: null, blocked: null }
+  const resume = new Date(Math.max(at, now + MIN_AUTO_WAIT_MS)).toISOString()
+  if (at < now + EARLY_PAUSE_MS) {
+    const earlyPauses = (saved.earlyPauses ?? 0) + 1
+    if (earlyPauses >= MAX_EARLY_PAUSES) {
+      return { resumeAfter: null, blocked: `It paused ${earlyPauses} times in a row asking to continue straight away, so BridgeClip stopped continuing it by itself. Open its log to see why, then Continue when you’re ready.` }
+    }
+    return { resumeAfter: resume, earlyPauses, blocked: null }
+  }
+  if (guessed) {
+    const blindRetries = (saved.blindRetries ?? 0) + 1
+    if (blindRetries >= MAX_BLIND_RETRIES) {
+      return { resumeAfter: null, blocked: `agy reported a limit ${blindRetries} times in a row without saying when it resets, so BridgeClip stopped retrying every hour. Continue when you’re ready.` }
+    }
+    return { resumeAfter: resume, blindRetries, blocked: null }
+  }
+  return { resumeAfter: resume, blocked: null }
 }
 
 export interface TaskState {
@@ -379,6 +425,66 @@ export function markRedo(project: ProjectFile, defs: PhaseDef[], phaseId: string
     const approval = defs.find((def) => def.id === id)?.approval
     if (approval) project.approvals[approval] = null
   }
+}
+
+/**
+ * Why a fact-check result can't be used, or null when it can (BUG-089): its summary must give the
+ * counts needsRewrite reads as numbers, so "unreadable" never passes as "nothing unsupported".
+ */
+export function factcheckSummaryProblem(factcheck: unknown): string | null {
+  const summary = factcheck && typeof factcheck === 'object' ? (factcheck as { summary?: unknown }).summary : null
+  if (!summary || typeof summary !== 'object' || Array.isArray(summary)) return 'script/factcheck.json has no summary of the claims it checked.'
+  for (const key of ['partly', 'unsupported', 'contradicted']) {
+    const value = (summary as Record<string, unknown>)[key]
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return `script/factcheck.json doesn’t give the number of ${key} claims.`
+  }
+  return null
+}
+
+/**
+ * A redo is starting (BUG-085): a later phase that is part-way (paused, interrupted or blocked) was
+ * working from the old output, so it starts again from the beginning, out of date, instead of
+ * carrying on and finishing as current. It is left stopped (interrupted), so nothing starts it by
+ * itself; the person continues it when they're ready. Returns the phases reset.
+ */
+export function restartAfterRedo(project: ProjectFile, defs: PhaseDef[], phaseId: string): string[] {
+  const label = defs.find((def) => def.id === phaseId)?.label ?? 'An earlier phase'
+  const reset: string[] = []
+  for (const id of downstreamOf(defs, phaseId)) {
+    const saved = project.phases[id]
+    if (!saved || (saved.status !== 'paused' && saved.status !== 'interrupted' && saved.status !== 'blocked')) continue
+    const reason = `${label} was redone, so this phase starts again from the beginning. Continue when you’re ready.`
+    Object.assign(saved, { status: 'interrupted', outOfDate: true, startedAt: null, finishedAt: null, task: null, session: null, rounds: 0, resumeAfter: null, reason, rendered: false })
+    for (const key of ['scan', 'restoredRender', 'renderPending', 'fixRun', 'noRenderRuns', 'earlyPauses', 'blindRetries', 'redoPending'] as const) delete saved[key]
+    // Its task rows start again too, so nothing reads the old run's paused or blocked task as current.
+    const def = defs.find((entry) => entry.id === id)
+    for (const task of def?.tasks ?? []) {
+      const state = project.tasks[task]
+      if (!state) continue
+      if (task === 'animate' && def?.chapter) {
+        if (state.chapters?.[def.chapter]) state.chapters = { ...state.chapters, [def.chapter]: { status: 'pending' } }
+      } else if (state.status !== 'done') state.status = 'pending'
+    }
+    reset.push(id)
+  }
+  return reset
+}
+
+/**
+ * Everything a redo of `phaseId` changes in project.json (BUG-084, BUG-085): finished later phases
+ * are out of date and lose their approvals (markRedo), part-way ones start again, and every phase
+ * marked either way is told on its next run that its inputs changed. Returns the phases reset.
+ * `restart` is false for a phase's first run: nothing after it can have used output it never made.
+ */
+export function redoMarks(project: ProjectFile, defs: PhaseDef[], phaseId: string, restart = true): string[] {
+  const marked = downstreamOf(defs, phaseId).filter((id) => project.phases[id]?.status === 'done')
+  markRedo(project, defs, phaseId)
+  const reset = restart ? restartAfterRedo(project, defs, phaseId) : []
+  for (const id of [...marked, ...reset]) {
+    const saved = project.phases[id]
+    if (saved) saved.inputsChanged = true
+  }
+  return reset
 }
 
 /** `script/factcheck.json` `summary` asks for a rewrite when anything is not fully supported. */

@@ -1,4 +1,6 @@
-import { closeSync, existsSync, lstatSync, type Dirent, openSync, readSync, readdirSync, realpathSync, rmSync, rmdirSync } from 'fs'
+import { randomUUID } from 'crypto'
+import { closeSync, existsSync, lstatSync, type Dirent, openSync, readSync, readdirSync, realpathSync, renameSync, rmSync, rmdirSync, type Stats } from 'fs'
+import { readdir, rm } from 'fs/promises'
 import { homedir } from 'os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'path'
 import { claudeProjectFolder } from '../claude-plan/sessions'
@@ -140,11 +142,10 @@ function sessionRanIn(file: string, folders: string[]): boolean {
   return false
 }
 
-/** Returns how many sessions had files removed. */
-function removeClaudeSessions(video: VideoEntry, recorded: string[], failures: string[]): number {
+/** Returns how many sessions had files removed. `videoFolders`: the video's folder as registered and as it really was. */
+function removeClaudeSessions(videoFolders: string[], recorded: string[], failures: string[]): number {
   const config = claudeConfigFolder()
   const projects = realOrNull(join(config, 'projects'))
-  const videoFolders = [video.folder, realOrNull(video.folder)].filter((path): path is string => !!path)
   const ids = new Set(recorded)
   const removed = new Set<string>()
 
@@ -212,31 +213,53 @@ function removeAgyConversations(ids: string[], failures: string[]): number {
 
 // ---- The video folder ------------------------------------------------------------------------------------
 
-/** Only a real, registered video folder that holds no other video and isn't the storage folder. */
-function removeVideoFolder(video: VideoEntry, failures: string[]): boolean {
-  let info
-  try {
-    info = lstatSync(video.folder)
-  } catch {
-    // Already gone.
-    return false
-  }
+/** A video folder being deleted: renamed beside itself first, so a delete is all-or-nothing (BUG-086). */
+const DELETING = /^\.deleting-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+
+const sameFolder = (a: string, b: string): boolean => isInside(a, b) && isInside(b, a)
+
+/**
+ * Only a real, registered video folder that holds no other video and isn't the storage folder. A
+ * video folder is always `<storage>/projects/<slug>/` with a project.json, so a hand-edited registry
+ * entry pointing anywhere else is refused. A folder the old delete left without its project.json
+ * (BUG-086) is accepted only directly inside the storage folder's own projects folder.
+ */
+function deletableFolder(video: VideoEntry, info: Stats): boolean {
   const storage = loadLongformSettings().storageFolder
   const holdsOthers = loadRegistry().some((other) => other.id !== video.id && isInside(other.folder, video.folder))
-  // A video folder is always `<storage>/projects/<slug>/` with a project.json, so a hand-edited
-  // registry entry pointing anywhere else is refused.
-  const looksLikeVideo = basename(dirname(video.folder)).toLowerCase() === 'projects' && existsSync(join(video.folder, 'project.json'))
-  if (!info.isDirectory() || info.isSymbolicLink() || !looksLikeVideo || dirname(video.folder) === video.folder || holdsOthers || (storage && isInside(storage, video.folder))) {
-    failures.push(video.folder)
-    return false
-  }
+  const parent = dirname(video.folder)
+  const looksLikeVideo = basename(parent).toLowerCase() === 'projects'
+    && (existsSync(join(video.folder, 'project.json')) || (!!storage && sameFolder(parent, join(storage, 'projects'))))
+  return info.isDirectory() && !info.isSymbolicLink() && looksLikeVideo && parent !== video.folder && !holdsOthers && !(storage && isInside(storage, video.folder))
+}
+
+/**
+ * Finishes video deletes a locked file or a crash left part-way (BUG-086): only real folders named
+ * .deleting-<uuid> directly inside a folder named projects that holds videos (the storage folder's,
+ * and each registered video's). Runs in the background and never throws.
+ */
+export async function sweepDeletingVideos(parents?: string[]): Promise<void> {
   try {
-    rmSync(video.folder, { recursive: true, maxRetries: 2 })
-    return true
+    const storage = loadLongformSettings().storageFolder
+    const folders = new Set(parents ?? [...(storage ? [join(storage, 'projects')] : []), ...loadRegistry().map((video) => dirname(video.folder))])
+    for (const parent of folders) {
+      if (basename(parent).toLowerCase() !== 'projects') continue
+      let entries: Dirent[]
+      try { entries = await readdir(parent, { withFileTypes: true }) } catch { continue }
+      for (const entry of entries) {
+        if (!DELETING.test(entry.name) || !entry.isDirectory()) continue
+        const path = join(parent, entry.name)
+        try {
+          const info = lstatSync(path)
+          if (!info.isDirectory() || info.isSymbolicLink()) continue
+          await rm(path, { recursive: true, maxRetries: 2 })
+        } catch (error) {
+          logger.warn('longform.delete.sweep_failed', { code: (error as NodeJS.ErrnoException).code ?? 'unknown' })
+        }
+      }
+    }
   } catch (error) {
-    logger.warn('longform.delete.folder_not_removed', { code: (error as NodeJS.ErrnoException).code ?? 'unknown' })
-    failures.push(video.folder)
-    return false
+    logger.warn('longform.delete.sweep_failed', { message: error instanceof Error ? error.message : 'unknown' })
   }
 }
 
@@ -252,6 +275,11 @@ export function deletePreview(id: unknown): DeletePreview {
   }
 }
 
+/**
+ * All or nothing (BUG-086): the folder is renamed aside in one step first. If that fails (a file in
+ * it is open), nothing has changed and Delete can be tried again. Once it is aside, the video leaves
+ * the list, its sessions and conversations go, then its files; files still in use are removed later.
+ */
 export function deleteVideo(id: unknown): DeleteResult {
   const video = findVideo(id)
   if (isVideoBusy(video.id)) throw new Error('A phase of this video is running, queued or waiting to continue after a limit. Stop it first, then delete the video.')
@@ -259,18 +287,58 @@ export function deleteVideo(id: unknown): DeleteResult {
   if (agyRunActive()) throw new Error('An agy run is going. Delete the video when it finishes.')
   const project = tryReadProject(video.folder)
   const failures: string[] = []
-  // Without a readable project.json the recorded sessions are unknown: say so instead of skipping quietly.
-  if (!project && existsSync(video.folder)) failures.push(`${join(video.folder, 'project.json')} (unreadable, so its Claude and agy sessions were not found)`)
-  // Read what the folder records before it goes.
+  // Read what the folder records, and where it really is, before it moves.
   const agyIds = withSubConversations(agyConversationIds(video.folder, project))
-  const claudeSessions = removeClaudeSessions(video, claudeSessionIds(project), failures)
+  const recorded = claudeSessionIds(project)
+  const videoFolders = [video.folder, realOrNull(video.folder)].filter((path): path is string => !!path)
+  let info: Stats | null = null
+  try { info = lstatSync(video.folder) } catch { /* Already gone. */ }
+  const notes: string[] = []
+  let trash: string | null = null
+  if (info) {
+    if (!deletableFolder(video, info)) {
+      failures.push(video.folder)
+      logger.info('longform.video.deleted', { claudeSessions: 0, agyConversations: 0, failures: failures.length })
+      return { removedFolder: false, claudeSessions: 0, agyConversations: 0, failures, notes }
+    }
+    // Leftovers of an earlier delete beside it go now, in the background.
+    void sweepDeletingVideos([dirname(video.folder)])
+    trash = join(dirname(video.folder), `.deleting-${randomUUID()}`)
+    try {
+      renameSync(video.folder, trash)
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? 'unknown'
+      logger.warn('longform.delete.folder_busy', { code })
+      // Nothing has changed: a locked file (Windows refuses the rename) means close it and try again.
+      if (code === 'EBUSY' || code === 'EPERM' || code === 'EACCES') return { removedFolder: false, claudeSessions: 0, agyConversations: 0, failures, notes, folderInUse: true }
+      failures.push(`${video.folder} (couldn’t be moved aside to delete it: ${code})`)
+      return { removedFolder: false, claudeSessions: 0, agyConversations: 0, failures, notes }
+    }
+  }
+  // Without a readable project.json the recorded sessions are unknown: say so instead of skipping quietly.
+  if (!project && info) notes.push('Its project.json was missing or unreadable, so its Claude and agy sessions weren’t found.')
+  // Sessions go while their ids are known; then the list. A list that can't be saved puts the folder
+  // back, so the video stays complete and listed instead of half-deleted.
+  const claudeSessions = removeClaudeSessions(videoFolders, recorded, failures)
   const agyConversations = removeAgyConversations(agyIds, failures)
-  const removedFolder = removeVideoFolder(video, failures)
-  // Keep the entry when the folder is still there, so Delete can be tried again.
-  if (removedFolder || !existsSync(video.folder)) {
+  try {
     removeFromRegistry(video.id)
-    forgetVideo(video.id)
+  } catch (error) {
+    if (trash) {
+      try { renameSync(trash, video.folder) } catch { logger.warn('longform.delete.restore_failed', {}) }
+    }
+    throw error
+  }
+  forgetVideo(video.id)
+  let cleanupLater = false
+  if (trash) {
+    try {
+      rmSync(trash, { recursive: true, maxRetries: 2 })
+    } catch (error) {
+      logger.warn('longform.delete.cleanup_deferred', { code: (error as NodeJS.ErrnoException).code ?? 'unknown' })
+      cleanupLater = true
+    }
   }
   logger.info('longform.video.deleted', { claudeSessions, agyConversations, failures: failures.length })
-  return { removedFolder, claudeSessions, agyConversations, failures }
+  return { removedFolder: trash !== null, claudeSessions, agyConversations, failures, notes, cleanupLater }
 }

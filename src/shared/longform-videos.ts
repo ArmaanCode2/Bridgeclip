@@ -131,8 +131,14 @@ export interface DeleteResult {
   removedFolder: boolean
   claudeSessions: number
   agyConversations: number
-  /** Paths that could not be removed (for example a file in use). Never hidden. */
+  /** Paths that could not be removed and need removing by hand. Never hidden. */
   failures: string[]
+  /** Nothing was deleted: a file in the video folder is open in another program. Close it and delete again (BUG-086). */
+  folderInUse?: boolean
+  /** The video is deleted, but some of its files were still in use: BridgeClip removes them later (BUG-086). */
+  cleanupLater?: boolean
+  /** Said, not failures: for example, why its sessions couldn't be found. */
+  notes?: string[]
 }
 
 export interface ActivityEntry {

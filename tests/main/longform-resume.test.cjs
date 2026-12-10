@@ -38,8 +38,23 @@ if (resume >= 0) {
   }
 }
 console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: '${NEW_SESSION}' }))
+// The task's log: done, unless log.json says otherwise. The task comes from the prompt's task=.
+const prompt = args[args.indexOf('-p') + 1] || ''
+const task = (prompt.match(/task=(\\w+)/) || [])[1] || 'storyboard'
+let log = { status: 'done' }
+try { log = JSON.parse(fs.readFileSync(path.join(__dirname, 'log.json'), 'utf8')) } catch {}
 fs.mkdirSync(path.join(process.cwd(), 'logs'), { recursive: true })
-fs.writeFileSync(path.join(process.cwd(), 'logs', 'storyboard.json'), JSON.stringify({ status: 'done' }))
+fs.writeFileSync(path.join(process.cwd(), 'logs', task + '.json'), JSON.stringify(log))
+// A fact-check writes script/factcheck.json as factcheck.txt says: valid, strings (counts as text) or none.
+if (task === 'factcheck') {
+  let kind = 'none'
+  try { kind = fs.readFileSync(path.join(__dirname, 'factcheck.txt'), 'utf8').trim() } catch {}
+  const n = (value) => kind === 'strings' ? String(value) : value
+  if (kind !== 'none') {
+    fs.mkdirSync(path.join(process.cwd(), 'script'), { recursive: true })
+    fs.writeFileSync(path.join(process.cwd(), 'script', 'factcheck.json'), JSON.stringify({ summary: { supported: n(3), partly: n(0), unsupported: n(0), contradicted: n(0), unverifiable: n(0) }, claims: [] }))
+  }
+}
 console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, session_id: '${NEW_SESSION}', usage: {} }))
 `)
   if (process.platform === 'win32') fs.writeFileSync(path.join(bin, 'claude.cmd'), '@echo off\r\nnode "%~dp0\\fake-claude.js" %*\r\n')
@@ -52,6 +67,8 @@ console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false
   return {
     bin,
     mode: (next) => fs.writeFileSync(path.join(bin, 'mode.txt'), next),
+    log: (value) => fs.writeFileSync(path.join(bin, 'log.json'), JSON.stringify(value)),
+    factcheck: (kind) => fs.writeFileSync(path.join(bin, 'factcheck.txt'), kind),
     runs: () => {
       try { return fs.readFileSync(path.join(bin, 'runs.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)) } catch { return [] }
     },
@@ -191,5 +208,223 @@ test('a resumed run that did work before failing is not run again in a new sessi
     await until('the phase to settle', () => claude.runs().length > 0 && SETTLED.includes(status()))
     assert.equal(status(), 'blocked')
     assert.equal(claude.runs().length, 1)
+  } finally { cleanup() }
+})
+
+// BUG-089: a fact-check counts only when it wrote a readable script/factcheck.json during its own run.
+const SCRIPT_CHOICES = { script: { provider: 'claude', model: 'sonnet', effort: 'medium' }, factcheck: { provider: 'claude', model: 'opus', effort: 'medium' } }
+const checking = { status: 'interrupted', task: 'factcheck', rounds: 0, startedAt: '2026-11-21T10:00:00.000Z', reason: 'Stopped by you.', choices: SCRIPT_CHOICES }
+
+async function factcheckRun(prepare) {
+  const video = resumeVideo({ status: 'pending' }, { script: checking })
+  const { app, claude, folder } = video
+  try {
+    await assertFakeClaude(app, claude)
+    fs.mkdirSync(path.join(folder, 'script'), { recursive: true })
+    fs.writeFileSync(path.join(folder, 'script', 'script.md'), '# Test\n\n## One\n<!-- p01 -->\nWords.\n')
+    fs.writeFileSync(path.join(folder, 'script', 'claims.json'), JSON.stringify({ claims: [] }))
+    prepare(video)
+    const script = () => app.getVideo(VIDEO_ID).phases.find((phase) => phase.id === 'script')?.status
+    app.startLongformRunner(() => null)
+    app.continuePhase(VIDEO_ID, 'script')
+    await until('the Script phase to settle', () => claude.runs().length > 0 && SETTLED.includes(script()))
+    return { status: script(), saved: video.project(), runs: claude.runs().length }
+  } finally { video.cleanup() }
+}
+
+test('a fact-check that leaves script/factcheck.json missing, unreadable or from before its run stops the Script instead of passing it (BUG-089)', async () => {
+  const cases = {
+    missing: ({ claude }) => claude.factcheck('none'),
+    'counts as text': ({ claude }) => claude.factcheck('strings'),
+    'from an earlier run': ({ claude, folder }) => {
+      claude.factcheck('none')
+      const file = path.join(folder, 'script', 'factcheck.json')
+      fs.writeFileSync(file, JSON.stringify({ summary: { supported: 3, partly: 0, unsupported: 0, contradicted: 0, unverifiable: 0 }, claims: [] }))
+      const hourAgo = new Date(Date.now() - 60 * 60 * 1000)
+      fs.utimesSync(file, hourAgo, hourAgo)
+    }
+  }
+  for (const [name, prepare] of Object.entries(cases)) {
+    const { status, saved } = await factcheckRun(prepare)
+    assert.equal(status, 'blocked', `${name}: ${saved.phases.script.reason}`)
+    assert.match(saved.phases.script.reason, /factcheck\.json/, name)
+    assert.match(saved.phases.script.reason, /Continue runs the fact-check again/, name)
+    assert.equal(saved.phases.script.task, 'factcheck', `${name}: Continue runs the fact-check`)
+    assert.ok(!saved.approvals.script, `${name}: never approved`)
+  }
+})
+
+test('a fact-check that wrote a fresh, readable result with nothing unsupported finishes the Script (BUG-089)', async () => {
+  const { status, saved } = await factcheckRun(({ claude }) => claude.factcheck('valid'))
+  assert.equal(status, 'done', saved.phases.script.reason)
+})
+
+// BUG-090: an automatic continue waits at least 5 minutes, and a run of pauses that would loop blocks the phase.
+test('the pause rule: under 5 minutes waits 5 minutes, and 3 early pauses or 6 guessed hours in a row block (BUG-090)', () => {
+  const { nextPause } = loadMain("export { nextPause } from './src/main/longform/phases'")
+  const now = Date.parse('2026-12-10T10:00:00.000Z')
+  const at = (ms) => new Date(now + ms).toISOString()
+  const MIN = 60 * 1000
+  // A past or near time waits 5 minutes and counts as early; 4 to 5 minutes waits 5 without counting.
+  assert.deepEqual(nextPause({}, at(-1000), false, now), { resumeAfter: at(5 * MIN), earlyPauses: 1, blocked: null })
+  // Under 5 minutes counts as early; agy's own 5-minute retry wait, a moment later, doesn't.
+  assert.deepEqual(nextPause({}, at(4.4 * MIN), false, now), { resumeAfter: at(5 * MIN), earlyPauses: 1, blocked: null })
+  assert.deepEqual(nextPause({}, at(5 * MIN - 50), false, now), { resumeAfter: at(5 * MIN), blocked: null })
+  assert.deepEqual(nextPause({ earlyPauses: 1 }, at(0), false, now), { resumeAfter: at(5 * MIN), earlyPauses: 2, blocked: null })
+  const third = nextPause({ earlyPauses: 2 }, at(0), false, now)
+  assert.equal(third.resumeAfter, null)
+  assert.match(third.blocked, /3 times in a row/)
+  // A real reset time, however long, never counts and clears the counts.
+  assert.deepEqual(nextPause({ earlyPauses: 2, blindRetries: 4 }, at(26 * 60 * MIN), false, now), { resumeAfter: at(26 * 60 * MIN), blocked: null })
+  // agy's limit without a reset time: an hour each, the sixth in a row blocks.
+  assert.deepEqual(nextPause({ blindRetries: 4, earlyPauses: 1 }, at(60 * MIN), true, now), { resumeAfter: at(60 * MIN), blindRetries: 5, blocked: null })
+  const sixth = nextPause({ blindRetries: 5 }, at(60 * MIN), true, now)
+  assert.equal(sixth.resumeAfter, null)
+  assert.match(sixth.blocked, /6 times in a row/)
+  // No time at all: the phase waits for the person, nothing is armed or counted.
+  assert.deepEqual(nextPause({ earlyPauses: 2 }, null, false, now), { resumeAfter: null, blocked: null })
+})
+
+test('a task that pauses asking to continue at once runs once and waits 5 minutes, instead of looping (BUG-090)', async () => {
+  const { app, claude, project, status, cleanup } = resumeVideo({ status: 'interrupted', task: 'storyboard', startedAt: '2026-11-21T10:00:00.000Z', reason: 'Stopped by you.' })
+  try {
+    await assertFakeClaude(app, claude)
+    claude.log({ status: 'paused', reason: 'Try again now.', resumeAfter: new Date(Date.now() - 1000).toISOString() })
+    app.startLongformRunner(() => null)
+    app.continuePhase(VIDEO_ID, 'storyboard')
+    await until('the phase to pause', () => claude.runs().length > 0 && status() === 'paused')
+    await new Promise((resolve) => setTimeout(resolve, 2500))
+    assert.equal(claude.runs().length, 1, 'no automatic continue at once')
+    const saved = project().phases.storyboard
+    assert.ok(Date.parse(saved.resumeAfter) > Date.now() + 4 * 60 * 1000, saved.resumeAfter)
+    assert.equal(saved.earlyPauses, 1)
+  } finally { cleanup() }
+})
+
+test('the third early pause in a row, from a timer continue saved in the queue, blocks the phase (BUG-090)', async () => {
+  const { app, claude, folder, project, status, cleanup } = resumeVideo({ status: 'paused', task: 'storyboard', startedAt: '2026-11-21T10:00:00.000Z', reason: 'Waiting.', resumeAfter: null, earlyPauses: 2 })
+  try {
+    await assertFakeClaude(app, claude)
+    claude.log({ status: 'paused', reason: 'Try again now.', resumeAfter: new Date(Date.now() - 1000).toISOString() })
+    const runner = path.join(path.dirname(path.dirname(path.dirname(folder))), 'userData', 'longform', 'runner.json')
+    fs.writeFileSync(runner, JSON.stringify({ queue: [{ videoId: VIDEO_ID, phaseId: 'storyboard', slot: 'claude', mode: 'continue', by: 'timer', queuedAt: new Date().toISOString() }] }))
+    app.startLongformRunner(() => null)
+    await until('the phase to settle', () => claude.runs().length > 0 && SETTLED.includes(status()))
+    const saved = project().phases.storyboard
+    assert.equal(status(), 'blocked', saved.reason)
+    assert.equal(saved.resumeAfter, null)
+    assert.match(saved.reason, /3 times in a row/)
+    assert.equal(app.isVideoBusy(VIDEO_ID), false)
+  } finally { cleanup() }
+})
+
+// BUG-085: a redo restarts later phases that were part-way, instead of letting them finish as current.
+const storyboardDone = { status: 'done', startedAt: '2026-11-21T10:00:00.000Z', finishedAt: '2026-11-21T10:20:00.000Z' }
+
+test('a redo restarts a part-way later phase: it waits for the person, its next run remakes its work, and later continues carry on (BUG-085)', async () => {
+  const images = { status: 'interrupted', task: 'images', session: OLD_SESSION, startedAt: '2026-11-21T10:30:00.000Z', reason: 'Stopped by you.' }
+  const { app, claude, project, status, cleanup } = resumeVideo(storyboardDone, { images })
+  const imagesStatus = () => app.getVideo(VIDEO_ID).phases.find((phase) => phase.id === 'images')?.status
+  const prompt = (run) => run[run.indexOf('-p') + 1]
+  try {
+    await assertFakeClaude(app, claude)
+    app.startLongformRunner(() => null)
+    app.startPhase(VIDEO_ID, 'storyboard')
+    await until('the redo to finish', () => claude.runs().length > 0 && SETTLED.includes(status()))
+    const saved = project().phases.images
+    assert.equal(saved.status, 'interrupted', 'stopped, so Run in one go never starts it by itself')
+    assert.equal(imagesStatus(), 'interrupted')
+    assert.equal(saved.session, null)
+    assert.equal(saved.task, null)
+    assert.equal(saved.outOfDate, true)
+    assert.equal(saved.inputsChanged, true)
+    assert.match(saved.reason, /Storyboard/)
+    // Its first run remakes everything, and pauses for the daily image cap.
+    claude.log({ status: 'paused', reason: 'Daily image cap.', resumeAfter: new Date(Date.now() + 60 * 60 * 1000).toISOString() })
+    app.continuePhase(VIDEO_ID, 'images')
+    await until('the Images run to pause', () => claude.runs().length > 1 && imagesStatus() === 'paused')
+    const first = claude.runs()[1]
+    assert.match(prompt(first), /An earlier phase changed/)
+    assert.match(prompt(first), /not done/, 'and resets its progress, so a later continue redoes only what it hasn’t remade')
+    assert.ok(!first.includes('--resume'), 'the old session is not resumed')
+    assert.equal(project().phases.images.inputsChanged, undefined)
+    // The next day's continue carries on with what this run made: no "remake everything" again.
+    app.continuePhase(VIDEO_ID, 'images')
+    await until('the continue to pause again', () => claude.runs().length > 2 && imagesStatus() === 'paused')
+    assert.doesNotMatch(prompt(claude.runs()[2]), /An earlier phase changed/)
+  } finally { cleanup() }
+})
+
+test('a redo waits until a later phase waiting for its reset is stopped (BUG-085)', async () => {
+  const images = { status: 'paused', task: 'images', startedAt: '2026-11-21T10:30:00.000Z', reason: 'Daily image cap.', resumeAfter: new Date(Date.now() + 60 * 60 * 1000).toISOString() }
+  const { app, claude, cleanup } = resumeVideo(storyboardDone, { images })
+  try {
+    await assertFakeClaude(app, claude)
+    app.startLongformRunner(() => null)
+    assert.throws(() => app.startPhase(VIDEO_ID, 'storyboard'), /Stop Images first/)
+    assert.equal(claude.runs().length, 0)
+  } finally { cleanup() }
+})
+
+// BUG-088: a Long-form start-up that fails keeps the saved queue and tries again.
+test('a start-up that can’t read the video list keeps the saved queue, and the retry restores it and re-arms waits (BUG-088)', async () => {
+  const images = { status: 'paused', task: 'images', startedAt: '2026-11-21T10:30:00.000Z', reason: 'Daily image cap.', resumeAfter: new Date(Date.now() + 60 * 60 * 1000).toISOString() }
+  const { app, claude, folder, status, cleanup } = resumeVideo({ status: 'interrupted', task: 'storyboard', startedAt: '2026-11-21T10:00:00.000Z', reason: 'Stopped by you.' }, { images })
+  try {
+    await assertFakeClaude(app, claude)
+    const longform = path.join(path.dirname(path.dirname(path.dirname(folder))), 'userData', 'longform')
+    const runner = path.join(longform, 'runner.json')
+    const registry = path.join(longform, 'videos.json')
+    const entry = { videoId: VIDEO_ID, phaseId: 'storyboard', slot: 'claude', mode: 'continue', by: 'user', queuedAt: new Date().toISOString() }
+    fs.writeFileSync(runner, JSON.stringify({ queue: [entry], running: [] }))
+    const saved = fs.readFileSync(registry, 'utf8')
+    fs.writeFileSync(registry, '{}')
+    assert.doesNotThrow(() => app.startLongformRunner(() => null))
+    // Anything that would save the runner's state now must not save an empty queue over the real one.
+    app.forgetVideo('00000000-0000-4000-8000-0000000000ff')
+    assert.deepEqual(JSON.parse(fs.readFileSync(runner, 'utf8')).queue.map((queued) => queued.phaseId), ['storyboard'])
+    assert.equal(app.isVideoBusy(VIDEO_ID), false, 'nothing ran or was armed')
+    // Repaired; the retry (standing in for its timer) starts the runner properly.
+    fs.writeFileSync(registry, saved)
+    app.startLongformRunner(() => null)
+    assert.equal(app.isVideoBusy(VIDEO_ID), true, 'the queue is back and the wait for the reset is armed')
+    await until('the restored Storyboard run', () => claude.runs().length > 0 && SETTLED.includes(status()))
+  } finally { cleanup() }
+})
+
+test('a damaged runner.json is kept aside, not overwritten as an empty queue (BUG-088)', async () => {
+  const { app, claude, folder, cleanup } = resumeVideo({ status: 'done' })
+  try {
+    await assertFakeClaude(app, claude)
+    const longform = path.join(path.dirname(path.dirname(path.dirname(folder))), 'userData', 'longform')
+    fs.writeFileSync(path.join(longform, 'runner.json'), '{ not json')
+    app.startLongformRunner(() => null)
+    const kept = fs.readdirSync(longform).filter((name) => /^runner\.damaged-.*\.json$/.test(name))
+    assert.equal(kept.length, 1, fs.readdirSync(longform).join(', '))
+    assert.equal(fs.readFileSync(path.join(longform, kept[0]), 'utf8'), '{ not json')
+  } finally { cleanup() }
+})
+
+test('a phase that never ran, started for the first time, restarts nothing after it (BUG-085)', async () => {
+  const blocked = { status: 'blocked', task: 'images', startedAt: '2026-11-21T10:30:00.000Z', reason: 'Needs you.' }
+  const { app, claude, project, cleanup } = resumeVideo({ status: 'pending' }, { images: blocked })
+  try {
+    await assertFakeClaude(app, claude)
+    app.startLongformRunner(() => null)
+    app.startPhase(VIDEO_ID, 'storyboard')
+    await until('the first Storyboard run', () => claude.runs().length > 0 && SETTLED.includes(app.getVideo(VIDEO_ID).phases.find((phase) => phase.id === 'storyboard')?.status))
+    assert.equal(project().phases.images.status, 'blocked', 'nothing after a first run is restarted')
+    assert.equal(project().phases.images.task, 'images')
+  } finally { cleanup() }
+})
+
+test('Continue on a refused redo waits until a later phase waiting for its reset is stopped (BUG-084)', async () => {
+  const images = { status: 'paused', task: 'images', startedAt: '2026-11-21T10:30:00.000Z', reason: 'Daily image cap.', resumeAfter: new Date(Date.now() + 60 * 60 * 1000).toISOString() }
+  const { app, claude, cleanup } = resumeVideo({ ...storyboardDone, status: 'blocked', reason: 'Refused.', redoPending: 'run' }, { images })
+  try {
+    await assertFakeClaude(app, claude)
+    app.startLongformRunner(() => null)
+    assert.throws(() => app.continuePhase(VIDEO_ID, 'storyboard'), /Stop Images first/)
+    assert.equal(claude.runs().length, 0)
   } finally { cleanup() }
 })

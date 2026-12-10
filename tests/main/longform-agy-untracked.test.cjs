@@ -113,3 +113,44 @@ test('a task’s connection token is in a private file, never its command line o
     assert.doesNotThrow(() => config.remove(), 'removing twice is harmless')
   } finally { cleanup() }
 })
+
+/** Settles with the promise's outcome, or 'still waiting' after ms. */
+function within(promise, ms) {
+  let timer
+  const late = new Promise((resolve) => { timer = setTimeout(() => resolve('still waiting'), ms) })
+  return Promise.race([promise.then((value) => ({ value }), (error) => ({ error })), late]).finally(() => clearTimeout(timer))
+}
+
+test('a damaged agy pacing record answers a run that can be stopped, instead of leaving it waiting, and a repaired one works again (BUG-087)', async () => {
+  const { app, writeGate, cleanup } = workspace()
+  try {
+    const file = path.join(app.longformDataFolder(), 'agy-runs.json')
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, '{ not json')
+    const answer = await within(app.gate.acquireAgyRun({ videoId: null, images: 0, maxWaitMs: 1000, signal: new AbortController().signal }), 2000)
+    assert.notEqual(answer, 'still waiting', 'the run gets an answer')
+    assert.match(answer.error?.message ?? '', /damaged/)
+    writeGate([])
+    const next = await within(app.gate.acquireAgyRun({ videoId: null, images: 0, maxWaitMs: 1000, signal: new AbortController().signal }), 2000)
+    assert.equal(next.value?.ok, true, 'the gate is free again')
+    next.value.ticket.cancel()
+  } finally { cleanup() }
+})
+
+test('a limit with no reset time leaves the gate a guessed time, which a pause can be recognised by (BUG-090)', async () => {
+  const { app, writeGate, cleanup } = workspace()
+  try {
+    writeGate([])
+    const first = await app.gate.acquireAgyRun({ videoId: null, images: 0, maxWaitMs: 1000 })
+    first.ticket.finish({ result: 'limit' })
+    const guessed = JSON.parse(fs.readFileSync(path.join(app.longformDataFolder(), 'agy-runs.json'), 'utf8')).blockedUntil
+    assert.equal(app.gate.agyResumeGuessed(guessed), true)
+    assert.equal(app.gate.agyResumeGuessed(new Date(Date.parse(guessed) + 30 * 1000).toISOString()), true, 'a time copied from it a moment later')
+    assert.equal(app.gate.agyResumeGuessed(new Date(Date.parse(guessed) + 3 * 60 * 60 * 1000).toISOString()), false)
+    writeGate([])
+    const second = await app.gate.acquireAgyRun({ videoId: null, images: 0, maxWaitMs: 1000 })
+    const real = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString()
+    second.ticket.finish({ result: 'limit', blockedUntil: real })
+    assert.equal(app.gate.agyResumeGuessed(real), false, 'a reset time agy gave is real')
+  } finally { cleanup() }
+})

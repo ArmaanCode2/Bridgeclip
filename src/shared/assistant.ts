@@ -28,10 +28,16 @@ export interface AssistantProviderInfo {
   brand: string
   /** What pays for the chat. */
   subscription: string
-  /** Installer the provider documents; shown for copying, never run by BridgeClip. Null without a CLI. */
+  /** Installer the provider documents for macOS and Linux; shown for copying, never run by BridgeClip. Null without a CLI. */
   installCommand: string | null
+  /** The Windows installer, run in PowerShell (BUG-082). Null without a CLI. */
+  windowsInstallCommand: string | null
+  /** What the Windows installer needs first, said on the card. */
+  windowsInstallNote: string | null
   /** What to run in a terminal to sign in. Null without a CLI. */
   signInCommand: string | null
+  /** The same in PowerShell, where an npm-installed CLI's .ps1 shim is blocked by the default execution policy. */
+  windowsSignInCommand: string | null
   docsUrl: string
 }
 
@@ -42,7 +48,10 @@ export const ASSISTANT_PROVIDER_INFO: Record<AssistantProviderId, AssistantProvi
     brand: 'Claude',
     subscription: 'Claude Pro or Max',
     installCommand: 'curl -fsSL https://claude.ai/install.sh | bash',
+    windowsInstallCommand: 'irm https://claude.ai/install.ps1 | iex',
+    windowsInstallNote: null,
     signInCommand: 'claude',
+    windowsSignInCommand: 'claude',
     docsUrl: 'https://docs.claude.com/en/docs/claude-code/setup'
   },
   codex: {
@@ -51,7 +60,12 @@ export const ASSISTANT_PROVIDER_INFO: Record<AssistantProviderId, AssistantProvi
     brand: 'OpenAI',
     subscription: 'ChatGPT Plus, Pro or Business',
     installCommand: 'curl -fsSL https://chatgpt.com/codex/install.sh | sh',
+    // npm puts it in the npm folder under %APPDATA%, which BridgeClip already searches. npm.cmd, not npm:
+    // in PowerShell npm runs npm.ps1, which the default execution policy blocks.
+    windowsInstallCommand: 'npm.cmd install -g @openai/codex',
+    windowsInstallNote: 'Needs Node.js.',
     signInCommand: 'codex login',
+    windowsSignInCommand: 'codex.cmd login',
     docsUrl: 'https://developers.openai.com/codex/cli'
   },
   openrouter: {
@@ -60,7 +74,10 @@ export const ASSISTANT_PROVIDER_INFO: Record<AssistantProviderId, AssistantProvi
     brand: 'OpenRouter',
     subscription: 'OpenRouter API key',
     installCommand: null,
+    windowsInstallCommand: null,
+    windowsInstallNote: null,
     signInCommand: null,
+    windowsSignInCommand: null,
     docsUrl: 'https://openrouter.ai/models'
   }
 }
@@ -78,6 +95,38 @@ export interface AssistantProviderStatus {
   /** Why the state is unknown, or a hint for the user. */
   detail: string | null
   checkedAt: string
+  /** The install command for this computer, chosen in main for both showing and copying (BUG-082). */
+  installCommand: string | null
+  /** What that installer needs first, if anything. */
+  installNote: string | null
+  /** The sign-in command for this computer. */
+  signInCommand: string | null
+  /** Where the user runs commands on this computer: PowerShell on Windows, Terminal elsewhere. */
+  terminal: string
+}
+
+/** The install command for a platform (`process.platform`): Windows gets its own installer (BUG-082). */
+export function installCommandFor(id: AssistantProviderId, platform: string): string | null {
+  const info = ASSISTANT_PROVIDER_INFO[id]
+  return platform === 'win32' ? info.windowsInstallCommand : info.installCommand
+}
+
+export function signInCommandFor(id: AssistantProviderId, platform: string): string | null {
+  const info = ASSISTANT_PROVIDER_INFO[id]
+  return platform === 'win32' ? info.windowsSignInCommand : info.signInCommand
+}
+
+export function installNoteFor(id: AssistantProviderId, platform: string): string | null {
+  return platform === 'win32' ? ASSISTANT_PROVIDER_INFO[id].windowsInstallNote : null
+}
+
+/** What every status carries for this computer's platform (BUG-082). */
+export function platformCommands(id: AssistantProviderId, platform: string): Pick<AssistantProviderStatus, 'installCommand' | 'installNote' | 'signInCommand' | 'terminal'> {
+  return { installCommand: installCommandFor(id, platform), installNote: installNoteFor(id, platform), signInCommand: signInCommandFor(id, platform), terminal: terminalFor(platform) }
+}
+
+export function terminalFor(platform: string): string {
+  return platform === 'win32' ? 'PowerShell' : 'Terminal'
 }
 
 export interface AssistantModelOption {

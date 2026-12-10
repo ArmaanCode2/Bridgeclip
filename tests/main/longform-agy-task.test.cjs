@@ -107,6 +107,8 @@ test('the limit in an agy run’s transcript decides the run only when the run d
     assert.deepEqual(verdict({ failed: true, finished: false, limit: limit(later) }), { kind: 'limit', resumeAfter: later, reason: 'You have exhausted your capacity' })
     assert.deepEqual(verdict({ failed: false, finished: false, limit: limit(later) }), { kind: 'limit', resumeAfter: later, reason: 'You have exhausted your capacity' })
     assert.equal(verdict({ failed: true, finished: false, limit: limit(null) }).resumeAfter, new Date(now + HOUR).toISOString())
+    // That hour is a guess, and says so, so a run of guesses can be limited (BUG-090).
+    assert.equal(verdict({ failed: true, finished: false, limit: limit(null) }).guessed, true)
     // A reset time already past is no reason to pause: the run counts as it ended.
     assert.deepEqual(verdict({ failed: true, finished: false, limit: limit('2026-12-03T09:00:00.000Z') }), { kind: 'error' })
     assert.deepEqual(verdict({ failed: false, finished: false, limit: limit('2026-12-03T09:00:00.000Z') }), { kind: 'ok', recovered: false })

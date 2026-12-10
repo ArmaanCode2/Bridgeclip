@@ -1,4 +1,4 @@
-import type { AssistantCliProviderId, AssistantProviderId, AssistantProviderStatus } from '../../shared/assistant'
+import { platformCommands, type AssistantCliProviderId, type AssistantProviderId, type AssistantProviderStatus } from '../../shared/assistant'
 import { cliEnvironment, resolveCli, runCliCommand, type ResolvedCli } from './cli-process'
 
 export const MCP_SERVER_NAME = 'bridgeclip'
@@ -11,7 +11,7 @@ function firstVersion(text: string): string | null {
 }
 
 function status(id: AssistantProviderId, partial: Partial<AssistantProviderStatus> & Pick<AssistantProviderStatus, 'state'>): AssistantProviderStatus {
-  return { id, version: null, account: null, plan: null, detail: null, checkedAt: new Date().toISOString(), ...partial }
+  return { id, version: null, account: null, plan: null, detail: null, checkedAt: new Date().toISOString(), ...platformCommands(id, process.platform), ...partial }
 }
 
 /** Read `claude auth status` JSON. Exit code is 1 when signed out, so parse stdout either way. */

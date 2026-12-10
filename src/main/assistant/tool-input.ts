@@ -67,9 +67,22 @@ function check(value: unknown, schema: Schema, path: string): void {
   }
 }
 
+/**
+ * Optional fields sent as null mean "not provided", at every depth (BUG-081): object keys holding
+ * null are dropped and objects inside arrays are cleaned the same way. Array items are never
+ * dropped, so indices keep their meaning, and check() has already refused a required null.
+ */
+function withoutNulls(value: unknown, schema: Schema | undefined): unknown {
+  if (Array.isArray(value)) return value.map((item) => withoutNulls(item, schema?.items as Schema | undefined))
+  if (typeof value !== 'object' || value === null) return value
+  const properties = (schema?.properties ?? {}) as Record<string, Schema>
+  return Object.fromEntries(Object.entries(value as Record<string, unknown>)
+    .filter(([, entry]) => entry !== null && entry !== undefined)
+    .map(([key, entry]) => [key, withoutNulls(entry, properties[key])]))
+}
+
 /** Throws AssistantToolError with a precise message when input doesn't match. */
 export function validateToolInput(input: unknown, schema: Schema): Record<string, unknown> {
   check(input ?? {}, schema, 'input')
-  // Optional fields sent as null mean "not provided".
-  return Object.fromEntries(Object.entries((input ?? {}) as Record<string, unknown>).filter(([, value]) => value !== null && value !== undefined))
+  return withoutNulls(input ?? {}, schema) as Record<string, unknown>
 }

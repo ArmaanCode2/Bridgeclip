@@ -1,7 +1,8 @@
 import { createHash } from 'crypto'
 import { lstatSync, readFileSync, statSync } from 'fs'
 import { join } from 'path'
-import { markRedo, type PhaseState } from './phases'
+import { redoMarks, type PhaseState } from './phases'
+import { logRestarted } from './activity'
 import { assertIdle, writeTextAtomic } from './research'
 import { findVideo, phaseState, readFactcheck, readProject, updateProject, videoPhases, type VideoEntry } from './videos'
 import { readJson } from './json-file'
@@ -328,10 +329,18 @@ export async function saveScript(id: unknown, rawEdit: unknown): Promise<ScriptV
 
   writeTextAtomic(join(video.folder, 'script', 'script.md'), (file.bom ? '\uFEFF' : '') + text)
   try {
+    let restarted: string[] = []
+    let labels = new Map<string, string>()
     await updateProject(video, (project) => {
       (phaseState(project, 'script') as PhaseState & { editedAt?: string }).editedAt = new Date().toISOString()
-      if (project.approvals.script) markRedo(project, videoPhases(video, project, new Map()).defs, 'script')
+      // Later phases are marked, and part-way ones start again, as after a redo (BUG-085).
+      if (project.approvals.script) {
+        const defs = videoPhases(video, project, new Map()).defs
+        restarted = redoMarks(project, defs, 'script')
+        labels = new Map(defs.map((def) => [def.id, def.label]))
+      }
     })
+    logRestarted(video, restarted, labels, 'The script was edited')
   } catch {
     throw new Error('The script was saved, but BridgeClip couldn’t note the change in the video’s project.json. Reload the script and save again.')
   }

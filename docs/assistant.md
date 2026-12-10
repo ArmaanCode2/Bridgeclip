@@ -6,10 +6,12 @@ BridgeClip's **Chat** page lets you run the app in plain words: "clip the best m
 
 Open **Settings → Assistant**.
 
-| Assistant | Subscription | Install | Sign in |
-| --- | --- | --- | --- |
-| Claude Code | Claude Pro or Max | `curl -fsSL https://claude.ai/install.sh \| bash` | **Sign in** in Settings, or run `claude` in Terminal |
-| Codex | ChatGPT Plus, Pro or Business | `curl -fsSL https://chatgpt.com/codex/install.sh \| sh` | **Sign in** in Settings, or run `codex login` |
+| Assistant | Subscription | Install (macOS, Linux) | Install (Windows, in PowerShell) | Sign in |
+| --- | --- | --- | --- | --- |
+| Claude Code | Claude Pro or Max | `curl -fsSL https://claude.ai/install.sh \| bash` | `irm https://claude.ai/install.ps1 \| iex` | **Sign in** in Settings, or run `claude` in Terminal (PowerShell on Windows) |
+| Codex | ChatGPT Plus, Pro or Business | `curl -fsSL https://chatgpt.com/codex/install.sh \| sh` | `npm.cmd install -g @openai/codex` (needs Node.js) | **Sign in** in Settings, or run `codex login` (`codex.cmd login` in PowerShell) |
+
+Settings → Assistant shows the command for your computer and copies it for you.
 
 **Sign in** runs the CLI's own sign-in (`claude auth login`, `codex login`). It opens your browser, and the CLI stores the credentials where it always does: the system keychain for Claude Code, `~/.codex` for Codex. If Claude's page shows a code, paste it into the field that appears.
 
@@ -62,7 +64,7 @@ Stopping a reply also stops its tool calls: none of the remaining calls run, and
 
 | Message | Fix |
 | --- | --- |
-| "Claude Code isn't signed in" / "Codex isn't signed in" | Sign in from Settings → Assistant, or run `claude` / `codex login` in Terminal. |
+| "Claude Code isn't signed in" / "Codex isn't signed in" | Sign in from Settings → Assistant, or run `claude` / `codex login` in Terminal (on Windows, `claude` / `codex.cmd login` in PowerShell). |
 | "…reached its usage limit" | Your plan's limit was hit; try again after it resets, or switch assistants. |
 | "This version of … is too old" | Run `claude update` or `codex update`. |
 | "…didn't respond" | The CLI produced nothing for 3 minutes. Check it's signed in and online. |

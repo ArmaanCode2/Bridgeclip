@@ -26,7 +26,7 @@ import { addVideoKitToStyle, fillStyleKit, styleKit } from './style-kit'
 import { addStyleLook3d, makeStyleTest3d } from './style-3d'
 import { setSamplePicture, styleVersionLook } from './style-extras'
 import { cancelSkillImport, clearSkillImportStaging, installSkillImport, pickSkillZip, removeImportedSkill, setImportedSkillScripts } from './skill-import'
-import { deletePreview, deleteVideo } from './delete-video'
+import { deletePreview, deleteVideo, sweepDeletingVideos } from './delete-video'
 import { activityEntries } from './activity'
 import { attachReport, checkQuotes, chooseAngle, openVideoFile, removeReport, researchView } from './research'
 import { openLongformLink } from './open-link'
@@ -57,6 +57,8 @@ export function registerLongformIpc(handle: typeof ipcMain.handle, getMainWindow
   // downloads a quit left behind are removed.
   recoverStyleApplies()
   sweepBoardVideoWork()
+  // Video deletes a locked file or a crash left part-way finish now, in the background (BUG-086).
+  void sweepDeletingVideos()
   onAgyAccountAction((state) => {
     const window = getMainWindow()
     if (window && !window.isDestroyed()) window.webContents.send('longform:agyAccountAction', state)

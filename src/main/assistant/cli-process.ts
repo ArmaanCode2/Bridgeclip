@@ -62,7 +62,10 @@ export function wellKnownCliDirectories(home = homedir(), platform = process.pla
       join(localAppData, 'Microsoft', 'WinGet', 'Links'),
       join(home, 'scoop', 'shims'),
       join(home, '.bun', 'bin'),
-      join(home, '.volta', 'bin')
+      join(home, '.volta', 'bin'),
+      // Node.js's own installer: the node.exe an npm-installed CLI's shim needs, when Node was installed
+      // after BridgeClip started and isn't on its PATH yet (BUG-082).
+      join(process.env.ProgramFiles ?? 'C:\\Program Files', 'nodejs')
     ]
   }
   return [

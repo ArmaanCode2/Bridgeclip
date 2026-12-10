@@ -161,7 +161,8 @@ export function VideoDetailView({ videoId, onOpenStyle }: { videoId: string; onO
             setDeleting(false)
             const store = useVideosStore.getState()
             if (result.removedFolder) store.removeVideo(detail.id)
-            else { store.selectVideo(null) }
+            // Nothing was deleted (a file is open): stay on the video, so Delete is one click away.
+            else if (!result.folderInUse) store.selectVideo(null)
             void store.loadVideos()
           }}
         />

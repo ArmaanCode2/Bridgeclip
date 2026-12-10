@@ -250,6 +250,45 @@ test('tool input is checked against its schema before a tool runs', () => {
   assert.throws(() => toolInput.validateToolInput({ id: 'a', extra: 1 }, schema), /Unknown field extra/)
 })
 
+test('Windows gets a Windows install command and PowerShell wording; macOS and Linux keep the shell installer (BUG-082)', () => {
+  const shared = loadMain("export * from './src/shared/assistant'")
+  for (const id of ['claude', 'codex']) {
+    const windows = shared.installCommandFor(id, 'win32')
+    assert.ok(windows, id)
+    assert.doesNotMatch(windows, /\|\s*(ba)?sh\b|^curl /, `${id} on Windows is not a curl | sh pipeline`)
+    assert.equal(shared.installCommandFor(id, 'darwin'), shared.ASSISTANT_PROVIDER_INFO[id].installCommand)
+    assert.equal(shared.installCommandFor(id, 'linux'), shared.ASSISTANT_PROVIDER_INFO[id].installCommand)
+  }
+  assert.equal(shared.installCommandFor('claude', 'win32'), 'irm https://claude.ai/install.ps1 | iex')
+  // npm.cmd, not npm: PowerShell would run npm.ps1, which the default execution policy blocks.
+  assert.equal(shared.installCommandFor('codex', 'win32'), 'npm.cmd install -g @openai/codex')
+  assert.equal(shared.signInCommandFor('codex', 'win32'), 'codex.cmd login')
+  assert.equal(shared.signInCommandFor('codex', 'darwin'), 'codex login')
+  assert.equal(shared.signInCommandFor('claude', 'win32'), 'claude')
+  assert.match(shared.installNoteFor('codex', 'win32'), /Node\.js/)
+  assert.equal(shared.installNoteFor('claude', 'win32'), null)
+  assert.equal(shared.installNoteFor('codex', 'darwin'), null)
+  // Node installed after BridgeClip started isn't on its PATH: its folder is searched for the Codex shim's node.exe.
+  assert.ok(cliProcess.wellKnownCliDirectories('C:\\Users\\u', 'win32').some((dir) => /nodejs$/i.test(dir)))
+  assert.equal(shared.installCommandFor('openrouter', 'win32'), null)
+  assert.equal(shared.terminalFor('win32'), 'PowerShell')
+  assert.equal(shared.terminalFor('darwin'), 'Terminal')
+  const openRouter = providers.openRouterStatus(false)
+  assert.equal(openRouter.installCommand, null)
+  assert.equal(openRouter.terminal, shared.terminalFor(process.platform), 'statuses carry the terminal for this computer')
+})
+
+test('optional fields sent as null are dropped inside nested objects too, and required ones still refused (BUG-081)', () => {
+  const change = { type: 'object', properties: { candidateId: { type: 'string' }, title: { type: 'string', minLength: 1 }, captions: { type: 'boolean' }, nested: { type: 'object', properties: { a: { type: 'string' }, b: { type: 'string' } } } }, required: ['candidateId'], additionalProperties: false }
+  const schema = { type: 'object', properties: { id: { type: 'string' }, changes: { type: 'array', items: change }, tags: { type: 'array', items: { type: 'string' } } }, required: ['id'], additionalProperties: false }
+  assert.deepEqual(
+    toolInput.validateToolInput({ id: 'a', changes: [{ candidateId: 'x', title: null, captions: null, nested: { a: 'kept', b: null } }, { candidateId: 'y', captions: false }] }, schema),
+    { id: 'a', changes: [{ candidateId: 'x', nested: { a: 'kept' } }, { candidateId: 'y', captions: false }] }
+  )
+  assert.throws(() => toolInput.validateToolInput({ id: 'a', changes: [{ candidateId: null }] }, schema), /candidateId must be a string/)
+  assert.throws(() => toolInput.validateToolInput({ id: 'a', tags: ['x', null] }, schema), /tags\[1\] must be a string/, 'an array item is never dropped')
+})
+
 test('conversations persist privately and preferences ignore unknown models', (t) => {
   const { dir, cleanup } = tempDir('bridgeclip-assistant-store-')
   t.after(cleanup)

@@ -354,7 +354,14 @@ export async function makeImages(context: ImagesContext, requests: ImageRequest[
   const account = before.label ?? before.email
 
   // 2. The gate.
-  const gate = await acquireAgyRun({ videoId: context.videoId, images: requests.length, maxWaitMs: MAX_WAIT_MS, signal })
+  let gate: Awaited<ReturnType<typeof acquireAgyRun>>
+  try {
+    gate = await acquireAgyRun({ videoId: context.videoId, images: requests.length, maxWaitMs: MAX_WAIT_MS, signal })
+  } catch (error) {
+    // The pacing record couldn't be read or saved: pass on its readable reason, which the tool layer
+    // would otherwise replace with a generic failure (BUG-087).
+    return failure(error instanceof Error ? error.message : 'The agy pacing record couldn’t be read.', 'Try make_images once more. If it fails the same way, stop and write blocked in your log with this reason.')
+  }
   if (!gate.ok) {
     if (!gate.resumeAfter) return failure(gate.reason)
     return {

@@ -30,6 +30,16 @@ export function activityEntries(): ActivityEntry[] {
   return [...load()].reverse()
 }
 
+/** Later phases a redo or an edit restarted (BUG-085): one entry each, saying why its partial work goes. */
+export function logRestarted(video: { id: string; title: string }, ids: string[], labels: Map<string, string>, cause: string): void {
+  for (const id of ids) {
+    addActivity({
+      videoId: video.id, videoTitle: video.title, phaseId: id, task: null, provider: 'app', model: null, account: null, durationMs: null, tokens: null,
+      event: 'stopped', detail: `${cause}, so ${labels.get(id) ?? 'this phase'} starts again from the beginning. Its partial work isn’t used.`
+    })
+  }
+}
+
 export function addActivity(entry: Omit<ActivityEntry, 'id' | 'at'> & { at?: string }): ActivityEntry {
   const full: ActivityEntry = { ...entry, id: randomUUID(), at: entry.at ?? new Date().toISOString() }
   const list = load()

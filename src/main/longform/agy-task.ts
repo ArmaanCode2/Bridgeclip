@@ -68,11 +68,11 @@ function agyIdle(signal: AbortSignal): Promise<boolean> {
 }
 
 /** Ended by BridgeClip: `timeout` past AGY_RUN_LIMIT_MS, `ended` by the quit dialog (BUG-026). */
-type RunEnd = { kind: 'ok' } | { kind: 'account' } | { kind: 'limit'; resumeAfter: string; reason: string } | { kind: 'error'; reason: string } | { kind: 'timeout' } | { kind: 'ended' }
+type RunEnd = { kind: 'ok' } | { kind: 'account' } | { kind: 'limit'; resumeAfter: string; reason: string; guessed?: boolean } | { kind: 'error'; reason: string } | { kind: 'timeout' } | { kind: 'ended' }
 
 const TIMED_OUT = `agy didn’t finish within its time limit (${AGY_RUN_LIMIT_MS / HOUR_MS} hours), so BridgeClip ended it. Start the phase again when you’re ready.`
 
-export type AgyRunVerdict = { kind: 'ok'; recovered: boolean } | { kind: 'limit'; resumeAfter: string; reason: string } | { kind: 'error' }
+export type AgyRunVerdict = { kind: 'ok'; recovered: boolean } | { kind: 'limit'; resumeAfter: string; reason: string; guessed?: boolean } | { kind: 'error' }
 
 /**
  * How one agy run ended (BUG-022). `failed`: its exit code or JSON said so; `finished`: it wrote this run's
@@ -86,7 +86,9 @@ export function agyRunVerdict(run: { failed: boolean; finished: boolean; limit: 
   if (run.finished) return { kind: 'ok', recovered: limit.limited }
   const resetPassed = limit.resetAt !== null && Date.parse(limit.resetAt) <= now
   if (limit.limited && !resetPassed) {
-    return { kind: 'limit', resumeAfter: limit.resetAt ?? new Date(now + HOUR_MS).toISOString(), reason: limit.message ?? 'agy reported a limit.' }
+    const reason = limit.message ?? 'agy reported a limit.'
+    // No reset time: an hour is BridgeClip's guess, marked so a run of guesses can be limited (BUG-090).
+    return limit.resetAt ? { kind: 'limit', resumeAfter: limit.resetAt, reason } : { kind: 'limit', resumeAfter: new Date(now + HOUR_MS).toISOString(), reason, guessed: true }
   }
   return run.failed ? { kind: 'error' } : { kind: 'ok', recovered: false }
 }
@@ -184,7 +186,7 @@ export async function runAgyTask(context: TaskContext): Promise<TaskOutcome> {
     if (!answer.ok) return context.signal.aborted ? interruptedOutcome(context) : outcome('paused', answer.reason, answer.resumeAfter)
     const startedAt = Date.now()
     const end = await oneRun(cli, context, prompt, settingsFile, email, account, answer.ticket)
-    if (end.kind === 'limit') return outcome('paused', end.reason, end.resumeAfter)
+    if (end.kind === 'limit') return { ...outcome('paused', end.reason, end.resumeAfter), resumeGuessed: end.guessed === true }
     // A run that hung once would likely hang again: no automatic retry.
     // Stop pressed while it ran: the person asked for it to end, so it reads as stopped.
     if (end.kind === 'timeout') return context.signal.aborted ? interruptedOutcome(context) : outcome('blocked', TIMED_OUT)

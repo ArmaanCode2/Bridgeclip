@@ -9,6 +9,37 @@ import { Skeleton } from '../components/ui/Skeleton'
 
 const plural = (count: number, one: string, many: string): string => `${count} ${count === 1 ? one : many}`
 
+/** What a delete did, and what the person does next: delete again, wait, or remove by hand (BUG-086). */
+export function DeleteResultView({ result }: { result: DeleteResult }): React.JSX.Element {
+  if (result.folderInUse) {
+    return (
+      <div className="mt-2 text-sm text-ink-muted" data-selectable>
+        <Callout tone="warning" title="Nothing was deleted">
+          <p className="text-xs">A file in the video folder is open in another program. Close it, then delete the video again.</p>
+        </Callout>
+      </div>
+    )
+  }
+  return (
+    <div className="mt-2 space-y-2 text-sm text-ink-muted" data-selectable>
+      <p>
+        {result.removedFolder ? 'The video folder was removed. ' : 'The video folder was not removed. '}
+        {plural(result.claudeSessions, 'Claude session', 'Claude sessions')} and {plural(result.agyConversations, 'agy conversation', 'agy conversations')} were removed.
+      </p>
+      {result.cleanupLater && <p>Some of its files were still in use. BridgeClip removes them later.</p>}
+      {(result.notes ?? []).map((note) => <p key={note}>{note}</p>)}
+      {result.failures.length > 0 && (
+        <Callout tone="warning" title={`${plural(result.failures.length, 'item', 'items')} could not be removed`}>
+          <ul className="mt-1 space-y-0.5">
+            {result.failures.map((path) => <li key={path} className="break-all font-mono text-xs">{path}</li>)}
+          </ul>
+          <p className="mt-1.5 text-xs">Close whatever is using them and remove them by hand.</p>
+        </Callout>
+      )}
+    </div>
+  )
+}
+
 /**
  * Asks before a video is deleted, with what will go: the folder, its Claude sessions and its agy
  * conversations. Anything main could not remove is listed afterwards, never hidden.
@@ -100,22 +131,7 @@ export function DeleteVideoDialog({ videoId, title, onClose, onDeleted }: {
           </div>
         )}
 
-        {result && (
-          <div className="mt-2 space-y-2 text-sm text-ink-muted" data-selectable>
-            <p>
-              {result.removedFolder ? 'The video folder was removed. ' : 'The video folder was not removed. '}
-              {plural(result.claudeSessions, 'Claude session', 'Claude sessions')} and {plural(result.agyConversations, 'agy conversation', 'agy conversations')} were removed.
-            </p>
-            {result.failures.length > 0 && (
-              <Callout tone="warning" title={`${plural(result.failures.length, 'item', 'items')} could not be removed`}>
-                <ul className="mt-1 space-y-0.5">
-                  {result.failures.map((path) => <li key={path} className="break-all font-mono text-xs">{path}</li>)}
-                </ul>
-                <p className="mt-1.5 text-xs">Close whatever is using them and remove them by hand.</p>
-              </Callout>
-            )}
-          </div>
-        )}
+        {result && <DeleteResultView result={result} />}
 
         {error && <Callout tone="danger" className="mt-3">{error}</Callout>}
       </div>

@@ -320,8 +320,7 @@ app.whenReady().then(() => {
   createWindow()
   // Restart to update is refused during an agy run and names other work it would stop (BUG-050).
   initAutoUpdater(() => mainWindow, { blocker: restartBlocker, stops: () => restartStops(assistant?.replying() ?? 0) })
-  // Long-form: recover what a quit cut short, re-arm waits for limits, and start queued phases.
-  startLongformRunner(() => mainWindow)
+  // The quit guards come before Long-form starts, so a start-up failure can't leave quitting unguarded (BUG-088).
   // With an agy run going, quitting asks first: wait for it, end it, or stay open (BUG-026).
   app.on('before-quit', (event) => guardQuit(event, () => { if (!mainWindow) createWindow() }))
   // Running or queued clip jobs are killed by a quit, so it asks first. An agy run asks on its own
@@ -329,6 +328,13 @@ app.whenReady().then(() => {
   app.on('before-quit', (event) => {
     if (!agyRunActive() && !hiddenForTests && !installingUpdate()) guardClipJobsQuit(event, mainWindow, () => { closeIntent = null; if (!mainWindow) createWindow() })
   })
+  // Long-form: recover what a quit cut short, re-arm waits for limits, and start queued phases. It tries
+  // again by itself if it can't; nothing it throws may stop the rest of start-up.
+  try {
+    startLongformRunner(() => mainWindow)
+  } catch (error) {
+    logger.error('longform.runner.start_failed', errorSummary(error))
+  }
 
   app.on('activate', () => {
     // Local runs share Electron's bundle identity. Restore our artwork when

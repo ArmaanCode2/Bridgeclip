@@ -1,11 +1,11 @@
 import { app, dialog, type MessageBoxOptions } from 'electron'
-import { existsSync, lstatSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from 'fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync } from 'fs'
 import { basename, dirname, join } from 'path'
 import { logger, errorSummary } from '../logger'
 import { authorizeVideo } from '../security'
 import { readJson, writeJsonAtomic } from './json-file'
 import { addActivity } from './activity'
-import { agyPacingState, agyRunActive, endAgyRun, onAgyGateChange, recoverAgyGate } from './agy-gate'
+import { agyPacingState, agyResumeGuessed, agyRunActive, endAgyRun, onAgyGateChange, recoverAgyGate } from './agy-gate'
 import { runAgyTask } from './agy-task'
 import { runClaudeTask } from './claude-task'
 import { runVoiceTask } from './voice'
@@ -25,15 +25,15 @@ import { syncKitAfterChapter } from './style-kit'
 import { stopStyleChatsForQuit } from './style-chat'
 import type { ChapterDraft } from '../../shared/longform-review'
 import {
-  MAX_REWRITE_ROUNDS, choiceFor, downstreamOf, markRedo, missingNeeds, nextTask, type LivePhase, type PhaseDef, type ProjectFile
+  MAX_REWRITE_ROUNDS, choiceFor, downstreamOf, missingNeeds, nextPause, nextTask, redoMarks, type LivePhase, type PhaseDef, type ProjectFile
 } from './phases'
 import {
-  APPROVAL_IDS, SKILL_TASKS, UUID, addOnce, createVideoFiles, findVideo, loadRegistry, phaseState, readFactcheck,
+  APPROVAL_IDS, SKILL_TASKS, UUID, addOnce, createVideoFiles, factcheckProblem, findVideo, loadRegistry, phaseState, readFactcheck,
   readProject, taskState, tryReadProject, updateProject, videoDetail, videoPhases, videoSummaries, type VideoEntry
 } from './videos'
 import type { LongformTaskId } from '../../shared/longform'
 import type {
-  ActivityEntry, ApprovalId, PhaseProgress, PhaseStatus, RunMode, RunnerSlot, RunnerSnapshot, SkillTask, VideoDetail, VideoSummary
+  ActivityEntry, ApprovalId, PhaseProgress, PhaseStatus, PhaseView, RunMode, RunnerSlot, RunnerSnapshot, SkillTask, VideoDetail, VideoSummary
 } from '../../shared/longform-videos'
 
 /**
@@ -106,10 +106,13 @@ export function runnerSnapshot(): RunnerSnapshot {
 function changed(): void {
   // One snapshot for both: each one reads the agy pacing record and settings from disk.
   const snapshot = runnerSnapshot()
-  try {
-    writeJsonAtomic(runnerPath(), { queue, running: snapshot.running })
-  } catch {
-    logger.warn('longform.runner.not_saved', {})
+  // Until start-up has read the saved queue, saving would replace it with an empty one (BUG-088).
+  if (started) {
+    try {
+      writeJsonAtomic(runnerPath(), { queue, running: snapshot.running })
+    } catch {
+      logger.warn('longform.runner.not_saved', {})
+    }
   }
   sendToWindow('longform:runner', snapshot)
 }
@@ -264,13 +267,19 @@ function enqueue(video: VideoEntry, project: ProjectFile, def: PhaseDef, mode: Q
   pump()
 }
 
+/**
+ * Phases taken out of the queue whose stop is still being saved: a chain that read project.json
+ * before the save lands must not queue them again (BUG-083).
+ */
+const held = new Set<string>()
+
 /** Run in one go: every phase that is ready now, in table order (or only the first). */
 function queueReady(video: VideoEntry, by: QueueEntry['by'], firstOnly = false): void {
   if (quitting) return
   const project = readProject(video.folder)
   const { defs, views } = videoPhases(video, project, liveFor(video.id))
   for (const view of views) {
-    if (view.status !== 'ready') continue
+    if (view.status !== 'ready' || held.has(keyOf(video.id, view.id))) continue
     enqueue(video, project, defs.find((def) => def.id === view.id)!, 'start', by)
     if (firstOnly) return
   }
@@ -417,15 +426,13 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
   // A one-go chain reaches here without startPhase's check.
   const sameModel = sameModelProblem(project, def)
   if (sameModel) {
-    await updateProject(video, (file) => { Object.assign(phaseState(file, def.id), { status: 'blocked', reason: sameModel }) }).catch(warnWrite)
-    logActivity(video, def.id, 'blocked', { provider: providerOf(project, def, null), detail: sameModel })
+    await refuseRun(video, def, entry.mode, sameModel, providerOf(project, def, null))
     return
   }
   // A Style phase makes the same style folder the Style workspace's chat may be changing right now.
   if (def.id === 'style' && styleChatBusy(project.style)) {
     const reason = 'The Style workspace is changing this style right now. Continue once its reply has finished.'
-    await updateProject(video, (file) => { Object.assign(phaseState(file, def.id), { status: 'blocked', reason }) }).catch(warnWrite)
-    logActivity(video, def.id, 'blocked', { provider: providerOf(project, def, null), detail: reason })
+    await refuseRun(video, def, entry.mode, reason, providerOf(project, def, null))
     return
   }
   if (entry.mode === 'render' && def.kind === 'chapter' && def.chapter) {
@@ -435,26 +442,43 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
   // A fix run applies the chapter's review notes; Continue after a stopped one carries on with it.
   const fixing = def.kind === 'chapter' && def.chapter !== null && (entry.mode === 'fix' || (entry.mode === 'continue' && project.phases[def.id]?.fixRun === true))
 
+  // A redo refused earlier (BUG-084) is run now by whichever retry this is: Continue runs it too.
+  const redoPending = project.phases[def.id]?.redoPending === 'run' && entry.mode !== 'fix'
   // A redo means a new render. With the old one in place, the animate task sees an up-to-date
   // chapter and skips it, and the scan then refuses the old file, so it waits in .work instead.
-  if (entry.mode === 'start' && def.kind === 'chapter' && def.chapter) {
+  if ((entry.mode === 'start' || redoPending) && def.kind === 'chapter' && def.chapter) {
     const moved = moveRenderAside(video.folder, def.chapter)
     if (moved !== true) {
-      await updateProject(video, (file) => { Object.assign(phaseState(file, def.id), { status: 'blocked', reason: moved }) }).catch(warnWrite)
-      logActivity(video, def.id, 'blocked', { provider: providerOf(project, def, null), detail: moved })
+      await refuseRun(video, def, entry.mode, moved, providerOf(project, def, null))
       return
     }
   }
 
   const now = new Date().toISOString()
+  let restarted: string[] = []
+  // Only this run's first task, when it starts afresh after a redo, is told to remake the phase's work
+  // (BUG-085): a later continue carries on from what that run made.
+  let remake = false
   project = await updateProject(video, (file) => {
+    restarted = []
+    remake = false
     const phase = phaseState(file, def.id)
     // A chapter whose animate task already finished continues with the frame scan alone.
-    const scanOnly = entry.mode === 'continue' && def.kind === 'chapter' && phase.rendered === true && !fixing
-    const fresh = !scanOnly && (entry.mode === 'start' || entry.mode === 'fix' || !phase.task || !def.tasks.includes(phase.task))
+    const scanOnly = !redoPending && entry.mode === 'continue' && def.kind === 'chapter' && phase.rendered === true && !fixing
+    const fresh = !scanOnly && (redoPending || entry.mode === 'start' || entry.mode === 'fix' || !phase.task || !def.tasks.includes(phase.task))
     if (fresh) {
-      // A redo, or Start over on a stopped phase whose later phases finished on its earlier output.
-      if (phase.status === 'done' || entry.mode === 'start') markRedo(file, defs, def.id)
+      // A redo, or Start over on a stopped phase whose later phases finished on its earlier output:
+      // later phases are marked, and part-way ones start again (BUG-085).
+      if (phase.status === 'done' || entry.mode === 'start' || redoPending) {
+        // A phase's first run restarts nothing after it: nothing used output it never made.
+        restarted = redoMarks(file, defs, def.id, phase.status === 'done' || !!phase.startedAt || redoPending)
+      }
+      // A refused redo is done once a run carries it out; a fix run doesn't, so the mark stays.
+      if (redoPending) delete phase.redoPending
+      if (!fixing && phase.inputsChanged === true) {
+        remake = true
+        delete phase.inputsChanged
+      }
       Object.assign(phase, { task: def.tasks[0] ?? null, session: null, rounds: 0, tokens: null, startedAt: now })
       // A new render needs a new scan: the last one says nothing about it. A fix run changes the
       // sources, so the render it leaves in place is out of date too.
@@ -469,8 +493,14 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
       }
     }
     if (scanOnly) phase.task = null
+    // Only continues the timer starts count as in a row (BUG-090): the person starting it begins again.
+    if (entry.by !== 'timer') {
+      delete phase.earlyPauses
+      delete phase.blindRetries
+    }
     Object.assign(phase, { status: 'running', startedAt: phase.startedAt ?? now, finishedAt: null, reason: null, resumeAfter: null })
   })
+  afterRedo(video, defs, def, restarted)
   const startedAt = Date.now()
   const saved = phaseState(project, def.id)
   let task = saved.task ?? null
@@ -480,6 +510,8 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
 
   while (task) {
     const current: SkillTask = task
+    // When this task started: a fact-check's result must be written after it (BUG-089).
+    const taskStartedAt = Date.now()
     // A chapter never runs without its note: one that can't be read stops it here, before Claude starts.
     // A fix run follows the review notes only, so it doesn't get the chapter note.
     const note = current === 'animate' && def.chapter && !fixing ? noteCheck(video, def.chapter) : null
@@ -497,6 +529,8 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
     })
     const context = taskContext(video, def, current, run, resume, project, fixing)
     context.resumeLost = lostSession
+    context.inputsChanged = remake
+    remake = false
     const local = current === 'voice'
     const runStartedAt = phaseState(project, def.id).startedAt
     if (note?.hasNote && def.chapter && runStartedAt) {
@@ -545,6 +579,15 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
       const wasted = await checkNewRender(video, def, def.chapter, before, runStartedAt ?? null)
       if (wasted) {
         await endPhase(video, defs, def, current, outcome('blocked', wasted), startedAt)
+        return
+      }
+    }
+    // Every fact-check round, and a check run again, must leave a result BridgeClip can read: an
+    // unreadable or old file is not "nothing unsupported" (BUG-089).
+    if (current === 'factcheck') {
+      const problem = factcheckProblem(video.folder, taskStartedAt)
+      if (problem) {
+        await endPhase(video, defs, def, current, outcome('blocked', problem), startedAt)
         return
       }
     }
@@ -660,18 +703,21 @@ async function runRender(video: VideoEntry, run: ActiveRun, def: PhaseDef, defs:
   const startedAt = Date.now()
   const moved = moveRenderAside(video.folder, chapter)
   if (moved !== true) {
-    await updateProject(video, (file) => { Object.assign(phaseState(file, def.id), { status: 'blocked', reason: moved }) }).catch(warnWrite)
-    logActivity(video, def.id, 'blocked', { provider: 'app', detail: moved })
+    await refuseRun(video, def, 'render', moved, 'app')
     return
   }
   const now = new Date().toISOString()
+  let restarted: string[] = []
   await updateProject(video, (file) => {
+    restarted = []
     const phase = phaseState(file, def.id)
-    if (phase.status === 'done') markRedo(file, defs, def.id)
+    if (phase.status === 'done' || phase.redoPending !== undefined) restarted = redoMarks(file, defs, def.id)
+    delete phase.redoPending
     Object.assign(phase, { status: 'running', startedAt: now, finishedAt: null, reason: null, resumeAfter: null, task: null, session: null, renderPending: true, rendered: false })
     delete phase.fixRun
     delete phase.scan
   })
+  afterRedo(video, defs, def, restarted)
   logActivity(video, def.id, 'started', { provider: 'app', model: 'HyperFrames', detail: 'Render chapter: BridgeClip renders it, no Claude run' })
   const label = 'Rendering the chapter with HyperFrames'
   setProgress(video.id, def.id, { done: 0, total: 1, label })
@@ -808,27 +854,69 @@ async function endScan(video: VideoEntry, def: PhaseDef, result: TaskOutcome, st
   logActivity(video, def.id, result.status === 'done' ? 'finished' : result.status, { provider: 'app', durationMs: Date.now() - startedAt, detail: result.reason })
 }
 
+/**
+ * A run refused before it started (BUG-084). The phase is blocked with the reason and nothing else
+ * changes, since the old work still stands. If the run would have been a redo (a Start over, or a run
+ * of a finished phase), the redo is remembered, so whichever retry runs it marks later phases then.
+ */
+async function refuseRun(video: VideoEntry, def: PhaseDef, mode: QueueEntry['mode'], reason: string, provider: ActivityEntry['provider']): Promise<void> {
+  await updateProject(video, (file) => {
+    const phase = phaseState(file, def.id)
+    const redo = phase.redoPending !== undefined || mode === 'start' || phase.status === 'done'
+    Object.assign(phase, { status: 'blocked', reason })
+    // A refused Claude run stays one; a refused Render chapter is retried with Render chapter, and
+    // Continue only scans the render that still stands.
+    if (redo) phase.redoPending = phase.redoPending === 'run' || mode !== 'render' ? 'run' : 'render'
+  }).catch(warnWrite)
+  logActivity(video, def.id, 'blocked', { provider, detail: reason })
+}
+
+/** Later phases a redo restarted (BUG-085): no timer may continue them, and the Activity log says why. */
+function afterRedo(video: VideoEntry, defs: PhaseDef[], def: PhaseDef, restarted: string[]): void {
+  for (const id of restarted) {
+    clearTimer(video.id, id)
+    const later = defs.find((entry) => entry.id === id)
+    logActivity(video, id, 'stopped', { provider: 'app', detail: `${def.label} is being redone, so ${later?.label ?? 'this phase'} starts again from the beginning. Its partial work isn’t used.` })
+  }
+}
+
 async function endPhase(video: VideoEntry, defs: PhaseDef[], def: PhaseDef, task: SkillTask, result: TaskOutcome, startedAt: number): Promise<void> {
   setProgress(video.id, def.id, null)
+  // A pause continues by itself no sooner than 5 minutes, and a run of pauses that would loop
+  // blocks the phase instead (BUG-090). The saved time and the timer always agree.
+  let status: TaskOutcome['status'] = result.status
+  let reason = result.reason
+  let resumeAfter: string | null = null
   const project = await updateProject(video, (file) => {
     const phase = phaseState(file, def.id)
-    Object.assign(phase, {
-      status: result.status,
-      reason: result.reason,
-      resumeAfter: result.status === 'paused' ? result.resumeAfter : null,
-      task
-    })
+    status = result.status
+    reason = result.reason
+    resumeAfter = null
+    const counts = { earlyPauses: phase.earlyPauses, blindRetries: phase.blindRetries }
+    delete phase.earlyPauses
+    delete phase.blindRetries
+    if (result.status === 'paused') {
+      const guessed = result.resumeGuessed === true || (!!result.resumeAfter && agyResumeGuessed(result.resumeAfter))
+      const pause = nextPause(counts, result.resumeAfter, guessed, Date.now())
+      if (pause.earlyPauses) phase.earlyPauses = pause.earlyPauses
+      if (pause.blindRetries) phase.blindRetries = pause.blindRetries
+      if (pause.blocked) {
+        status = 'blocked'
+        reason = pause.blocked
+      } else resumeAfter = pause.resumeAfter
+    }
+    Object.assign(phase, { status, reason, resumeAfter, task })
     if (!result.keepSession) phase.session = null
-    setTaskStatus(file, defs, def, task, result.status === 'interrupted' ? 'pending' : result.status)
+    setTaskStatus(file, defs, def, task, status === 'interrupted' ? 'pending' : status)
   })
-  logActivity(video, def.id, result.status === 'done' ? 'finished' : result.status, {
+  logActivity(video, def.id, status === 'done' ? 'finished' : status, {
     task,
     provider: providerOf(project, def, task),
     durationMs: Date.now() - startedAt,
     tokens: project.phases[def.id]?.tokens ?? null,
-    detail: result.reason
+    detail: reason
   })
-  if (result.status === 'paused' && result.resumeAfter) armTimer(video.id, def.id, result.resumeAfter)
+  if (status === 'paused' && resumeAfter) armTimer(video.id, def.id, resumeAfter)
 }
 
 async function finishPhase(video: VideoEntry, def: PhaseDef, startedAt: number, detail?: string): Promise<void> {
@@ -838,6 +926,11 @@ async function finishPhase(video: VideoEntry, def: PhaseDef, startedAt: number, 
     Object.assign(phaseState(file, def.id), { status: 'done', finishedAt: now, outOfDate: false, reason: null, resumeAfter: null, task: null, session: null })
     // A finished chapter (a new render, or one the person kept) starts the wasted-run count again.
     delete phaseState(file, def.id).noRenderRuns
+    delete phaseState(file, def.id).earlyPauses
+    delete phaseState(file, def.id).blindRetries
+    // Made again from the current inputs, and no redo is waiting any more.
+    delete phaseState(file, def.id).inputsChanged
+    delete phaseState(file, def.id).redoPending
     delete phaseState(file, def.id).restoredRender
     // Made again for the style the video now has.
     delete phaseState(file, def.id).styleRedo
@@ -906,6 +999,17 @@ function sameModelProblem(project: ProjectFile, def: PhaseDef): string | null {
     : null
 }
 
+/**
+ * Later phases a redo of `def` must wait for: queued, running or stopping ones, and one waiting on its
+ * reset timer, which would continue in the middle of the redo on the old output (BUG-085).
+ */
+function laterPhasesBusy(video: VideoEntry, defs: PhaseDef[], views: PhaseView[], def: PhaseDef): string[] {
+  return downstreamOf(defs, def.id)
+    .map((later) => views.find((view) => view.id === later))
+    .filter((view): view is PhaseView => !!view && (LIVE_STATUSES.includes(view.status) || (view.status === 'paused' && timers.has(keyOf(video.id, view.id)))))
+    .map((view) => view.label)
+}
+
 export function startPhase(id: unknown, phaseId: unknown): VideoDetail {
   const { video, project, def, status } = loadPhase(id, phaseId)
   const sameModel = sameModelProblem(project, def)
@@ -922,10 +1026,8 @@ export function startPhase(id: unknown, phaseId: unknown): VideoDetail {
   }
   // A redo or Start over marks later phases out of date; one running now would finish looking current.
   const { defs, views, inputs } = videoPhases(video, project, liveFor(video.id))
-  const busy = downstreamOf(defs, def.id)
-    .map((later) => views.find((view) => view.id === later))
-    .filter((view) => view && LIVE_STATUSES.includes(view.status))
-  if (busy.length) throw new Error(`Stop ${busy.map((view) => view!.label).join(', ')} first, then redo this phase.`)
+  const busy = laterPhasesBusy(video, defs, views, def)
+  if (busy.length) throw new Error(`Stop ${busy.join(', ')} first, then redo this phase.`)
   // A phase it needs is unfinished and not on its way: the run would stop at once with nothing to show.
   // One that is queued or running still lets this phase wait its turn behind it.
   const unfinished = missingNeeds(project, def, defs, inputs).filter((label) => !views.some((view) => view.label === label && LIVE_STATUSES.includes(view.status)))
@@ -974,6 +1076,12 @@ export function continuePhase(id: unknown, phaseId: unknown): VideoDetail {
     throw new Error('Only an interrupted, paused or blocked phase can continue.')
   }
   const saved = project.phases[def.id]
+  // A refused redo runs now: later phases must be stopped first, as for Start over (BUG-084).
+  if (saved?.redoPending === 'run') {
+    const { defs, views } = videoPhases(video, project, liveFor(video.id))
+    const busy = laterPhasesBusy(video, defs, views, def)
+    if (busy.length) throw new Error(`Stop ${busy.join(', ')} first, then redo this phase.`)
+  }
   // Review changes are applied but not rendered: the next step is BridgeClip's own render, not Claude.
   if (def.kind === 'chapter' && saved?.renderPending === true && saved.fixRun !== true) {
     throw new Error('The review changes are applied but not rendered yet. Use Render chapter to render them.')
@@ -1051,7 +1159,7 @@ function reviewableChapter(id: unknown, phaseId: unknown, action: string, built:
     const { defs, views } = videoPhases(video, project, liveFor(video.id))
     const busy = downstreamOf(defs, def.id)
       .map((later) => views.find((view) => view.id === later))
-      .filter((view) => view && (view.status === 'queued' || view.status === 'running' || view.status === 'stopping'))
+      .filter((view) => view && (view.status === 'queued' || view.status === 'running' || view.status === 'stopping' || (view.status === 'paused' && timers.has(keyOf(video.id, view.id)))))
     if (busy.length) throw new Error(`Stop ${busy.map((view) => view!.label).join(', ')} first, then ${action}.`)
   }
   return { ...loaded, chapter: def.chapter }
@@ -1080,6 +1188,9 @@ export function renderChapter(id: unknown, phaseId: unknown): VideoDetail {
   if (isQuickRendering(video.id, chapter)) throw new Error('A quick render of this chapter is running. Wait for it, or stop it first.')
   if (project.phases[def.id]?.styleRedo === true) {
     throw new Error('This video’s style changed since the chapter was made, so rendering its sources again would mix the two looks. Redo the chapter instead: it’s rebuilt for the new style.')
+  }
+  if (project.phases[def.id]?.inputsChanged === true) {
+    throw new Error('An earlier phase changed since this chapter was made, so rendering its sources again would use the old material. Continue or redo the chapter instead: it’s rebuilt from the current files.')
   }
   enqueue(video, project, def, 'render', 'user')
   return getVideo(video.id)
@@ -1245,8 +1356,31 @@ export async function stopPhase(id: unknown, phaseId: unknown): Promise<VideoDet
   const run = active.get(key)
   if (queued) {
     queue = queue.filter((entry) => entry !== queued)
+    // The stop is saved, so nothing queues the phase again by itself (BUG-083): a paused phase forgets
+    // its resume time (its timer was cleared when it was queued), and in Run in one go a phase that
+    // never started is saved as interrupted, which the chain doesn't queue.
+    // A paused phase restored as queued at start-up also had its wait re-armed.
+    clearTimer(video.id, def.id)
+    held.add(key)
+    let notSaved: unknown = null
+    try {
+      await updateProject(video, (file) => {
+        const phase = phaseState(file, def.id)
+        if (phase.status === 'paused') {
+          Object.assign(phase, { status: 'interrupted', reason: 'Stopped before it continued. Continue when you’re ready.', resumeAfter: null })
+        } else if (file.runMode === 'one-go' && phase.status === 'pending') {
+          Object.assign(phase, { status: 'interrupted', reason: 'Stopped before it started. Continue or Start over when you’re ready.', resumeAfter: null })
+        }
+      })
+    } catch (error) {
+      warnWrite(error)
+      notSaved = error
+    } finally {
+      held.delete(key)
+    }
     logActivity(video, def.id, 'stopped', { provider: providerOf(project, def, null), detail: 'Taken out of the queue.' })
     changed()
+    if (notSaved) throw new Error(`Taken out of the queue, but BridgeClip couldn’t save that it’s stopped: ${notSaved instanceof Error ? notSaved.message : 'unknown error'}. It may start again by itself; stop it again if it does.`)
   } else if (run) {
     if (!run.stopping) {
       run.stopping = true
@@ -1336,9 +1470,27 @@ export async function setPhaseChoice(id: unknown, phaseId: unknown, rawTask: unk
 
 // ---- Start-up and quit ------------------------------------------------------------------------------------
 
+/**
+ * The queue a quit left (BUG-088). No file: nothing was queued. A file that can't be read now (held by
+ * another program) throws, so start-up tries again later. A damaged one is kept aside, never overwritten.
+ */
 function savedQueue(): QueueEntry[] {
-  const raw = readJson(runnerPath()) as { queue?: unknown } | null
-  if (!raw || !Array.isArray(raw.queue)) return []
+  const path = runnerPath()
+  let text: string
+  try {
+    text = readFileSync(path, 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+    throw error
+  }
+  let raw: { queue?: unknown } | null = null
+  try { raw = JSON.parse(text.replace(/^\s+/, '')) as { queue?: unknown } | null } catch { raw = null }
+  if (!raw || typeof raw !== 'object' || !Array.isArray(raw.queue)) {
+    const aside = join(longformDataFolder(), `runner.damaged-${new Date().toISOString().replace(/[:.]/g, '-')}.json`)
+    try { renameSync(path, aside) } catch (error) { throw new Error('The saved Long-form queue is damaged and couldn’t be kept aside.', { cause: error }) }
+    logger.warn('longform.runner.queue_damaged', { keptAs: basename(aside) })
+    return []
+  }
   const known = new Set(loadRegistry().map((video) => video.id))
   return raw.queue.filter((entry): entry is QueueEntry => !!entry && typeof entry === 'object'
     && typeof entry.videoId === 'string' && known.has(entry.videoId)
@@ -1352,15 +1504,51 @@ function savedQueue(): QueueEntry[] {
  * Called once the window exists. A phase saved as running or stopping was cut short by a quit or
  * a crash, so it becomes interrupted. Queued phases stay queued, and waits for a reset are re-armed.
  */
+/** Hooks into the window, the agy gate and the voice turn: set up once, even if start-up is tried again. */
+let wired = false
+/** The next start-up attempt after one that failed (BUG-088). */
+let startRetry: ReturnType<typeof setTimeout> | null = null
+const FIRST_START_RETRY_MS = 5000
+const MAX_START_RETRY_MS = 60_000
+let startRetryMs = FIRST_START_RETRY_MS
+
 export function startLongformRunner(getWindow: Parameters<typeof setLongformWindow>[0]): void {
-  if (started) return
+  if (started || quitting) return
+  if (!wired) {
+    wired = true
+    setLongformWindow(getWindow)
+    // A record that can't be saved only leaves an old run counted as running; start-up goes on.
+    try { recoverAgyGate() } catch (error) { logger.warn('longform.agy_gate.recover_failed', errorSummary(error)) }
+    onAgyGateChange(() => sendToWindow('longform:runner', runnerSnapshot()))
+    onVoiceTurnFree(() => pump())
+  }
+  // What a quit cut short is read before anything changes. If it can't be read (a damaged video list),
+  // nothing is marked, saved or started, and start-up is tried again shortly (BUG-088).
+  let saved: QueueEntry[]
+  let videos: VideoEntry[]
+  try {
+    saved = savedQueue()
+    videos = loadRegistry()
+  } catch (error) {
+    logger.warn('longform.runner.start_failed', { ...errorSummary(error), retryInMs: startRetryMs })
+    if (startRetry) clearTimeout(startRetry)
+    startRetry = setTimeout(() => {
+      startRetry = null
+      startLongformRunner(getWindow)
+    }, startRetryMs)
+    startRetry.unref?.()
+    startRetryMs = Math.min(startRetryMs * 2, MAX_START_RETRY_MS)
+    return
+  }
+  if (startRetry) {
+    clearTimeout(startRetry)
+    startRetry = null
+  }
   started = true
-  setLongformWindow(getWindow)
-  recoverAgyGate()
-  onAgyGateChange(() => sendToWindow('longform:runner', runnerSnapshot()))
-  onVoiceTurnFree(() => pump())
-  queue = savedQueue()
-  for (const video of loadRegistry()) {
+  startRetryMs = FIRST_START_RETRY_MS
+  // Phases queued while start-up was failing wait behind the saved ones.
+  queue = [...saved, ...queue.filter((entry) => !saved.some((other) => other.videoId === entry.videoId && other.phaseId === entry.phaseId))]
+  for (const video of videos) {
     const project = tryReadProject(video.folder)
     if (!project) continue
     const cut = Object.entries(project.phases).filter(([, phase]) => phase.status === 'running' || phase.status === 'stopping').map(([id]) => id)
@@ -1371,7 +1559,9 @@ export function startLongformRunner(getWindow: Parameters<typeof setLongformWind
       for (const id of cut) logActivity(video, id, 'interrupted', { detail: CLOSED_REASON })
     }
     for (const [id, phase] of Object.entries(project.phases)) {
-      if (phase.status === 'paused' && phase.resumeAfter) armTimer(video.id, id, phase.resumeAfter)
+      // One restored as queued continues from the queue; its wait is not armed as well.
+      const queued = queue.some((entry) => entry.videoId === video.id && entry.phaseId === id)
+      if (phase.status === 'paused' && phase.resumeAfter && !queued) armTimer(video.id, id, phase.resumeAfter)
     }
   }
   changed()
@@ -1461,6 +1651,10 @@ function quitWhenAgyDone(): void {
 /** will-quit: Claude and voice tasks stop now (their phases show interrupted on the next start). */
 export function stopLongformForQuit(): void {
   quitting = true
+  if (startRetry) {
+    clearTimeout(startRetry)
+    startRetry = null
+  }
   for (const timer of timers.values()) clearTimeout(timer)
   timers.clear()
   for (const run of active.values()) run.abort.abort()

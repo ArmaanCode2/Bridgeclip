@@ -2,7 +2,8 @@ import { randomUUID } from 'crypto'
 import { copyFileSync, lstatSync, mkdirSync, rmSync } from 'fs'
 import { join } from 'path'
 import { readJson, writeJsonAtomic } from './json-file'
-import { markRedo } from './phases'
+import { redoMarks } from './phases'
+import { logRestarted } from './activity'
 import { voiceChanging, whileVoiceChanges } from './qwen-turn'
 import { getVideo, isVideoBusy } from './runner'
 import { assertStyleWritable } from './style-busy'
@@ -114,7 +115,10 @@ export async function setVideoVoice(id: unknown, voiceName: unknown): Promise<Vi
   if (voiceName === null ? !current : current?.name === voiceName && !current.broken) return getVideo(video.id)
   await whileVoiceChanges(`video:${video.id}`, async () => {
     const use = await setVideoVoiceFiles(video.folder, voiceName as string | null)
+    let restarted: string[] = []
+    let labels = new Map<string, string>()
     await updateProject(video, (project) => {
+      restarted = []
       project.voice = {
         ...record(project.voice),
         voice: use ? 'voice/ref.wav' : 'style/voice/ref.wav',
@@ -123,10 +127,14 @@ export async function setVideoVoice(id: unknown, voiceName: unknown): Promise<Vi
       }
       const saved = project.phases.voice
       if (saved?.status === 'done') {
-        markRedo(project, videoPhases(video, project, new Map()).defs, 'voice')
+        // Later phases are marked, and part-way ones start again, as after a redo (BUG-085).
+        const defs = videoPhases(video, project, new Map()).defs
+        restarted = redoMarks(project, defs, 'voice')
+        labels = new Map(defs.map((def) => [def.id, def.label]))
         saved.outOfDate = true
       }
     })
+    logRestarted(video, restarted, labels, 'The video’s voice changed')
   })
   return getVideo(video.id)
 }

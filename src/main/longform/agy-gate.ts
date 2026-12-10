@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'fs'
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import { randomUUID } from 'crypto'
 import { logger } from '../logger'
@@ -32,6 +32,8 @@ interface RunRecord {
 interface GateFile {
   runs: RunRecord[]
   blockedUntil: string | null
+  /** blockedUntil is BridgeClip's guess: agy reported a limit without a reset time (BUG-090). */
+  blockedGuessed?: boolean
 }
 
 function gatePath(): string {
@@ -57,7 +59,7 @@ function readGate(): GateFile {
     throw new Error(`The agy pacing record is damaged. Delete ${gatePath()} to start a fresh count.`, { cause: error })
   }
   const runs = Array.isArray(raw.runs) ? raw.runs.filter((run): run is RunRecord => !!run && typeof run.startedAt === 'string') : []
-  return { runs, blockedUntil: typeof raw.blockedUntil === 'string' ? raw.blockedUntil : null }
+  return { runs, blockedUntil: typeof raw.blockedUntil === 'string' ? raw.blockedUntil : null, blockedGuessed: raw.blockedGuessed === true }
 }
 
 function writeGate(file: GateFile): void {
@@ -65,8 +67,28 @@ function writeGate(file: GateFile): void {
   file.runs = file.runs.filter((run) => now - Date.parse(run.startedAt) < KEEP_MS)
   const path = gatePath()
   const temp = `${path}.${randomUUID()}.tmp`
-  writeFileSync(temp, JSON.stringify(file, null, 2), { encoding: 'utf8', mode: 0o600 })
-  renameSync(temp, path)
+  try {
+    writeFileSync(temp, JSON.stringify(file, null, 2), { encoding: 'utf8', mode: 0o600 })
+    renameSync(temp, path)
+  } catch (error) {
+    try { rmSync(temp, { force: true }) } catch { /* nothing more to clean up */ }
+    // Shown as the phase's reason, so it says what happened and what to do (BUG-087).
+    throw new Error(`BridgeClip couldn’t save the agy pacing record (${path}): ${error instanceof Error ? error.message : String(error)}. Try again in a moment.`, { cause: error })
+  }
+}
+
+/**
+ * Whether a pause's resume time is the gate's guessed hour (agy gave no reset time), copied into a task's
+ * log by make_images or handed out by the gate's own refusal, so a run of guesses can be limited (BUG-090).
+ */
+export function agyResumeGuessed(resumeAfter: string): boolean {
+  try {
+    const file = readGate()
+    if (!file.blockedGuessed || !file.blockedUntil) return false
+    return Math.abs(Date.parse(file.blockedUntil) - Date.parse(resumeAfter)) < 2 * 60 * 1000
+  } catch {
+    return false
+  }
 }
 
 /** A run left "running" by a crash or a quit counts as ended when BridgeClip next starts. */
@@ -252,11 +274,15 @@ export async function waitForAgyRun(
 
 export function agyPacingState(now = Date.now()): AgyPacingState {
   let file: GateFile
-  try { file = readGate() } catch {
+  let rules: ReturnType<typeof limits>
+  try {
+    file = readGate()
+    // Damaged Long-form settings must not break every snapshot either (BUG-088).
+    rules = limits()
+  } catch {
     // Shown only: an unreadable record must not break the page. Runs still refuse to start.
     return { busy: active !== null, runsLastHour: 0, runsToday: 0, imagesToday: 0, blockedUntil: null, nextAllowedAt: null }
   }
-  const rules = limits()
   const today = file.runs.filter((run) => Date.parse(run.startedAt) >= startOfToday(now))
   const next = nextAllowed(file, 0, now, rules)
   const blocked = file.blockedUntil && Date.parse(file.blockedUntil) > now ? file.blockedUntil : null
@@ -332,6 +358,7 @@ export function acquireAgyRun(request: { videoId: string | null; images: number;
                 if (outcome.result === 'limit') {
                   // No reset time given: wait an hour rather than retrying at once.
                   saved.blockedUntil = outcome.blockedUntil ?? new Date(Date.now() + HOUR_MS).toISOString()
+                  saved.blockedGuessed = !outcome.blockedUntil
                 }
                 writeGate(saved)
               } catch (error) {
@@ -374,7 +401,7 @@ export function acquireAgyRun(request: { videoId: string | null; images: number;
   const signal = request.signal
   if (!signal) return turn
   // Stop answers at once, even while this run waits behind another one in the queue.
-  return new Promise<AgyGateAnswer>((resolve) => {
+  return new Promise<AgyGateAnswer>((resolve, reject) => {
     let settled = false
     const stopped = (): void => {
       if (settled) return
@@ -392,6 +419,12 @@ export function acquireAgyRun(request: { videoId: string | null; images: number;
       }
       // The caller stopped while waiting: a ticket granted now would hold the gate for nobody.
       if (answer.ok) answer.ticket.cancel()
+    }, (error: unknown) => {
+      // The pacing record couldn't be read or saved: the caller hears why instead of waiting forever (BUG-087).
+      signal.removeEventListener('abort', stopped)
+      if (settled) return
+      settled = true
+      reject(error)
     })
   })
 }

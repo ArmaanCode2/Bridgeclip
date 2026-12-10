@@ -1,7 +1,9 @@
 import { app, clipboard, ipcMain, type BrowserWindow } from 'electron'
 import { join } from 'path'
 import {
-  ASSISTANT_PROVIDER_INFO,
+  installCommandFor,
+  platformCommands,
+  signInCommandFor,
   ASSISTANT_PROVIDERS,
   isAssistantCliProvider,
   isAssistantModel,
@@ -84,7 +86,7 @@ export function registerAssistant(getMainWindow: () => BrowserWindow | null): As
     if (!fresh && cached && Date.now() - cached.at < STATUS_TTL_MS) return cached.status
     const next = checkProvider(id).catch((error: unknown): AssistantProviderStatus => {
       logger.warn('assistant.status.failed', { provider: id })
-      return { id, state: 'unknown', version: null, account: null, plan: null, detail: error instanceof Error ? error.message : 'Could not check this assistant.', checkedAt: new Date().toISOString() }
+      return { id, state: 'unknown', version: null, account: null, plan: null, detail: error instanceof Error ? error.message : 'Could not check this assistant.', checkedAt: new Date().toISOString(), ...platformCommands(id, process.platform) }
     })
     statusCache.set(id, { at: Date.now(), status: next })
     return next
@@ -142,8 +144,7 @@ export function registerAssistant(getMainWindow: () => BrowserWindow | null): As
   handle('assistant:signIn:open', (id) => signIn.openUrl(cliProvider(id)))
   // Only BridgeClip's own fixed commands reach the clipboard.
   handle('assistant:copyCommand', (id, which) => {
-    const info = ASSISTANT_PROVIDER_INFO[cliProvider(id)]
-    const command = which === 'signIn' ? info.signInCommand : info.installCommand
+    const command = which === 'signIn' ? signInCommandFor(cliProvider(id), process.platform) : installCommandFor(cliProvider(id), process.platform)
     if (!command) return false
     clipboard.writeText(command)
     return true

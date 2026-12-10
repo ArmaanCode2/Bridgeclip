@@ -20,17 +20,22 @@ function anything() {
 }
 
 /** Loads src/main/index.ts as the copy holding the lock, fires ready, and keeps Electron's app event handlers. */
-function launch({ installing = false } = {}) {
+function launch({ installing = false, runnerThrows = false } = {}) {
   const calls = []
+  const guards = []
   const handlers = {}
   const ready = []
   const stub = anything()
   // Nothing holds the quit: no agy run, no clip jobs. `installing`: Restart to update started the installer.
   const overrides = {
     './longform/agy-gate': { agyRunActive: () => false, holdAgyGateForQuit: () => {} },
-    './clip-jobs-quit': { clipJobsHoldQuit: () => false, guardClipJobsQuit: () => {} },
+    './clip-jobs-quit': { clipJobsHoldQuit: () => false, guardClipJobsQuit: () => { guards.push('guardClipJobsQuit') } },
     './auto-updater': { initAutoUpdater: () => {}, installingUpdate: () => installing },
-    './longform/runner': { guardQuit: () => {}, startLongformRunner: () => {}, stopLongformForQuit: () => calls.push('stopLongformForQuit') },
+    './longform/runner': {
+      guardQuit: () => { guards.push('guardQuit') },
+      startLongformRunner: () => { if (runnerThrows) throw new Error('Could not read the list of Long-form videos.') },
+      stopLongformForQuit: () => calls.push('stopLongformForQuit')
+    },
     './automations': { isAutomationMedia: () => false, startAutomationScheduler: () => () => calls.push('stopAutomations') },
     './zernio/service': { cancelZernioConnect: () => calls.push('cancelZernioConnect') }
   }
@@ -65,14 +70,24 @@ function launch({ installing = false } = {}) {
       : id.startsWith('.') ? local(id) : require(id)
   const fakeProcess = { platform: 'win32', arch: 'x64', env: {}, versions: {}, resourcesPath: '', execPath: '', on: () => {} }
   vm.runInNewContext(js, { module, exports: module.exports, require: requireFor, process: fakeProcess, console, URL, Response, Headers, __dirname: path.join(__dirname, '../../src/main') })
-  for (const callback of ready) callback()
+  let startError = null
+  for (const callback of ready) {
+    try { callback() } catch (error) { startError = error }
+  }
   const emit = (event) => {
     const prevented = { value: false }
     for (const handler of handlers[event] ?? []) handler({ preventDefault: () => { prevented.value = true } })
     return prevented.value
   }
-  return { calls, emit }
+  return { calls, guards, emit, startError }
 }
+
+test('a Long-form start-up that throws still leaves both quit guards in place (BUG-088)', () => {
+  const { guards, emit, startError } = launch({ runnerThrows: true })
+  assert.equal(startError, null, 'start-up carries on past the Long-form failure')
+  emit('before-quit')
+  assert.deepEqual(guards, ['guardQuit', 'guardClipJobsQuit'])
+})
 
 test('a quit the unsaved-edits prompt can still cancel leaves automations and a Zernio sign-in running (BUG-051)', () => {
   const { calls, emit } = launch()

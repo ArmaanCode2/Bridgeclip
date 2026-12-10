@@ -35,7 +35,9 @@ const bundled = buildSync({
       export { SettingDraft } from './src/renderer/lib/setting-draft';
       export { ApprovalCard } from './src/renderer/components/assistant/MessageView';
       export { modalOpen } from './src/renderer/lib/navigation';
-      export { useAssistantStore } from './src/renderer/store/use-assistant-store';`,
+      export { useAssistantStore } from './src/renderer/store/use-assistant-store';
+      export { AssistantSettings } from './src/renderer/components/assistant/AssistantSettings';
+      export { DeleteResultView } from './src/renderer/longform/DeleteVideoDialog';`,
     resolveDir: path.resolve(__dirname, '..'),
     loader: 'ts'
   },
@@ -67,7 +69,7 @@ const {
   localFileUrl, youtubeId, sourceLabel, errorMessage, clipFilePath, SourcePicker, chooseLocalVideo, ClipList, PostsPage, AccountsPage, SettingsPage,
   SettingsLoadError, UnreadableKeysNotice, AutomationAccountChips, PhaseRow, approveBlock, ModelRow, canDeleteRun, restartRequestFor,
   usePostsStore, useAccountsStore, useSettingsStore, parseJobOutput, formatScheduled, postSendingStage, rebaseDraft, changedElsewhere, withEnabled,
-  registerUnsavedWork, unsavedKinds, saveAllUnsavedWork, SettingDraft, ApprovalCard, modalOpen, useAssistantStore
+  registerUnsavedWork, unsavedKinds, saveAllUnsavedWork, SettingDraft, ApprovalCard, modalOpen, useAssistantStore, AssistantSettings, DeleteResultView
 } = mod.exports
 
 const HOSTILE_TEXT = '<img src=x onerror=alert(1)>"onmouseover="alert(2)'
@@ -761,4 +763,61 @@ test('a typed Settings value saves once, reads clean the moment it is saved, and
   draft.reset('from main')
   assert.equal(draft.value, 'from main')
   assert.equal(draft.dirty(), false)
+})
+
+test('the Assistant settings card shows the install command and terminal main chose for this computer (BUG-082)', () => {
+  const before = useAssistantStore.getState()
+  const status = (id, state, extra = {}) => ({ id, state, version: null, account: null, plan: null, detail: null, checkedAt: '2026-12-10T00:00:00.000Z', installCommand: null, terminal: 'PowerShell', ...extra })
+  useAssistantStore.setState({
+    initialized: true,
+    statuses: {
+      claude: status('claude', 'not-installed', { installCommand: 'irm https://claude.ai/install.ps1 | iex', signInCommand: 'claude' }),
+      codex: status('codex', 'signed-out', { installCommand: 'npm.cmd install -g @openai/codex', signInCommand: 'codex.cmd login', installNote: 'Needs Node.js.' }),
+      openrouter: status('openrouter', 'signed-out')
+    }
+  })
+  try {
+    const html = render(React.createElement(AssistantSettings))
+    assert.match(html, /Install Claude Code in PowerShell/)
+    assert.match(html, /irm https:\/\/claude\.ai\/install\.ps1 \| iex/)
+    assert.doesNotMatch(html, /curl -fsSL/)
+    assert.match(html, /codex\.cmd login<\/button> in PowerShell/)
+    assert.doesNotMatch(html, /in Terminal/)
+  } finally {
+    useAssistantStore.setState(before, true)
+  }
+})
+
+test('a Codex that is not installed on Windows says it needs Node.js (BUG-082)', () => {
+  const before = useAssistantStore.getState()
+  const status = (id, state, extra = {}) => ({ id, state, version: null, account: null, plan: null, detail: null, checkedAt: '2026-12-10T00:00:00.000Z', installCommand: null, signInCommand: null, installNote: null, terminal: 'PowerShell', ...extra })
+  useAssistantStore.setState({
+    initialized: true,
+    statuses: {
+      claude: status('claude', 'connected'),
+      codex: status('codex', 'not-installed', { installCommand: 'npm.cmd install -g @openai/codex', signInCommand: 'codex.cmd login', installNote: 'Needs Node.js.' }),
+      openrouter: status('openrouter', 'signed-out')
+    }
+  })
+  try {
+    const html = render(React.createElement(AssistantSettings))
+    assert.match(html, /npm\.cmd install -g @openai\/codex/)
+    assert.match(html, /Needs Node\.js\./)
+  } finally {
+    useAssistantStore.setState(before, true)
+  }
+})
+
+test('the Delete dialog says what to do for each outcome: retry, wait, or remove by hand (BUG-086)', () => {
+  const base = { removedFolder: false, claudeSessions: 0, agyConversations: 0, failures: [], notes: [] }
+  const inUse = render(React.createElement(DeleteResultView, { result: { ...base, folderInUse: true } }))
+  assert.match(inUse, /Nothing was deleted/)
+  assert.match(inUse, /delete the video again/)
+  assert.doesNotMatch(inUse, /by hand/)
+  const later = render(React.createElement(DeleteResultView, { result: { ...base, removedFolder: true, cleanupLater: true, notes: ['project.json was missing, so its Claude and agy sessions weren’t found.'] } }))
+  assert.match(later, /removes them later/)
+  assert.match(later, /project\.json was missing/)
+  assert.doesNotMatch(later, /by hand/)
+  const failed = render(React.createElement(DeleteResultView, { result: { ...base, removedFolder: true, failures: ['C:\\claude\\projects\\x\\session.jsonl'] } }))
+  assert.match(failed, /by hand/)
 })
