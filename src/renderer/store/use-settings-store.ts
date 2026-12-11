@@ -1,5 +1,5 @@
 import { JEV_DEFAULTS, JEV_FEATURE_DEFAULTS } from '../../shared/jev-settings'
-import { DEFAULT_AGY_PLAN_MODEL, DEFAULT_CLAUDE_PLAN_EFFORT, DEFAULT_CLAUDE_PLAN_MODEL, DEFAULT_GEMINI_MODEL, DEFAULT_LOCAL_WHISPER_MODEL, DEFAULT_OPENAI_COMPATIBLE_TIMEOUT, describeGaps, metadataWriterGap, setupGaps, type SetupGap } from '../../shared/providers'
+import { DEFAULT_AGY_PLAN_MODEL, DEFAULT_CLAUDE_PLAN_EFFORT, DEFAULT_CLAUDE_PLAN_MODEL, DEFAULT_GEMINI_MODEL, DEFAULT_GEMINI_TRANSCRIPTION_MODEL, DEFAULT_LOCAL_WHISPER_MODEL, DEFAULT_OPENAI_COMPATIBLE_TIMEOUT, describeGaps, metadataWriterGap, setupGaps, type SetupGap } from '../../shared/providers'
 import { DEFAULT_SCREEN_FRAMING, DEFAULT_WEBCAM_LOCATION, DEFAULT_WEBCAM_POSITION } from '../../shared/framing'
 import { DEFAULT_VIDEO_ENCODER } from '../../shared/video-encoder'
 import { create } from 'zustand'
@@ -54,6 +54,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   transcriptionEndpointUrl: '',
   transcriptionEndpointModel: '',
   transcriptionEndpointConfigured: false,
+  geminiTranscriptionModel: DEFAULT_GEMINI_TRANSCRIPTION_MODEL,
   unreadableKeys: [],
   localWhisperMode: 'builtin',
   localWhisperUrl: '',
@@ -169,6 +170,7 @@ function pickSettings(s: ClipSettings): ClipSettings {
     transcriptionEndpointUrl: s.transcriptionEndpointUrl ?? '',
     transcriptionEndpointModel: s.transcriptionEndpointModel ?? '',
     transcriptionEndpointConfigured: s.transcriptionEndpointConfigured ?? false,
+    geminiTranscriptionModel: s.geminiTranscriptionModel || DEFAULT_GEMINI_TRANSCRIPTION_MODEL,
     unreadableKeys: Array.isArray(s.unreadableKeys) ? s.unreadableKeys.filter((name): name is string => typeof name === 'string') : [],
     localWhisperMode: s.localWhisperMode ?? 'builtin',
     localWhisperUrl: s.localWhisperUrl ?? '',

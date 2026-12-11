@@ -128,11 +128,13 @@ export function SettingsPage({ showUpdates = 0 }: { showUpdates?: number }): Rea
       section: 'keys'
     },
     {
-      label: transcriptionSource === 'local' ? 'Local Whisper' : transcriptionSource === 'endpoint' ? 'Your transcription endpoint' : 'Cloud transcription',
+      label: transcriptionSource === 'local' ? 'Local Whisper' : transcriptionSource === 'endpoint' ? 'Your transcription endpoint'
+        : transcriptionSource === 'gemini' ? 'Gemini transcription' : 'Cloud transcription',
       ok: transcriptionConfigured,
       detail: transcriptionConfigured
         ? transcriptionSource === 'local' ? (localWhisperMode === 'server' ? 'Server set' : 'Built-in') : 'Ready'
-        : transcriptionSource === 'local' ? 'Needs a server URL' : transcriptionSource === 'endpoint' ? 'Needs a URL and model' : 'Needs an OpenRouter key',
+        : transcriptionSource === 'local' ? 'Needs a server URL' : transcriptionSource === 'endpoint' ? 'Needs a URL and model'
+          : transcriptionSource === 'gemini' ? 'Needs a Gemini key' : 'Needs an OpenRouter key',
       section: 'keys'
     },
     { label: 'Tools', ok: toolsChecked ? toolsMissing === 0 : null, detail: !toolsChecked ? (checkingTools ? 'Checking…' : 'Not checked') : toolsMissing ? `${toolsMissing} missing` : 'All installed', section: 'system', tone: 'danger' },
@@ -179,7 +181,7 @@ export function SettingsPage({ showUpdates = 0 }: { showUpdates?: number }): Rea
                   <p className="mt-0.5 text-xs text-ink-muted">
                     {APP_NAME} runs on this computer. {aiProvider === 'openrouter' && transcriptionSource === 'cloud'
                       ? 'One OpenRouter key covers transcription and clip selection.'
-                      : `${AI_PROVIDER_LABELS[aiProvider]} picks the clips. ${transcriptionSource === 'local' ? 'Whisper on this computer does the transcription.' : transcriptionSource === 'endpoint' ? 'Your own endpoint does the transcription.' : 'OpenRouter does the transcription.'}`}
+                      : `${AI_PROVIDER_LABELS[aiProvider]} picks the clips. ${transcriptionSource === 'local' ? 'Whisper on this computer does the transcription.' : transcriptionSource === 'endpoint' ? 'Your own endpoint does the transcription.' : transcriptionSource === 'gemini' ? 'Gemini does the transcription.' : 'OpenRouter does the transcription.'}`}
                   </p>
                 </div>
               </div>

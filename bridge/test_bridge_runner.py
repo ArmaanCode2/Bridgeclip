@@ -534,6 +534,13 @@ class ProviderConfigurationTests(unittest.TestCase):
              ["TRANSCRIPTION_ENDPOINT_URL", "TRANSCRIPTION_ENDPOINT_MODEL"]),
             (dict(ai_provider="gemini", gemini_api_key="g", transcription_source="endpoint",
                   transcription_endpoint_url="https://api.example.com/v1", transcription_endpoint_model="whisper-1"), []),
+            # Gemini transcription needs the Gemini key, never an OpenRouter key, whoever picks the clips.
+            (dict(ai_provider="gemini", gemini_api_key="g", transcription_source="gemini"), []),
+            (dict(ai_provider="gemini", transcription_source="gemini"), ["GEMINI_API_KEY"]),
+            (dict(ai_provider="claude-plan", claude_plan_runner='{"command": ["claude"]}', transcription_source="gemini", gemini_api_key="g"), []),
+            (dict(ai_provider="claude-plan", claude_plan_runner='{"command": ["claude"]}', transcription_source="gemini"), ["GEMINI_API_KEY"]),
+            (dict(openrouter_api_key="k", transcription_source="gemini"), ["GEMINI_API_KEY"]),
+            (dict(openrouter_api_key="k", transcription_source="gemini", gemini_api_key="g"), []),
         ]
         for values, expected in cases:
             with self.subTest(values=values):
@@ -634,6 +641,8 @@ class ProviderConfigurationTests(unittest.TestCase):
             (dict(ai_provider="gemini", gemini_api_key="g"), []),
             (dict(ai_provider="gemini", gemini_api_key="g", transcription_source="local",
                   local_whisper_mode="server"), []),
+            # Nor the Gemini key for transcription when the clips are planned elsewhere.
+            (dict(openrouter_api_key="k", transcription_source="gemini"), []),
             # The planner's own settings are still required.
             (dict(), ["OPENROUTER_API_KEY"]),
             (dict(ai_provider="openai-compatible"), ["OPENAI_COMPATIBLE_URL", "OPENAI_COMPATIBLE_MODEL"]),

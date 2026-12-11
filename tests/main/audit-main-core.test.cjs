@@ -49,6 +49,7 @@ function ipcWithLibrary(library) {
     './job-start': {},
     './provider-checks': {},
     './transcription-endpoint': {},
+    './gemini-transcription': {},
     './assistant/providers': {},
     './whisper-models': {},
     './whisper-setup': {},

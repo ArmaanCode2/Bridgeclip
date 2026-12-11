@@ -14,6 +14,7 @@ import { inspectEdits } from './edit-inspector'
 import { getEnginePath, getBridgeRunnerPath, hasActiveJobs, resolvePythonPath, runtimeEnvironment, validatePython } from './pipeline-runner'
 import { checkLocalWhisper, testAiProvider } from './provider-checks'
 import { testTranscriptionEndpoint } from './transcription-endpoint'
+import { testGeminiTranscription } from './gemini-transcription'
 import { deleteWhisperModel, listWhisperModels } from './whisper-models'
 import { cancelWhisperSetup, downloadWhisperModel, enableWhisperGpu, whisperSetupRunning, whisperSetupState, type SetupDeps } from './whisper-setup'
 import type { WhisperSetupProgress } from '../shared/whisper-models'
@@ -140,8 +141,11 @@ export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): 
     })
   }
   handle('settings:checkLocalWhisper', checkWhisper)
-  // Speech to text → Your endpoint: the saved URL, key and model; only fixed sentences come back.
-  handle('settings:testTranscriptionEndpoint', () => testTranscriptionEndpoint(loadSettings()))
+  // Speech to text → Your endpoint or Gemini, whichever is chosen: the saved URL, key and model; only fixed sentences come back.
+  handle('settings:testTranscriptionEndpoint', () => {
+    const settings = loadSettings()
+    return settings.transcriptionSource === 'gemini' ? testGeminiTranscription(settings) : testTranscriptionEndpoint(settings)
+  })
 
   // Local Whisper model manager. The page names a model; main alone builds paths, from the
   // same cache locations the engine downloads to (runtimeEnvironment passes them through).

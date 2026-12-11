@@ -1,7 +1,7 @@
 import { JEV_DEFAULTS, JEV_FEATURE_DEFAULTS, type JevThresholdSettings } from '../shared/jev-settings'
 import {
   AGY_PLAN_MODEL_ID, AI_PROVIDERS, CLAUDE_PLAN_EFFORTS, CLAUDE_PLAN_MODELS, DEFAULT_AGY_PLAN_MODEL, DEFAULT_CLAUDE_PLAN_EFFORT, DEFAULT_CLAUDE_PLAN_MODEL, DEFAULT_GEMINI_MODEL,
-  DEFAULT_LOCAL_WHISPER_MODEL, DEFAULT_OPENAI_COMPATIBLE_TIMEOUT, LOCAL_WHISPER_MODES,
+  DEFAULT_GEMINI_TRANSCRIPTION_MODEL, DEFAULT_LOCAL_WHISPER_MODEL, DEFAULT_OPENAI_COMPATIBLE_TIMEOUT, LOCAL_WHISPER_MODES,
   MAX_MODEL_PRESETS, OPENAI_COMPATIBLE_TIMEOUTS, TRANSCRIPTION_SOURCES,
   aiProviderChange, aiReady, checkEndpointUrl, checkLocalWhisperUrl, isBuiltinWhisperModel, isSafeModelName, modelPresetName, providerReadsImages,
   type AiProvider, type ClaudePlanEffort, type ClaudePlanModel, type LocalWhisperMode, type ModelPreset, type OpenaiCompatibleTimeout, type PublicModelPreset, type TranscriptionSource
@@ -54,12 +54,14 @@ export interface AppSettings extends JevThresholdSettings {
   claudePlanVision: string
   /** The agy model that plans clips on the person's Google plan: an id `agy models` lists, its thinking level included. */
   agyPlanModel: string
-  /** Speech-to-text source: Cloud (OpenRouter), the person's own endpoint, or Local Whisper. */
+  /** Speech-to-text source: Cloud (OpenRouter), the person's own endpoint, Gemini, or Local Whisper. */
   transcriptionSource: TranscriptionSource
   /** Your endpoint: an OpenAI-compatible /audio/transcriptions service. The key may be empty (a self-hosted one may need none). */
   transcriptionEndpointUrl: string
   transcriptionEndpointApiKey: string
   transcriptionEndpointModel: string
+  /** Gemini under Speech to text: the transcription model. It uses geminiApiKey, the same key as the Gemini AI provider. */
+  geminiTranscriptionModel: string
   /** Built-in runs Whisper inside the engine's Python; server calls an OpenAI-compatible /audio/transcriptions URL. */
   localWhisperMode: LocalWhisperMode
   /** Only used in server mode. Empty means not configured. */
@@ -99,7 +101,7 @@ export interface StoredModelPreset extends ModelPreset {
 }
 
 export type ApiKeyName = 'openrouterApiKey' | 'zernioApiKey' | 'geminiApiKey' | 'openaiCompatibleApiKey' | 'transcriptionEndpointApiKey'
-export type PublicSettings = Pick<AppSettings, 'outputDirectory' | 'pythonPath' | 'customVocabulary' | 'jevEnabled' | 'jevVisualContext' | 'sourceContextWebResearch' | 'aiProvider' | 'claudePlanModel' | 'claudePlanEffort' | 'claudePlanVision' | 'agyPlanModel' | 'geminiModel' | 'openaiCompatibleUrl' | 'openaiCompatibleModel' | 'openaiCompatibleVision' | 'openaiCompatibleTimeout' | 'transcriptionSource' | 'transcriptionEndpointUrl' | 'transcriptionEndpointModel' | 'localWhisperMode' | 'localWhisperUrl' | 'localWhisperModel' | 'localWhisperDevice' | 'localWhisperLanguage' | 'webcamPosition' | 'webcamLocation' | 'screenFraming' | 'videoEncoder' | 'clipJudge' | 'chatMomentChecks' | 'listenForReactions' | keyof JevThresholdSettings> & {
+export type PublicSettings = Pick<AppSettings, 'outputDirectory' | 'pythonPath' | 'customVocabulary' | 'jevEnabled' | 'jevVisualContext' | 'sourceContextWebResearch' | 'aiProvider' | 'claudePlanModel' | 'claudePlanEffort' | 'claudePlanVision' | 'agyPlanModel' | 'geminiModel' | 'openaiCompatibleUrl' | 'openaiCompatibleModel' | 'openaiCompatibleVision' | 'openaiCompatibleTimeout' | 'transcriptionSource' | 'transcriptionEndpointUrl' | 'transcriptionEndpointModel' | 'geminiTranscriptionModel' | 'localWhisperMode' | 'localWhisperUrl' | 'localWhisperModel' | 'localWhisperDevice' | 'localWhisperLanguage' | 'webcamPosition' | 'webcamLocation' | 'screenFraming' | 'videoEncoder' | 'clipJudge' | 'chatMomentChecks' | 'listenForReactions' | keyof JevThresholdSettings> & {
   openrouterConfigured: boolean
   zernioConfigured: boolean
   geminiConfigured: boolean
@@ -167,6 +169,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   transcriptionEndpointUrl: '',
   transcriptionEndpointApiKey: '',
   transcriptionEndpointModel: '',
+  geminiTranscriptionModel: DEFAULT_GEMINI_TRANSCRIPTION_MODEL,
   localWhisperMode: 'builtin',
   localWhisperUrl: '',
   localWhisperModel: DEFAULT_LOCAL_WHISPER_MODEL,
@@ -223,6 +226,7 @@ interface PersistedSettings extends JevThresholdSettings {
   transcriptionEndpointUrl?: string
   transcriptionEndpointApiKey?: PersistedSecret
   transcriptionEndpointModel?: string
+  geminiTranscriptionModel?: string
   localWhisperMode?: string
   localWhisperUrl?: string
   localWhisperModel?: string
@@ -407,6 +411,7 @@ function normalizeSettings(settings: Partial<AppSettings>): AppSettings {
     transcriptionEndpointUrl: endpointUrl(settings.transcriptionEndpointUrl, 'Transcription endpoint URL'),
     transcriptionEndpointApiKey: (settings.transcriptionEndpointApiKey ?? DEFAULT_SETTINGS.transcriptionEndpointApiKey).trim(),
     transcriptionEndpointModel: modelName(settings.transcriptionEndpointModel, '', 'Transcription model'),
+    geminiTranscriptionModel: modelName(settings.geminiTranscriptionModel, DEFAULT_GEMINI_TRANSCRIPTION_MODEL, 'Gemini transcription model'),
     localWhisperMode,
     localWhisperUrl: whisperServerUrl(settings.localWhisperUrl),
     localWhisperModel: whisperModel(settings.localWhisperModel, localWhisperMode),
@@ -483,7 +488,7 @@ function savedJevSettings(raw: Record<string, unknown>): Pick<AppSettings, keyof
 function savedProviderSettings(raw: Record<string, unknown>): Pick<AppSettings,
   'aiProvider' | 'geminiModel' | 'openaiCompatibleUrl' | 'openaiCompatibleModel' | 'openaiCompatibleVision' | 'openaiCompatibleTimeout' |
   'claudePlanModel' | 'claudePlanEffort' | 'claudePlanVision' | 'agyPlanModel' |
-  'transcriptionSource' | 'transcriptionEndpointUrl' | 'transcriptionEndpointModel' |
+  'transcriptionSource' | 'transcriptionEndpointUrl' | 'transcriptionEndpointModel' | 'geminiTranscriptionModel' |
   'localWhisperMode' | 'localWhisperUrl' | 'localWhisperModel' | 'localWhisperDevice' | 'localWhisperLanguage'> {
   const legacy = !Object.hasOwn(raw, 'localWhisperMode')
   const text = (value: unknown): string => typeof value === 'string' ? value.trim() : ''
@@ -535,6 +540,7 @@ function savedProviderSettings(raw: Record<string, unknown>): Pick<AppSettings,
     transcriptionSource,
     transcriptionEndpointUrl: urlOrEmpty(text(raw.transcriptionEndpointUrl)),
     transcriptionEndpointModel: modelOrEmpty(text(raw.transcriptionEndpointModel)),
+    geminiTranscriptionModel: modelOrEmpty(text(raw.geminiTranscriptionModel)) || DEFAULT_GEMINI_TRANSCRIPTION_MODEL,
     localWhisperMode,
     localWhisperUrl: whisperUrlOrEmpty(localWhisperUrl),
     localWhisperModel: localModel,
@@ -746,6 +752,7 @@ function writeSettings(settings: AppSettings): void {
     transcriptionEndpointUrl: settings.transcriptionEndpointUrl,
     transcriptionEndpointApiKey: keptSecret('transcriptionEndpointApiKey', settings.transcriptionEndpointApiKey),
     transcriptionEndpointModel: settings.transcriptionEndpointModel,
+    geminiTranscriptionModel: settings.geminiTranscriptionModel,
     localWhisperMode: settings.localWhisperMode,
     localWhisperUrl: settings.localWhisperUrl,
     localWhisperModel: settings.localWhisperModel,
@@ -823,6 +830,7 @@ export function publicSettings(settings: AppSettings): PublicSettings {
     transcriptionSource: settings.transcriptionSource,
     transcriptionEndpointUrl: settings.transcriptionEndpointUrl,
     transcriptionEndpointModel: settings.transcriptionEndpointModel,
+    geminiTranscriptionModel: settings.geminiTranscriptionModel,
     localWhisperMode: settings.localWhisperMode,
     localWhisperUrl: settings.localWhisperUrl,
     localWhisperModel: settings.localWhisperModel,
@@ -877,6 +885,8 @@ export function savePublicSettings(update: Partial<PublicSettings>): PublicSetti
     transcriptionSource: update.transcriptionSource ?? current.transcriptionSource,
     ...endpointUpdate(current, update.transcriptionEndpointUrl),
     transcriptionEndpointModel: update.transcriptionEndpointModel ?? current.transcriptionEndpointModel,
+    // An emptied box goes back to the model saved before, not to a blank one.
+    geminiTranscriptionModel: update.geminiTranscriptionModel?.trim() ? update.geminiTranscriptionModel : current.geminiTranscriptionModel,
     localWhisperMode: update.localWhisperMode ?? current.localWhisperMode,
     localWhisperUrl: update.localWhisperUrl ?? current.localWhisperUrl,
     localWhisperModel: update.localWhisperModel ?? current.localWhisperModel,
@@ -1043,8 +1053,10 @@ export function getSettingsForBridge(settings: AppSettings): Record<string, stri
   return {
     AI_PROVIDER: settings.aiProvider,
     OPENROUTER_API_KEY: needsOpenRouterKey ? settings.openrouterApiKey : '',
-    GEMINI_API_KEY: settings.aiProvider === 'gemini' ? settings.geminiApiKey : '',
+    // The Gemini key goes when Gemini picks the clips, transcribes them, or both.
+    GEMINI_API_KEY: settings.aiProvider === 'gemini' || settings.transcriptionSource === 'gemini' ? settings.geminiApiKey : '',
     GEMINI_MODEL: settings.geminiModel,
+    GEMINI_TRANSCRIPTION_MODEL: settings.geminiTranscriptionModel,
     OPENAI_COMPATIBLE_URL: settings.aiProvider === 'openai-compatible' ? settings.openaiCompatibleUrl : '',
     OPENAI_COMPATIBLE_API_KEY: settings.aiProvider === 'openai-compatible' ? settings.openaiCompatibleApiKey : '',
     OPENAI_COMPATIBLE_MODEL: settings.openaiCompatibleModel,

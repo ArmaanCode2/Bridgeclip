@@ -92,6 +92,8 @@ export interface ClipSettings extends JevThresholdSettings {
   transcriptionEndpointUrl: string
   transcriptionEndpointModel: string
   transcriptionEndpointConfigured: boolean
+  /** Gemini under Speech to text: the transcription model. It uses the Gemini key (geminiConfigured). */
+  geminiTranscriptionModel: string
   /** Saved keys this computer could not decrypt, by name; they need entering again. */
   unreadableKeys: string[]
   localWhisperMode: LocalWhisperMode

@@ -222,6 +222,35 @@ FAILURES = (
     (("transcription endpoint returned an unusable response",),
      "Your transcription endpoint returned an unusable response.",
      "Run Test transcription in Settings. If it passes, retry the run."),
+    # Speech to text → Gemini (TRANSCRIPTION_GEMINI_ERRORS). Also before the OpenRouter entries. A long
+    # video's transcript is saved part by part, so a run that stopped partway can continue from it.
+    (("gemini transcription rejected the api key",),
+     "Gemini rejected the API key for transcription.",
+     "Check the Gemini key in Settings → AI & transcription → Speech to text, then use Test transcription."),
+    (("gemini transcription quota or credit is used up",),
+     "Gemini's quota or credit for transcription is used up.",
+     "Free keys allow about 300 five-minute parts a day. When the quota resets or billing is added, Continue from transcript picks up where the run stopped."),
+    (("gemini transcription is rate limiting",),
+     "Gemini kept limiting transcription requests after several waits.",
+     "Wait a few minutes. If part of the video was transcribed, Continue from transcript picks up there."),
+    (("gemini transcription could not be reached",),
+     "Gemini could not be reached for transcription, or stayed busy.",
+     "Check your connection. If part of the video was transcribed, Continue from transcript picks up there."),
+    (("gemini transcription model was not found",),
+     "Gemini has no transcription model by that name.",
+     "Check the model in Settings → AI & transcription (the default is gemini-transcribe-1), then use Test transcription."),
+    (("gemini transcription rejected the request",),
+     "Gemini rejected the transcription request.",
+     "The model may not give word timestamps. Run Test transcription in Settings."),
+    (("gemini transcription refused the audio as too large",),
+     "Gemini refused the audio as too large.",
+     "Each part sent is about 10 MB of WAV audio. Retry; if it happens again, pick another Speech to text."),
+    (("gemini transcription returned an unusable response",),
+     "Gemini returned a transcript BridgeClip could not read.",
+     "Run Test transcription in Settings. If it passes, Continue from transcript keeps what was already transcribed."),
+    (("gemini transcription returned no word timestamps",),
+     "Gemini returned a transcript without word timings.",
+     "Use a transcription model that gives word timestamps, such as gemini-transcribe-1. Test transcription checks this."),
     (("transcription authentication failed",),
      "OpenRouter rejected the transcription request.",
      "Check the OpenRouter API key in Settings."),
@@ -382,6 +411,10 @@ def missing_configuration(settings, transcribes: bool = True) -> list[str]:
             missing.append("TRANSCRIPTION_ENDPOINT_URL")
         if not getattr(settings, "transcription_endpoint_model", None):
             missing.append("TRANSCRIPTION_ENDPOINT_MODEL")
+    elif source == "gemini":
+        # Gemini transcription uses the Gemini key, the same one Gemini planning uses; never OpenRouter's.
+        if not getattr(settings, "gemini_api_key", None) and "GEMINI_API_KEY" not in missing:
+            missing.append("GEMINI_API_KEY")
     elif not settings.openrouter_api_key and "OPENROUTER_API_KEY" not in missing:
         missing.append("OPENROUTER_API_KEY")
     return missing

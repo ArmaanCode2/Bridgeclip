@@ -7,7 +7,7 @@ import { getApi } from '../lib/ipc'
 import { cn, errorMessage } from '../lib/utils'
 import { PROVIDER_LINKS } from '../config/brand'
 import {
-  AI_PROVIDER_LABELS, DEFAULT_GEMINI_MODEL, DEFAULT_OPENAI_COMPATIBLE_TIMEOUT, GEMINI_MODEL_SUGGESTIONS, MAX_MODEL_PRESETS, MAX_MODEL_PRESET_NAME,
+  AI_PROVIDER_LABELS, DEFAULT_GEMINI_MODEL, DEFAULT_GEMINI_TRANSCRIPTION_MODEL, DEFAULT_OPENAI_COMPATIBLE_TIMEOUT, GEMINI_MODEL_SUGGESTIONS, MAX_MODEL_PRESETS, MAX_MODEL_PRESET_NAME,
   OPENAI_COMPATIBLE_TIMEOUTS, PROVIDER_CHECK_LABELS, aiProviderChange, modelPresetLabel,
   testSubject, transcriptionTestSubject, visionAdvice,
   checkEndpointUrl, checkLocalWhisperUrl, isLocalEndpoint, isSafeModelName, localWhisperModeChange, looksLikeOllama,
@@ -654,15 +654,16 @@ export function ModelPresetForm({ preset, onClose, onSaved, onMovedToLocal, just
 }
 
 /**
- * Test for Your endpoint: the saved URL, key and model get a 6-second spoken clip, and every word must
- * come back with its own start and end time. Shows each check and the timed words.
+ * Test for Your endpoint or Gemini, whichever is chosen: the saved settings get a 6-second spoken clip,
+ * and every word must come back with its own start and end time. Shows each check and the timed words.
  */
 function TestTranscription({ keys }: { keys: Keys }): React.JSX.Element {
   const [testing, setTesting] = useState(false)
   const [result, setResult] = useState<TranscriptionTestResult | null>(null)
   // A result is about the URL and model it tested, and the key it sent. Once any changes, it no longer applies.
   const subject = useSettingsStore((s) => transcriptionTestSubject(s))
-  const configured = useSettingsStore((s) => s.transcriptionEndpointConfigured)
+  const gemini = useSettingsStore((s) => s.transcriptionSource === 'gemini')
+  const configured = useSettingsStore((s) => gemini ? s.geminiConfigured : s.transcriptionEndpointConfigured)
   useEffect(() => { setResult(null) }, [keys.savedAt, configured])
   const current = result && (result.subject === subject || !result.subject) ? result : null
 
@@ -692,7 +693,7 @@ function TestTranscription({ keys }: { keys: Keys }): React.JSX.Element {
         </Button>
         {testing && (
           <span role="status" className="text-2xs text-ink-subtle">
-            Sending a 6-second spoken clip and checking each word’s timing. A self-hosted server can take a minute to load.
+            Sending a 6-second spoken clip and checking each word’s timing.{gemini ? '' : ' A self-hosted server can take a minute to load.'}
           </span>
         )}
         {!testing && current && <Outcome ok={current.ok}>{current.message}</Outcome>}
@@ -757,7 +758,49 @@ function TranscriptionEndpointFields({ commit, keys }: { commit: CommitSettings;
   )
 }
 
-/** Where speech becomes text: OpenRouter's cloud, the person's own endpoint, or Whisper on this computer. */
+/**
+ * Speech to text → Gemini: Google's transcription model with the Gemini key (the same key as the Gemini
+ * AI provider), the model name, and its Test. Long videos go in five-minute parts, so their length
+ * doesn't matter to Gemini; each part is one request against the key's rate limits.
+ */
+function GeminiTranscriptionFields({ commit, keys }: { commit: CommitSettings; keys: Keys }): React.JSX.Element {
+  const model = useSettingsStore((s) => s.geminiTranscriptionModel)
+  const configured = useSettingsStore((s) => s.geminiConfigured)
+  const aiProvider = useSettingsStore((s) => s.aiProvider)
+  return (
+    <div className="space-y-3">
+      <p className="text-xs text-ink-subtle">
+        Audio goes to Google’s Gemini transcription model in five-minute parts, with a start and end time for every word.
+        A four-hour video is about 50 requests. If a part fails, the transcript so far is kept, so the job can continue from it.
+      </p>
+      <div className="glass-tile rounded-2xl px-3 py-2.5">
+        <ApiKeyInput
+          label="Google Gemini API key"
+          value={keys.drafts.geminiApiKey}
+          configured={configured}
+          onChange={(v) => keys.setDraft('geminiApiKey', v)}
+          onRemove={() => void keys.remove('geminiApiKey')}
+          onBlur={() => void keys.persist()}
+          problem={keys.problems.geminiApiKey}
+          placeholder="AIzaSy…"
+          description={aiProvider === 'gemini' ? 'The same key that picks your clips.' : 'Used to transcribe audio. Clip selection stays on your chosen provider.'}
+          getKeyUrl={PROVIDER_LINKS.gemini}
+        />
+      </div>
+      <TextSetting
+        label="Transcription model"
+        hint={`Default: ${DEFAULT_GEMINI_TRANSCRIPTION_MODEL}. It must give word timestamps, which Test transcription checks.`}
+        value={model}
+        placeholder={DEFAULT_GEMINI_TRANSCRIPTION_MODEL}
+        validate={validateModel}
+        commit={(value) => commit({ geminiTranscriptionModel: value })}
+      />
+      <TestTranscription keys={keys} />
+    </div>
+  )
+}
+
+/** Where speech becomes text: OpenRouter's cloud, the person's own endpoint, Gemini, or Whisper on this computer. */
 export function TranscriptionSettings({ commit, keys, compact = false }: { commit: CommitSettings; keys: Keys; compact?: boolean }): React.JSX.Element {
   const aiProvider = useSettingsStore((s) => s.aiProvider)
   const openrouterConfigured = useSettingsStore((s) => s.openrouterConfigured)
@@ -803,13 +846,15 @@ export function TranscriptionSettings({ commit, keys, compact = false }: { commi
           label="Transcription source"
           size="sm"
           value={transcriptionSource}
-          options={[{ value: 'cloud', label: 'Cloud (OpenRouter)' }, { value: 'endpoint', label: 'Your endpoint' }, { value: 'local', label: 'Local Whisper' }]}
+          options={[{ value: 'cloud', label: 'Cloud (OpenRouter)' }, { value: 'endpoint', label: 'Your endpoint' }, { value: 'gemini', label: 'Gemini' }, { value: 'local', label: 'Local Whisper' }]}
           onChange={(value) => { transcriptionMovedByProvider = false; void apply({ transcriptionSource: value }) }}
         />
       </div>
 
       {transcriptionSource === 'endpoint' ? (
         <TranscriptionEndpointFields commit={commit} keys={keys} />
+      ) : transcriptionSource === 'gemini' ? (
+        <GeminiTranscriptionFields commit={commit} keys={keys} />
       ) : transcriptionSource === 'cloud' ? (
         <>
           <p className="text-xs text-ink-subtle">Audio is sent to OpenRouter and transcribed with MAI Transcribe 2, with word-level timestamps.</p>

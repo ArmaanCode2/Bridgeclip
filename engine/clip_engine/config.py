@@ -624,9 +624,12 @@ class Settings(BaseSettings):
     # JSON from the main process, as for the Claude plan (src/main/agy-plan/runner.ts).
     agy_plan_runner: Optional[str] = None
     # Where speech is transcribed. "cloud" is OpenRouter; "endpoint" is the person's
-    # own OpenAI-compatible /audio/transcriptions service; "local" runs Whisper on
-    # this computer, either inside the engine ("builtin") or on a local server.
-    transcription_source: Literal["cloud", "endpoint", "local"] = "cloud"
+    # own OpenAI-compatible /audio/transcriptions service; "gemini" is Google's
+    # transcription model through the Gemini API, with the Gemini key; "local" runs
+    # Whisper on this computer, either inside the engine ("builtin") or on a local server.
+    transcription_source: Literal["cloud", "endpoint", "gemini", "local"] = "cloud"
+    # "gemini" only: the transcription model, separate from gemini_model, which plans clips.
+    gemini_transcription_model: str = "gemini-transcribe-1"
     # "endpoint" only. The key may be empty for a service that needs none.
     transcription_endpoint_url: str = ""
     transcription_endpoint_api_key: Optional[str] = None
@@ -946,18 +949,22 @@ class Settings(BaseSettings):
     def max_download_duration_seconds(self) -> int:
         return 21600  # 6 hours max (credit-guarded in API)
 
-    # Transcription uses OpenRouter, the person's own endpoint, or Whisper running on this computer.
+    # Transcription uses OpenRouter, the person's own endpoint, Gemini, or Whisper running on this computer.
     @property
     def transcription_provider(self) -> str:
-        return {"local": "local", "endpoint": "endpoint"}.get(self.transcription_source, "openrouter")
+        return {"local": "local", "endpoint": "endpoint", "gemini": "gemini"}.get(self.transcription_source, "openrouter")
 
     @property
     def transcription_model(self) -> str:
-        # The person's endpoint takes the model they named, in every clipping mode.
+        # The person's endpoint and Gemini take the model they named, in every clipping mode.
         if self.transcription_source == "endpoint":
             if not self.transcription_endpoint_model:
                 raise ValueError("Enter the model name for your transcription endpoint in Settings")
             return self.transcription_endpoint_model
+        if self.transcription_source == "gemini":
+            if not self.gemini_transcription_model.strip():
+                raise ValueError("Enter the Gemini transcription model in Settings")
+            return self.gemini_transcription_model.strip()
         if self.clipping_mode == "advanced":
             if not self.advanced_transcription_model:
                 raise ValueError("Choose a transcription model in Advanced mode")

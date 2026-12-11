@@ -242,6 +242,9 @@ def normalize_words(raw_words: list[Any], duration: float) -> list[dict[str, Any
         start = max(0.0, start)
         end = min(max(end, start), duration)
         cleaned.append({"word": word, "start": start, "end": end})
+        # A speaker given with the word (Gemini's diarization) stays with it.
+        if raw.get("speaker") is not None:
+            cleaned[-1]["speaker"] = raw["speaker"]
     cleaned.sort(key=lambda w: (w["start"], w["end"]))
     for index, word in enumerate(cleaned):
         following = cleaned[index + 1]["start"] if index + 1 < len(cleaned) else duration

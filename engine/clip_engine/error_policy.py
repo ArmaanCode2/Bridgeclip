@@ -51,6 +51,22 @@ TRANSCRIPTION_ENDPOINT_ERRORS = {
     "missing_word_timestamps": "Transcription endpoint returned no word timestamps",
 }
 
+# Speech to text → Gemini. bridge/bridge_runner.py turns each into the message and hint the job page shows.
+TRANSCRIPTION_GEMINI_ERRORS = {
+    "auth": "Gemini transcription rejected the API key",
+    "quota": "Gemini transcription quota or credit is used up",
+    "rate_limit": "Gemini transcription is rate limiting",
+    "network": "Gemini transcription could not be reached",
+    "unavailable": "Gemini transcription could not be reached",
+    "model_not_found": "Gemini transcription model was not found",
+    "bad_request": "Gemini transcription rejected the request",
+    "rejected": "Gemini transcription rejected the request",
+    "too_large": "Gemini transcription refused the audio as too large",
+    "invalid_response": "Gemini transcription returned an unusable response",
+    "response_too_large": "Gemini transcription returned an unusable response",
+    "missing_word_timestamps": "Gemini transcription returned no word timestamps",
+}
+
 # Planning failures from Gemini or an OpenAI-compatible endpoint, by the
 # AiClientError reason. These fixed strings are all the UI ever shows.
 AI_PROVIDER_ERRORS = {
@@ -208,6 +224,8 @@ def safe_processing_error(error: Exception) -> str:
         return DOWNLOAD_ERRORS.get(reason) or TWITCH_ERRORS.get(reason, "Video download failed")
     if getattr(error, "endpoint", False) and getattr(error, "reason", None) in TRANSCRIPTION_ENDPOINT_ERRORS:
         return TRANSCRIPTION_ENDPOINT_ERRORS[error.reason]
+    if getattr(error, "gemini", False) and getattr(error, "reason", None) in TRANSCRIPTION_GEMINI_ERRORS:
+        return TRANSCRIPTION_GEMINI_ERRORS[error.reason]
     if type(error).__name__ == "TranscriptionProviderError":
         return {
             "auth": "Transcription authentication failed",
@@ -266,7 +284,7 @@ def safe_failure_code(error: Exception) -> str:
             "response_too_large", "source_missing", "audio_extraction_failed",
             "audio_extraction_empty", "audio_missing", "translation_unsupported",
             "audio_duration_unknown", "audio_chunk_failed", "audio_chunk_too_large",
-            "missing_word_timestamps", "saved_transcript_unusable", "endpoint_missing", "too_large", *LOCAL_WHISPER_ERRORS,
+            "missing_word_timestamps", "saved_transcript_unusable", "endpoint_missing", "too_large", "model_not_found", *LOCAL_WHISPER_ERRORS,
         }:
             return f"transcription.{reason}"
         return "transcription.unknown"
@@ -302,6 +320,7 @@ def safe_job_error_text(error: str | None) -> str | None:
         SAVED_TRANSCRIPT_ERROR,
         "Video render failed",
         *LOCAL_WHISPER_ERRORS.values(),
+        *TRANSCRIPTION_GEMINI_ERRORS.values(),
         *AI_PROVIDER_ERRORS.values(),
         *OPENROUTER_ERRORS.values(),
         UNUSABLE_PLAN_ERROR,

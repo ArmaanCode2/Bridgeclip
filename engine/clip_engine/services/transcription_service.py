@@ -85,6 +85,19 @@ MAX_TRANSCRIPTION_AUDIO_BYTES = 12 * 1024 * 1024
 MAX_TRANSCRIPTION_RESPONSE_BYTES = 4 * 1024 * 1024
 # The person's own endpoint may be a self-hosted server on the CPU: as long as Local Whisper's server path waits.
 ENDPOINT_READ_TIMEOUT_SECONDS = 1800.0
+# Speech to text → Gemini: Google's transcription model through the Interactions API, one request per
+# chunk with the audio inline (https://ai.google.dev/gemini-api/docs/transcribe, read 2026-12-11).
+GEMINI_INTERACTIONS_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
+# Gemini's parts have their own length, so it can change without touching the other sources. Google
+# says ordinary requests "typically close after 60 seconds"; how long a five-minute part takes is
+# not documented.
+GEMINI_CHUNK_SECONDS = 300
+# A five-minute part that takes longer than this has stalled; the retries below take over.
+GEMINI_READ_TIMEOUT_SECONDS = 300.0
+# Google sends no Retry-After and Gemini has no fallback model, so a busy or rate-limited chunk waits
+# longer than other sources before the run gives up. A four- or five-hour video is about 60 chunks.
+GEMINI_RETRY_WAITS = (5.0, 15.0, 30.0, 60.0)
+MAX_GEMINI_ERROR_BYTES = 64 * 1024
 MAI_PRICE_PER_HOUR = 0.10
 WHISPER_TURBO_PRICE_PER_HOUR = 0.0108
 WHISPER_V3_PRICE_PER_HOUR = 0.0288
@@ -168,12 +181,152 @@ def normalize_keyterms(keyterms: Optional[list[str]]) -> list[str]:
 
 
 def _format_speaker_label(speaker_id: object) -> Optional[str]:
-    """MAI speaker indices are zero-based, including a valid speaker 0."""
+    """MAI speaker indices are zero-based, including a valid speaker 0. Gemini names speakers
+    "spk_0" or "spk:0" (its docs show both); a label only tells speakers apart within one chunk."""
     if type(speaker_id) is int and speaker_id >= 0:
         return f"S{speaker_id + 1}"
     if isinstance(speaker_id, str) and speaker_id.isdigit():
         return f"S{int(speaker_id) + 1}"
+    if isinstance(speaker_id, str):
+        named = re.fullmatch(r"spk[_:]?(\d{1,3})", speaker_id.strip())
+        if named:
+            return f"S{int(named.group(1)) + 1}"
     return None
+
+
+def gemini_transcription_body(audio_base64: str, model: str, language: Optional[str], vocabulary: list[str],
+                              words: bool = True, diarize: bool = False) -> dict:
+    """One Interactions API request for a WAV chunk. Main builds the same body for its Test and for
+    titles and captions (src/main/gemini-transcription.ts); tests/fixtures/gemini pins both.
+
+    Word times and speakers need verbatim mode. Only fields Google's own examples use are sent.
+    """
+    mode: dict = {"type": "verbatim"}
+    if words:
+        mode["timestamp_granularities"] = ["word"]
+    if diarize:
+        mode["diarization_mode"] = "speaker"
+    config: dict = {"mode": mode}
+    if language and language != "auto":
+        config["language_codes"] = [language]
+    if vocabulary:
+        config["custom_vocabulary"] = list(vocabulary)
+    return {
+        "model": model,
+        "input": [{"type": "audio", "data": audio_base64, "mime_type": "audio/wav"}],
+        "generation_config": {"transcription_config": config},
+    }
+
+
+def _gemini_seconds(value: object) -> Optional[float]:
+    """A Gemini offset such as "3.5s" (a protobuf Duration in JSON) as seconds, or None."""
+    if isinstance(value, str):
+        match = re.fullmatch(r"\s*(\d+(?:\.\d+)?)s\s*", value)
+        return float(match.group(1)) if match else None
+    if type(value) in (int, float) and math.isfinite(value) and value >= 0:
+        return float(value)
+    return None
+
+
+_TRAILING_PUNCTUATION = ".,!?;:…。！？、，"
+
+
+def _with_punctuation(text: str, words: list[dict]) -> None:
+    """Give each word the punctuation that follows it in the transcript text, when the word itself has none.
+
+    Sentence ends close caption segments and steer clip cuts, so a word list without punctuation
+    would quietly make both worse. Words are found in the text in order; one that can't be found
+    is left as it is.
+    """
+    cursor = 0
+    for entry in words:
+        token = entry["word"]
+        # Near where the last word ended, so one missing word can't pull the rest out of place.
+        found = text.find(token, cursor, cursor + len(token) + 200)
+        if found < 0:
+            continue
+        cursor = found + len(token)
+        if token[-1] in _TRAILING_PUNCTUATION:
+            continue
+        following = cursor
+        while following < len(text) and text[following] in _TRAILING_PUNCTUATION:
+            following += 1
+        # Only punctuation that ends the word: the "." in "3.5" or "bridgeclip.com" is inside one.
+        if following > cursor and (following == len(text) or text[following].isspace()):
+            entry["word"] = token + text[cursor:following]
+            cursor = following
+
+
+# A part with no speech can come back as a sound tag alone: "[music]", "(applause)".
+_SOUND_TAGS = re.compile(r"\[[^\]]*\]|\([^)]*\)")
+
+
+def gemini_reply_words(reply: object) -> dict:
+    """A completed interaction as {"text", "words", "language"}: the shape the OpenRouter parser reads.
+
+    The transcript is the text of the model_output step; each word is a word_info annotation on it.
+    A completed interaction with no text, or with only a sound tag, is a part with no speech. One that
+    did not finish is retried like a busy service.
+    """
+    if not isinstance(reply, dict):
+        raise TranscriptionProviderError("invalid_response")
+    if reply.get("status") in ("in_progress", "failed", "incomplete", "cancelled"):
+        raise TranscriptionProviderError("network")
+    if reply.get("status") != "completed" or not isinstance(reply.get("steps"), list):
+        raise TranscriptionProviderError("invalid_response")
+    texts: list[str] = []
+    words: list[dict] = []
+    language = None
+    untimed = False
+    notes = 0
+    for step in reply["steps"]:
+        if not isinstance(step, dict) or step.get("type") != "model_output":
+            continue
+        for content in step.get("content") or []:
+            if not isinstance(content, dict) or content.get("type") != "text" or not isinstance(content.get("text"), str):
+                continue
+            texts.append(content["text"])
+            found: list[dict] = []
+            for note in content.get("annotations") or []:
+                if not isinstance(note, dict) or note.get("type") != "word_info":
+                    continue
+                if not isinstance(note.get("text"), str):
+                    raise TranscriptionProviderError("invalid_response")
+                notes += 1
+                token = " ".join(note["text"].split())
+                if not token:
+                    continue
+                raw_start, raw_end = note.get("start_offset"), note.get("end_offset")
+                if raw_start is None and raw_end is None:
+                    untimed = True
+                    continue
+                # Google's JSON leaves out a zero Duration: a missing start is 0, a missing end is the start.
+                start = 0.0 if raw_start is None else _gemini_seconds(raw_start)
+                end = _gemini_seconds(raw_end) if raw_end is not None else start
+                if start is None or end is None:
+                    raise TranscriptionProviderError("invalid_response")
+                language = language or (note.get("language_code") if isinstance(note.get("language_code"), str) else None)
+                found.append({"word": token, "start": start, "end": end, "speaker": note.get("speaker")})
+            _with_punctuation(content["text"], found)
+            words.extend(found)
+    text = " ".join(part.strip() for part in texts if part.strip())
+    if untimed and not words:
+        raise TranscriptionError("Transcription response did not include word timestamps", reason="missing_word_timestamps")
+    if not notes and not _SOUND_TAGS.sub("", text).strip(" .,!?…-"):
+        # No speech in this part (silence, music, a sound tag): an empty part, not a failed run.
+        return {"text": "", "words": [], "language": None}
+    return {"text": text, "words": words, "language": language}
+
+
+def _gemini_failure(status: int, code: object) -> "TranscriptionProviderError":
+    """A fixed reason for a Gemini error (https://ai.google.dev/gemini-api/docs/api-errors). The
+    snake_case code tells a used-up daily quota from a per-minute limit, which share HTTP 429."""
+    if code in ("quota_exceeded", "payment_required") or status == 402:
+        return TranscriptionProviderError("quota", status)
+    # The URL is fixed, so a 404 there is about the model.
+    if code == "model_not_found" or status == 404:
+        return TranscriptionProviderError("model_not_found", status)
+    return _provider_failure(status)
 
 
 def find_sentence_end_boundary(
@@ -613,13 +766,18 @@ class TranscriptionService:
             raise TranscriptionError("Audio file not found", reason="audio_missing")
         local = self._is_local()
         endpoint = self._uses_endpoint()
-        if not local and not endpoint and not self.settings.openrouter_api_key:
+        gemini = self._uses_gemini()
+        if gemini and not getattr(self.settings, "gemini_api_key", None):
+            missing_key = TranscriptionProviderError("auth")
+            missing_key.gemini = True
+            raise missing_key
+        if not local and not endpoint and not gemini and not self.settings.openrouter_api_key:
             raise TranscriptionProviderError("auth")
         if translate_to_english:
             raise TranscriptionError("Audio translation is not supported", reason="translation_unsupported")
         duration = await asyncio.to_thread(self._audio_duration, audio_path)
         segments: list[TranscriptSegment] = []
-        costs = TranscriptionApiCosts(provider="local" if local else "endpoint" if endpoint else "openrouter", model="")
+        costs = TranscriptionApiCosts(provider="local" if local else "endpoint" if endpoint else "gemini" if gemini else "openrouter", model="")
         detected_language = None
         # Local Whisper only: the language every later chunk is told to use.
         locked_language = None
@@ -628,8 +786,8 @@ class TranscriptionService:
             models = [self.settings.local_whisper_model or "small"]
             chosen = getattr(self.settings, "local_whisper_language", "auto")
             locked_language = None if chosen in (None, "", "auto") else chosen
-        elif endpoint:
-            # The person's own service: the one model they named, no OpenRouter fallbacks.
+        elif endpoint or gemini:
+            # The person's own service, or Gemini: the one model they named, no OpenRouter fallbacks.
             models = [self.settings.transcription_model]
         else:
             primary = self.settings.transcription_model
@@ -638,13 +796,14 @@ class TranscriptionService:
             models = list(dict.fromkeys((primary, BUDGET_FALLBACK_MODEL, TRANSCRIPTION_MODEL, BUDGET_TRANSCRIPTION_MODEL)))
             if getattr(self.settings, "clipping_mode", "quality") == "advanced":
                 models = [primary]
-        chunk_count = max(1, math.ceil(duration / TRANSCRIPTION_CHUNK_SECONDS))
+        part_seconds = GEMINI_CHUNK_SECONDS if gemini else TRANSCRIPTION_CHUNK_SECONDS
+        chunk_count = max(1, math.ceil(duration / part_seconds))
         # The previous chunk's words near the cut this chunk starts at, to reconcile the overlap (BUG-043).
         tail: list[dict] = []
         with tempfile.TemporaryDirectory(prefix="clip-transcribe-", dir=os.path.dirname(audio_path)) as work:
             for index in range(chunk_count):
-                core_start = index * TRANSCRIPTION_CHUNK_SECONDS
-                core_end = min(duration, core_start + TRANSCRIPTION_CHUNK_SECONDS)
+                core_start = index * part_seconds
+                core_end = min(duration, core_start + part_seconds)
                 # Overlap gives words spanning a cut context. Each word belongs to
                 # just one chunk, selected by its midpoint on the source timeline.
                 start = max(0.0, core_start - 1.0)
@@ -660,9 +819,11 @@ class TranscriptionService:
                 try:
                     parsed = await self._transcribe_chunk(chunk_path, chunk_language, keyterms, end - start, models, costs)
                 except TranscriptionError as error:
-                    # The person's own service failed: its messages name it, never OpenRouter.
+                    # The person's own service or Gemini failed: its messages name it, never OpenRouter.
                     if endpoint:
                         error.endpoint = True
+                    if gemini:
+                        error.gemini = True
                     raise
                 detected_language = detected_language or parsed.language
                 # Later chunks reuse a detected language, which keeps spelling
@@ -733,10 +894,13 @@ class TranscriptionService:
         errors get one cancellable retry per model, then another timed-word
         model. A long Retry-After skips this model instead of retrying early.
         """
+        gemini = self._uses_gemini()
+        # Gemini: more tries, with longer waits (GEMINI_RETRY_WAITS), as there is no other model to move to.
+        attempts = len(GEMINI_RETRY_WAITS) + 1 if gemini else TRANSCRIPTION_ATTEMPTS_PER_MODEL
         while models:
             model = models[0]
-            name = TRANSCRIPTION_MODEL_NAMES.get(model, "transcription model")
-            for attempt in range(TRANSCRIPTION_ATTEMPTS_PER_MODEL):
+            name = "Gemini" if gemini else TRANSCRIPTION_MODEL_NAMES.get(model, "transcription model")
+            for attempt in range(attempts):
                 try:
                     response = await self._request_through_drops(path, language, keyterms, model, costs)
                     # A 200 response can be billed even if its words are unusable.
@@ -761,9 +925,18 @@ class TranscriptionService:
                         raise
                     logger.warning("Transcription attempt failed: model=%s, reason=%s, status=%s, attempt=%d",
                                    model, error.reason, getattr(error, "status_code", None), attempt + 1)
-                    delay = max(2.0 + random.uniform(0, 0.5), getattr(error, "retry_after_seconds", None) or 0)
-                    charged_twice = getattr(error, "reply_lost", False)
-                    if transient and not charged_twice and attempt + 1 < TRANSCRIPTION_ATTEMPTS_PER_MODEL and delay <= MAX_TRANSCRIPTION_RETRY_WAIT:
+                    if gemini:
+                        wait = GEMINI_RETRY_WAITS[min(attempt, len(GEMINI_RETRY_WAITS) - 1)]
+                        delay = max(wait + random.uniform(0, wait / 10), getattr(error, "retry_after_seconds", None) or 0)
+                        longest = max(GEMINI_RETRY_WAITS) * 1.1
+                    else:
+                        delay = max(2.0 + random.uniform(0, 0.5), getattr(error, "retry_after_seconds", None) or 0)
+                        longest = MAX_TRANSCRIPTION_RETRY_WAIT
+                    # A lost reply may have been billed, so other sources don't send it a third time. A
+                    # Gemini part costs about a cent and a long run has nowhere else to go, and Google
+                    # closing a slow request looks exactly like this, so Gemini keeps its waits.
+                    charged_twice = getattr(error, "reply_lost", False) and not gemini
+                    if transient and not charged_twice and attempt + 1 < attempts and delay <= longest:
                         self._progress(f"{name} is temporarily busy. Retrying in {math.ceil(delay)} seconds...")
                         await asyncio.sleep(delay)
                         continue
@@ -844,6 +1017,94 @@ class TranscriptionService:
 
     def _uses_endpoint(self) -> bool:
         return getattr(getattr(self, "settings", None), "transcription_source", "cloud") == "endpoint"
+
+    def _uses_gemini(self) -> bool:
+        return getattr(getattr(self, "settings", None), "transcription_source", "cloud") == "gemini"
+
+    async def _request_gemini_transcript(self, audio_path: str, language: Optional[str], keyterms: Optional[list[str]], model: str) -> dict:
+        """One chunk through Gemini's Interactions API: the WAV inline, asking for word times.
+
+        Google's docs disagree on whether a custom vocabulary works with word timestamps, and speakers
+        with word timestamps are documented only up to 15 minutes. If Gemini refuses a request, it is
+        sent again without the vocabulary, then without speakers, and the rest of the run sends
+        what worked.
+        """
+        key = getattr(self.settings, "gemini_api_key", None) or ""
+        if not key:
+            raise TranscriptionProviderError("auth")
+        if os.path.getsize(audio_path) > MAX_TRANSCRIPTION_AUDIO_BYTES:
+            raise TranscriptionError("Transcription audio chunk is too large", reason="audio_chunk_too_large")
+        audio = base64.b64encode(await asyncio.to_thread(Path(audio_path).read_bytes)).decode("ascii")
+        while True:
+            vocabulary = [] if getattr(self, "_gemini_vocabulary_refused", False) else normalize_keyterms(keyterms)
+            diarize = bool(getattr(self.settings, "transcription_diarize", False)) and not getattr(self, "_gemini_speakers_refused", False)
+            try:
+                reply = await self._post_gemini(gemini_transcription_body(audio, model, language, vocabulary, words=True, diarize=diarize), key)
+                break
+            except TranscriptionProviderError as error:
+                if error.reason != "bad_request" or not (vocabulary or diarize):
+                    raise
+                if vocabulary:
+                    logger.warning("Gemini refused the request with a custom vocabulary; sending it again without one")
+                    self._gemini_vocabulary_refused = True
+                else:
+                    logger.warning("Gemini refused the request with speakers; sending it again without them")
+                    self._gemini_speakers_refused = True
+        result = gemini_reply_words(reply)
+        if result["words"]:
+            # As for your endpoint: times clamped to the chunk and made monotonic, so one odd word
+            # doesn't fail the job or make captions overlap. Speakers are kept.
+            from clip_engine.services.local_whisper import normalize_words
+            try:
+                with wave.open(audio_path, "rb") as wav:
+                    duration = wav.getnframes() / float(wav.getframerate() or 16000)
+            except (OSError, EOFError, wave.Error):
+                duration = None
+            if duration:
+                result["words"] = normalize_words(result["words"], duration)
+        return result
+
+    async def _post_gemini(self, body: dict, key: str) -> object:
+        import httpx
+        try:
+            # An own transport: direct, never a system proxy the network guard would refuse (BUG-003).
+            async with httpx.AsyncClient(transport=httpx.AsyncHTTPTransport(), timeout=httpx.Timeout(GEMINI_READ_TIMEOUT_SECONDS, connect=15.0),
+                                         follow_redirects=False) as client:
+                async with client.stream(
+                    "POST", GEMINI_INTERACTIONS_URL, json=body,
+                    headers={"x-goog-api-key": key, "Accept-Encoding": "identity"},
+                ) as response:
+                    # A failed reply is judged by its status (and code, when readable), whatever its encoding.
+                    if response.status_code == 200 and response.headers.get("content-encoding", "identity").lower() != "identity":
+                        raise TranscriptionProviderError("invalid_response", response.status_code)
+                    limit = MAX_TRANSCRIPTION_RESPONSE_BYTES if response.status_code == 200 else MAX_GEMINI_ERROR_BYTES
+                    raw = bytearray()
+                    async for chunk in response.aiter_raw():
+                        if len(chunk) > limit - len(raw):
+                            if response.status_code != 200:
+                                break
+                            raise TranscriptionProviderError("response_too_large", response.status_code)
+                        raw.extend(chunk)
+                    if response.status_code != 200:
+                        # Only the snake_case code is read; Google's message text is never kept or shown.
+                        code = None
+                        try:
+                            error = json.loads(raw).get("error")
+                            code = error.get("code") if isinstance(error, dict) else None
+                        except (ValueError, AttributeError, RecursionError):
+                            pass
+                        raise _gemini_failure(response.status_code, code)
+                    return json.loads(raw)
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.WriteError, httpx.WriteTimeout):
+            raise _dropped_connection() from None
+        except (httpx.ReadError, httpx.RemoteProtocolError):
+            raise _lost_reply() from None
+        except (httpx.TimeoutException, httpx.NetworkError):
+            raise TranscriptionProviderError("network") from None
+        except (ValueError, RecursionError):
+            raise TranscriptionProviderError("invalid_response") from None
+        except httpx.HTTPError:
+            raise TranscriptionProviderError("network") from None
 
     async def _request_endpoint_transcript(self, audio_path: str, language: Optional[str], keyterms: Optional[list[str]], model: str) -> dict:
         """One chunk from the person's own OpenAI-compatible service: a file upload asking for word timestamps.
@@ -944,6 +1205,8 @@ class TranscriptionService:
         with model_request(model) as call:
             if self._uses_endpoint():
                 result = await self._request_endpoint_transcript(audio_path, language, keyterms, model)
+            elif self._uses_gemini():
+                result = await self._request_gemini_transcript(audio_path, language, keyterms, model)
             else:
                 result = await self._request_transcript_body(audio_path, language, keyterms, model)
             usage = result.get('usage') if isinstance(result.get('usage'), dict) else {}

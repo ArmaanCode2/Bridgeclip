@@ -15,6 +15,7 @@ import { PROVIDER_MESSAGE_PREFIX, ProviderError, chatJson, ownModelTarget, type 
 import { getEnginePath, hasActiveJobs, resolvePythonPath, runtimeEnvironment } from './pipeline-runner'
 import { transcribeWithLocalWhisper } from './whisper-setup'
 import { transcribeWithEndpoint } from './transcription-endpoint'
+import { transcribeWithGemini } from './gemini-transcription'
 
 const execFileAsync = promisify(execFile)
 type Platform = (typeof AUTOMATION_PLATFORMS)[number]
@@ -95,7 +96,7 @@ async function transcribeWithServer(settings: AppSettings, file: string): Promis
 
 /**
  * Speech in a clip, for writing its titles and captions. It is transcribed the way the person
- * chose under Speech to text: OpenRouter's cloud, their own endpoint, the built-in Whisper, or their Whisper server.
+ * chose under Speech to text: OpenRouter's cloud, their own endpoint, Gemini, the built-in Whisper, or their Whisper server.
  */
 export async function transcribeAutomationClip(path: string): Promise<string> {
   const settings = loadSettings()
@@ -128,6 +129,8 @@ export async function transcribeAutomationClip(path: string): Promise<string> {
     }
     if (settings.transcriptionSource === 'endpoint') {
       for (const file of files) add(await transcribeWithEndpoint(settings, join(directory, file)))
+    } else if (settings.transcriptionSource === 'gemini') {
+      for (const file of files) add(await transcribeWithGemini(settings, join(directory, file)))
     } else if (!cloud) {
       if (settings.localWhisperMode === 'server') {
         for (const file of files) add(await transcribeWithServer(settings, join(directory, file)))
@@ -160,7 +163,7 @@ export async function transcribeAutomationClip(path: string): Promise<string> {
     if (!transcript) throw new Error('No speech was detected in this clip. Use manual metadata for silent clips.')
     return transcript
   } catch (error) {
-    if (error instanceof Error && /OpenRouter|Whisper|transcription endpoint|No speech|transcript is too long|audio is too long/.test(error.message)) throw error
+    if (error instanceof Error && /OpenRouter|Whisper|transcription endpoint|Gemini|No speech|transcript is too long|audio is too long/.test(error.message)) throw error
     throw new Error('The clip audio could not be transcribed. Check that it has a playable audio track and try again.')
   } finally { await rm(directory, { recursive: true, force: true }) }
 }

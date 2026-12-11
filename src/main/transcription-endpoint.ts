@@ -17,9 +17,9 @@ import type { AppSettings } from './settings-store'
 
 /** The words spoken in engine/assets/speech-check.wav: 6 s, 16 kHz mono, made with Qwen3-TTS (Apache-2.0). */
 export const SPEECH_CHECK_TEXT = 'This is a short test of word timings. Every word should come back with its own start and end time.'
-const SPEECH_CHECK_SECONDS = 6
+export const SPEECH_CHECK_SECONDS = 6
 /** Share of the sentence's words the endpoint must hear for "Words heard" to pass. */
-const HEARD_SHARE = 0.7
+export const HEARD_SHARE = 0.7
 /** A self-hosted server may load its model on the first request. */
 const TEST_TIMEOUT_MS = 120_000
 const MAX_RESPONSE_BYTES = 2_000_000
@@ -88,7 +88,7 @@ export async function transcribeWithEndpoint(settings: EndpointSettings, file: s
   throw new Error('Your transcription endpoint returned an invalid transcript.')
 }
 
-type TimedWord = TranscriptionTestResult['words'][number]
+export type TimedWord = TranscriptionTestResult['words'][number]
 
 /** Words with times from a verbose_json reply: top-level `words`, or each segment's `words`. */
 function wordsOf(reply: Record<string, unknown>): unknown[] {
@@ -111,7 +111,7 @@ const shown = (word: string): string => word.replace(/[^\p{L}\p{N}'.,!?-]/gu, ''
  * starts moving forward, inside the clip, enough of the sentence, spread over it, most with a length.
  * Blank entries are skipped, as the engine skips them.
  */
-function timedWords(raw: unknown[], duration: number): { words: TimedWord[] } | { problem: string } {
+export function timedWords(raw: unknown[], duration: number): { words: TimedWord[] } | { problem: string } {
   const words: TimedWord[] = []
   let phrases = 0
   for (const entry of raw) {
@@ -138,7 +138,7 @@ function timedWords(raw: unknown[], duration: number): { words: TimedWord[] } | 
 const plain = (text: string): string[] => text.toLowerCase().split(/\s+/).map((word) => word.replace(/[^a-z']/g, '')).filter(Boolean)
 
 /** How many of the test sentence's words the endpoint heard (each counted once). */
-function heardCount(words: TimedWord[]): { heard: number; total: number } {
+export function heardCount(words: TimedWord[]): { heard: number; total: number } {
   const expected = plain(SPEECH_CHECK_TEXT)
   const left = new Map<string, number>()
   for (const word of expected) left.set(word, (left.get(word) ?? 0) + 1)

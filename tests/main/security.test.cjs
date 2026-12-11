@@ -196,6 +196,7 @@ test('the native picker authorizes media and shell opening rejects aliased appli
       './job-start': {},
       './provider-checks': {},
       './transcription-endpoint': {},
+      './gemini-transcription': {},
       './assistant/providers': {},
       './agy-plan/status': {},
       './whisper-models': {},

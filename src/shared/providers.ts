@@ -113,9 +113,17 @@ export function agyPlanBlock(status: { installed: boolean; signedIn: boolean | n
   return null
 }
 
-/** OpenRouter's cloud, the person's own OpenAI-compatible endpoint, or Whisper on this computer. */
-export const TRANSCRIPTION_SOURCES = ['cloud', 'endpoint', 'local'] as const
+/** OpenRouter's cloud, the person's own OpenAI-compatible endpoint, Gemini, or Whisper on this computer. */
+export const TRANSCRIPTION_SOURCES = ['cloud', 'endpoint', 'gemini', 'local'] as const
 export type TranscriptionSource = (typeof TRANSCRIPTION_SOURCES)[number]
+
+/**
+ * Speech to text → Gemini: Google's transcription model through the Interactions API, with the Gemini
+ * key (https://ai.google.dev/gemini-api/docs/transcribe, read 2026-12-11). The engine sends clip jobs
+ * there; main sends the Test and the audio for titles and captions.
+ */
+export const GEMINI_INTERACTIONS_URL = 'https://generativelanguage.googleapis.com/v1beta/interactions'
+export const DEFAULT_GEMINI_TRANSCRIPTION_MODEL = 'gemini-transcribe-1'
 
 export const LOCAL_WHISPER_MODES = ['builtin', 'server'] as const
 export type LocalWhisperMode = (typeof LOCAL_WHISPER_MODES)[number]
@@ -161,8 +169,11 @@ export interface TranscriptionTestResult {
   subject: string
 }
 
-/** Which endpoint and model a transcription test result is about. */
-export function transcriptionTestSubject(settings: { transcriptionEndpointUrl: string; transcriptionEndpointModel: string }): string {
+/** Which endpoint and model, or which Gemini model, a transcription test result is about. */
+export function transcriptionTestSubject(settings: {
+  transcriptionSource?: TranscriptionSource; geminiTranscriptionModel?: string; transcriptionEndpointUrl: string; transcriptionEndpointModel: string
+}): string {
+  if (settings.transcriptionSource === 'gemini') return `gemini|${(settings.geminiTranscriptionModel ?? '').trim()}`
   const checked = checkEndpointUrl(settings.transcriptionEndpointUrl)
   return `endpoint|${checked.ok ? checked.url : ''}|${settings.transcriptionEndpointModel.trim()}`
 }
@@ -515,6 +526,8 @@ export function transcriptionReady(input: ProviderSetupInput): boolean {
   if (input.transcriptionSource === 'cloud') return input.openrouterConfigured
   // The key is optional: a self-hosted service may need none.
   if (input.transcriptionSource === 'endpoint') return Boolean(input.transcriptionEndpointUrl.trim() && input.transcriptionEndpointModel.trim())
+  // The model always has a value: an empty one saves as the default.
+  if (input.transcriptionSource === 'gemini') return input.geminiConfigured
   return input.localWhisperMode === 'builtin' || Boolean(input.localWhisperUrl.trim())
 }
 
@@ -550,6 +563,11 @@ export function setupGaps(input: ProviderSetupInput): SetupGap[] {
     if (!transcriptionReady(input)) {
       gaps.push({ id: 'transcription-endpoint', label: 'a transcription endpoint', message: 'Enter your transcription endpoint’s URL and model name, or pick another Speech to text.' })
     }
+  } else if (input.transcriptionSource === 'gemini') {
+    // The key is already reported when Gemini also picks the clips.
+    if (!input.geminiConfigured && input.aiProvider !== 'gemini') {
+      gaps.push({ id: 'gemini-key', label: 'Gemini key', message: 'Gemini transcription uses your Google Gemini API key. Add it, or pick another Speech to text.' })
+    }
   } else if (input.localWhisperMode === 'server' && !input.localWhisperUrl.trim()) {
     gaps.push({ id: 'whisper-url', label: 'Whisper server URL', message: 'Enter your Whisper server URL, or use the built-in Whisper.' })
   }
@@ -569,6 +587,9 @@ export function metadataWriterGap(input: ProviderSetupInput): string | null {
   }
   if (input.transcriptionSource === 'endpoint' && !transcriptionReady(input)) {
     return 'Enter your transcription endpoint’s URL and model name in Settings to transcribe clips for titles and captions.'
+  }
+  if (input.transcriptionSource === 'gemini' && !transcriptionReady(input)) {
+    return 'Clips are transcribed with Gemini for titles and captions. Add your Gemini API key in Settings → AI & transcription.'
   }
   if (input.transcriptionSource === 'local' && input.localWhisperMode === 'server' && !input.localWhisperUrl.trim()) {
     return 'Enter your Whisper server URL in Settings, or use the built-in Whisper, to transcribe clips for titles and captions.'

@@ -662,7 +662,7 @@ function ReviewStep({ draft, trim, onEdit }: {
   if (draft.workflow !== 'review') rows.push({ step: 'captions', label: 'Title', value: draft.includeTitle ? 'Shown at the top' : 'Off' })
   if (provider.aiProvider === 'openrouter' && draft.clippingMode === 'advanced') {
     rows.splice(5, 0,
-      // With local Whisper or Your endpoint there is no OpenRouter transcription model to show or to choose.
+      // With local Whisper, Your endpoint or Gemini there is no OpenRouter transcription model to show or to choose.
       provider.transcriptionSource !== 'cloud'
         ? { step: 'clips', label: 'Transcribe', value: provider.transcriptionLabel }
         : { step: 'clips', label: 'Transcribe', value: draft.transcriptionModel || 'Choose a model' },
@@ -826,12 +826,15 @@ function useProviderView(): {
       : aiProvider === 'agy-plan' ? agyPlanLabel(agyPlanModel) : ''
   const canSeeFrames = providerReadsImages({ aiProvider, openaiCompatibleVision, claudePlanVision })
   const transcriptionEndpointModel = useSettingsStore((s) => s.transcriptionEndpointModel)
+  const geminiTranscriptionModel = useSettingsStore((s) => s.geminiTranscriptionModel)
   const transcriptionLabel = transcriptionSource === 'local'
     ? (localWhisperMode === 'server' ? 'Local Whisper server' : `Local Whisper · ${localWhisperModel}`)
-    : transcriptionSource === 'endpoint' ? `Your endpoint · ${transcriptionEndpointModel || 'no model set'}` : 'Cloud transcription'
+    : transcriptionSource === 'endpoint' ? `Your endpoint · ${transcriptionEndpointModel || 'no model set'}`
+      : transcriptionSource === 'gemini' ? `Gemini · ${geminiTranscriptionModel}` : 'Cloud transcription'
   const transcriptionNote = transcriptionSource === 'local'
     ? 'Transcription runs on this computer at no cost.'
-    : transcriptionSource === 'endpoint' ? 'Transcription uses your own endpoint.' : 'Transcription uses your OpenRouter account.'
+    : transcriptionSource === 'endpoint' ? 'Transcription uses your own endpoint.'
+      : transcriptionSource === 'gemini' ? 'Transcription uses your Gemini key.' : 'Transcription uses your OpenRouter account.'
   const visionHint = aiProvider === 'openrouter'
     ? 'Checks uncertain shots. May add OpenRouter charges.'
     : aiProvider === 'gemini'
