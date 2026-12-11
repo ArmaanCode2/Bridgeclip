@@ -170,8 +170,14 @@ export const useLongformStore = create<LongformState>((set, get) => ({
   runAgyAction: async (kind) => {
     const api = getApi().longform
     set({ agyBusy: kind })
+    const loadsBefore = agySeq
     try {
-      get().applyAgyAction(await (kind === 'logout' ? api.agyLogOut() : api.agySignIn()))
+      const state = await (kind === 'logout' ? api.agyLogOut() : api.agySignIn())
+      get().applyAgyAction(state)
+      // A finished Log out answers "idle" and main has already saved who agy is now. Read that saved
+      // status: a fresh check would run agy while signed out, which may start a sign-in (BUG-103).
+      // A check that started meanwhile runs after the log out in main, so its answer is the newer one.
+      if (kind === 'logout' && state.status === 'idle' && agySeq === loadsBefore) await get().loadAgy(false)
       return null
     } catch (err) {
       return errorMessage(err, kind === 'logout' ? 'Could not log agy out.' : 'Could not start the agy sign-in.')

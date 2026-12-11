@@ -8,6 +8,7 @@ const bundle = buildSync({
   stdin: {
     contents: `export { useJobStore } from './src/renderer/store/use-job-store';
       export { useSettingsStore } from './src/renderer/store/use-settings-store';
+      export { useLongformStore } from './src/renderer/longform/use-longform-store';
       export { parseTimecode } from './src/renderer/lib/utils';
       export { parseJobOutput } from './src/shared/job-output';
       export { loadThumbnail } from './src/renderer/lib/thumbnails';`,
@@ -349,4 +350,64 @@ test('a failing function save rejects and leaves the stored settings alone', asy
   assert.equal(useSettingsStore.getState().localWhisperDevice, 'auto')
   await useSettingsStore.getState().save({ localWhisperDevice: 'cpu' })
   assert.equal(useSettingsStore.getState().localWhisperDevice, 'cpu', 'later saves still work')
+})
+
+// BUG-103: a successful agy Log out answers "idle", and the store read agy's status again only on
+// "succeeded", so the card kept saying "Signed in".
+test('after agy Log out the store shows the status main saved, without starting an agy check (BUG-103)', async () => {
+  const asked = []
+  const signedOut = { installed: true, version: '1.5.6', signedIn: false, email: null, label: null, models: [], detail: 'Signed out of agy.', checkedAt: '2026-01-01T00:00:00.000Z' }
+  let answer = { status: 'idle', message: null }
+  const { useLongformStore } = load({ longform: {
+    agyLogOut: async () => answer,
+    agyStatus: async (refresh) => { asked.push(refresh); return signedOut }
+  } })
+  const signedIn = { ...signedOut, signedIn: true, email: 'me@example.com', detail: null }
+  useLongformStore.setState({ agy: signedIn })
+
+  assert.equal(await useLongformStore.getState().runAgyAction('logout'), null)
+  assert.equal(useLongformStore.getState().agy.signedIn, false)
+  assert.deepEqual(asked, [false], 'the saved status: a fresh check would run agy while signed out')
+  assert.equal(useLongformStore.getState().agyBusy, null)
+
+  // A refused or failed Log out changes nothing about who agy is.
+  asked.length = 0
+  useLongformStore.setState({ agy: signedIn })
+  answer = { status: 'failed', message: 'An agy run is going. Log out when it finishes.' }
+  assert.equal(await useLongformStore.getState().runAgyAction('logout'), null)
+  assert.deepEqual(asked, [])
+  assert.equal(useLongformStore.getState().agy.signedIn, true)
+
+  // The same "idle" also arrives as an event, and after Cancel: neither reads the status again.
+  useLongformStore.getState().applyAgyAction({ status: 'idle', message: null })
+  assert.deepEqual(asked, [])
+  // A finished sign-in still asks for a fresh check, once.
+  useLongformStore.getState().applyAgyAction({ status: 'succeeded', message: 'Signed in.' })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(asked, [true])
+})
+
+// BUG-103 (review): the read after Log out must not replace a check that started while Log out waited.
+// Main runs that check after the log out, so its answer is the newer one.
+test('a check started while agy Log out was pending is the one the card ends up showing (BUG-103)', async () => {
+  const asked = []
+  let finishLogOut
+  let finishCheck
+  const { useLongformStore } = load({ longform: {
+    agyLogOut: () => new Promise((resolve) => { finishLogOut = () => resolve({ status: 'idle', message: null }) }),
+    // A fresh check stays open until the test answers it; a read of the saved status answers at once.
+    agyStatus: (refresh) => { asked.push(refresh); return refresh ? new Promise((resolve) => { finishCheck = resolve }) : Promise.resolve({ ...account, signedIn: false, email: null }) }
+  } })
+  const account = { installed: true, version: '1.5.6', signedIn: true, email: 'me@example.com', label: null, models: [], detail: null, checkedAt: '2026-01-01T00:00:00.000Z' }
+  useLongformStore.setState({ agy: account })
+  const logOut = useLongformStore.getState().runAgyAction('logout')
+  const check = useLongformStore.getState().loadAgy(true)
+  finishLogOut()
+  await logOut
+  assert.deepEqual(asked, [true], 'no second read is started over the running check')
+  assert.equal(useLongformStore.getState().checkingAgy, true, 'the card stays locked until that check answers')
+  finishCheck({ ...account, email: 'other@example.com' })
+  await check
+  assert.equal(useLongformStore.getState().agy.email, 'other@example.com')
+  assert.equal(useLongformStore.getState().checkingAgy, false)
 })

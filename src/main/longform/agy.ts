@@ -22,6 +22,9 @@ const SIGN_IN_TIMEOUT_MS = 10 * 60 * 1000
 const OUTPUT_LIMIT = 32 * 1024
 /** Where agy keeps its one sign-in on Windows (checked with `cmdkey /list`, agy 1.5.6). */
 const CREDENTIAL_TARGET = 'gemini:antigravity'
+/** Shown wherever the agy status is, also in Clips settings, so they say where Sign in is. */
+const LOGOUT_DONE = 'Signed out of agy. Use Sign in in Long-form Settings to choose a Google account.'
+const LOGOUT_NOT_FOUND = 'No saved agy sign-in was found on this computer, so nothing was removed. agy may already be signed out. Use Sign in in Long-form Settings to choose a Google account. If Check again still shows an account, run /logout inside agy in a terminal.'
 
 let queue: Promise<unknown> = Promise.resolve()
 /** Runs agy commands one after another, never two at once. */
@@ -136,16 +139,23 @@ export function logOutAgy(): Promise<AgyAccountAction> {
         resolve({ code, output: `${stdout ?? ''}${stderr ?? ''}` })
       })
     })
-    // "Element not found" means nothing was saved: agy was already signed out.
-    const alreadyOut = result.code !== 0 && /not found|1168/i.test(result.output)
-    if (result.code !== 0 && !alreadyOut) {
+    const notFound = result.code !== 0 && /not found|1168/i.test(result.output)
+    if (result.code !== 0 && !notFound) {
       logger.warn('longform.agy.logout_failed', { code: result.code })
       return setAction({ status: 'failed', message: 'agy could not be signed out. Run /logout inside agy in a terminal.' })
     }
-    // Checking with `agy models` now could start a sign-in, so the status is set, not read.
-    last = status({ installed: true, version: last?.version ?? null, signedIn: false, detail: 'Signed out. Click Sign in to choose a Google account.' })
-    logger.info('longform.agy.logged_out', {})
-    return setAction({ status: 'idle', message: 'Signed out of agy.' })
+    // Checking with `agy models` now could start a sign-in, so the status is set, not read. The outcome
+    // goes into the status, which the next check replaces; the action would keep saying it afterwards.
+    if (notFound) {
+      // Nothing was removed. agy may be signed out already, or keep its sign-in somewhere else, so this
+      // is "unknown", the shape a check gives when it can't read the sign-in, never "signed out" (BUG-119).
+      last = status({ installed: true, version: last?.version ?? null, signedIn: null, detail: LOGOUT_NOT_FOUND })
+      logger.info('longform.agy.logout_nothing_saved', {})
+    } else {
+      last = status({ installed: true, version: last?.version ?? null, signedIn: false, detail: LOGOUT_DONE })
+      logger.info('longform.agy.logged_out', {})
+    }
+    return setAction({ status: 'idle', message: null })
   })
 }
 

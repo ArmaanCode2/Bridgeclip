@@ -294,7 +294,8 @@ export class AssistantService {
     const turn: ActiveTurn = {
       conversation,
       message: reply,
-      stop: () => {},
+      // Until a run installs its own stop, a stop is recorded here; the run checks it before it starts anything (BUG-116).
+      stop: (reason) => { turn.stopReason ??= reason },
       stopReason: null,
       busy: 0,
       lastActivity: Date.now(),
@@ -464,6 +465,8 @@ export class AssistantService {
   private async runAttempt(turn: ActiveTurn, provider: AssistantCliProviderId, prompt: string): Promise<{ error: string | null; staleResume: boolean }> {
     const { conversation } = turn
     const cli = await (this.options.resolveCli ?? resolveCli)(provider)
+    // Stopped while the CLI was being looked up: no tools session is opened and nothing is started.
+    if (turn.stopReason) return { error: turn.stopReason, staleResume: false }
     if (!cli) {
       return {
         error: provider === 'claude'

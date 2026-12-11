@@ -406,6 +406,31 @@ class TestTolerantJson:
     def test_code_fence(self):
         assert tolerant_json_parse('```json\n{"clips": [1, 2]}\n```') == {"clips": [1, 2]}
 
+    def test_unclosed_fence_with_a_long_blank_run_fails_fast(self):
+        # BUG-108: the old fence regex took over 10 s here and minutes on a longer run.
+        import time
+
+        raw = "```json" + "\n" * 3000 + "{"
+        started = time.perf_counter()
+        with pytest.raises(ValueError):
+            tolerant_json_parse(raw)
+        assert time.perf_counter() - started < 1.0
+
+    @pytest.mark.parametrize(
+        "raw, expected",
+        [
+            ('```JSON\n{"a": 1}\n```', {"a": 1}),
+            ('```\n[1, 2]\n```', [1, 2]),
+            ('Sure:\n```json\n{"a": 1}\n```\nDone.', {"a": 1}),
+            ('```json\n{"a": 1}\n```\n```json\n{"b": 2}\n```', {"a": 1}),
+            ('```json\n{"a": 1}', {"a": 1}),
+            ('```javascript\n{"a": 1}\n```', {"a": 1}),
+            ('```json{"a": 1}```', {"a": 1}),
+        ],
+    )
+    def test_fence_forms(self, raw, expected):
+        assert tolerant_json_parse(raw) == expected
+
     def test_prose_and_trailing_commas(self):
         raw = 'Here is the plan:\n{"clips": [{"start": 10, "end": 20,},],}\nHope this helps!'
         assert tolerant_json_parse(raw) == {"clips": [{"start": 10, "end": 20}]}

@@ -237,7 +237,7 @@ export function NewVideoPage({ onOpenVideo, onOpenSettings }: { onOpenVideo: (vi
           <TextArea aria-label="Notes" rows={2} value={notes} disabled={creating} onChange={(event) => setNotes(event.target.value)} />
         </Field>
 
-        <Field label="Research" hint="Attaching your own report comes in a later update.">
+        <Field label="Research" hint="With My own report or Both, attach the report on the video’s Research row after you create it. Research waits until you press Start.">
           <div>
             <Segmented<NewVideoRequest['researchMode']>
               label="Research"

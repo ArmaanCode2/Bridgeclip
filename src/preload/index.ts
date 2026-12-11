@@ -454,6 +454,8 @@ export interface BridgeClipAPI {
     images: (id: string) => Promise<ImagesView>
     /** The shared sound library and music folder. */
     soundLibrary: () => Promise<SoundLibraryView>
+    /** Opens the sound library folder (`<storage>/library`) in the file manager. */
+    openSoundLibraryFolder: () => Promise<boolean>
     /** Freesound text search, CC0 only. Needs the key from Settings. */
     searchFreesound: (query: string, minDuration?: number, maxDuration?: number) => Promise<FreesoundResult[]>
     addFreesound: (id: number, kind: 'sfx' | 'music') => Promise<SoundLibraryView>
@@ -815,6 +817,7 @@ const api: BridgeClipAPI = {
     storyboard: (id) => ipcRenderer.invoke('longform:storyboard', id),
     images: (id) => ipcRenderer.invoke('longform:images', id),
     soundLibrary: () => ipcRenderer.invoke('longform:soundLibrary'),
+    openSoundLibraryFolder: () => ipcRenderer.invoke('longform:openSoundLibraryFolder'),
     searchFreesound: (query, minDuration, maxDuration) => ipcRenderer.invoke('longform:searchFreesound', query, minDuration, maxDuration),
     addFreesound: (id, kind) => ipcRenderer.invoke('longform:addFreesound', id, kind),
     addMusic: () => ipcRenderer.invoke('longform:addMusic'),

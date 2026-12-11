@@ -35,7 +35,7 @@ import { narrationView } from './voice'
 import { deleteStyle, openStyleFolder, styleLibrary, sweepDeletingStyles } from './styles'
 import { storyboardView } from './storyboard'
 import { imagesView } from './images-view'
-import { addFreesound, addMusic, removeLibrarySound, searchLibraryFreesound, soundLibraryView, updateMusic } from './sound-library'
+import { addFreesound, addMusic, openSoundLibraryFolder, removeLibrarySound, searchLibraryFreesound, soundLibraryView, updateMusic } from './sound-library'
 import { videoSoundView } from './video-sound'
 import { libraryEntries } from './library'
 import { chapterRenderView, rescanChapter } from './chapter-render'
@@ -141,6 +141,7 @@ export function registerLongformIpc(handle: typeof ipcMain.handle, getMainWindow
 
   // The sound library, music folder and a video's sound (Phase 6).
   handle('longform:soundLibrary', () => soundLibraryView())
+  handle('longform:openSoundLibraryFolder', () => openSoundLibraryFolder())
   handle('longform:searchFreesound', (_event, query: unknown, minDuration: unknown, maxDuration: unknown) => searchLibraryFreesound(query, minDuration, maxDuration))
   handle('longform:addFreesound', (_event, id: unknown, kind: unknown) => addFreesound(id, kind))
   handle('longform:addMusic', () => addMusic(getMainWindow()))

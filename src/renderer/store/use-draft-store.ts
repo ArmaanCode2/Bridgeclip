@@ -50,7 +50,6 @@ interface DraftState extends ClipDraft {
   started: StartedJob | null
   update: (patch: Partial<ClipDraft>) => void
   setStep: (step: WizardStep) => void
-  clearSource: () => void
   /** The job was queued: show the confirmation. */
   markStarted: (started: StartedJob) => void
   /** Start a new video with no workflow selected, keeping output preferences (not the video-specific clip request). */
@@ -83,7 +82,6 @@ export const useDraftStore = create<DraftState>((set) => ({
   started: null,
   update: (patch) => set(patch),
   setStep: (step) => set({ step }),
-  clearSource: () => set({ source: '', chatPath: '', trimStart: '', trimEnd: '' }),
   markStarted: (started) => set({ started }),
   startAnother: () => set({ workflow: null, source: '', clipRequest: '', chatPath: '', trimOpen: false, trimStart: '', trimEnd: '', step: 'video', started: null })
 }))

@@ -57,7 +57,7 @@ export async function startClipJobRequest(request: unknown, options: { resumeTra
   // Before anything reaches OpenRouter's catalog: is the chosen provider ready, and can it run this job?
   const gate = gateJobStart(settings, config, { transcribes })
   if (!gate.ok) {
-    logger.warn('job.start.blocked', { reason: gate.missing })
+    logger.warn('job.start.blocked', { blockedBy: gate.missing })
     return { error: gate.error }
   }
   config.clippingMode = gate.clippingMode
@@ -65,14 +65,14 @@ export async function startClipJobRequest(request: unknown, options: { resumeTra
   if (settings.aiProvider === 'claude-plan') {
     const blocked = claudePlanBlock(await checkProvider('claude'))
     if (blocked) {
-      logger.warn('job.start.blocked', { reason: 'claude-plan' })
+      logger.warn('job.start.blocked', { blockedBy: 'claude-plan' })
       return { error: blocked }
     }
   }
   if (settings.aiProvider === 'agy-plan') {
     const blocked = await agyPlanStartBlock()
     if (blocked) {
-      logger.warn('job.start.blocked', { reason: 'agy-plan' })
+      logger.warn('job.start.blocked', { blockedBy: 'agy-plan' })
       return { error: blocked }
     }
   }
@@ -124,7 +124,7 @@ export async function startClipJobRequest(request: unknown, options: { resumeTra
     const whisper = await checkLocalWhisper(settings, { python: pythonPath, enginePath, env: runtimeEnvironment(), packaged: app.isPackaged })
     const blocked = localWhisperBlock(whisper, settings.localWhisperModel)
     if (blocked) {
-      logger.warn('job.start.blocked', { reason: whisper.available ? 'whisper-model-missing' : 'whisper-missing' })
+      logger.warn('job.start.blocked', { blockedBy: whisper.available ? 'whisper-model-missing' : 'whisper-missing' })
       return { error: blocked }
     }
   }

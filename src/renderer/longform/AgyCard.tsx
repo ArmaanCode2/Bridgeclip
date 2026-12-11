@@ -65,7 +65,7 @@ export function AgyCard(): React.JSX.Element {
   if (!agy) summary = checking ? 'Checking agy. This can take up to a minute.' : checkError ?? 'agy has not been checked yet.'
   else if (!agy.installed) summary = 'agy is not installed on this computer.'
   else if (signedIn) summary = `Signed in as ${agy.label ?? agy.email ?? 'an unknown account'}${agy.label && agy.email ? ` (${agy.email})` : ''}`
-  else summary = agy.signedIn === false ? 'Not signed in' : 'BridgeClip could not read the agy sign-in.'
+  else summary = agy.signedIn === false ? 'Not signed in' : 'BridgeClip doesn’t know whether agy is signed in.'
 
   return (
     <div className="glass-tile rounded-2xl px-3.5 py-3">
@@ -126,7 +126,7 @@ export function AgyCard(): React.JSX.Element {
       {actionError && <p role="alert" className="mt-2 text-2xs text-danger" data-selectable>{actionError}</p>}
 
       <p className="mt-2 text-2xs text-warning">
-        Log out and Sign in haven&apos;t been checked yet. Try them once and tell Claude if something is off.
+        Log out and Sign in are new. If agy still shows the old account, run /logout inside agy in a terminal.
       </p>
 
       {confirm && <ConfirmDialog request={confirm} onClose={closeConfirm} />}

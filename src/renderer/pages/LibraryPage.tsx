@@ -6,7 +6,7 @@ import { cn, errorMessage, formatRelativeDate, formatUsd, localFileUrl } from '.
 import { clipFilePath, loadThumbnail } from '../lib/thumbnails'
 import { useSettingsStore } from '../store/use-settings-store'
 import { usePostsStore } from '../store/use-posts-store'
-import type { JobOutput } from '../store/use-job-store'
+import { useJobStore, type JobOutput } from '../store/use-job-store'
 import { parseJobOutput } from '../../shared/job-output'
 import type { HistoryEntry } from '../../preload/index'
 import { BackLink, ClipList } from '../components/ClipList'
@@ -243,7 +243,7 @@ export function LibraryPage({ onNavigate, initialRun, initialClipIndex }: { onNa
         }
         actions={
           <>
-            <Button variant="ghost" icon={<ListVideo className="h-4 w-4" />} onClick={() => onNavigate('jobs')}>
+            <Button variant="ghost" icon={<ListVideo className="h-4 w-4" />} onClick={() => { useJobStore.getState().focusJob(null); onNavigate('jobs') }}>
               Jobs
             </Button>
             <Button

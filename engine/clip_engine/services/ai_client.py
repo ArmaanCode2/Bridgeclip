@@ -323,9 +323,16 @@ def tolerant_json_parse(content: str) -> Any:
     if not text:
         raise ValueError("Empty content")
 
-    fence = re.search(r"```(?:json)?\s*([\s\S]*?)\s*```", text, re.IGNORECASE)
-    if fence:
-        text = fence.group(1).strip()
+    # The first fenced block, found with plain searches: a regex with whitespace quantifiers on both
+    # sides of a lazy group took minutes on an unclosed fence followed by a long blank run (BUG-108).
+    fence = text.find("```")
+    if fence >= 0:
+        body = fence + 3
+        if text[body:body + 4].casefold() == "json":
+            body += 4
+        closing = text.find("```", body)
+        if closing >= 0:
+            text = text[body:closing].strip()
 
     try:
         return json.loads(text)

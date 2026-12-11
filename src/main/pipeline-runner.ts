@@ -435,20 +435,20 @@ export function startClipJob(
     send('job:error', payload)
   }
   if (!gate.ok) {
-    logger.warn('job.start.blocked', { jobId, reason: gate.missing })
+    logger.warn('job.start.blocked', { jobId, blockedBy: gate.missing })
     reportError({ jobId, message: gate.error })
     exitWithoutProcess()
     return
   }
   const envVars: Record<string, string> = { ...getSettingsForBridge({ ...settings, jevEnabled: config.workflow === 'review' ? 'on' : settings.jevEnabled }), ...claudePlanEnvironment(settings.aiProvider, { runFolder: join(settings.outputDirectory, jobId) }), ...agyPlanEnvironment(settings.aiProvider, { runFolder: join(settings.outputDirectory, jobId) }) }
   if (settings.aiProvider === 'claude-plan' && !envVars.CLAUDE_PLAN_RUNNER) {
-    logger.warn('job.start.blocked', { jobId, reason: 'claude-plan' })
+    logger.warn('job.start.blocked', { jobId, blockedBy: 'claude-plan' })
     reportError({ jobId, message: 'BridgeClip could not find Claude Code. Check that it is installed, or pick another AI provider in Settings → AI & transcription.' })
     exitWithoutProcess()
     return
   }
   if (settings.aiProvider === 'agy-plan' && !envVars.AGY_PLAN_RUNNER) {
-    logger.warn('job.start.blocked', { jobId, reason: 'agy-plan' })
+    logger.warn('job.start.blocked', { jobId, blockedBy: 'agy-plan' })
     reportError({ jobId, message: 'BridgeClip could not find the Antigravity CLI (agy). Check that it is installed, or pick another AI provider in Settings → AI & transcription.' })
     exitWithoutProcess()
     return
@@ -474,7 +474,7 @@ export function startClipJob(
   if (!preflight.ok) {
     logger.error('job.preflight.failed', {
       jobId,
-      reason: 'runtime-missing'
+      code: 'runtime-missing'
     })
     const payload: JobErrorPayload = {
       jobId,

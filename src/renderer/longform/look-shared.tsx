@@ -109,6 +109,18 @@ interface SharedAudio {
   element: React.JSX.Element
 }
 
+/**
+ * Starts `url` on a player. A new source, or a pause, before an earlier play() settles rejects that
+ * earlier promise with AbortError: the newer request is the one playing, so it is not a failure (BUG-104).
+ */
+export function playFile(audio: Pick<HTMLAudioElement, 'src' | 'play'>, url: string, onFail: (err: unknown) => void): void {
+  audio.src = url
+  audio.play().catch((err: unknown) => {
+    if (err instanceof DOMException && err.name === 'AbortError') return
+    onFail(err)
+  })
+}
+
 /** One hidden player behind many play buttons, so only one sound speaks at a time. */
 export function useSharedAudio(): SharedAudio {
   const ref = useRef<HTMLAudioElement>(null)
@@ -129,10 +141,8 @@ export function useSharedAudio(): SharedAudio {
     setError(null)
     if (playingRef.current === key) { audio.pause(); return }
     labelRef.current = label
-    audio.src = localFileUrl(file)
     setPlaying(key)
-    audio.play().catch((err: unknown) => {
-      if (err instanceof DOMException && err.name === 'AbortError') return
+    playFile(audio, localFileUrl(file), (err) => {
       setPlaying(null)
       setError(`Could not play ${label}: ${errorMessage(err, 'the file may be missing or not finished.')}`)
     })

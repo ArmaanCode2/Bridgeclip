@@ -388,6 +388,27 @@ for (const provider of ['claude', 'codex']) {
   })
 }
 
+// BUG-116: until the CLI was found and its tools session opened, Stop called a function that did nothing,
+// so the reply ran as if Stop had never been pressed.
+for (const provider of ['claude', 'codex']) {
+  test(`${provider}: Stop pressed before the CLI has started ends the reply and starts nothing (BUG-116)`, async (t) => {
+    assert.equal(fs.existsSync(FAKE_CLI), true, 'only the fake CLI can be started from this harness')
+    const { service, events, turnEnd, send } = serviceHarness(t, provider)
+    const first = send('hello')
+    service.stop(first.conversationId)
+    const end = await turnEnd(first.conversationId)
+    assert.equal(end.error, 'You stopped this reply.')
+    assert.equal(events.some((event) => event.type === 'text-delta'), false, 'the CLI never ran')
+    assert.equal(service.isRunning(first.conversationId), false)
+    const reply = service.getConversation(first.conversationId).messages[1]
+    assert.deepEqual(reply.parts.filter((part) => part.kind === 'text'), [])
+
+    const mark = events.length
+    send('hello again', first.conversationId)
+    assert.equal((await turnEnd(first.conversationId, mark)).error, null, 'the next message runs as usual')
+  })
+}
+
 test('actions that need approval wait for the user and respect a refusal', async (t) => {
   const { service, events, calls, next, turnEnd, send } = serviceHarness(t)
   const first = send('CALL publish {}')

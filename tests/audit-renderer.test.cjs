@@ -33,11 +33,17 @@ const bundled = buildSync({
       export { rebaseDraft, changedElsewhere, withEnabled } from './src/renderer/lib/automation-draft';
       export { registerUnsavedWork, unsavedKinds, saveAllUnsavedWork } from './src/renderer/lib/unsaved-work';
       export { SettingDraft } from './src/renderer/lib/setting-draft';
-      export { ApprovalCard } from './src/renderer/components/assistant/MessageView';
+      export { ApprovalCard, UserMessage, AssistantReply } from './src/renderer/components/assistant/MessageView';
+      export { AssistantMarkdown } from './src/renderer/components/assistant/AssistantMarkdown';
       export { modalOpen } from './src/renderer/lib/navigation';
       export { useAssistantStore } from './src/renderer/store/use-assistant-store';
       export { AssistantSettings } from './src/renderer/components/assistant/AssistantSettings';
-      export { DeleteResultView } from './src/renderer/longform/DeleteVideoDialog';`,
+      export { DeleteResultView } from './src/renderer/longform/DeleteVideoDialog';
+      export { playFile } from './src/renderer/longform/look-shared';
+      export { LibraryPage } from './src/renderer/pages/LibraryPage';
+      export { useJobStore } from './src/renderer/store/use-job-store';
+      export { AgyCard } from './src/renderer/longform/AgyCard';
+      export { useLongformStore } from './src/renderer/longform/use-longform-store';`,
     resolveDir: path.resolve(__dirname, '..'),
     loader: 'ts'
   },
@@ -69,7 +75,8 @@ const {
   localFileUrl, youtubeId, sourceLabel, errorMessage, clipFilePath, SourcePicker, chooseLocalVideo, ClipList, PostsPage, AccountsPage, SettingsPage,
   SettingsLoadError, UnreadableKeysNotice, AutomationAccountChips, PhaseRow, approveBlock, ModelRow, canDeleteRun, restartRequestFor,
   usePostsStore, useAccountsStore, useSettingsStore, parseJobOutput, formatScheduled, postSendingStage, rebaseDraft, changedElsewhere, withEnabled,
-  registerUnsavedWork, unsavedKinds, saveAllUnsavedWork, SettingDraft, ApprovalCard, modalOpen, useAssistantStore, AssistantSettings, DeleteResultView
+  registerUnsavedWork, unsavedKinds, saveAllUnsavedWork, SettingDraft, ApprovalCard, modalOpen, useAssistantStore, AssistantSettings, DeleteResultView, playFile, LibraryPage, useJobStore,
+  UserMessage, AssistantReply, AssistantMarkdown, AgyCard, useLongformStore
 } = mod.exports
 
 const HOSTILE_TEXT = '<img src=x onerror=alert(1)>"onmouseover="alert(2)'
@@ -87,6 +94,26 @@ function render(element) {
     return renderToStaticMarkup(element)
   } finally {
     React.useSyncExternalStore = original
+  }
+}
+
+/**
+ * Renders once and returns the props of every element whose props pass `pick`, so a test can call a
+ * component's real handlers. Static rendering has no events: a handler's effect on a store or a
+ * callback can be asserted, not what the component would show next.
+ */
+function capture(element, pick) {
+  const runtime = require('react/jsx-runtime')
+  const { jsx, jsxs } = runtime
+  const found = []
+  const wrap = (real) => (type, props, key) => { if (props && pick(props, type)) found.push(props); return real(type, props, key) }
+  runtime.jsx = wrap(jsx)
+  runtime.jsxs = wrap(jsxs)
+  try {
+    return { html: render(element), found }
+  } finally {
+    runtime.jsx = jsx
+    runtime.jsxs = jsxs
   }
 }
 
@@ -589,7 +616,32 @@ test('navigation waits while a dialog is open, whoever asks for it', () => {
   const doc = (open) => ({ querySelector: (selector) => { asked.push(selector); return open ? {} : null } })
   assert.equal(modalOpen(doc(true)), true)
   assert.equal(modalOpen(doc(false)), false)
-  assert.deepEqual([...new Set(asked)], ['[role="dialog"][aria-modal="true"]'])
+  assert.equal(new Set(asked).size, 1)
+})
+
+// BUG-113: a confirmation is a Dialog with role="alertdialog", which the old [role="dialog"] check missed,
+// so page shortcuts and editor keys still acted behind it.
+test('a confirmation counts as an open dialog (BUG-113)', () => {
+  /** A document holding the given modals, answering the two attribute selectors the app uses. */
+  const page = (...open) => ({
+    querySelector: (selector) => {
+      const wanted = [...selector.matchAll(/\[([\w-]+)="([^"]*)"\]/g)].map((match) => [match[1], match[2]])
+      return open.find((element) => wanted.every(([name, value]) => element[name] === value)) ?? null
+    }
+  })
+  const confirmation = { role: 'alertdialog', 'aria-modal': 'true' }
+  const dialog = { role: 'dialog', 'aria-modal': 'true' }
+  const menu = { role: 'dialog' } // a popover such as the model menu: role="dialog" without aria-modal
+  assert.equal(modalOpen(page(confirmation)), true)
+  assert.equal(modalOpen(page(dialog)), true)
+  assert.equal(modalOpen(page(menu)), false)
+  assert.equal(modalOpen(page()), false)
+  // Dialogs can't be rendered here (they need a document), so the editor's side is pinned by its source:
+  // both key handlers ask whether a modal is open, wherever the focus is.
+  const editor = fs.readFileSync(path.join(__dirname, '../src/renderer/components/ClipEditor.tsx'), 'utf8')
+  const guards = editor.split('\n').filter((line) => /showAudit \|\| replacement/.test(line) && /\breturn\b/.test(line))
+  assert.equal(guards.length, 2, 'the playback-key guard and the edit-key guard')
+  for (const guard of guards) assert.match(guard, /modalOpen\(\)/)
 })
 
 // BUG-074: the approval card is the only thing the person reads before allowing a post.
@@ -828,4 +880,125 @@ test('a chapter blocked for its length isn’t told to keep the render (BUG-097)
   assert.doesNotMatch(blocked.html, /keep it/)
   const keepable = phaseRow('blocked', { id: 'ch01', kind: 'chapter', label: 'Chapter 1', chapter: 'ch01', approval: null, tasks: ['animate'], reason: 'A frame looked odd.', canKeep: true })
   assert.match(keepable.html, /keep it or redo it/)
+})
+
+// BUG-104: starting a second paragraph (or pausing) before the first play() settles rejects the first
+// promise with AbortError. The newer request is playing, so that is not a failure to report.
+test('an interrupted play() is not reported as a failure; a real one is (BUG-104)', async () => {
+  assert.equal(typeof playFile, 'function')
+  const failures = []
+  const player = (error) => ({ src: '', play: () => Promise.reject(error) })
+  const interrupted = player(new DOMException('The play() request was interrupted by a new load request.', 'AbortError'))
+  playFile(interrupted, 'bridgeclip-file://p01.wav', (err) => failures.push(err))
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(interrupted.src, 'bridgeclip-file://p01.wav')
+  assert.deepEqual(failures, [], 'the paragraph that replaced it keeps playing, with no error')
+  const missing = new DOMException('The element has no supported sources.', 'NotSupportedError')
+  playFile(player(missing), 'bridgeclip-file://gone.wav', (err) => failures.push(err))
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(failures, [missing])
+})
+
+// BUG-114: the Library header's Jobs button kept the job that was last watched, so a finished one
+// bounced straight back into its run instead of showing the list.
+test('the Library Jobs button opens the jobs list, not the job last watched (BUG-114)', () => {
+  const job = { id: 'watched', revision: 1, request: { videoUrl: '/source.mp4' }, status: 'completed', percent: 100, step: '', clipsDone: 0, clipsTotal: 0,
+    error: null, errorHint: null, output: null, outputDir: '/clips/watched', queuedAt: '2026-01-01T00:00:00.000Z', startedAt: null, finishedAt: '2026-01-01T00:10:00.000Z' }
+  useJobStore.getState().upsert(job)
+  useJobStore.getState().focusJob('watched')
+  assert.equal(useJobStore.getState().focusedJobId, 'watched')
+  const navigated = []
+  try {
+    const { found } = capture(React.createElement(LibraryPage, { onNavigate: (page) => navigated.push(page) }), (props) => typeof props.onClick === 'function' && props.children === 'Jobs')
+    assert.equal(found.length, 1)
+    found[0].onClick()
+    assert.deepEqual(navigated, ['jobs'])
+    assert.equal(useJobStore.getState().focusedJobId, null)
+  } finally {
+    useJobStore.getState().focusJob(null)
+  }
+})
+
+// BUG-117: each streamed chunk re-rendered and re-parsed every message in the chat. The store keeps the
+// identity of messages a chunk doesn't touch, so memoised message components skip them.
+test('chat messages are memoised, and a streamed chunk leaves earlier messages untouched (BUG-117)', () => {
+  const MEMO = Symbol.for('react.memo')
+  for (const [name, component] of Object.entries({ UserMessage, AssistantReply, AssistantMarkdown })) {
+    assert.equal(component.$$typeof, MEMO, `${name} is memoised`)
+    assert.equal(component.compare ?? null, null, `${name} compares props the default way`)
+  }
+  const message = (id, role, text) => ({ id, role, createdAt: '2026-01-01T00:00:00.000Z', parts: [{ kind: 'text', text }] })
+  const conversation = { id: 'c1', title: 'Chat', provider: 'claude', model: '', createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+    messages: [message('u1', 'user', 'First question'), message('a1', 'assistant', 'An **earlier** answer'), message('u2', 'user', 'Second question'), message('a2', 'assistant', 'Stream')] }
+  const before = useAssistantStore.getState()
+  try {
+    useAssistantStore.setState({ conversation })
+    useAssistantStore.getState().apply({ type: 'text-delta', conversationId: 'c1', messageId: 'a2', text: 'ing' })
+    const after = useAssistantStore.getState().conversation
+    assert.notEqual(after, conversation)
+    for (const index of [0, 1, 2]) assert.equal(after.messages[index], conversation.messages[index], 'an untouched message is the same object')
+    assert.equal(after.messages[3].parts[0].text, 'Streaming')
+    assert.match(render(React.createElement(AssistantReply, { message: after.messages[1], provider: 'claude', model: '', working: false })), /<strong[^>]*>earlier<\/strong>/)
+    assert.match(render(React.createElement(UserMessage, { message: after.messages[0] })), /First question/)
+  } finally {
+    useAssistantStore.setState(before, true)
+  }
+})
+
+// BUG-103 and BUG-119: what the agy card shows right after Log out, from the status main saved.
+test('the agy card after Log out shows the outcome and offers Sign in (BUG-103, BUG-119)', () => {
+  const before = useLongformStore.getState()
+  const status = (signedIn, detail) => ({ installed: true, version: '1.5.6', signedIn, email: null, label: null, models: [], detail, checkedAt: '2026-01-01T00:00:00.000Z' })
+  const card = (agy) => {
+    useLongformStore.setState({ agy, checkingAgy: false, agyError: null, agyBusy: null, agyAction: { status: 'idle', message: null } })
+    return render(React.createElement(AgyCard))
+  }
+  try {
+    const out = card(status(false, 'Signed out of agy. Use Sign in in Long-form Settings to choose a Google account.'))
+    assert.match(out, />Not signed in</)
+    assert.match(out, /Signed out of agy\. Use Sign in/)
+    assert.match(out, />Sign in</)
+    assert.doesNotMatch(out, />Log out</)
+
+    const unknown = card(status(null, 'No saved agy sign-in was found on this computer, so nothing was removed.'))
+    assert.match(unknown, />Sign-in unknown</)
+    assert.match(unknown, /BridgeClip doesn’t know whether agy is signed in\./)
+    assert.match(unknown, /No saved agy sign-in was found/)
+    assert.match(unknown, />Sign in</)
+    assert.doesNotMatch(unknown, />Log out</)
+
+    const still = card({ ...status(true, null), email: 'me@example.com' })
+    assert.match(still, />Log out</)
+    for (const html of [out, unknown, still]) assert.doesNotMatch(html, /tell Claude/, 'no note written for the developer')
+  } finally {
+    useLongformStore.setState(before, true)
+  }
+})
+
+// BUG-105: a one-go video that expects the person's own report holds Research back; the row says why.
+test('the Research row says what a held one-go video is waiting for (BUG-105)', () => {
+  const research = { id: 'research', kind: 'research', label: 'Research', chapter: null, status: 'ready', needs: [], approval: 'sources', approved: false,
+    outOfDate: false, tasks: ['research'], choices: {}, slot: 'claude', startedAt: null, finishedAt: null, tokens: null,
+    reason: null, resumeAfter: null, canContinue: false, canKeep: false, note: null, renderPending: false, fixRun: false, costHint: '', progress: null }
+  const row = (reportWait, phase = research) => render(React.createElement(PhaseRow, {
+    video: { id: 'video-1', title: 'Test', style: 'default', newStyle: false, autonomous: false, youtube: false, models: {}, phases: [phase], accounts: {}, reportWait },
+    phase, primary: true, onOpenStyle: () => {}
+  }))
+  assert.match(row('missing'), /Waiting for your report: attach it, then press Start\./)
+  assert.match(row('attached'), /Report attached\. Press Start to run the research\./)
+  assert.doesNotMatch(row('attached'), /Waiting for your report/)
+  assert.doesNotMatch(row(null), /Waiting for your report|Press Start to run the research/)
+  assert.doesNotMatch(row('missing', { ...research, status: 'running', startedAt: '2026-11-21T10:00:00.000Z' }), /Waiting for your report/, 'not once Research is running')
+})
+
+// BUG-101 and BUG-104 (review): both screens load their data in an effect, so a static render never
+// reaches their buttons. Their source is pinned instead: each calls the fixed path and not the old one.
+test('the sound library tab and the narration player use the fixed calls (BUG-101, BUG-104)', () => {
+  const source = (file) => fs.readFileSync(path.join(__dirname, '../src/renderer/longform', file), 'utf8')
+  const tab = source('SoundLibraryTab.tsx')
+  assert.match(tab, /getApi\(\)\.longform\.openSoundLibraryFolder\(\)/)
+  assert.doesNotMatch(tab, /shell\.openPath/, 'the general channel refuses folders outside the Clips output folder')
+  const narration = source('NarrationView.tsx')
+  assert.match(narration, /playFile\(audio, localFileUrl\(paragraph\.file\)/)
+  assert.doesNotMatch(narration, /\.play\(\)/, 'no play() of its own without the interrupted-play check')
 })

@@ -924,3 +924,117 @@ test('the key field says Added only for a stored key, and Not saved yet for a ke
   assert.doesNotMatch(field({ value: 'sk-or-v1-new', configured: true }), /Added/)
   assert.doesNotMatch(field({}), /Added|Not saved yet/)
 })
+
+// ── Handler capture: the server renderer has no events, so a component's real handlers are collected
+// from one render and called directly. What a handler writes to the draft or to `update` can be
+// asserted; what the box would show next cannot.
+function capture(type, props, pick) {
+  const runtime = require('react/jsx-runtime')
+  const { jsx, jsxs } = runtime
+  const found = []
+  const wrap = (real) => (elementType, elementProps, key) => { if (elementProps && pick(elementProps, elementType)) found.push(elementProps); return real(elementType, elementProps, key) }
+  const realWindow = globalThis.window
+  runtime.jsx = wrap(jsx)
+  runtime.jsxs = wrap(jsxs)
+  globalThis.window = { addEventListener() {}, removeEventListener() {}, bridgeclip: {} }
+  try {
+    render(type, props)
+    return found
+  } finally {
+    runtime.jsx = jsx
+    runtime.jsxs = jsxs
+    if (realWindow === undefined) delete globalThis.window; else globalThis.window = realWindow
+  }
+}
+
+// BUG-115: replacing or removing the video kept the earlier video's preferred time range.
+test('a different video drops the preferred time range; the same video keeps it (BUG-115)', () => {
+  const { useDraftStore, JobForm, SourcePicker, buildJobRequest, parseTrimRange } = form.exports
+  const first = 'C:/videos/a.mp4'
+  const request = () => {
+    const state = useDraftStore.getState()
+    return { state, request: buildJobRequest(state, parseTrimRange(state.trimOpen, state.trimStart, state.trimEnd)) }
+  }
+  const picker = () => {
+    const pickers = capture(JobForm, { onSubmit() {} }, (_props, type) => type === SourcePicker)
+    assert.equal(pickers.length, 1, 'the source picker')
+    return pickers[0]
+  }
+  // The range boxes are there before any video is: a range typed first belongs to the video chosen next.
+  withSettings({}, () => withDraft({ workflow: 'automatic', source: '', chatPath: '', trimOpen: true, trimStart: '10:00', trimEnd: '20:00', step: 'video' }, () => {
+    picker().onChange(first)
+    const chosen = request()
+    assert.equal(chosen.state.source, first)
+    assert.deepEqual([chosen.request.startTimeSeconds, chosen.request.endTimeSeconds], [600, 1200], 'the first video keeps a range typed before it')
+  }))
+  withSettings({}, () => withDraft({ workflow: 'automatic', source: first, chatPath: '', trimOpen: true, trimStart: '10:00', trimEnd: '20:00', step: 'video' }, () => {
+    const pickers = [picker()]
+    pickers[0].onChange(first)
+    assert.deepEqual([request().request.startTimeSeconds, request().request.endTimeSeconds], [600, 1200], 'choosing the same file again keeps the range')
+    pickers[0].onChange('C:/videos/b.mp4')
+    const after = request()
+    assert.equal(after.state.source, 'C:/videos/b.mp4')
+    assert.deepEqual([after.state.trimOpen, after.state.trimStart, after.state.trimEnd], [false, '', ''])
+    assert.deepEqual([after.request.startTimeSeconds, after.request.endTimeSeconds], [null, null])
+  }))
+  // Remove is a change of video too.
+  withSettings({}, () => withDraft({ workflow: 'automatic', source: first, chatPath: '', trimOpen: true, trimStart: '10:00', trimEnd: '20:00', step: 'video' }, () => {
+    picker().onChange('')
+    const state = useDraftStore.getState()
+    assert.deepEqual([state.source, state.trimOpen, state.trimStart, state.trimEnd], ['', false, '', ''])
+  }))
+})
+
+// BUG-112: emptying the Maximum clips box wrote 1 at once, so Backspace then 8 gave 18.
+test('emptying the Maximum clips box leaves the number alone until a digit is typed (BUG-112)', () => {
+  const { useDraftStore, ClipsStep } = form.exports
+  const updates = []
+  const draft = { ...useDraftStore.getState(), autoClipCount: false, maxClips: 5 }
+  const boxes = withSettings({}, () => capture(ClipsStep, { draft, update: (patch) => updates.push(patch) }, (props) => props['aria-label'] === 'Maximum clips' && typeof props.onChange === 'function'))
+  assert.ok(boxes.length >= 1)
+  assert.equal(boxes[0].value, '5')
+  boxes[0].onChange({ target: { value: '' } })
+  boxes[0].onChange({ target: { value: '8' } })
+  assert.deepEqual(updates, [{ maxClips: 8 }])
+  boxes[0].onChange({ target: { value: '250' } })
+  boxes[0].onChange({ target: { value: '0' } })
+  assert.deepEqual(updates.slice(1), [{ maxClips: 100 }, { maxClips: 1 }], 'typed numbers are still kept between 1 and 100')
+})
+
+// BUG-112 (review): the test above sees only what reaches the draft. What the box shows is the
+// component's own state, which a static render drops, so its state calls are recorded here and the
+// component is rendered again in the "emptied" state.
+test('the emptied Maximum clips box shows empty, and blur or a +/- click shows the number again (BUG-112)', () => {
+  const { useDraftStore, ClipsStep } = form.exports
+  const draft = { ...useDraftStore.getState(), autoClipCount: false, maxClips: 5 }
+  /** Renders ClipsStep with its first state (the "box is empty" flag) starting as `emptied`, recording what it is set to. */
+  const renderStep = (emptied) => {
+    const sets = []
+    const realUseState = React.useState
+    let call = 0
+    React.useState = (initial) => {
+      const first = call++ === 0
+      const [value, set] = realUseState(first ? emptied : initial)
+      return [value, first ? (next) => { sets.push(next) } : set]
+    }
+    try {
+      const controls = withSettings({}, () => capture(ClipsStep, { draft, update() {} }, (props) => ['Maximum clips', 'Fewer clips', 'More clips'].includes(props['aria-label']) && (typeof props.onChange === 'function' || typeof props.onClick === 'function')))
+      const named = (label) => controls.find((props) => props['aria-label'] === label)
+      return { sets, box: named('Maximum clips'), fewer: named('Fewer clips'), more: named('More clips') }
+    } finally {
+      React.useState = realUseState
+    }
+  }
+  const shown = renderStep(false)
+  assert.equal(shown.box.value, '5')
+  shown.box.onChange({ target: { value: '' } })
+  shown.box.onChange({ target: { value: '8' } })
+  shown.box.onChange({ target: { value: '' } })
+  shown.box.onBlur()
+  assert.deepEqual(shown.sets, [true, false, true, false], 'empty while nothing is typed, the number again on a digit or on blur')
+  const emptied = renderStep(true)
+  assert.equal(emptied.box.value, '', 'the box really is empty, so the next digit is not added to the old number')
+  emptied.fewer.onClick()
+  emptied.more.onClick()
+  assert.deepEqual(emptied.sets, [false, false], 'the buttons show the number again')
+})

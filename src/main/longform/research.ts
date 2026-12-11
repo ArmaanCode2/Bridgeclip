@@ -389,6 +389,16 @@ function chosenIndex(angles: ResearchAngle[] | null, chosen: string): number | n
   return found >= 0 ? found : null
 }
 
+/**
+ * Why the sources can't be approved yet, or null. When the research listed angles, one of them must be
+ * chosen first. The Sources page has this rule for its own button; main has it too, so every Approve
+ * button follows it (BUG-106).
+ */
+export function angleProblem(video: VideoEntry, project: ProjectFile): string | null {
+  const { angles } = loadAngles(video)
+  return angles && chosenIndex(angles, typeof project.angle === 'string' ? project.angle : '') === null ? 'Choose an angle in Sources first.' : null
+}
+
 /** "Angle 1 (Recommended): The Terrible Bargain" → "The Terrible Bargain". */
 function angleTitle(heading: string): string {
   return heading.replace(/^angle\s*\d*\s*(?:\([^)]*\))?\s*[:.–—-]\s*/i, '').trim() || heading.trim()

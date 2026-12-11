@@ -1,5 +1,5 @@
 import { SavedStageTimings } from './StageBreakdown'
-import { registerNavigationCommit } from '../lib/navigation'
+import { modalOpen, registerNavigationCommit } from '../lib/navigation'
 import { registerUnsavedWork, reportUnsavedWork } from '../lib/unsaved-work'
 import { nextCaptionRange } from '../lib/caption-ranges'
 import { createEditHistory, createGestures, editorShortcut, splitRanges, startTrimDrag } from '../lib/editor-history'
@@ -244,7 +244,7 @@ export function ClipEditor({ outputDir, leading, onExports }: { outputDir: strin
       // Range inputs otherwise use a browser-defined percentage of their span,
       // making arrow jumps depend on focus and timeline zoom.
       if (timelineArrow) e.preventDefault()
-      if ((e.code !== 'Space' && !speedKey && !timelineArrow) || e.metaKey || e.ctrlKey || e.altKey || e.isComposing || showAudit || replacement || busy) return
+      if ((e.code !== 'Space' && !speedKey && !timelineArrow) || e.metaKey || e.ctrlKey || e.altKey || e.isComposing || showAudit || replacement || busy || modalOpen()) return
       if ((!editorRoot.current?.contains(target) && target !== document.body) ||
           target.closest('[role="dialog"],[role="combobox"],[role="listbox"],[role="menu"],[aria-haspopup="menu"],[aria-haspopup="dialog"],input:not([type="range"]),textarea,select,[contenteditable]:not([contenteditable="false"])')) return
       // Own Space before focused buttons/markers can activate or seek on it.
@@ -258,7 +258,7 @@ export function ClipEditor({ outputDir, leading, onExports }: { outputDir: strin
       }
     }
     const handler = (e: KeyboardEvent): void => {
-      if ((e.target as HTMLElement).closest('[role="dialog"],[role="combobox"],[role="listbox"],[role="menu"],[aria-haspopup="menu"],input,textarea,select,[contenteditable]') || showAudit || replacement || dragging.current) return
+      if ((e.target as HTMLElement).closest('[role="dialog"],[role="combobox"],[role="listbox"],[role="menu"],[aria-haspopup="menu"],input,textarea,select,[contenteditable]') || showAudit || replacement || dragging.current || modalOpen()) return
       const shortcut = editorShortcut(e)
       if (shortcut) { e.preventDefault(); if (shortcut === 'save') void save(); else history(shortcut); return }
       if (e.metaKey || e.ctrlKey || e.altKey || busy) return

@@ -1,4 +1,4 @@
-import { Fragment, type ReactNode } from 'react'
+import { Fragment, memo, type ReactNode } from 'react'
 
 // A small Markdown subset for assistant replies: paragraphs, headings, lists,
 // code, bold, italics and inline code. Everything becomes React text nodes,
@@ -77,7 +77,10 @@ function blocks(source: string): Block[] {
   return result
 }
 
-export function AssistantMarkdown({ text }: { text: string }): React.JSX.Element {
+/** Memoised: the text of a finished part never changes, so it is parsed once, not on every chunk (BUG-117). */
+export const AssistantMarkdown = memo(AssistantMarkdownView)
+
+function AssistantMarkdownView({ text }: { text: string }): React.JSX.Element {
   return (
     <div className="space-y-3 text-base leading-relaxed text-ink [overflow-wrap:anywhere]">
       {blocks(text).map((block, index) => {

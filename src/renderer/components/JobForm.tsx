@@ -272,8 +272,9 @@ function VideoStep({ draft, update, trimError, disabled }: { draft: ClipDraft; u
           <h2 id="video-source-heading" className="text-sm font-semibold text-ink">{WIZARD_STEPS[0].title}</h2>
           <p className="mt-0.5 text-xs text-ink-muted">{WIZARD_STEPS[0].description}</p>
         </div>
-        {/* A chat belongs to one VOD: a new or cleared video drops it. */}
-        <SourcePicker value={draft.source} onChange={(source) => update(source === draft.source ? { source } : { source, chatPath: '' })} disabled={disabled} />
+        {/* A chat and a preferred time range belong to one video: replacing or removing it drops both (BUG-115).
+            The first video chosen keeps a range typed before it; no chat can be there yet. */}
+        <SourcePicker value={draft.source} onChange={(source) => update(source === draft.source || !draft.source ? { source } : { source, chatPath: '', trimOpen: false, trimStart: '', trimEnd: '' })} disabled={disabled} />
       </section>
       {/* Chat lines up only with a Twitch VOD link or a local file of that VOD. */}
       {(twitchVodId(draft.source) || (draft.source && !/^https?:\/\//i.test(draft.source.trim()))) &&
@@ -466,6 +467,9 @@ export function FormatStep({ draft, update }: { draft: ClipDraft; update: Update
 }
 
 export function ClipsStep({ draft, update }: { draft: ClipDraft; update: Update }): React.JSX.Element {
+  // The Maximum clips box may be empty while a new number is typed. The draft keeps its last valid
+  // number meanwhile, so Review, Generate and the shortcut never read an empty count (BUG-112).
+  const [clipsEmptied, setClipsEmptied] = useState(false)
   const jevEnabled = useSettingsStore((s) => s.jevEnabled === 'on')
   const provider = useProviderView()
   const toggleDuration = (id: string): void => {
@@ -559,25 +563,27 @@ export function ClipsStep({ draft, update }: { draft: ClipDraft; update: Update 
             <Button
               iconOnly
               aria-label="Fewer clips"
-              onClick={() => update({ maxClips: Math.max(1, draft.maxClips - 1) })}
+              onClick={() => { setClipsEmptied(false); update({ maxClips: Math.max(1, draft.maxClips - 1) }) }}
               disabled={draft.maxClips <= 1}
               icon={<Minus className="h-3.5 w-3.5" />}
             />
             <TextInput
               className="flex-1 rounded-full [&_input]:text-center"
               inputMode="numeric"
-              value={String(draft.maxClips)}
+              value={clipsEmptied ? '' : String(draft.maxClips)}
               onChange={(e) => {
                 const n = parseInt(e.target.value.replace(/\D/g, ''), 10)
-                update({ maxClips: Number.isFinite(n) ? Math.min(MAX_CLIPS, Math.max(1, n)) : 1 })
+                setClipsEmptied(!Number.isFinite(n))
+                if (Number.isFinite(n)) update({ maxClips: Math.min(MAX_CLIPS, Math.max(1, n)) })
               }}
+              onBlur={() => setClipsEmptied(false)}
               aria-label="Maximum clips"
               mono
             />
             <Button
               iconOnly
               aria-label="More clips"
-              onClick={() => update({ maxClips: Math.min(MAX_CLIPS, draft.maxClips + 1) })}
+              onClick={() => { setClipsEmptied(false); update({ maxClips: Math.min(MAX_CLIPS, draft.maxClips + 1) }) }}
               disabled={draft.maxClips >= MAX_CLIPS}
               icon={<Plus className="h-3.5 w-3.5" />}
             />

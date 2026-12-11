@@ -282,7 +282,10 @@ export function PhaseRow({ video, phase, primary, onOpenStyle }: PhaseRowProps):
         </div>
       )}
 
-      {attached && phase.kind === 'research' && <p role="status" className="mt-1.5 text-xs text-success">Report attached. {phase.status === 'done' || phase.status === 'waiting-approval' ? 'Redo the research to use it.' : 'The research reads it when it starts.'}</p>}
+      {/* Run in one go holds Research for the person's own report (BUG-105): say what it is waiting for. */}
+      {phase.kind === 'research' && phase.status === 'ready' && video.reportWait === 'missing' && !attached && <p role="status" className="mt-1.5 text-xs text-warning">Waiting for your report: attach it, then press Start.</p>}
+      {phase.kind === 'research' && phase.status === 'ready' && (video.reportWait === 'attached' || (video.reportWait === 'missing' && attached)) && <p role="status" className="mt-1.5 text-xs text-success">Report attached. Press Start to run the research.</p>}
+      {attached && phase.kind === 'research' && video.reportWait === null && <p role="status" className="mt-1.5 text-xs text-success">Report attached. {phase.status === 'done' || phase.status === 'waiting-approval' ? 'Redo the research to use it.' : 'The research reads it when it starts.'}</p>}
 
       {tasks.length > 0 && (
         <div className="mt-1.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">

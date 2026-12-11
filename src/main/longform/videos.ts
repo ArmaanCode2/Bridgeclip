@@ -336,6 +336,24 @@ function summaryOf(video: VideoEntry, project: ProjectFile | null, views: PhaseV
   }
 }
 
+/**
+ * Run in one go holds a video that expects the person's own report (New video's "My own report" or
+ * "Both") until they start Research themselves: it used to start before a report could be attached,
+ * and attaching is refused while a phase runs (BUG-105). 'missing' while research/imported, the folder
+ * the research task reads, holds no file; 'attached' once it does; null when nothing is held back.
+ */
+export function reportWait(folder: string, project: ProjectFile, views: PhaseView[]): 'missing' | 'attached' | null {
+  const research = project.research
+  const mode = research !== null && typeof research === 'object' ? (research as { mode?: unknown }).mode : null
+  if (project.runMode !== 'one-go' || (mode !== 'imported' && mode !== 'both')) return null
+  if (views.find((view) => view.kind === 'research')?.status !== 'ready') return null
+  try {
+    return readdirSync(join(folder, 'research', 'imported'), { withFileTypes: true }).some((entry) => entry.isFile()) ? 'attached' : 'missing'
+  } catch {
+    return 'missing'
+  }
+}
+
 export function videoSummaries(live: LiveLookup): VideoSummary[] {
   return loadRegistry().map((video) => {
     const project = tryReadProject(video.folder)
@@ -361,7 +379,8 @@ export function videoDetail(id: unknown, live: LiveLookup, progressFor: (videoId
     youtube: project.youtube.enabled,
     models,
     phases: views,
-    accounts
+    accounts,
+    reportWait: reportWait(video.folder, project, views)
   }
 }
 

@@ -20,6 +20,7 @@ import { checkedNoteText, markNoteUsed, readChapterNote, saveChapterNote } from 
 import { chapterSource, renderChapterVideo, renderWorkers } from './hyperframes-cli'
 import { backUpNotes, markFixRun, notesProblem, openNoteCount } from './review-notes'
 import { forgetReviewVideo, reviewChanged, stopReviewForQuit } from './review-preview'
+import { angleProblem } from './research'
 import { skillInfo } from './skill'
 import { styleChatBusy } from './style-busy'
 import { syncKitAfterChapter } from './style-kit'
@@ -30,7 +31,7 @@ import {
 } from './phases'
 import {
   APPROVAL_IDS, SKILL_TASKS, UUID, addOnce, createVideoFiles, factcheckProblem, findVideo, loadRegistry, phaseState, readFactcheck,
-  readProject, taskState, tryReadProject, updateProject, videoDetail, videoPhases, videoSummaries, type VideoEntry
+  readProject, reportWait, taskState, tryReadProject, updateProject, videoDetail, videoPhases, videoSummaries, type VideoEntry
 } from './videos'
 import type { LongformTaskId } from '../../shared/longform'
 import type {
@@ -279,6 +280,10 @@ function queueReady(video: VideoEntry, by: QueueEntry['by'], firstOnly = false):
   if (quitting) return
   const project = readProject(video.folder)
   const { defs, views } = videoPhases(video, project, liveFor(video.id))
+  // The video waits for the person's own report: nothing is started for them, not even a new style's
+  // phase, because attaching is refused while any phase of the video runs. They attach what they have
+  // and press Start on Research; from then on the chain runs as usual (BUG-105).
+  if (reportWait(video.folder, project, views) !== null) return
   for (const view of views) {
     if (view.status !== 'ready' || held.has(keyOf(video.id, view.id))) continue
     enqueue(video, project, defs.find((def) => def.id === view.id)!, 'start', by)
@@ -1419,6 +1424,15 @@ export async function stopPhase(id: unknown, phaseId: unknown): Promise<VideoDet
   return getVideo(video.id)
 }
 
+/** renders/final.mp4 is there as a plain file: what the Final review page checks before it offers Approve. */
+function finalVideoExists(folder: string): boolean {
+  try {
+    return lstatSync(join(folder, 'renders', 'final.mp4')).isFile()
+  } catch {
+    return false
+  }
+}
+
 export async function approve(id: unknown, rawApproval: unknown, rawNote: unknown): Promise<VideoDetail> {
   if (!APPROVAL_IDS.includes(rawApproval as ApprovalId)) throw new Error('Invalid approval')
   const approval = rawApproval as ApprovalId
@@ -1444,6 +1458,13 @@ export async function approve(id: unknown, rawApproval: unknown, rawNote: unknow
   if (approval === 'final' && project.phases[def.id]?.outOfDate === true) {
     throw new Error('The final video is out of date: something it was made from was redone after Review ran. Run Review again, then approve the new final video.')
   }
+  // Rules the detail pages have for their own buttons, kept here so the phase row's Approve follows them
+  // too (BUG-106). A video that doesn't stop for approvals never comes through here for its sources.
+  if (approval === 'sources' && !project.autonomous) {
+    const problem = angleProblem(video, project)
+    if (problem) throw new Error(problem)
+  }
+  if (approval === 'final' && !finalVideoExists(video.folder)) throw new Error('There is no final video to approve. Run Review again.')
   const updated = await updateProject(video, (file) => { file.approvals[approval] = { at: new Date().toISOString(), by: 'user', note } })
   if (updated.runMode === 'one-go') queueReady(video, 'chain')
   return getVideo(video.id)

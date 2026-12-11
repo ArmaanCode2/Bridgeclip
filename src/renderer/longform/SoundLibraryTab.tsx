@@ -56,7 +56,7 @@ export function SoundLibraryTab({ onOpenSettings }: { onOpenSettings: () => void
   const openFolder = (): void => {
     if (!view) return
     setError(null)
-    getApi().shell.openPath(view.folder).then(
+    getApi().longform.openSoundLibraryFolder().then(
       (ok) => { if (!ok) setError('Could not open the library folder.') },
       (err) => setError(errorMessage(err, 'Could not open the library folder.'))
     )

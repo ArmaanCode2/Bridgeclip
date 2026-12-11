@@ -15,6 +15,7 @@ import { Select } from '../components/ui/Select'
 import { Skeleton } from '../components/ui/Skeleton'
 import { NARRATION_STATUS, phaseSignature, useVideoPhase } from './content-shared'
 import { elapsed } from './format'
+import { playFile } from './look-shared'
 import { useVideosStore } from './use-videos-store'
 import { useVoicesStore } from './use-voices-store'
 
@@ -83,9 +84,8 @@ export function NarrationView({ videoId }: { videoId: string }): React.JSX.Eleme
     if (!audio || !paragraph.file) return
     setPlayError(null)
     if (playing === paragraph.id) { audio.pause(); return }
-    audio.src = localFileUrl(paragraph.file)
     setPlaying(paragraph.id)
-    audio.play().catch((err: unknown) => {
+    playFile(audio, localFileUrl(paragraph.file), (err) => {
       setPlaying(null)
       setPlayError(`Could not play ${paragraph.id}: ${errorMessage(err, 'the file may be missing or not finished.')}`)
     })

@@ -134,3 +134,70 @@ test('a long page is read as text, so a quote after a big script is found, and o
     globalThis.fetch = fetchBefore
   }
 })
+
+// BUG-105: New video with "My own report" (or "Both") and "Run in one go" queued Research at once,
+// before a report could be attached, and attaching is refused while a phase runs.
+test('a one-go video that expects a report starts nothing until the report is there (BUG-105)', async (t) => {
+  const { loadMain: load, tempDir: temp, fakeElectron: electronFor } = require('../zernio/support/load-main.cjs')
+  const { dir, cleanup } = temp('bridgeclip-report-first-')
+  const env = { CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR, HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, ARMAAN_LONGFORM_ROOT: process.env.ARMAAN_LONGFORM_ROOT }
+  const storage = path.join(dir, 'storage')
+  fs.mkdirSync(path.join(storage, 'styles', 'default'), { recursive: true })
+  fs.writeFileSync(path.join(storage, 'styles', 'default', 'style.json'), '{}')
+  fs.mkdirSync(path.join(dir, 'claude', 'skills', 'armaan-longform'), { recursive: true })
+  fs.writeFileSync(path.join(dir, 'claude', 'skills', 'armaan-longform', 'SKILL.md'), '# armaan-longform (test)')
+  Object.assign(process.env, { CLAUDE_CONFIG_DIR: path.join(dir, 'claude'), HOME: dir, USERPROFILE: dir, ARMAAN_LONGFORM_ROOT: storage })
+  // Nothing may be started: the runner is never started here, and any attempt to start a process throws.
+  const refuse = (name) => () => { throw new Error(`nothing may start in this test: ${name}`) }
+  const noProcess = { spawn: refuse('spawn'), exec: refuse('exec'), execFile: refuse('execFile'), execSync: refuse('execSync'), execFileSync: refuse('execFileSync'), spawnSync: refuse('spawnSync'), fork: refuse('fork') }
+  const { electron } = electronFor(dir)
+  electron.app.getVersion = () => '0.1.19'
+  const app = load(`
+    export * from './src/main/longform/runner'
+    export { loadLongformSettings } from './src/main/longform/settings'
+  `, { electron, child_process: noProcess, 'node:child_process': noProcess })
+  t.after(() => {
+    try { app.stopLongformForQuit() } catch { /* nothing was started */ }
+    for (const [key, value] of Object.entries(env)) { if (value === undefined) delete process.env[key]; else process.env[key] = value }
+    cleanup()
+  })
+  const models = app.loadLongformSettings().tasks
+  const request = (researchMode, runMode, topic, newStyle = false) => ({ topic, targetMinutes: 5, audience: '', angle: '', notes: '', style: newStyle ? 'fresh-look' : 'default', newStyle, voice: null,
+    researchMode, runMode, autonomous: false, youtube: false, models })
+  const statusOf = (detail, id) => detail.phases.find((phase) => phase.id === id).status
+  const queued = () => app.runnerSnapshot().queued.map((entry) => entry.phaseId)
+
+  for (const mode of ['imported', 'both']) {
+    const video = await app.createVideo(request(mode, 'one-go', `Own report, ${mode}`))
+    assert.equal(statusOf(video, 'research'), 'ready', `${mode}: Research waits for the report`)
+    assert.equal(video.reportWait, 'missing')
+  }
+  assert.deepEqual(queued(), [])
+
+  // A new style's phase is not started alone either: attaching is refused while any phase runs.
+  const styled = await app.createVideo(request('imported', 'one-go', 'Own report, new style', true))
+  assert.deepEqual([statusOf(styled, 'research'), statusOf(styled, 'style')], ['ready', 'ready'])
+  assert.deepEqual(queued(), [])
+
+  // "Run the rest in one go" on a video made one phase at a time follows the same rule.
+  const later = await app.createVideo(request('imported', 'phases', 'Own report, phase by phase'))
+  assert.equal(later.reportWait, null, 'phase by phase nothing is waiting: the person starts each phase')
+  assert.equal(statusOf(await app.setRunMode(later.id, 'one-go'), 'research'), 'ready')
+  assert.deepEqual(queued(), [])
+
+  // With the report there, the row says to press Start. Nothing else starts Research, neither "Run the
+  // rest in one go" nor the chain after another phase, so a second report can still be attached first.
+  fs.writeFileSync(path.join(later.folder, 'research', 'imported', 'report.md'), '# My report')
+  assert.equal(app.getVideo(later.id).reportWait, 'attached')
+  await app.setRunMode(later.id, 'phases')
+  assert.equal(statusOf(await app.setRunMode(later.id, 'one-go'), 'research'), 'ready')
+  assert.deepEqual(queued(), [])
+  app.startPhase(later.id, 'research')
+  assert.equal(statusOf(app.getVideo(later.id), 'research'), 'queued', 'Start is what runs it')
+  assert.equal(app.getVideo(later.id).reportWait, null)
+
+  // Automatic research is unchanged: it starts at once.
+  const automatic = await app.createVideo(request('auto', 'one-go', 'Automatic research'))
+  assert.equal(statusOf(automatic, 'research'), 'queued')
+  assert.equal(automatic.reportWait, null)
+})

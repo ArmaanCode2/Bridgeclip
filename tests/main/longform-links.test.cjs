@@ -77,3 +77,29 @@ test('the Freesound “Get a key” page is on the fixed list of links main open
   assert.equal(isTrustedExternalUrl(FREESOUND_KEY_URL), true)
   assert.equal(isTrustedExternalUrl('https://freesound.org/people/c/sounds/77/'), false, 'only that one page, not all of freesound.org')
 })
+
+// BUG-101: the general shell:openPath channel refuses any folder outside the Clips output folder, so the
+// sound library folder has its own channel, as the voices, style, skill and video folders have.
+test('the sound library folder opens through its own Long-form call (BUG-101)', async (t) => {
+  const fs = require('node:fs')
+  const path = require('node:path')
+  const { dir, cleanup } = tempDir('bridgeclip-longform-soundfolder-')
+  t.after(cleanup)
+  const storage = path.join(dir, 'storage')
+  fs.mkdirSync(storage)
+  const previous = process.env.ARMAAN_LONGFORM_ROOT
+  t.after(() => { if (previous === undefined) delete process.env.ARMAAN_LONGFORM_ROOT; else process.env.ARMAAN_LONGFORM_ROOT = previous })
+  const opened = []
+  const { electron } = fakeElectron(dir)
+  const mocks = { electron: { ...electron, shell: { ...electron.shell, openPath: async (target) => { opened.push(target); return '' } } } }
+  const entry = "export { openSoundLibraryFolder } from './src/main/longform/sound-library'"
+  process.env.ARMAAN_LONGFORM_ROOT = storage
+  const mod = loadMain(entry, mocks)
+  assert.equal(typeof mod.openSoundLibraryFolder, 'function')
+  assert.equal(await mod.openSoundLibraryFolder(), true)
+  assert.deepEqual(opened, [path.join(storage, 'library')], 'the library folder itself, wherever the Clips output folder is')
+  assert.equal(fs.statSync(path.join(storage, 'library')).isDirectory(), true, 'made when it is not there yet, as the voices folder is')
+  delete process.env.ARMAAN_LONGFORM_ROOT
+  await assert.rejects(loadMain(entry, mocks).openSoundLibraryFolder(), /storage folder/)
+  assert.equal(opened.length, 1)
+})

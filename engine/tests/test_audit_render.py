@@ -292,6 +292,17 @@ def test_title_card_is_bounded(tmp_path):
     assert service._build_title_card("  \n\t ", 1080, 0, str(tmp_path / "empty.png")) is None
 
 
+def test_one_word_title_is_drawn_once(tmp_path):
+    # BUG-110: a one-word title was padded to two words by repeating it.
+    service = RenderingService.__new__(RenderingService)
+    service._font_path = service._resolve_font()
+    one = service._build_title_card("Unbelievable", 1080, 0, str(tmp_path / "one.png"))
+    twice = service._build_title_card("Unbelievable Unbelievable", 1080, 0, str(tmp_path / "twice.png"))
+    assert one and twice
+    assert one["width"] < twice["width"]
+    assert one["height"] == twice["height"]
+
+
 @pytest.mark.parametrize("is_landscape", [False, True])
 def test_title_card_can_be_turned_off(tmp_path, is_landscape):
     service = RenderingService.__new__(RenderingService)

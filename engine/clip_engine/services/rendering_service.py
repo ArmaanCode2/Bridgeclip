@@ -1049,9 +1049,7 @@ class RenderingService:
 
         words = clean.split()
 
-        if len(words) < 2:
-            words = (words * 2)[:2]
-        elif len(words) > 7:
+        if len(words) > 7:
             words = words[:7]
 
         if len(words) <= 3:

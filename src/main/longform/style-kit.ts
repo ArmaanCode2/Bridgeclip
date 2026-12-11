@@ -356,7 +356,7 @@ export async function syncKitAfterChapter(video: VideoEntry, chapter: string): P
     const styleHash = kitHash(styleKitFolder)
     const wait = (reason: StyleKitPending['reason']): void => {
       writeMarker(video.folder, { ...marker, pending: { reason, chapter, at: new Date().toISOString() } })
-      logger.info('longform.style_kit.waiting', { reason })
+      logger.info('longform.style_kit.waiting', { why: reason })
       announce(project.style)
     }
     if (styleHash === videoHash) {

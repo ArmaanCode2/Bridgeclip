@@ -99,6 +99,11 @@ export interface VideoDetail extends VideoSummary {
   phases: PhaseView[]
   /** Google account label per task that ran on agy. */
   accounts: Partial<Record<SkillTask, string>>
+  /**
+   * Run in one go is holding Research back for the person's own report: 'missing' until one is
+   * attached, then 'attached' until they press Start. Null when nothing is held.
+   */
+  reportWait: 'missing' | 'attached' | null
 }
 
 export interface NewVideoRequest {

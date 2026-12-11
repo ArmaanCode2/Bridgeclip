@@ -31,7 +31,7 @@ const REQUEST = {
 
 /** job-start with every outside effect recorded; `resumable` stands in for the job list. */
 function setup(settingsPatch = {}, resumable = {}, claude = { state: 'connected', plan: 'max' }, saved = {}) {
-  const calls = { enqueued: [], validated: [], whisperChecks: 0, advanced: [], savedRequests: [], setupTask: 'gpu' }
+  const calls = { enqueued: [], validated: [], whisperChecks: 0, advanced: [], savedRequests: [], setupTask: 'gpu', logged: [] }
   const settings = { ...READY, ...settingsPatch }
   const mod = loadJobStart({
     electron: { app: { isPackaged: false } },
@@ -54,7 +54,7 @@ function setup(settingsPatch = {}, resumable = {}, claude = { state: 'connected'
       getJob: (jobId) => (Object.hasOwn(resumable, jobId) ? { id: jobId } : null),
       isPartialTranscript: (file) => file.endsWith('transcript.partial.json')
     },
-    './logger': { logger: { info() {}, warn() {}, error() {} } },
+    './logger': { logger: { info() {}, warn: (event, context) => { calls.logged.push([event, context]) }, error() {} } },
     './security': { assertMediaPath: () => {}, isWebUrl: () => false },
     './network-policy': { assertPublicWebUrl: async () => {} },
     // Only known fields continue, as in the real validator.
@@ -291,4 +291,15 @@ test('Jobs offers Run again and Continue for an interrupted run that saved its o
   const pickedEntry = (await main.files.getJobHistory(root, new Set())).find((item) => item.jobId === picked)
   assert.equal(pickedEntry.canRunAgain, false)
   assert.equal(pickedEntry.canContinue, false)
+})
+
+// BUG-107: the log filter hides every field named `reason`, so the fixed code that says why a job
+// was blocked goes under a name the filter keeps.
+test('a blocked job logs why under a field the log filter keeps (BUG-107)', async () => {
+  const { mod, calls } = setup({ aiProvider: 'claude-plan', claudePlanVision: 'off', transcriptionSource: 'cloud', openrouterApiKey: 'sk-or' }, {}, { state: 'signed-out', plan: null })
+  assert.match((await mod.startClipJobRequest(REQUEST)).error, /not signed in/)
+  const blocked = calls.logged.filter(([event]) => event === 'job.start.blocked')
+  assert.equal(blocked.length, 1)
+  // Spread: the object comes from the module's own realm.
+  assert.deepEqual({ ...blocked[0][1] }, { blockedBy: 'claude-plan' })
 })

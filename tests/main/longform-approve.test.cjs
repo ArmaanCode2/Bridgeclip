@@ -27,6 +27,7 @@ function approveVideo({ phases = {}, approvals = {} } = {}) {
   process.env.USERPROFILE = dir
   const app = loadMain(`
     export * from './src/main/longform/runner'
+    export { chooseAngle } from './src/main/longform/research'
     export { resolveCli } from './src/main/assistant/cli-process'
   `, { electron })
   fs.mkdirSync(path.join(folder, 'video'), { recursive: true })
@@ -56,6 +57,12 @@ function approveVideo({ phases = {}, approvals = {} } = {}) {
   }
 }
 
+/** The file Review assembles: the final video. */
+function writeFinal(folder) {
+  fs.mkdirSync(path.join(folder, 'renders'), { recursive: true })
+  fs.writeFileSync(path.join(folder, 'renders', 'final.mp4'), 'final video')
+}
+
 test('an out-of-date final video is refused, Ending stays unqueued, and a current one is approved', async () => {
   const { app, project, status, cleanup } = approveVideo({ phases: { review: { ...DONE, outOfDate: true } } })
   try {
@@ -66,6 +73,7 @@ test('an out-of-date final video is refused, Ending stays unqueued, and a curren
 
   const current = approveVideo()
   try {
+    writeFinal(current.folder)
     await current.app.approve(VIDEO_ID, 'final', '')
     assert.equal(current.project().approvals.final.by, 'user')
     assert.equal(current.status('ending'), 'queued', 'one go queues Ending once the final video is approved')
@@ -159,7 +167,7 @@ test('after a chapter is redone, the final video it replaces can no longer be ap
     await until('the redo to start', () => project().phases.review.outOfDate === true)
     assert.equal(project().approvals.final, null)
     await until('the chapter run to end', () => claude.runs() === 1 && !['queued', 'running', 'stopping'].includes(status('ch01')))
-    await assert.rejects(app.approve(VIDEO_ID, 'final', ''))
+    await assert.rejects(app.approve(VIDEO_ID, 'final', ''), /must be finished and approved/)
     assert.equal(project().approvals.final, null)
     assert.notEqual(status('ending'), 'queued')
   } finally {
@@ -447,4 +455,52 @@ test('a voice whose files can’t be copied leaves project.json as it was, task 
     else process.env.ARMAAN_LONGFORM_ROOT = rootBefore
     cleanup()
   }
+})
+
+// BUG-106: the Sources page refused approval until an angle was chosen, but the Research row's own
+// Approve button reached main directly, and main checked only the phase's state.
+const ANGLES = ['## Angle 1 (Recommended): The Terrible Bargain', 'One-line promise: what the deal cost.', '', '## Angle 2: The Long Road', 'One-line promise: how it took so long.', '',
+  '## Angle 3: The Quiet Winner', 'One-line promise: who gained.', ''].join('\n')
+
+function writeAngles(folder) {
+  fs.mkdirSync(path.join(folder, 'research'), { recursive: true })
+  fs.writeFileSync(path.join(folder, 'research', 'angles.md'), ANGLES)
+}
+
+test('sources with several angles are approved only once an angle is chosen, whichever button asks (BUG-106)', async () => {
+  const { app, folder, project, cleanup } = approveVideo({ approvals: { sources: null } })
+  try {
+    writeAngles(folder)
+    await assert.rejects(app.approve(VIDEO_ID, 'sources', ''), /Choose an angle in Sources first/)
+    assert.equal(project().approvals.sources, null)
+    // An angle typed on the New video form is not one of the listed ones: the rule is the Sources page's.
+    fs.writeFileSync(path.join(folder, 'project.json'), JSON.stringify({ ...project(), angle: 'My own angle' }))
+    await assert.rejects(app.approve(VIDEO_ID, 'sources', ''), /Choose an angle in Sources first/)
+    await app.chooseAngle(VIDEO_ID, 1)
+    assert.match(project().angle, /^The Long Road/)
+    await app.approve(VIDEO_ID, 'sources', 'second angle')
+    assert.equal(project().approvals.sources.by, 'user')
+  } finally { cleanup() }
+})
+
+test('a video that does not stop for approvals is not held for an angle (BUG-106)', async () => {
+  const { app, folder, project, cleanup } = approveVideo({ approvals: { sources: null } })
+  try {
+    writeAngles(folder)
+    fs.writeFileSync(path.join(folder, 'project.json'), JSON.stringify({ ...project(), autonomous: true }))
+    await app.approve(VIDEO_ID, 'sources', '')
+    assert.equal(project().approvals.sources.by, 'user')
+  } finally { cleanup() }
+})
+
+test('a final video that is not there is not approved (BUG-106)', async () => {
+  const { app, folder, project, status, cleanup } = approveVideo()
+  try {
+    await assert.rejects(app.approve(VIDEO_ID, 'final', ''), /There is no final video to approve/)
+    assert.equal(project().approvals.final, null)
+    assert.notEqual(status('ending'), 'queued')
+    writeFinal(folder)
+    await app.approve(VIDEO_ID, 'final', '')
+    assert.equal(project().approvals.final.by, 'user')
+  } finally { cleanup() }
 })

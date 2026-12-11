@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { memo, useMemo, useState } from 'react'
 import { Ban, Check, ChevronDown, Loader2, ShieldQuestion, Wrench, X } from 'lucide-react'
 import {
   ASSISTANT_PROVIDER_INFO,
@@ -19,7 +19,13 @@ import { cn } from '../../lib/utils'
 /** Assistant replies indent their body past the logo: a 28px tile plus a 14px gap. */
 export const REPLY_INDENT = 'pl-[42px]'
 
-export function UserMessage({ message }: { message: AssistantMessage }): React.JSX.Element {
+/**
+ * Memoised: a streamed chunk replaces only the message it extends, so every other message in the chat
+ * keeps its props and is neither rendered nor parsed again (BUG-117).
+ */
+export const UserMessage = memo(UserMessageView)
+
+function UserMessageView({ message }: { message: AssistantMessage }): React.JSX.Element {
   const text = message.parts.map((part) => part.text ?? '').join('')
   return (
     <div className="flex justify-end">
@@ -45,7 +51,10 @@ function blocksOf(message: AssistantMessage): Block[] {
   return blocks
 }
 
-export function AssistantReply({ message, provider, model, working }: {
+/** Memoised for the same reason as UserMessage (BUG-117). */
+export const AssistantReply = memo(AssistantReplyView)
+
+function AssistantReplyView({ message, provider, model, working }: {
   message: AssistantMessage
   /** The chat's provider and model, for replies saved before messages recorded their own. */
   provider: AssistantProviderId

@@ -88,7 +88,7 @@ export async function deleteLibraryRun(outputDir: unknown): Promise<void> {
   // Never follow the manifest's media paths. Remove only this validated run
   // directory; recursive rm unlinks internal symlinks rather than their targets.
   try { rmSync(trash, { recursive: true }) } catch {
-    logger.warn('library.delete.cleanup_deferred', { message: 'Some run files could not be removed; they will be removed at the next start.' })
+    logger.warn('library.delete.cleanup_deferred', { note: 'Some run files could not be removed; they will be removed at the next start.' })
   }
 }
 
@@ -111,7 +111,7 @@ export async function sweepDeletingRuns(): Promise<void> {
       await removeAgyRunSessions(path)
       await rm(path, { recursive: true })
     } catch {
-      logger.warn('library.delete.sweep_failed', { message: 'A run left from an interrupted deletion could not be removed yet.' })
+      logger.warn('library.delete.sweep_failed', { note: 'A run left from an interrupted deletion could not be removed yet.' })
     }
   }
 }

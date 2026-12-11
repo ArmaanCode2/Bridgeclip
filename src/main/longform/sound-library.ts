@@ -1,9 +1,9 @@
-import { copyFileSync, existsSync, lstatSync, readdirSync, renameSync, rmSync, statSync, unlinkSync } from 'fs'
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, unlinkSync } from 'fs'
 import { basename, extname, join } from 'path'
 import { randomUUID } from 'crypto'
 import { execFile } from 'child_process'
 import { promisify } from 'util'
-import { dialog, type BrowserWindow, type OpenDialogOptions } from 'electron'
+import { dialog, shell, type BrowserWindow, type OpenDialogOptions } from 'electron'
 import { authorizeAudio, isAudioPath } from '../security'
 import { resolveBinary } from '../tools'
 import type { FreesoundResult, LibrarySound, MusicEdit, MusicTrack, SoundLibraryView } from '../../shared/longform-look'
@@ -85,6 +85,16 @@ function storageFolder(): string {
 
 function libraryFolder(storage: string): string {
   return join(storage, 'library')
+}
+
+/**
+ * Opens `<storage>/library` in the file manager. Its own call because the general open-path channel only
+ * accepts media files outside the Clips output folder (BUG-101). Made first when it isn't there yet.
+ */
+export async function openSoundLibraryFolder(): Promise<boolean> {
+  const library = libraryFolder(storageFolder())
+  mkdirSync(library, { recursive: true })
+  return (await shell.openPath(library)) === ''
 }
 
 function kindFolder(storage: string, kind: Kind): string {

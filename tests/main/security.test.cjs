@@ -645,6 +645,48 @@ test('diagnostic logs omit source URLs and use private file permissions', () => 
   } finally { fs.rmSync(root, { recursive: true, force: true }) }
 })
 
+// BUG-107: fixed codes are logged under names the filter keeps; `reason` and `message` stay hidden whatever they hold.
+test('diagnostic logs keep fixed codes under kept field names and still hide reason and message', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bridgeclip-logs-'))
+  const loggerModule = loadSource('logger.ts', {
+    electron: { app: { getPath: () => root } }
+  }, { console: { log() {}, warn() {}, error() {} } })
+  try {
+    loggerModule.logger.warn('job.start.blocked', { blockedBy: 'claude-plan', code: 'runtime-missing', why: 'busy', note: 'Some run files could not be removed; they will be removed at the next start.' })
+    loggerModule.logger.warn('test.hidden', { reason: 'C:\\Users\\someone\\video.mp4', message: 'unofficial', blockedBy: 'C:\\Users\\someone' })
+    const [kept, hidden] = fs.readFileSync(loggerModule.getLogFilePath(), 'utf8').trim().split('\n').map((line) => JSON.parse(line))
+    assert.equal(kept.blockedBy, 'claude-plan')
+    assert.equal(kept.code, 'runtime-missing')
+    assert.equal(kept.why, 'busy')
+    assert.match(kept.note, /^Some run files could not be removed/)
+    assert.equal(hidden.reason, '[omitted]')
+    assert.equal(hidden.message, '[omitted]')
+    assert.equal(hidden.blockedBy, '[omitted]', 'a path is hidden under any name')
+  } finally { fs.rmSync(root, { recursive: true, force: true }) }
+})
+
+// BUG-107: the events that say why a job was blocked, a start failed or a style kit waited pass fixed
+// codes. None of their fields may have a name the log filter hides.
+test('events that carry a fixed code use field names the log filter keeps (BUG-107)', () => {
+  const main = path.join(__dirname, '../../src/main')
+  const read = (file) => fs.readFileSync(path.join(main, file), 'utf8')
+  const hiddenName = new RegExp(/if \(\/(.+?)\/i\.test\(key\)\)/.exec(read('logger.ts'))[1], 'i')
+  assert.equal(hiddenName.test('reason') && hiddenName.test('message'), true, 'the filter read from logger.ts')
+  const sites = [
+    ['job-start.ts', 'job.start.blocked', 4], ['pipeline-runner.ts', 'job.start.blocked', 3], ['pipeline-runner.ts', 'job.preflight.failed', 1],
+    ['longform/style-kit.ts', 'longform.style_kit.waiting', 1], ['library-management.ts', 'library.delete.cleanup_deferred', 1], ['library-management.ts', 'library.delete.sweep_failed', 1]
+  ]
+  for (const [file, event, count] of sites) {
+    const calls = [...read(file).matchAll(new RegExp(`logger\\.\\w+\\('${event.replaceAll('.', '\\.')}',\\s*\\{([\\s\\S]*?)\\}\\)`, 'g'))]
+    assert.equal(calls.length, count, `${file}: ${event}`)
+    for (const call of calls) {
+      const names = [...call[1].replace(/'[^']*'/g, '').matchAll(/(?:^|,)\s*([A-Za-z_]\w*)\s*(?=:|,|$)/g)].map((match) => match[1])
+      assert.ok(names.length > 0, `${file}: ${event} has fields`)
+      for (const name of names) assert.equal(hiddenName.test(name), false, `${file}: ${event} logs "${name}", which the filter would hide`)
+    }
+  }
+})
+
 
 test('pipeline preserves split JSON messages and protects the job identity', async () => {
   const { PassThrough } = require('node:stream')
