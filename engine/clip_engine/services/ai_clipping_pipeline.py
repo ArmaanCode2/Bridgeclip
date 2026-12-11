@@ -107,7 +107,12 @@ logger = logging.getLogger(__name__)
 # With Jev and a range, reactions are listened for this far past the range (its picks may reach past it).
 JEV_LISTEN_MARGIN_SECONDS = 300
 
-MAX_AUDIT_CANDIDATES = 128
+# One search for overlooked moments after the first review adds at most this many candidates.
+SECOND_PASS_CLIPS = 8
+# The most candidates one job records in edit_audit.json: 100 moments, one boundary alternative for each
+# (Jev), SECOND_PASS_CLIPS and up to 15 chat clips make 223. The app refuses a longer list, so this is
+# the same number as MAX_AUDIT_CANDIDATES in src/shared/editorial.ts (BUG-109; it was 128).
+MAX_AUDIT_CANDIDATES = 256
 
 
 class JobStatus(str, Enum):
@@ -686,10 +691,10 @@ class AIClippingPipeline:
                     break
                 try:
                     extra = await self.intelligence_planner.plan_clips(**{**planning_args,
-                        'max_clips': min(8, limit - len(accepted)), 'auto_clip_count': False,
+                        'max_clips': min(SECOND_PASS_CLIPS, limit - len(accepted)), 'auto_clip_count': False,
                         'discovery_feedback': feedback})
                     # Also enforce exclusions at the pipeline boundary, including mocked/custom planners.
-                    pending = [c for c in extra.segments[:8]
+                    pending = [c for c in extra.segments[:SECOND_PASS_CLIPS]
                         if any(overlaps([c.start_time_ms, c.end_time_ms], span) for span in feedback['search_intervals'])
                         and not any(overlaps([c.start_time_ms, c.end_time_ms], old['interval']) for old in feedback['previous_candidates'])]
                     edit_audit['discovery']['status'] = 'completed'

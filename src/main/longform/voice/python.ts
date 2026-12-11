@@ -61,6 +61,23 @@ export function runPython(options: {
   })
 }
 
+/** What `voice_tools.py check` answered for one file. */
+export type CheckAnswer =
+  | { kind: 'match'; match: number; heard: string | null }
+  | { kind: 'not-comparable' }
+  | { kind: 'failed' }
+
+/**
+ * Reads the check's one JSON line. `match: null` means the engine could not compare the line with what
+ * it heard, because the check reads Latin letters only (BUG-120): the take is "not checked", which is
+ * neither a pass nor a Whisper failure.
+ */
+export function readCheckAnswer(code: number | null, line: Record<string, unknown> | undefined): CheckAnswer {
+  if (code !== 0 || !line) return { kind: 'failed' }
+  if (typeof line.match === 'number') return { kind: 'match', match: line.match, heard: typeof line.heard === 'string' ? line.heard : null }
+  return line.match === null ? { kind: 'not-comparable' } : { kind: 'failed' }
+}
+
 /** The last useful stderr line, for a blocked reason. */
 export function lastError(stderr: string): string {
   const lines = stderr.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)

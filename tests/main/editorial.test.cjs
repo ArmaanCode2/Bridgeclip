@@ -381,7 +381,7 @@ test('explicit Jev opt-out is shown as skipped, never as a passed or missing rev
 
 test('edit audits with a full second discovery pass (108 candidates) stay readable', () => {
   const { MAX_AUDIT_CANDIDATES } = load('src/shared/editorial.ts')
-  assert.equal(MAX_AUDIT_CANDIDATES, 128)
+  assert.equal(MAX_AUDIT_CANDIDATES, 256)
   const copy = structuredClone(editFixture)
   const template = copy.candidates[1]
   copy.candidates = Array.from({ length: 108 }, (_, i) => ({ ...structuredClone(template), candidate_index: i, discovery_pass: i < 100 ? 1 : 2 }))
@@ -391,6 +391,20 @@ test('edit audits with a full second discovery pass (108 candidates) stay readab
   assert.equal(audit.candidates[107].discovery_pass, 2)
   copy.candidates = Array.from({ length: MAX_AUDIT_CANDIDATES + 1 }, () => structuredClone(template))
   assert.throws(() => parseEditAudit(copy), /Invalid editorial list/)
+})
+
+// BUG-109: with Jev and a manual clip count above 64, one job records more than 128 candidates: 100
+// moments, a boundary alternative for each, 8 from the second pass and up to 15 chat clips. The whole
+// trace was then refused.
+test('the largest edit audit a job can record (223 candidates) stays readable (BUG-109)', () => {
+  const copy = structuredClone(editFixture)
+  const template = copy.candidates[1]
+  copy.candidates = Array.from({ length: 223 }, (_, i) => ({ ...structuredClone(template), candidate_index: i, discovery_pass: i >= 200 && i < 208 ? 2 : 1 }))
+  copy.discovery = { status: 'completed', search_intervals: [[0, 60000]], previous_candidates: Array.from({ length: 208 }, (_, i) => ({ interval: [i * 100, i * 100 + 50], title: `Candidate ${i}`, status: 'rejected' })) }
+  const audit = parseEditAudit(copy)
+  assert.equal(audit.candidates.length, 223)
+  assert.equal(audit.candidates[222].candidate_index, 222)
+  assert.equal(audit.discovery.previous_candidates.length, 208)
 })
 
 test('a long source planned in parts, with repair and final-check requests, stays readable', () => {

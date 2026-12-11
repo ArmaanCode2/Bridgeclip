@@ -123,3 +123,44 @@ test('Library deletes only selected clips through its icon action and refreshes 
   await page.getByText('No clips in this run', { exact: true }).waitFor()
   assert.deepEqual(errors, [])
 })
+
+// BUG-111: the Assistant can delete clips from a run while that run is open in Library. Main then says
+// the Library changed and the page reads the run again; the open list has to follow that read.
+test('an open run drops a clip that was deleted elsewhere, and keeps what was selected', { timeout: 90000 }, async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bridgeclip-refresh-clips-'))
+  const userDataDir = path.join(root, 'user-data'), run = path.join(userDataDir, 'BridgeClip', 'refresh-run')
+  fs.mkdirSync(run, { recursive: true })
+  const ffmpeg = fs.existsSync(path.join(ROOT, 'engine-bin/ffmpeg')) ? path.join(ROOT, 'engine-bin/ffmpeg') : 'ffmpeg'
+  execFileSync(ffmpeg, ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=10', '-t', '1', '-c:v', 'mpeg4', path.join(run, 'clip_00.mp4')])
+  const clips = ['First clip', 'Second clip', 'Third clip'].map((summary, clip_index) => {
+    const file = path.join(run, `clip_0${clip_index}.mp4`)
+    if (clip_index) fs.copyFileSync(path.join(run, 'clip_00.mp4'), file)
+    return { clip_index, summary, s3_url: file, start_time_ms: 0, end_time_ms: 1000, duration_ms: 1000, virality_score: 90 - clip_index }
+  })
+  const manifest = path.join(run, 'job_output.json')
+  fs.writeFileSync(manifest, JSON.stringify({ job_id: 'refresh-run', source_video_title: 'Refresh test', source_video_url: 'local.mp4', source_video_duration_seconds: 1, clips, total_clips: 3 }))
+  fs.writeFileSync(path.join(run, 'transcript.json'), '{"segments":[]}')
+  const session = await launchApp({ appDir: buildApp(path.join(root, 'app')), userDataDir })
+  t.after(async () => { await session.close(); fs.rmSync(root, { recursive: true, force: true }) })
+  const { app, page } = session
+  page.setDefaultTimeout(10000)
+  await page.getByRole('button', { name: 'Library', exact: true }).click()
+  await page.getByRole('button', { name: 'Open Refresh test', exact: true }).click()
+  // Every card has its checkbox, with or without a selection.
+  const third = page.getByRole('checkbox', { name: 'Select Third clip', exact: true })
+  await third.waitFor()
+  await page.getByRole('checkbox', { name: 'Select First clip', exact: true }).click()
+  // The deletion happens outside this list, as when the Assistant's delete_clips tool runs in main.
+  await page.evaluate((dir) => window.bridgeclip.history.deleteClips(dir, [2]), run)
+  assert.deepEqual(JSON.parse(fs.readFileSync(manifest)).clips.map(c => c.clip_index), [0, 1])
+  assert.equal(await third.count(), 1, 'nothing has told the page yet')
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send('app:dataChanged', 'library'))
+  await third.waitFor({ state: 'detached' })
+  await page.getByRole('button', { name: 'Not Posted 2', exact: true }).waitFor()
+  assert.equal(await page.getByRole('checkbox', { name: 'Select First clip', exact: true }).isChecked(), true, 'a clip that is still there stays selected')
+  // A change that leaves this run as it was (a second Library event) disturbs nothing.
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send('app:dataChanged', 'library'))
+  await page.waitForTimeout(500)
+  assert.equal(await page.getByRole('checkbox', { name: 'Select First clip', exact: true }).isChecked(), true)
+  assert.equal(await page.getByRole('checkbox', { name: 'Select Second clip', exact: true }).count(), 1)
+})

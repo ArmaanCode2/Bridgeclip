@@ -415,3 +415,185 @@ test('a slot missed while the app was closed still posts in its grace period (BU
   await tickAt(f, Date.parse('2026-09-28T12:03:00Z'), { time: '12:00', date: '2026-09-28' })
   await waitFor(() => f.posting.state.uploads.length === 1, 'the missed slot posts')
 })
+
+// ---- BUG-118: a daily time that passed while BridgeClip was asleep or closed ----
+
+/**
+ * One enabled automation with the given saved fields, loaded fresh. These tests need no server. So that
+ * none of them can ever reach the real Zernio API, the API address is a closed port on this computer
+ * unless a test has pointed it at the mock server.
+ */
+function dailyAutomation(dir, fields) {
+  process.env.BRIDGECLIP_ZERNIO_API_URL ??= 'http://127.0.0.1:9'
+  const main = loadMain(entry, { electron: fakeElectron(dir).electron })
+  main.settings.replaceApiKey('zernioApiKey', 'missed-key')
+  main.settings.savePublicSettings({ outputDirectory: path.join(dir, 'library'), pythonPath: 'python3' })
+  const [created] = main.automations.createAutomation('Daily')
+  const store = path.join(dir, 'userData', fs.readdirSync(path.join(dir, 'userData')).find((name) => /^automations-.*\.json$/.test(name)))
+  const saved = JSON.parse(fs.readFileSync(store, 'utf8'))
+  Object.assign(saved.automations[0], { enabled: true, timezone: 'UTC', ...fields })
+  fs.writeFileSync(store, JSON.stringify(saved))
+  const reload = () => loadMain(entry, { electron: fakeElectron(dir).electron }).automations
+  return { id: created.id, store, reload, read: () => JSON.parse(fs.readFileSync(store, 'utf8')).automations[0] }
+}
+
+test('a daily time that was slept through is recorded as missed once, kept until acknowledged, and never posted (BUG-118)', async () => {
+  const { dir, cleanup } = tempDir('bridgeclip-missed-slots-')
+  try {
+    const f = dailyAutomation(dir, { times: ['09:00', '21:00'], scheduleSince: '2026-09-20T00:00:00.000Z', lastSlots: { '09:00': '2026-09-27', '21:00': '2026-09-27' } })
+    const automations = f.reload()
+    const woke = Date.parse('2026-09-28T09:20:00Z') // the lid was closed at 08:50
+    automations.noteMissedSlots(woke)
+    let [automation] = automations.listAutomations()
+    assert.deepEqual(automation.missed, [{ time: '09:00', date: '2026-09-28' }], 'the 21:00 post of the day before went out; today’s is still to come')
+    assert.equal(automation.lastSlots['09:00'], '2026-09-28', 'the slot is used up: it is not posted late')
+    assert.equal(automation.lastError, null, 'not a failed run')
+    assert.equal(automation.lastRunAt, null, 'nothing was posted')
+    assert.deepEqual(f.read().missed, [{ time: '09:00', date: '2026-09-28' }], 'saved')
+
+    automations.noteMissedSlots(woke + 15_000)
+    assert.equal(automations.listAutomations()[0].missed.length, 1, 'the next tick does not report it again')
+    const restarted = f.reload()
+    restarted.noteMissedSlots(woke + 60_000)
+    assert.equal(restarted.listAutomations()[0].missed.length, 1, 'nor does a restart')
+
+    // A later run does not clear the line, and another problem does not hide it.
+    ;[automation] = await restarted.runAutomation(f.id)
+    assert.equal(automation.lastError, 'No queued clips are available.')
+    assert.deepEqual(automation.missed, [{ time: '09:00', date: '2026-09-28' }])
+    ;[automation] = restarted.acknowledgeAutomationWarnings(f.id)
+    assert.equal(automation.missed?.length ?? 0, 0, 'Acknowledge warnings clears it')
+    assert.equal(f.read().missed?.length ?? 0, 0)
+  } finally { cleanup() }
+})
+
+test('a time is not missed when the schedule was set after it, or when this session already handled it (BUG-118)', async () => {
+  const { dir, cleanup } = tempDir('bridgeclip-missed-slots-')
+  try {
+    const at = Date.parse('2026-09-28T09:20:00Z')
+    // Switched on at 09:10, after the 09:00 time had passed.
+    const late = dailyAutomation(dir, { times: ['09:00'], scheduleSince: '2026-09-28T09:10:00.000Z' })
+    let automations = late.reload()
+    automations.noteMissedSlots(at)
+    assert.equal(automations.listAutomations()[0].missed?.length ?? 0, 0)
+
+    // A file from before this version has no start of schedule: it starts now, and nothing earlier is reported.
+    const old = late.read()
+    delete old.scheduleSince
+    fs.writeFileSync(late.store, JSON.stringify({ ...JSON.parse(fs.readFileSync(late.store, 'utf8')), automations: [old] }))
+    automations = late.reload()
+    automations.noteMissedSlots(at)
+    assert.equal(automations.listAutomations()[0].missed?.length ?? 0, 0)
+    assert.equal(late.read().scheduleSince, new Date(at).toISOString())
+    automations.noteMissedSlots(Date.parse('2026-09-29T09:20:00Z'))
+    assert.deepEqual(automations.listAutomations()[0].missed, [{ time: '09:00', date: '2026-09-29' }], 'from then on a missed time is reported')
+  } finally { cleanup() }
+
+  const second = tempDir('bridgeclip-missed-slots-')
+  try {
+    // The scheduler saw this slot come due. Some outcomes leave it unstamped on purpose (a clip waiting
+    // for review, a temporary failure, another task holding the automation): none of those is "missed".
+    // Here: a queued clip still waiting for its TikTok review.
+    const clipId = '00000000-0000-4000-8000-000000000118'
+    const waiting = {
+      profileId: 'profile-1', accounts: [{ accountId: 'tiktok-1', platform: 'tiktok' }], times: ['09:00'], scheduleSince: '2026-09-20T00:00:00.000Z',
+      lastSlots: { '09:00': '2026-09-27' },
+      content: [{ id: clipId, fileName: `${clipId}.mp4`, title: 'Clip', caption: 'Caption', transcript: null, generatedMetadata: null, sourceContext: null,
+        status: 'queued', addedAt: '2026-09-20T00:00:00.000Z', postedAt: null, postId: null, error: null }]
+    }
+    const seen = dailyAutomation(second.dir, waiting)
+    const automations = seen.reload()
+    const slot = { time: '09:00', date: '2026-09-28' }
+    const [automation] = await automations.runAutomation(seen.id, slot)
+    assert.match(automation.lastError, /Review a queued clip for TikTok/)
+    assert.equal(automation.lastSlots['09:00'], '2026-09-27', 'the slot keeps its grace period: it is not stamped')
+    automations.noteMissedSlots(Date.parse('2026-09-28T09:20:00Z'))
+    assert.equal(automations.listAutomations()[0].missed?.length ?? 0, 0, 'the scheduler handled this slot; it was not missed')
+    // After a restart nothing remembers that, and the post did not go out: it is recorded then.
+    const restarted = seen.reload()
+    restarted.noteMissedSlots(Date.parse('2026-09-28T09:21:00Z'))
+    assert.deepEqual(restarted.listAutomations()[0].missed, [slot])
+    assert.match(restarted.listAutomations()[0].lastError, /Review a queued clip for TikTok/, 'and the review message stays')
+    // A switched-off automation has no schedule to miss.
+    const off = dailyAutomation(second.dir, { enabled: false, times: ['09:00'], scheduleSince: '2026-09-20T00:00:00.000Z' })
+    const stopped = off.reload()
+    stopped.noteMissedSlots(Date.parse('2026-09-28T09:20:00Z'))
+    assert.ok(stopped.listAutomations().every((item) => item.enabled || !(item.missed?.length)))
+  } finally { second.cleanup() }
+})
+
+test('every daily time missed over several days is recorded, oldest first (BUG-118)', () => {
+  const { dir, cleanup } = tempDir('bridgeclip-missed-slots-')
+  try {
+    // Closed on Friday the 25th at 18:00, opened on Monday the 28th at 10:00.
+    const f = dailyAutomation(dir, { times: ['09:00', '21:00'], scheduleSince: '2026-09-01T00:00:00.000Z', lastSlots: { '09:00': '2026-09-25', '21:00': '2026-09-24' } })
+    const automations = f.reload()
+    automations.noteMissedSlots(Date.parse('2026-09-28T10:00:00Z'))
+    const [automation] = automations.listAutomations()
+    assert.deepEqual(automation.missed, [
+      { time: '21:00', date: '2026-09-25' }, { time: '09:00', date: '2026-09-26' }, { time: '21:00', date: '2026-09-26' },
+      { time: '09:00', date: '2026-09-27' }, { time: '21:00', date: '2026-09-27' }, { time: '09:00', date: '2026-09-28' }
+    ])
+    assert.deepEqual(automation.lastSlots, { '09:00': '2026-09-28', '21:00': '2026-09-27' })
+    automations.noteMissedSlots(Date.parse('2026-09-28T10:00:15Z'))
+    assert.equal(automations.listAutomations()[0].missed.length, 6)
+    // A long absence keeps the most recent ten.
+    const long = dailyAutomation(dir, { times: ['09:00'], scheduleSince: '2026-01-01T00:00:00.000Z', lastSlots: { '09:00': '2026-08-01' } })
+    const later = long.reload()
+    later.noteMissedSlots(Date.parse('2026-09-28T10:00:00Z'))
+    const kept = later.listAutomations().find((item) => item.id === long.id).missed
+    assert.equal(kept.length, 10)
+    assert.deepEqual([kept[0], kept[9]], [{ time: '09:00', date: '2026-09-19' }, { time: '09:00', date: '2026-09-28' }])
+  } finally { cleanup() }
+})
+
+test('switching an automation on starts its schedule then: a time that passed earlier is not missed (BUG-118)', async () => {
+  const { dir, cleanup } = tempDir('bridgeclip-missed-slots-')
+  // Switching on checks the profile and its accounts with Zernio: the local mock server answers.
+  const mock = await createMockZernio({ apiKey: 'missed-key' })
+  const apiBefore = process.env.BRIDGECLIP_ZERNIO_API_URL
+  process.env.BRIDGECLIP_ZERNIO_API_URL = mock.apiUrl
+  try {
+    const now = Date.now()
+    const tenMinutesAgo = new Date(now - 10 * 60_000).toISOString().slice(11, 16)
+    const profile = mock.state.profiles[0]
+    const account = mock.addAccount('youtube', profile._id)
+    // Saved long ago and switched off; its one daily time passed ten minutes before it is switched on.
+    const f = dailyAutomation(dir, { enabled: false, times: [tenMinutesAgo], scheduleSince: '2026-01-01T00:00:00.000Z',
+      profileId: profile._id, accounts: [{ accountId: account._id, platform: 'youtube' }] })
+    const automations = f.reload()
+    const [current] = automations.listAutomations()
+    await automations.updateAutomation(f.id, { name: current.name, enabled: true, profileId: current.profileId, metadataMode: current.metadataMode, timezone: current.timezone,
+      times: current.times, youtubeVisibility: current.youtubeVisibility, youtubeMadeForKids: current.youtubeMadeForKids, accounts: current.accounts })
+    assert.ok(Date.parse(f.read().scheduleSince) >= now, 'the schedule counts from the moment it was switched on')
+    automations.noteMissedSlots(now + 60_000)
+    assert.equal(automations.listAutomations()[0].missed?.length ?? 0, 0)
+  } finally {
+    if (apiBefore === undefined) delete process.env.BRIDGECLIP_ZERNIO_API_URL; else process.env.BRIDGECLIP_ZERNIO_API_URL = apiBefore
+    await mock.close()
+    cleanup()
+  }
+})
+
+test('a damaged list of missed posts is trimmed, never a reason to refuse the whole automations file (BUG-118)', () => {
+  const { dir, cleanup } = tempDir('bridgeclip-missed-slots-')
+  try {
+    const good = { time: '09:00', date: '2026-09-28' }
+    const f = dailyAutomation(dir, { times: ['09:00'], scheduleSince: 'not a date',
+      missed: [good, { time: '9am', date: '2026-09-28' }, null, ...Array.from({ length: 12 }, (_, day) => ({ time: '09:00', date: `2026-08-${String(day + 1).padStart(2, '0')}` }))] })
+    const [automation] = f.reload().listAutomations()
+    assert.equal(automation.name, 'Daily', 'the automation still loads')
+    assert.equal(automation.missed.length, 10)
+    assert.equal(automation.missed.every((slot) => /^\d\d:\d\d$/.test(slot.time)), true)
+    assert.equal(automation.scheduleSince, undefined)
+  } finally { cleanup() }
+})
+
+test('the scheduler records missed times before it runs the due ones (BUG-118)', () => {
+  // The tick itself runs on a timer; its order is pinned from the source.
+  const source = fs.readFileSync(path.join(ROOT, 'src/main/automations.ts'), 'utf8')
+  const tick = source.slice(source.indexOf('export function startAutomationScheduler'))
+  const noted = tick.indexOf('noteMissedSlots(now)')
+  const due = tick.indexOf('dueSlots(automation.times, automation.timezone, now)')
+  assert.ok(noted > 0 && due > noted, 'noteMissedSlots(now) comes first in the tick')
+})

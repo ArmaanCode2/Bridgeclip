@@ -244,11 +244,14 @@ export interface EditAudit {
   candidates: { discovery_pass: number; candidate_index: number; title: string; original_interval: [number, number]; clip_index: number | null; status: string; report: EditorialTrace | null }[]
 }
 /**
- * First-pass discovery keeps up to 100 candidates and the second pass adds up
- * to 8, so 108 is reachable. Headroom above that; the whole file stays capped
- * at 32 MB when it is read.
+ * The most candidates one job records: the first pass keeps up to 100 moments
+ * and, with Jev, one boundary alternative for each; the second pass adds up to
+ * 8 and chat up to 15, so 223 is reachable (BUG-109: the limit was 128 and such
+ * a trace was refused whole). The engine has the same number
+ * (MAX_AUDIT_CANDIDATES in ai_clipping_pipeline.py) and a test holds the two
+ * together. The whole file stays capped at 32 MB when it is read.
  */
-export const MAX_AUDIT_CANDIDATES = 128
+export const MAX_AUDIT_CANDIDATES = 256
 /**
  * A long source is planned in several parts, each with its own retries and repair, then checked once.
  * A trace with more keeps the first ones and counts the rest, so the transcript and edits stay readable.

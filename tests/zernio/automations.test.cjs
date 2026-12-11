@@ -1197,3 +1197,47 @@ test('saves that skip the account check never let a broken account post, and the
     cleanup()
   }
 })
+
+
+// BUG-118: a daily time inside the hour that daylight saving skips never came up, so that day's post was
+// silently dropped. It now comes due once, at the first minute after the gap.
+test('a daily time inside the daylight-saving gap is due at the first minute after it (BUG-118)', () => {
+  const { dueSlots } = loadMain("export { dueSlots } from './src/shared/automations'", { electron: {} })
+  // New York, 14 March 2027: 01:59 EST is followed by 03:00 EDT. 02:30 does not exist that night.
+  const at = (hour, minute) => Date.UTC(2027, 2, 14, hour, minute, 30)
+  const gap = { time: '02:30', date: '2027-03-14' }
+  assert.deepEqual(dueSlots(['02:30'], 'America/New_York', at(6, 59)), [], '01:59: not yet')
+  assert.deepEqual(dueSlots(['02:30'], 'America/New_York', at(7, 0)), [gap], '03:00: the first minute after the gap')
+  assert.deepEqual(dueSlots(['02:30'], 'America/New_York', at(7, 4)), [gap], 'still inside the usual five-minute grace')
+  assert.deepEqual(dueSlots(['02:30'], 'America/New_York', at(7, 5)), [], 'and not after it')
+  assert.deepEqual(dueSlots(['03:00', '02:30', '01:59'], 'America/New_York', at(7, 0)),
+    [{ time: '01:59', date: '2027-03-14' }, gap, { time: '03:00', date: '2027-03-14' }], 'times around the gap are due as usual')
+  // The night the clocks go back, 01:30 comes twice; both have one key, so the day's record posts it once.
+  const fallBack = [Date.UTC(2027, 10, 7, 5, 30, 30), Date.UTC(2027, 10, 7, 6, 30, 30)].map((now) => dueSlots(['01:30'], 'America/New_York', now))
+  assert.deepEqual(fallBack, [[{ time: '01:30', date: '2027-11-07' }], [{ time: '01:30', date: '2027-11-07' }]])
+  // An ordinary day is unchanged.
+  assert.deepEqual(dueSlots(['02:30'], 'America/New_York', Date.UTC(2027, 2, 15, 6, 31, 0)), [{ time: '02:30', date: '2027-03-15' }])
+})
+
+test('the most recent occurrence of each daily time that is already past the grace period (BUG-118)', () => {
+  const { lastPastSlots, localStamp } = loadMain("export { lastPastSlots, localStamp } from './src/shared/automations'", { electron: {} })
+  const now = Date.parse('2026-09-25T09:20:00Z')
+  assert.deepEqual(lastPastSlots(['09:00', '09:15', '09:18', '23:00'], 'UTC', now), [
+    { time: '09:00', date: '2026-09-25' }, { time: '09:15', date: '2026-09-25' },
+    { time: '09:18', date: '2026-09-24' }, { time: '23:00', date: '2026-09-24' }
+  ], 'a time still inside its five minutes counts from the day before')
+  assert.deepEqual(lastPastSlots(['20:00'], 'America/New_York', Date.parse('2026-09-25T00:30:00Z')), [{ time: '20:00', date: '2026-09-24' }])
+  assert.deepEqual(lastPastSlots(['00:02'], 'UTC', Date.parse('2026-03-01T00:01:00Z')), [{ time: '00:02', date: '2026-02-28' }], 'the day before, across a month')
+  assert.equal(localStamp('America/New_York', Date.parse('2026-09-25T00:30:00Z')), '2026-09-24/20:30')
+})
+
+test('missed posts are named in a line that states no cause, and count as a warning (BUG-118)', () => {
+  const { missedText, hasAutomationWarnings } = loadMain("export { missedText, hasAutomationWarnings } from './src/shared/automations'", { electron: {} })
+  assert.equal(missedText([{ time: '09:00', date: '2026-12-12' }]), 'Missed: the 09:00 post on 12 Dec did not go out at its scheduled time.')
+  assert.equal(missedText([{ time: '09:00', date: '2026-12-12' }, { time: '18:30', date: '2027-01-03' }]),
+    'Missed: 2 scheduled posts did not go out at their times (09:00 on 12 Dec, 18:30 on 3 Jan).')
+  const automation = { lastError: null, content: [] }
+  assert.equal(hasAutomationWarnings(automation), false)
+  assert.equal(hasAutomationWarnings({ ...automation, missed: [] }), false)
+  assert.equal(hasAutomationWarnings({ ...automation, missed: [{ time: '09:00', date: '2026-12-12' }] }), true)
+})

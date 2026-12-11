@@ -22,6 +22,7 @@ import json
 import os
 import re
 import sys
+import unicodedata
 
 # Script words a paragraph's first word may not start before: the join keeps 0.05 s of lead.
 FIRST_WORD_LEAD = 0.04
@@ -95,6 +96,39 @@ def subtokens(word):
         if clean:
             out.append(clean)
     return out
+
+
+def in_another_script(word):
+    """True when most of the word's letters are not Latin ones (Devanagari, Cyrillic, Greek, Han, Thai...).
+    The a-z tokens can't stand for such a word. In text written without spaces the "word" is a whole
+    clause, and a digit or a name inside it must not make it look comparable."""
+    letters = [char for char in word if char.isalpha()]
+    other = sum(1 for char in letters if not (char.isascii() or unicodedata.name(char, "").startswith("LATIN")))
+    return other * 2 > len(letters)
+
+
+def nothing_to_hear(word):
+    """True for a word the aligner has nothing to match and need not count: symbols only, or a Latin
+    word the tokens drop on both sides alike (the French "à"). A word in another script is spoken,
+    even though subtokens (a-z and 0-9 only) makes no token of it."""
+    return not subtokens(word) and not in_another_script(word)
+
+
+def check_ratio(text, heard):
+    """How closely the heard text matches the script line, with both token lists: 0 to 1, or None when
+    the line can't be compared. subtokens keeps a-z and 0-9, so a line in another script has few or no
+    tokens; scoring that as a perfect match hid garbled takes (BUG-120). "Can't compare" means at least
+    half of the line's spoken words are in another script. One such word in an English line leaves the
+    line scored as before, and so does any line in accented Latin letters."""
+    script = text.split()
+    a = flatten(script)[0]
+    b = flatten(heard.split())[0]
+    spoken = [word for word in script if not nothing_to_hear(word)]
+    foreign = [word for word in spoken if in_another_script(word)]
+    if foreign and len(foreign) * 2 >= len(spoken):
+        return None, a, b
+    ratio = difflib.SequenceMatcher(None, a, b, autojunk=False).ratio() if a or b else 1.0
+    return ratio, a, b
 
 
 def flatten(words):
@@ -177,10 +211,9 @@ def command_check(args):
     model = load_model(args.model, args.threads)
     segments, info = transcribe(model, args.wav, language_arg(args.language))
     heard = " ".join(segment.text.strip() for segment in segments).strip()
-    a = flatten(text.split())[0]
-    b = flatten(heard.split())[0]
-    ratio = difflib.SequenceMatcher(None, a, b, autojunk=False).ratio() if a or b else 1.0
-    print(json.dumps({"heard": heard, "match": round(ratio, 3), "heardWords": len(b), "textWords": len(a),
+    ratio, a, b = check_ratio(text, heard)
+    # "match" is null when the line could not be compared (BUG-120); the app shows it as not checked.
+    print(json.dumps({"heard": heard, "match": None if ratio is None else round(ratio, 3), "heardWords": len(b), "textWords": len(a),
                       "seconds": round(float(info.duration), 2)}, ensure_ascii=False), flush=True)
 
 
@@ -322,8 +355,9 @@ def command_align(args):
         times, kinds = align_paragraph(words, buckets[p["id"]])
         for index, kind in enumerate(kinds):
             if kind is None:
-                if not subtokens(words[index]):
+                if nothing_to_hear(words[index]):
                     continue  # a word made only of symbols has nothing to hear; it keeps a time between its neighbours
+                # A word in another script has no token to match: it counts as unmatched, not as nothing (BUG-120).
                 totals["unmatched"] += 1
                 missed.append([words[index], p["id"]])
             else:

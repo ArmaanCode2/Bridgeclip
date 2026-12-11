@@ -91,3 +91,18 @@ test('a long paragraph the old cut shortened (a lone "." or "!" after a sentence
     }
   } finally { cleanup() }
 })
+
+// BUG-120: for a line that is not in Latin letters the engine's check answers `match: null` ("could
+// not compare") where it used to answer a false 1.0. That is "not checked", not a Whisper failure.
+test('a check that could not compare the line is read as not checked, not as a failure (BUG-120)', (t) => {
+  const { dir, cleanup } = tempDir('bridgeclip-voice-check-')
+  t.after(cleanup)
+  const { readCheckAnswer } = loadMain(`export { readCheckAnswer } from './src/main/longform/voice/python'`, { electron: fakeElectron(dir).electron })
+  assert.deepEqual({ ...readCheckAnswer(0, { heard: 'नमस्ते', match: null, heardWords: 0, textWords: 0 }) }, { kind: 'not-comparable' })
+  assert.deepEqual({ ...readCheckAnswer(0, { heard: 'the cat sat', match: 0.931 }) }, { kind: 'match', match: 0.931, heard: 'the cat sat' })
+  assert.deepEqual({ ...readCheckAnswer(0, { match: 1 }) }, { kind: 'match', match: 1, heard: null })
+  assert.equal(readCheckAnswer(1, { error: 'no model' }).kind, 'failed')
+  assert.equal(readCheckAnswer(1, { match: null }).kind, 'failed', 'a failed run is a failure whatever it printed')
+  assert.equal(readCheckAnswer(0, undefined).kind, 'failed')
+  assert.equal(readCheckAnswer(0, { heard: 'x' }).kind, 'failed')
+})

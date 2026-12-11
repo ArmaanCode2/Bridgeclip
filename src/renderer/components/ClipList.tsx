@@ -57,6 +57,15 @@ export function ClipList(props: ClipListProps): React.JSX.Element {
   return <ClipRun key={`${props.outputDir ?? ''}:${props.output.job_id}`} {...props} />
 }
 
+/**
+ * What to show after the run was read again: the fresh result when its content differs, otherwise the
+ * very object already shown. Every Library change re-reads the open run, whatever changed, and an
+ * identical result must not look like a new one (BUG-111).
+ */
+export function refreshedOutput(shown: JobOutput, fresh: JobOutput): JobOutput {
+  return JSON.stringify(shown) === JSON.stringify(fresh) ? shown : fresh
+}
+
 function ClipRun(props: ClipListProps): React.JSX.Element {
   const hasEditor = props.output.editor_project === true && !!props.outputDir
   const [editing, setEditing] = useState(false)
@@ -64,6 +73,34 @@ function ClipRun(props: ClipListProps): React.JSX.Element {
   const [remaining, setRemaining] = useState<number | null>(null)
   const [editorError, setEditorError] = useState<string | null>(null)
   const [output, setOutput] = useState(props.output)
+  const shownRef = useRef(output)
+  shownRef.current = output
+  const { outputDir } = props
+  // The page hands down a new result when the Library changed elsewhere (the Assistant deleted clips
+  // from this run, say). It is a signal to read the run again, not content to show: that result and a
+  // local one (a delete, an export) are separate reads with no order between them. Each read gets a
+  // number and only the latest one issued is applied, so an older read can never bring a deleted clip
+  // back or hide a newer change (BUG-111). A run that is gone is the page's to close.
+  const readSeq = useRef(0)
+  const reread = useCallback((): void => {
+    if (!outputDir) return
+    const seq = ++readSeq.current
+    void getApi().history.getJob(outputDir).then((raw) => {
+      if (seq !== readSeq.current) return
+      const fresh = raw ? parseJobOutput(raw) : null
+      if (!fresh) return
+      const next = refreshedOutput(shownRef.current, fresh)
+      if (next === shownRef.current) return
+      setOutput(next)
+      if (hasEditor) void getApi().editor.open(outputDir).then((session) => setRemaining(editorProgress(session.project.candidates).remaining)).catch(() => {})
+    }).catch(() => {})
+  }, [outputDir, hasEditor])
+  const seenProp = useRef(props.output)
+  useEffect(() => {
+    if (seenProp.current === props.output) return
+    seenProp.current = props.output
+    reread()
+  }, [props.output, reread])
   useEffect(() => {
     if (!hasEditor) return
     let active = true
@@ -85,9 +122,13 @@ function ClipRun(props: ClipListProps): React.JSX.Element {
     if (!fresh) throw new Error('Could not load the exported clips. Reopen this Library item to retry.')
     setOutput(fresh); setRemaining(editorProgress(session.project.candidates).remaining)
     setEditorError(null); setEditing(false)
+    // Drops any read still on its way from before the export, and reads once more after it.
+    reread()
   }} />
   return <GeneratedClipList {...props} output={output} onOutputChanged={(fresh) => {
     setOutput(fresh)
+    // A local result is shown at once; one read issued after it settles the order with any other change.
+    reread()
     if (hasEditor) void getApi().editor.open(props.outputDir!).then((session) => setRemaining(editorProgress(session.project.candidates).remaining))
       .catch((cause) => setEditorError(errorMessage(cause)))
   }} editor={hasEditor ? { remaining, error: editorError, onOpen: () => setEditing(true) } : undefined} />
@@ -142,13 +183,13 @@ function GeneratedClipList({ output, outputDir: runDirectory, leading, onNewClip
     if (noticeTimer.current) clearTimeout(noticeTimer.current)
   }, [])
 
+  // A changed result clears what was said about the old one. It leaves the Post dialog, the
+  // add-to-automation dialog, the inspector and the selection alone: the result also changes when the
+  // Library is changed elsewhere, and that must not close a dialog mid-upload (BUG-072, BUG-111). Clips
+  // that are gone leave the selection below, and main refuses an action on a clip that no longer exists.
+  // The shape of the clips stays too: a card reports it once, when its thumbnail loads.
   useEffect(() => {
     if (noticeTimer.current) clearTimeout(noticeTimer.current)
-    setSelected(new Set())
-    setInspectEdits(false)
-    setAspect(null)
-    setPosting(null)
-    setBankClips(null)
     setAddedToBank(false)
     setExportError(null)
     setNotice(null)

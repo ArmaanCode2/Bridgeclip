@@ -445,3 +445,22 @@ def test_pipeline_second_pass_receives_the_saved_preferred_range(monkeypatch, tm
     monkeypatch.setattr(module, 'discovery_feedback', spy)
     test_pipeline_rediscovery_is_bounded_and_preserves_approved_clips(monkeypatch, tmp_path, False)
     assert seen == [[None, None]]
+
+
+def test_the_audit_limit_covers_every_candidate_a_job_can_record():
+    # BUG-109: the app refuses an edit trace with more candidates than its limit. With Jev and a manual
+    # clip count above 64, the first pass alone recorded more than the old limit of 128 (each moment may
+    # bring one boundary alternative), and the whole trace became unreadable.
+    import re
+
+    from clip_engine.config import get_settings
+    from clip_engine.services import ai_clipping_pipeline as pipeline
+    from clip_engine.services import chat_signals, intelligence_planner
+
+    first_pass = get_settings().max_clips_absolute * (1 + intelligence_planner.MAX_ALTERNATIVES_PER_MOMENT)
+    most = first_pass + pipeline.SECOND_PASS_CLIPS + chat_signals.MAX_CHECKS
+    assert most == 223
+    assert pipeline.MAX_AUDIT_CANDIDATES >= most
+    # The app's parser and the engine must agree on the number.
+    shared = (Path(__file__).resolve().parents[2] / 'src' / 'shared' / 'editorial.ts').read_text(encoding='utf-8')
+    assert int(re.search(r'export const MAX_AUDIT_CANDIDATES = (\d+)', shared).group(1)) == pipeline.MAX_AUDIT_CANDIDATES

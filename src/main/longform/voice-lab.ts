@@ -12,7 +12,7 @@ import { setVoiceLabBusy, voiceLabBusy } from './qwen-turn'
 import { runnerSnapshot } from './runner'
 import { loadLongformSettings } from './settings'
 import { runFfmpeg, wavSeconds } from './voice/audio'
-import { lastError, runPython, type PythonResult } from './voice/python'
+import { lastError, readCheckAnswer, runPython, type PythonResult } from './voice/python'
 import { modelFolder } from './voice/task'
 import { checkedTitle, clearVoiceScratch, createVoice, voicesRoot } from './voices'
 import {
@@ -255,7 +255,10 @@ async function whisper(wav: string, text: string, models: string[], folder: stri
     const result = await runPython({ python, args: [tools, 'check', wav, textFile, '--model', model, '--language', 'en', '--threads', '0'], cwd: folder, env, signal })
     if (result.stopped) throw new Stopped()
     const line = result.json[0]
-    if (result.code === 0 && typeof line?.match === 'number' && typeof line.heard === 'string') return { heard: line.heard.trim(), match: line.match }
+    const answer = readCheckAnswer(result.code, line)
+    if (answer.kind === 'match' && answer.heard !== null) return { heard: answer.heard.trim(), match: answer.match }
+    // Not a Whisper failure, and another model would answer the same (BUG-120).
+    if (answer.kind === 'not-comparable') return { failed: 'Whisper could not compare this text with what it heard: the word check reads Latin letters only.' }
     failed = typeof line?.error === 'string' ? line.error : lastError(result.stderr)
   }
   return { failed }

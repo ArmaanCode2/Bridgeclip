@@ -5,7 +5,7 @@ import { createWriteStream, existsSync, lstatSync, mkdirSync, readFileSync, rena
 import { open, unlink } from 'fs/promises'
 import { basename, extname, isAbsolute, join } from 'path'
 import { pipeline } from 'stream/promises'
-import { MAX_ENHANCEMENT_GUIDANCE, MAX_RESEARCH_URL, needsTikTokReview, AUTOMATION_PLATFORMS, dueSlots, type Automation, type AutomationAccount, type AutomationContent, type AutomationUpdate, type GeneratedPlatformMetadata, type AutomationSourceContext, type MetadataEnhancement, type MetadataResearch, type AutomationSourceGroup, type AutomationBatchResult, nextAutomationContent, type AutomationTikTokReview, type AutomationTikTokReviewUpdate } from '../shared/automations'
+import { MAX_ENHANCEMENT_GUIDANCE, MAX_RESEARCH_URL, needsTikTokReview, AUTOMATION_PLATFORMS, dayBefore, dueSlots, lastPastSlots, localStamp, MAX_MISSED_SLOTS, type MissedSlot, type Automation, type AutomationAccount, type AutomationContent, type AutomationUpdate, type GeneratedPlatformMetadata, type AutomationSourceContext, type MetadataEnhancement, type MetadataResearch, type AutomationSourceGroup, type AutomationBatchResult, nextAutomationContent, type AutomationTikTokReview, type AutomationTikTokReviewUpdate } from '../shared/automations'
 import { isPostableAccount, isZernioId, type ZernioOverview } from '../shared/zernio'
 import { UPLOAD_RETENTION_MS, checkCaption, checkClip, defaultFacebookFormat, isValidTimeZone, tiktokOptionsError, youtubeTitleFor, type PostClipRequest } from '../shared/zernio-posts'
 import { loadSettings } from './settings-store'
@@ -19,7 +19,7 @@ import type { AutomationReviewResult } from '../shared/automations'
 import { parsePostClipRequest, parseTikTokOptions } from './zernio/posts-payload'
 import { classifyPostFailure, PostBlockedError } from './zernio/post-failure'
 import { workspaceId } from './zernio/workspace-cache'
-import { logger } from './logger'
+import { errorSummary, logger } from './logger'
 import { generateAutomationMetadata, transcribeAutomationClip, researchAutomationTopic, generateAutomationMetadataBatch, metadataFailureCode, type MetadataBatchClip } from './automation-metadata'
 
 import { completeSourceContext, findLibraryClipForClip, parseSourceContext, recoverSourceContext, sourceFromOutput, sourceResearchKey } from './automation-source'
@@ -45,6 +45,12 @@ const deferredSlots = new Map<string, Map<string, { slot: { time: string; date: 
 const MAX_SLOT_DEFERRAL_MS = 60 * 60_000
 /** The last scheduled slot that reported "nothing ready", so repeat ticks in its grace period stay quiet. */
 const blockedSlots = new Map<string, string>()
+/**
+ * Slots the scheduler saw come due in this session, as `<automation>/<time>` -> date. Some outcomes leave
+ * a slot unstamped on purpose (a clip waiting for review, a temporary failure, another task holding the
+ * automation); those were handled, not missed (BUG-118).
+ */
+const seenDue = new Map<string, string>()
 
 const DRAFTS_PENDING = 'Apply or discard the enhanced metadata drafts before these clips can post.'
 const TIKTOK_REVIEW_PENDING = 'Review a queued clip for TikTok before it can post automatically.'
@@ -164,6 +170,11 @@ const OPTIONAL_CONTENT_FIELDS: { [K in keyof AutomationContent]?: (value: Automa
 }
 
 /** Remove invalid optional fields in place. Returns true when the store needs rewriting. */
+function validMissedSlot(slot: unknown): slot is MissedSlot {
+  const item = slot as MissedSlot | null
+  return Boolean(item) && typeof item === 'object' && typeof item!.time === 'string' && TIME.test(item!.time) && typeof item!.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(item!.date)
+}
+
 function dropInvalidOptionalFields(value: unknown): boolean {
   if (!value || typeof value !== 'object') return false
   const automation = value as Automation
@@ -177,6 +188,18 @@ function dropInvalidOptionalFields(value: unknown): boolean {
     else {
       const kept = automation.sourceResearch.filter(validSourceResearchEntry).slice(-50)
       if (kept.length !== automation.sourceResearch.length) { automation.sourceResearch = kept; drop('sourceResearch') }
+    }
+  }
+  // Notes about missed posts are never a reason to refuse the whole file (BUG-118).
+  if (automation.scheduleSince !== undefined && (typeof automation.scheduleSince !== 'string' || !Number.isFinite(Date.parse(automation.scheduleSince)))) {
+    delete automation.scheduleSince
+    drop('scheduleSince')
+  }
+  if (automation.missed !== undefined) {
+    if (!Array.isArray(automation.missed)) { delete automation.missed; drop('missed') }
+    else {
+      const kept = automation.missed.filter(validMissedSlot).slice(-MAX_MISSED_SLOTS)
+      if (kept.length !== automation.missed.length) { automation.missed = kept; drop('missed') }
     }
   }
   if (!Array.isArray(automation.content)) return changed
@@ -240,7 +263,9 @@ function validAutomation(value: unknown): value is Automation {
     Array.isArray(item.content) && item.content.length <= MAX_TOTAL_CONTENT && item.content.every(validContent) &&
     typeof item.createdAt === 'string' && Number.isFinite(Date.parse(item.createdAt)) &&
     (item.lastRunAt === null || typeof item.lastRunAt === 'string') &&
-    (item.lastError === null || typeof item.lastError === 'string')
+    (item.lastError === null || typeof item.lastError === 'string') &&
+    (item.scheduleSince === undefined || (typeof item.scheduleSince === 'string' && Number.isFinite(Date.parse(item.scheduleSince)))) &&
+    (item.missed === undefined || (Array.isArray(item.missed) && item.missed.length <= MAX_MISSED_SLOTS && item.missed.every(validMissedSlot)))
 }
 
 function data(): { workspace: string; automations: Automation[] } {
@@ -371,6 +396,7 @@ export function acknowledgeAutomationWarnings(id: unknown, contentId?: unknown):
   try {
     for (const automation of targets) {
       if (contentId === undefined && automation.lastError) automation.lastErrorAcknowledged = true
+      if (contentId === undefined && automation.missed) delete automation.missed
       for (const item of automation.content) if ((contentId === undefined || item.id === contentId) && hasContentWarnings(item)) item.warningsAcknowledged = true
     }
     save(workspace)
@@ -379,6 +405,7 @@ export function acknowledgeAutomationWarnings(id: unknown, contentId?: unknown):
     for (const automation of targets) {
       const old = previous.find((entry) => entry.id === automation.id)!
       automation.lastErrorAcknowledged = old.lastErrorAcknowledged
+      if (old.missed) automation.missed = old.missed
       for (const item of automation.content) item.warningsAcknowledged = old.content.find((entry) => entry.id === item.id)?.warningsAcknowledged
     }
     throw error
@@ -519,7 +546,7 @@ export function createAutomation(rawName: unknown): Automation[] {
     id: randomUUID(), name, enabled: false, profileId: null, metadataMode: 'manual', accounts: [], times: [],
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC', youtubeVisibility: 'public', youtubeMadeForKids: false,
     lastSlots: {}, content: [],
-    createdAt: new Date().toISOString(), lastRunAt: null, lastError: null
+    createdAt: new Date().toISOString(), lastRunAt: null, lastError: null, scheduleSince: new Date().toISOString()
   }
   automations.unshift(item)
   save(workspace)
@@ -564,6 +591,11 @@ export async function updateAutomation(id: unknown, raw: unknown): Promise<Autom
       if ((automation.enabled && !previous.enabled) || !previous.times.includes(slot.time) || previous.timezone !== automation.timezone) {
         automation.lastSlots[slot.time] = slot.date
       }
+    }
+    // A schedule that was just switched on, or given a new time or time zone, starts now: a time that
+    // passed earlier today was never its to run, so it is not reported as missed (BUG-118).
+    if ((automation.enabled && !previous.enabled) || automation.times.some((time) => !previous.times.includes(time)) || previous.timezone !== automation.timezone) {
+      automation.scheduleSince = new Date().toISOString()
     }
     save(workspace)
   } catch (error) {
@@ -1216,8 +1248,48 @@ export async function retryAutomationContent(id: unknown, contentId: unknown): P
   return runAutomation(id, undefined, item.id)
 }
 
+/**
+ * Records daily times that passed with nobody running them: the computer was asleep, BridgeClip was
+ * closed, or the slot was otherwise never run. The scheduler only looks at the last five minutes, so
+ * such a time used to vanish without a word (BUG-118). Each is recorded once and shown on the
+ * automation until its warnings are acknowledged. Nothing is posted late: the slot is marked used.
+ */
+export function noteMissedSlots(now = Date.now()): void {
+  const { workspace, automations } = data()
+  let changed = false
+  for (const automation of automations) {
+    if (!automation.enabled || busy.has(automation.id)) continue
+    if (!automation.scheduleSince) {
+      // Saved before this was kept: the schedule counts from now, and nothing earlier is reported.
+      automation.scheduleSince = new Date(now).toISOString()
+      changed = true
+      continue
+    }
+    const since = localStamp(automation.timezone, Date.parse(automation.scheduleSince))
+    const missed: MissedSlot[] = []
+    for (const latest of lastPastSlots(automation.times, automation.timezone, now)) {
+      const ran = automation.lastSlots[latest.time] ?? ''
+      // Back a day at a time: every occurrence since this time last ran, or since the schedule began.
+      for (let date = latest.date, steps = 0; steps < MAX_MISSED_SLOTS && date > ran && `${date}/${latest.time}` > since; date = dayBefore(date), steps++) {
+        // Only the latest occurrence can have come due in this session.
+        if (date === latest.date && seenDue.get(`${automation.id}/${latest.time}`) === date) continue
+        missed.push({ time: latest.time, date })
+      }
+    }
+    if (!missed.length) continue
+    // Oldest first, so the newest are the ones kept and the last stamp per time is its latest date.
+    missed.sort((a, b) => (`${a.date}/${a.time}` < `${b.date}/${b.time}` ? -1 : 1))
+    for (const slot of missed) automation.lastSlots[slot.time] = slot.date
+    automation.missed = [...(automation.missed ?? []), ...missed].slice(-MAX_MISSED_SLOTS)
+    changed = true
+    logger.warn('automation.slot.missed', { automationId: automation.id, slots: missed.length })
+  }
+  if (changed) save(workspace)
+}
+
 export async function runAutomation(id: unknown, slot?: { time: string; date: string }, contentId?: string): Promise<Automation[]> {
   const { workspace, automation } = find(id)
+  if (slot) seenDue.set(`${automation.id}/${slot.time}`, slot.date)
   if (slot && (!automation.enabled || automation.lastSlots[slot.time] === slot.date)) return listAutomations()
   if (busy.has(automation.id)) {
     // Keep a due slot instead of dropping it; release() runs it next.
@@ -1365,6 +1437,12 @@ export function startAutomationScheduler(): () => void {
       if (now - bankReleasedAt > RELEASE_BANK_EVERY_MS) {
         bankReleasedAt = now
         releasePostedBankCopies(now)
+      }
+      // Before the due slots run: a time long past is recorded, never posted late (BUG-118).
+      try {
+        noteMissedSlots(now)
+      } catch (error) {
+        logger.warn('automation.scheduler.failed', errorSummary(error))
       }
       for (const automation of listAutomations()) {
         if (!automation.enabled) continue

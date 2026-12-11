@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { DragDropContext, Draggable, Droppable, type DraggableProvided, type DropResult } from '@hello-pangea/dnd'
 import { Check, FolderOpen, GripVertical, Info, Pencil, Play, Plus, RefreshCw, Sparkles, Trash2, Workflow, X } from 'lucide-react'
-import { canReorderContent, reorderQueuedContent, hasAutomationWarnings, hasContentWarnings, hasEnhancedMetadata } from '../../shared/automations'
+import { canReorderContent, reorderQueuedContent, hasAutomationWarnings, hasContentWarnings, hasEnhancedMetadata, missedText } from '../../shared/automations'
 import { MAX_ENHANCEMENT_GUIDANCE, AUTOMATION_PLATFORMS, needsTikTokReview, nextAutomationContent, type Automation, type AutomationContent, type AutomationContentStatus, type AutomationUpdate, type AutomationSourceGroup } from '../../shared/automations'
 import { isValidProfileName } from '../../shared/zernio'
 import { AutomationAccountChips } from '../components/AutomationAccountChips'
@@ -554,6 +554,8 @@ export function AutomationsPage({ onNavigate, onViewLibrary }: { onNavigate: (pa
                     <Button size="sm" variant="ghost" iconOnly aria-label={`Delete ${selected.name}`} title="Delete automation" icon={<Trash2 className="h-3.5 w-3.5" />} disabled={Boolean(busy)} onClick={remove} />
                   </div>
                   {(selected.lastError || hasAutomationWarnings(selected)) && <div className="flex basis-full flex-wrap items-start justify-between gap-2">
+                    {/* Posts that did not go out at their time. It stays until acknowledged: a later post does not clear it (BUG-118). */}
+                    {selected.missed && selected.missed.length > 0 && <p role="status" className="basis-full text-2xs text-warning" data-selectable>{missedText(selected.missed)}</p>}
                     {selected.lastError && <details className="min-w-0 flex-1 text-2xs">
                       <summary className={cn('w-fit cursor-pointer', selected.lastErrorAcknowledged ? 'text-ink-subtle' : 'text-warning')}>{selected.lastErrorAcknowledged ? 'Previous run issue · Acknowledged' : 'Last run failed · View details'}</summary>
                       <p className="mt-1 text-ink-muted" data-selectable>{selected.lastError}</p>

@@ -13,7 +13,7 @@ import { loadSettings } from '../../settings-store'
 import { decode, joinSamples, level, measureFile, runFfmpeg, trimSpeech, writeWav } from './audio'
 import { chapterCuts, checkWords, type ParagraphRange, type WordTime } from './chapters'
 import { readManifest, writeManifest, type TakeRecord, type VoiceManifest } from './manifest'
-import { lastError, lastLines, runPython } from './python'
+import { lastError, lastLines, readCheckAnswer, runPython } from './python'
 import { parseScript, spokenWords, type VoiceParagraph, type VoiceScript } from './script-text'
 import { writeVoiceLogs, type VoiceRunReport } from './logs'
 import type { PhaseProgress } from '../../../shared/longform-videos'
@@ -260,11 +260,18 @@ export async function runVoiceTask(context: TaskContext, onProgress: (progress: 
       const result = await runPython({ python: enginePython, args, cwd: work, env: whisperEnv, signal })
       if (result.stopped) throw new Error('Stopped')
       const line = result.json[0]
-      if (result.code !== 0 || typeof line?.match !== 'number') {
+      const answer = readCheckAnswer(result.code, line)
+      if (answer.kind === 'not-comparable') {
+        // Said once for the run, not per paragraph: each take is also marked "not checked by Whisper".
+        const note = 'Whisper could not compare some paragraphs with the script: the word check reads Latin letters only. Those takes are marked "not checked by Whisper".'
+        if (!report.notes.includes(note)) report.notes.push(note)
+        return null
+      }
+      if (answer.kind === 'failed') {
         report.notes.push(`Whisper ${model} could not check ${basename(wav)}: ${text(line?.error) ?? lastError(result.stderr)}`)
         return null
       }
-      return { match: line.match, heard: typeof line.heard === 'string' ? line.heard : '' }
+      return { match: answer.match, heard: answer.heard ?? '' }
     }
 
     // Qwen 1.7B needs about 7–8 GB in float32. When Windows can't give it that (the commit limit, often
