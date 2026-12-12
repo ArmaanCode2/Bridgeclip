@@ -1,5 +1,5 @@
 import { existsSync, lstatSync, readdirSync, statSync } from 'fs'
-import { copyFile, mkdir, readFile, rm } from 'fs/promises'
+import { copyFile, mkdir, readFile, rm, rmdir } from 'fs/promises'
 import { dirname, join, sep } from 'path'
 import { logger, errorSummary } from '../logger'
 import { isWithinDirectory } from '../security'
@@ -142,7 +142,7 @@ export async function ensureBaseline(folder: string): Promise<void> {
  * Records what changed since the last version (written or removed files) as a new version. Null when
  * nothing did. The caller makes sure nothing else writes the style meanwhile.
  */
-export async function recordVersion(folder: string, message: string): Promise<number | null> {
+export async function recordVersion(folder: string, message: string, options: { prune?: boolean } = {}): Promise<number | null> {
   await ensureBaseline(folder)
   const index = readIndex(folder)!
   const now = trackedFiles(folder)
@@ -165,7 +165,7 @@ export async function recordVersion(folder: string, message: string): Promise<nu
   }
   writeJsonAtomic(join(root, 'manifest.json'), { n, at: new Date().toISOString(), message: message.replace(/\s+/g, ' ').trim().slice(0, 300), files: changes, bytes } satisfies Manifest)
   writeJsonAtomic(indexPath(folder), { tracked: Object.fromEntries(now), next: n + 1, baselineAt: index.baselineAt } satisfies Index)
-  await prune(folder)
+  if (options.prune !== false) await prune(folder)
   return n
 }
 
@@ -287,18 +287,89 @@ export async function restoreVersion(folder: string, n: number): Promise<number 
   const kept = manifests(folder)
   if (n !== 0 && !kept.some((manifest) => manifest.n === n)) throw new Error('That version is no longer kept.')
   const target = stateAt(folder, n)
+  // The style as it is now: the version just recorded. A go-back that can't finish is put back to it.
+  const before = stateAt(folder, kept.length ? kept[kept.length - 1].n : 0)
   const current = trackedFiles(folder)
-  for (const path of new Set([...current.keys(), ...target.keys()])) {
-    const source = target.get(path) ?? null
-    const file = toDisk(folder, path)
-    if (!landsInside(file, folder)) continue
-    if (source === null) {
-      if (current.has(path)) await rm(file, { force: true })
-    } else if (!current.has(path) || !(await sameContent(source, file))) {
-      await copyInto(source, file)
+  const changed: string[] = []
+  try {
+    for (const path of new Set([...current.keys(), ...target.keys()])) {
+      const source = target.get(path) ?? null
+      const file = toDisk(folder, path)
+      if (!landsInside(file, folder)) continue
+      if (source === null) {
+        if (!current.has(path)) continue
+        changed.push(path)
+        await rm(file, { force: true })
+      } else if (!current.has(path) || !(await sameContent(source, file))) {
+        changed.push(path)
+        // A path that was a folder and is a file at version n: its files were removed above, so the
+        // folder is empty now (rmdir refuses one that isn't).
+        if (isFolder(file)) await rmdir(file)
+        await copyInto(source, file)
+      }
     }
+  } catch (error) {
+    // One file can be open in another program on Windows (BUG-123). Earlier files are already changed.
+    const stopped = changed[changed.length - 1] ?? 'A file'
+    const code = (error as NodeJS.ErrnoException)?.code ?? 'unknown error'
+    const locked = code === 'EBUSY' || code === 'EPERM' || code === 'EACCES'
+    const why = code === 'EBUSY' ? 'is open in another program' : locked ? `is open in another program or can’t be changed (${code})` : `couldn’t be changed (${code})`
+    const then = locked ? 'Close it, then' : 'Then'
+    if (await putBack(folder, before, changed)) {
+      // Each path put back is as recorded: its new time must not read as a change made outside the chat.
+      const index = readIndex(folder)
+      if (index) {
+        const now = trackedFiles(folder)
+        const tracked = { ...index.tracked }
+        for (const path of changed) {
+          const info = now.get(path)
+          if (info) tracked[path] = info
+          else delete tracked[path]
+        }
+        writeJsonAtomic(indexPath(folder), { ...index, tracked } satisfies Index)
+      }
+      throw new Error(`${stopped} ${why}, so BridgeClip couldn’t go back. Nothing was changed. ${then} try again.`)
+    }
+    // Recorded under its own name, without folding old versions away: version n stays there to go back to.
+    const recorded = await recordVersion(folder, n === 0 ? 'Going back to the starting point stopped partway' : `Going back to v${n} stopped partway`, { prune: false })
+      .then(() => true, (recordError) => {
+        logger.warn('longform.style_versions.partial_not_recorded', errorSummary(recordError))
+        return false
+      })
+    throw new Error(recorded
+      ? `${stopped} ${why}, so going back stopped partway. The style is recorded as it is now. ${then} go back again.`
+      : `${stopped} ${why}, so going back stopped partway, and BridgeClip couldn’t record the style as it is now. ${then} go back again.`)
   }
   return recordVersion(folder, n === 0 ? 'Went back to the starting point' : `Went back to v${n}`)
+}
+
+function isFolder(file: string): boolean {
+  try { return lstatSync(file).isDirectory() } catch { return false }
+}
+
+/**
+ * Puts the given paths back as they are in `state`, then checks each one is. False when one isn't.
+ * Last change first: on Windows a rename that only changes letter case (Hero.png, hero.png) is two
+ * paths for one file, and undoing in the same order would delete it.
+ */
+async function putBack(folder: string, state: Map<string, string | null>, paths: string[]): Promise<boolean> {
+  for (const path of [...paths].reverse()) {
+    const source = state.get(path) ?? null
+    const file = toDisk(folder, path)
+    try {
+      if (source === null) await rm(file, { force: true })
+      else {
+        if (isFolder(file)) await rmdir(file)
+        if (!(await sameContent(source, file))) await copyInto(source, file)
+      }
+    } catch { /* checked below */ }
+  }
+  const now = trackedFiles(folder)
+  for (const path of paths) {
+    const source = state.get(path) ?? null
+    if (source === null ? now.has(path) : !now.has(path) || !(await sameContent(source, toDisk(folder, path)))) return false
+  }
+  return true
 }
 
 export function styleVersions(folder: string): StyleVersionsView {

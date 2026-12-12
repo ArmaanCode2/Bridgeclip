@@ -25,7 +25,8 @@ import type { SkillImportReview, StyleSkill } from '../../shared/longform-style-
 const ZIP_MAX = 80 * 1024 * 1024
 const SKILL_MD_MAX = 256 * 1024
 const UNPACK_TIMEOUT_MS = 2 * 60 * 1000
-const NAME = /^[a-z0-9-]{1,64}$/
+/** As skill_zip.py checks it: a letter or digit first, as the Skills list's own check wants (BUG-126). */
+const NAME = /^[a-z0-9][a-z0-9-]{0,63}$/
 const STAGING_ID = /^[0-9a-f]{32}$/
 
 interface Staged {

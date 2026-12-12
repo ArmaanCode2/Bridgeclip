@@ -10,7 +10,7 @@ const { loadMain, tempDir, fakeElectron, ROOT } = require('../zernio/support/loa
 const ENGINE_PYTHON = fs.existsSync(path.join(ROOT, 'engine-venv', process.platform === 'win32' ? 'python.exe' : 'bin/python3'))
 
 /** A storage folder with one style, its own Claude config folder (skill 1.4.0 with style-chat.md), and the Style modules in one bundle. */
-function workspace(fsMock = null) {
+function workspace(fsMock = null, promisesMock = null) {
   const { dir, cleanup } = tempDir('bridgeclip-style-')
   const storage = path.join(dir, 'storage')
   fs.mkdirSync(path.join(storage, 'styles'), { recursive: true })
@@ -34,7 +34,7 @@ function workspace(fsMock = null) {
     export * as styles from './src/main/longform/styles'
     export { styleCopyFilter } from './src/main/longform/videos'
     export { stopTaskTools } from './src/main/longform/mcp-tools'
-  `, fsMock ? { electron, fs: fsMock } : { electron })
+  `, { electron, ...(fsMock ? { fs: fsMock } : {}), ...(promisesMock ? { 'fs/promises': promisesMock } : {}) })
   return {
     app, dir, storage, claude,
     cleanup: async () => {
@@ -102,6 +102,138 @@ test('versions keep only changed files, record outside changes, go back, and goi
   } finally {
     await cleanup()
   }
+})
+
+/** fs/promises with copyFile and rm that a test can make fail, as a file open in another program does on Windows. */
+function hookedPromises() {
+  const real = require('node:fs/promises')
+  const hooks = { copyFile: null, rm: null }
+  return {
+    hooks,
+    wrapped: {
+      ...real,
+      copyFile: (...args) => (hooks.copyFile ? hooks.copyFile(...args) : real.copyFile(...args)),
+      rm: (...args) => (hooks.rm ? hooks.rm(...args) : real.rm(...args))
+    }
+  }
+}
+
+const inUse = () => Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' })
+
+/** A style at v1 with three changed files, the folder, and every file's text. */
+async function styleAtV1(app, storage) {
+  app.chat.createStyle('locked', 'Locked')
+  const folder = path.join(storage, 'styles', 'locked')
+  await app.versions.ensureBaseline(folder)
+  for (const name of ['a.txt', 'm.txt', 'z.txt']) fs.writeFileSync(path.join(folder, name), `v1 ${name}`)
+  assert.equal(await app.versions.recordVersion(folder, 'three files'), 1)
+  const snapshot = () => Object.fromEntries(['a.txt', 'm.txt', 'z.txt', 'style.json'].map((name) => {
+    const file = path.join(folder, name)
+    return [name, fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null]
+  }))
+  return { folder, snapshot }
+}
+
+test('going back with a file open elsewhere puts back what it changed, says which file, and leaves no stray version (BUG-123)', async () => {
+  const { hooks, wrapped } = hookedPromises()
+  const { app, storage, cleanup } = workspace(null, wrapped)
+  try {
+    const { folder, snapshot } = await styleAtV1(app, storage)
+    const before = snapshot()
+    // Going back to the start removes the three files; the second removal fails as a locked file does.
+    let removals = 0
+    hooks.rm = (target, options) => {
+      if (path.dirname(path.resolve(target)) === path.resolve(folder) && /\.txt$/.test(target) && ++removals === 2) throw inUse()
+      return require('node:fs/promises').rm(target, options)
+    }
+    await assert.rejects(app.versions.restoreVersion(folder, 0), (error) => {
+      assert.match(error.message, /[amz]\.txt is open in another program/)
+      assert.match(error.message, /Nothing was changed/)
+      return true
+    })
+    assert.ok(removals >= 2, 'one file was already removed when the second failed')
+    assert.deepEqual(snapshot(), before, 'the style is exactly as it was')
+    // Nothing is recorded as changed outside the chat, now or at the next check.
+    assert.deepEqual(app.versions.styleVersions(folder).versions.map((version) => version.message), ['Starting point', 'three files'])
+    hooks.rm = null
+    assert.equal(await app.versions.recordVersion(folder, 'Changed outside the chat'), null)
+    // With the file closed, going back works.
+    await app.versions.restoreVersion(folder, 0)
+    assert.equal(fs.existsSync(path.join(folder, 'a.txt')), false)
+  } finally { await cleanup() }
+})
+
+test('a go-back that can neither finish nor be undone is recorded under its own name, and going back again finishes it (BUG-123)', async () => {
+  const { hooks, wrapped } = hookedPromises()
+  const { app, storage, cleanup } = workspace(null, wrapped)
+  try {
+    const { folder } = await styleAtV1(app, storage)
+    fs.writeFileSync(path.join(folder, 'a.txt'), 'by hand')
+    fs.writeFileSync(path.join(folder, 'm.txt'), 'by hand too')
+    await app.versions.recordVersion(folder, 'edited a and m')
+    // Back to v1 writes a.txt and m.txt back. The first write works; from then on the folder's files
+    // are locked, so the second write fails and so does putting the first one back.
+    let writes = 0
+    hooks.copyFile = (source, target) => {
+      if (path.dirname(path.resolve(target)) === path.resolve(folder) && ++writes > 1) throw inUse()
+      return require('node:fs/promises').copyFile(source, target)
+    }
+    await assert.rejects(app.versions.restoreVersion(folder, 1), /open in another program, so going back stopped partway/)
+    // The mixed state is recorded under a name that says what happened, not as an outside change.
+    const messages = app.versions.styleVersions(folder).versions.map((version) => version.message)
+    assert.deepEqual(messages, ['Starting point', 'three files', 'edited a and m', 'Going back to v1 stopped partway'])
+    hooks.copyFile = null
+    await app.versions.restoreVersion(folder, 1)
+    assert.equal(fs.readFileSync(path.join(folder, 'a.txt'), 'utf8'), 'v1 a.txt')
+    assert.equal(fs.readFileSync(path.join(folder, 'm.txt'), 'utf8'), 'v1 m.txt')
+  } finally { await cleanup() }
+})
+
+test('a failed go-back after a rename that only changed letter case puts the file back, never deletes it (BUG-123)', async () => {
+  const { hooks, wrapped } = hookedPromises()
+  const { app, storage, cleanup } = workspace(null, wrapped)
+  try {
+    app.chat.createStyle('case', 'Case')
+    const folder = path.join(storage, 'styles', 'case')
+    fs.writeFileSync(path.join(folder, 'hero.png'), 'picture')
+    fs.writeFileSync(path.join(folder, 'zz.txt'), 'last')
+    await app.versions.ensureBaseline(folder)
+    // v1: hero.png renamed to Hero.png (only the case), zz.txt removed.
+    fs.renameSync(path.join(folder, 'hero.png'), path.join(folder, 'Hero.tmp'))
+    fs.renameSync(path.join(folder, 'Hero.tmp'), path.join(folder, 'Hero.png'))
+    fs.rmSync(path.join(folder, 'zz.txt'))
+    assert.equal(await app.versions.recordVersion(folder, 'renamed'), 1)
+    // Back to the start: writing zz.txt fails, after hero.png has been handled.
+    hooks.copyFile = (source, target) => {
+      if (path.basename(target) === 'zz.txt') throw inUse()
+      return require('node:fs/promises').copyFile(source, target)
+    }
+    await assert.rejects(app.versions.restoreVersion(folder, 0), /zz\.txt is open in another program/)
+    const names = fs.readdirSync(folder).filter((name) => /\.(png|txt)$/i.test(name))
+    assert.ok(names.some((name) => name.toLowerCase() === 'hero.png'), `the picture is still there (${names.join(', ')})`)
+    assert.equal(fs.readFileSync(path.join(folder, names.find((name) => name.toLowerCase() === 'hero.png')), 'utf8'), 'picture')
+    hooks.copyFile = null
+    await app.versions.restoreVersion(folder, 0)
+    assert.equal(fs.readFileSync(path.join(folder, 'zz.txt'), 'utf8'), 'last')
+  } finally { await cleanup() }
+})
+
+test('going back across a path that was a file and became a folder works (BUG-123)', async () => {
+  const { app, storage, cleanup } = workspace()
+  try {
+    app.chat.createStyle('kit', 'Kit')
+    const folder = path.join(storage, 'styles', 'kit')
+    fs.writeFileSync(path.join(folder, 'kit'), 'one file')
+    await app.versions.ensureBaseline(folder)
+    fs.rmSync(path.join(folder, 'kit'))
+    fs.mkdirSync(path.join(folder, 'kit'))
+    fs.writeFileSync(path.join(folder, 'kit', 'kit.js'), 'a folder now')
+    await app.versions.recordVersion(folder, 'kit became a folder')
+    await app.versions.restoreVersion(folder, 0)
+    assert.equal(fs.readFileSync(path.join(folder, 'kit'), 'utf8'), 'one file')
+    await app.versions.restoreVersion(folder, 1)
+    assert.equal(fs.readFileSync(path.join(folder, 'kit', 'kit.js'), 'utf8'), 'a folder now')
+  } finally { await cleanup() }
 })
 
 test('the last 30 versions are kept; older ones fold into the starting copy, which still restores', async () => {

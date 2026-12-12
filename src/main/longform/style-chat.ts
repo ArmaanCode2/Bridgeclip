@@ -248,14 +248,23 @@ export function createStyle(rawName: unknown, rawTitle: unknown): string {
  */
 function availableSkills(): StyleSkill[] {
   const own = installedSkills()
-  return [...importedSkills().filter((skill) => !own.some((entry) => entry.name === skill.name)), ...own]
+  return [...usableImported(own), ...own]
+}
+
+/**
+ * The imported skills the chat may use: one whose name Claude Code also has is hidden, everywhere (the
+ * list, what the chat is told, the copies in .chat/skills), so the list and the chat never disagree (BUG-124).
+ */
+function usableImported(own: StyleSkill[] = installedSkills()): StyleSkill[] {
+  return importedSkills().filter((skill) => !own.some((entry) => entry.name === skill.name))
 }
 
 export function styleSkills(name: unknown): StyleSkillsView {
   const folder = workspaceStyleFolder(name)
   const available = availableSkills()
   const ticked = loadConversation(folder).skills
-  return { available, ticked, missing: ticked.filter((skill) => !available.some((entry) => entry.name === skill)) }
+  const shadowed = importedSkills().filter((skill) => available.some((entry) => entry.name === skill.name && entry.source !== 'imported')).map((skill) => skill.name)
+  return { available, ticked, missing: ticked.filter((skill) => !available.some((entry) => entry.name === skill)), shadowed }
 }
 
 export function setStyleSkills(name: unknown, raw: unknown): StyleSkillsView {
@@ -281,8 +290,12 @@ export function styleVersionsView(name: unknown): StyleVersionsView {
 export async function restoreStyleVersion(name: unknown, rawVersion: unknown): Promise<StyleVersionsView> {
   const folder = workspaceStyleFolder(name)
   if (typeof rawVersion !== 'number' || !Number.isInteger(rawVersion) || rawVersion < 0) throw new Error('Invalid version')
-  await holdStyle(name as string, 'restore', () => restoreVersion(folder, rawVersion))
-  sendToWindow('longform:styleChat', { type: 'done', style: name })
+  try {
+    await holdStyle(name as string, 'restore', () => restoreVersion(folder, rawVersion))
+  } finally {
+    // A go-back that stopped partway changed files and versions too: the page reloads either way (BUG-123).
+    sendToWindow('longform:styleChat', { type: 'done', style: name })
+  }
   return styleVersions(folder)
 }
 
@@ -295,7 +308,7 @@ export async function restoreStyleVersion(name: unknown, rawVersion: unknown): P
  * isn't installed any more is left out (the Skills list shows it as missing).
  */
 function skillNotes(conversation: Conversation): { keys: string[]; text: string | null } {
-  const imported = new Map(importedSkills().map((skill) => [skill.name, skill]))
+  const imported = new Map(usableImported().map((skill) => [skill.name, skill]))
   const known = new Set(availableSkills().map((skill) => skill.name))
   const ticked = conversation.skills.filter((name) => known.has(name))
   const keys = ticked.map((name) => {
@@ -306,6 +319,11 @@ function skillNotes(conversation: Conversation): { keys: string[]; text: string 
   const parts: string[] = []
   const own = ticked.filter((name) => !imported.has(name))
   if (own.length) parts.push(`Skills ticked for this style: ${own.join(', ')}. Load each one with the Skill tool when the message calls for it.`)
+  // A name that became Claude Code's while an imported copy was in use: the copy is gone from .chat/skills (BUG-124).
+  const hidden = new Set(importedSkills().map((skill) => skill.name))
+  for (const name of own.filter((entry) => hidden.has(entry))) {
+    parts.push(`${name} is Claude Code’s skill now: use it with the Skill tool, not an imported copy (.chat/skills/${name}/ is gone).`)
+  }
   for (const name of ticked.filter((entry) => imported.has(entry))) {
     parts.push(`Imported skill ${name}: read .chat/skills/${name}/SKILL.md (BridgeClip copies it there before each message; never edit it). ${imported.get(name)?.allowScripts ? 'You may run its scripts.' : 'Don’t run its scripts.'}`)
   }
@@ -326,7 +344,10 @@ function skillsLine(conversation: Conversation, notes: SkillNotes): string | nul
 function syncChatSkills(folder: string, ticked: string[]): void {
   const target = join(folder, '.chat', 'skills')
   rmSync(target, { recursive: true, force: true })
+  // A name Claude Code also has is Claude Code's: no imported copy for it.
+  const usable = new Set(usableImported().map((skill) => skill.name))
   for (const name of ticked) {
+    if (!usable.has(name)) continue
     let source: string
     try { source = importedSkillFolder(name) } catch { continue }
     cpSync(source, join(target, name), { recursive: true, filter: (path) => !lstatSync(path).isSymbolicLink() })

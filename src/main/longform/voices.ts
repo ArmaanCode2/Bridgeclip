@@ -20,6 +20,8 @@ const MAX_VOICES = 200
 const MAX_META_BYTES = 64 * 1024
 const MAX_TEXT_BYTES = 8 * 1024
 const RETRY_CODES = ['EBUSY', 'EPERM', 'EACCES', 'ENOTEMPTY']
+/** Windows can't make a file or folder with one of these names (as in research.ts and sound-library.ts). */
+const RESERVED_NAME = /^(con|prn|aux|nul|com\d|lpt\d)$/i
 
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
@@ -179,9 +181,12 @@ export function checkedTitle(value: unknown): string {
   return title
 }
 
-function folderNameFor(title: string, root: string): string {
-  const base = title.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+/** The folder a new voice gets under `root`. Exported for tests. */
+export function folderNameFor(title: string, root: string): string {
+  const slug = title.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
     .replace(/[^a-z0-9]+/g, '-').replace(/^-+/, '').slice(0, 34).replace(/-+$/, '') || 'voice'
+  // Windows keeps these names for devices; a folder by one can't be made or opened normally (BUG-122).
+  const base = RESERVED_NAME.test(slug) ? `voice-${slug}` : slug
   for (let n = 1; n < 1000; n++) {
     const name = n === 1 ? base : `${base}-${n}`
     if (!existsSync(join(root, name))) return name

@@ -109,6 +109,8 @@ export interface StyleSkillsView {
   ticked: string[]
   /** Ticked skills that aren't installed any more. */
   missing: string[]
+  /** Imported skills hidden by a Claude Code skill of the same name, which is the one used (BUG-124). They can still be removed. */
+  shadowed: string[]
 }
 
 export interface StyleVersion {

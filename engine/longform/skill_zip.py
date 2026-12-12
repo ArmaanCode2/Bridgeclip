@@ -11,14 +11,17 @@ Otherwise nothing is unpacked and every reason is listed:
     {"ok": false, "problems": [...]}
 
 Refused: more than 500 files or 200 MB unpacked, absolute paths, "..", ":" (drive letters and NTFS
-streams), Windows device names (CON, NUL, COM1 ...), a name part ending in a dot or a space (Windows
+streams), the other characters Windows doesn't allow in file names (? * " < > | and control
+characters), Windows device names (CON, NUL, COM1 ...), a name part ending in a dot or a space (Windows
 drops them, so "tool.exe." would land as a program), links, encrypted entries, programs (.exe, .dll,
 .msi, .so, .dylib ...), two entries that are the same file on Windows (case, trailing dots and spaces),
 no SKILL.md or more than one at the top, and a SKILL.md without a "name" (lowercase letters, digits and
-dashes, at most 64) and a "description". The folders and files macOS adds (__MACOSX/, .DS_Store, ._*)
-are left out. Standard library only.
+dashes, at most 64, a letter or digit first) and a "description". An entry that can't be unpacked (a
+compression method zipfile doesn't read, damaged data) or written is named in the problems. The
+folders and files macOS adds (__MACOSX/, .DS_Store, ._*) are left out. Standard library only.
 """
 
+import errno
 import json
 import os
 import re
@@ -31,7 +34,11 @@ MAX_TOTAL = 200 * 1024 * 1024  # main accepts zips up to 80 MB
 MAX_SKILL_MD = 256 * 1024
 PROGRAMS = {".exe", ".dll", ".msi", ".so", ".dylib", ".com", ".scr", ".sys", ".cpl"}
 SCRIPTS = {".py", ".js", ".mjs", ".cjs", ".ts", ".sh", ".bash", ".ps1", ".bat", ".cmd", ".vbs", ".rb", ".pl"}
-NAME = re.compile(r"^[a-z0-9-]{1,64}$")
+# A letter or digit first, as the Skills list's own check wants (BUG-126): "-brand" could never be ticked.
+NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
+# Characters Windows doesn't allow in a file name (":" has its own check), and control characters (BUG-125).
+FORBIDDEN = re.compile(r'[?*"<>|\x00-\x1f]')
+UNREADABLE_TEXT = "%s couldn't be unpacked: it uses a compression method BridgeClip can't read, or it is damaged."
 LICENCE = re.compile(r"^(licen[cs]e|copying)(\.[a-z]+)?$", re.IGNORECASE)
 DEVICE = re.compile(r"^(con|prn|aux|nul|com[0-9]|lpt[0-9]|conin\$|conout\$)(\..*)?$", re.IGNORECASE)
 
@@ -43,7 +50,8 @@ def done(result):
 
 def macos_extra(name):
     parts = name.split("/")
-    return parts[0] == "__MACOSX" or parts[-1] == ".DS_Store" or parts[-1].startswith("._")
+    # "Icon\r" is a folder's custom icon in Finder.
+    return parts[0] == "__MACOSX" or parts[-1] in (".DS_Store", "Icon\r") or parts[-1].startswith("._")
 
 
 def windows_key(path):
@@ -81,7 +89,8 @@ def main():
     zip_path, out = sys.argv[1], sys.argv[2]
     try:
         archive = zipfile.ZipFile(zip_path)
-    except (zipfile.BadZipFile, OSError):
+    # BadZipFile, OSError, and a name the zip marks as UTF-8 that isn't (UnicodeDecodeError).
+    except Exception:
         done({"ok": False, "problems": ["It isn't a zip file BridgeClip can open."]})
 
     problems = []
@@ -102,6 +111,9 @@ def main():
             problems.append("%s has an absolute or Windows-style path." % shown)
         if ":" in name:
             problems.append("%s has a \":\" (a drive letter or a hidden NTFS stream)." % shown)
+        if FORBIDDEN.search(name):
+            problems.append("%s has a character Windows doesn't allow in file names (? * \" < > | or a control character)."
+                            % re.sub(r"[\x00-\x1f]", "?", shown))
         if ".." in parts:
             problems.append("%s reaches outside the skill (\"..\")." % shown)
         if any(DEVICE.match(part.rstrip(". ")) for part in parts):
@@ -140,13 +152,20 @@ def main():
     if len(at_top) == 1 and at_top[0].file_size > MAX_SKILL_MD:
         problems.append("SKILL.md is over 256 KB.")
     elif len(at_top) == 1:
-        raw = archive.read(at_top[0])[:MAX_SKILL_MD]
-        skill_md = raw.decode("utf-8-sig", errors="replace")
-        name, description = front_matter(skill_md)
-        if not NAME.match(name):
-            problems.append("SKILL.md's name \"%s\" must be 1-64 lowercase letters, digits or dashes." % name[:64])
-        if not description:
-            problems.append("SKILL.md has no description.")
+        try:
+            raw = archive.read(at_top[0])[:MAX_SKILL_MD]
+        # An unknown method (NotImplementedError), damaged data (BadZipFile, zlib.error, LZMAError, OSError
+        # from bz2, EOFError): whatever reading raises, the reason is told by name (BUG-125).
+        except Exception:
+            raw = None
+            problems.append(UNREADABLE_TEXT % "SKILL.md")
+        if raw is not None:
+            skill_md = raw.decode("utf-8-sig", errors="replace")
+            name, description = front_matter(skill_md)
+            if not NAME.match(name):
+                problems.append("SKILL.md's name \"%s\" must be 1-64 lowercase letters, digits or dashes, starting with a letter or digit." % name[:64])
+            if not description:
+                problems.append("SKILL.md has no description.")
 
     if problems:
         done({"ok": False, "problems": problems[:40]})
@@ -161,19 +180,42 @@ def main():
         target = os.path.realpath(os.path.join(real_out, *relative.split("/")))
         if not target.startswith(real_out + os.sep) or os.path.exists(target):
             done({"ok": False, "problems": ["%s would land outside the skill or on another file." % entry.filename[:120]]})
-        os.makedirs(os.path.dirname(target), exist_ok=True)
-        # The sizes in a zip can lie: stop at the real bytes, never past the declared size or MAX_TOTAL in all.
-        with archive.open(entry) as source, open(target, "wb") as sink:
-            size = 0
-            while True:
-                chunk = source.read(65536)
-                if not chunk:
-                    break
-                size += len(chunk)
-                written += len(chunk)
-                if size > entry.file_size or written > MAX_TOTAL:
-                    done({"ok": False, "problems": ["%s unpacks larger than it says." % entry.filename[:120]]})
-                sink.write(chunk)
+        # An entry that can't be read or written is reported by name, never as a traceback with no
+        # answer (BUG-125). Main removes everything unpacked so far.
+        # Reading and writing fail apart: a damaged entry is the zip's fault, a file that can't be made is
+        # this computer's. done() exits with SystemExit, which "except Exception" lets through.
+        def unwritable(error):
+            done({"ok": False, "problems": ["%s couldn't be written on this computer (%s)."
+                                            % (entry.filename[:120], errno.errorcode.get(getattr(error, "errno", None), "an error"))]})
+
+        try:
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            sink = open(target, "wb")
+        except OSError as error:
+            unwritable(error)
+        with sink:
+            try:
+                source = archive.open(entry)
+            except Exception:
+                done({"ok": False, "problems": [UNREADABLE_TEXT % entry.filename[:120]]})
+            with source:
+                # The sizes in a zip can lie: stop at the real bytes, never past the declared size or MAX_TOTAL in all.
+                size = 0
+                while True:
+                    try:
+                        chunk = source.read(65536)
+                    except Exception:
+                        done({"ok": False, "problems": [UNREADABLE_TEXT % entry.filename[:120]]})
+                    if not chunk:
+                        break
+                    size += len(chunk)
+                    written += len(chunk)
+                    if size > entry.file_size or written > MAX_TOTAL:
+                        done({"ok": False, "problems": ["%s unpacks larger than it says." % entry.filename[:120]]})
+                    try:
+                        sink.write(chunk)
+                    except OSError as error:
+                        unwritable(error)
         listed.append({"path": relative, "size": size})
         if os.path.splitext(relative)[1].lower() in SCRIPTS:
             scripts.append(relative)
@@ -184,4 +226,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    # Anything not foreseen still ends in one JSON line, never a traceback that main reads as no answer (BUG-125).
+    except Exception:
+        done({"ok": False, "problems": ["BridgeClip couldn't read this zip. It may be damaged, or made in a way BridgeClip can't read."]})

@@ -47,8 +47,10 @@ export interface VoiceRunReport {
 
 const NOT_LISTENED = 'Nobody has listened to the narration. Every check is a transcript comparison, a level reading or a silence scan.'
 
-function duration(seconds: number): string {
-  return `${Math.floor(seconds / 60)}:${String(Math.round(seconds % 60)).padStart(2, '0')}`
+/** A length as m:ss. The whole length is rounded first, so 299.6 s reads 5:00, never 4:60 (BUG-121). Exported for tests. */
+export function duration(seconds: number): string {
+  const whole = Math.round(seconds)
+  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`
 }
 
 function percent(value: number | null): string {

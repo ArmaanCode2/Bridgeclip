@@ -239,6 +239,15 @@ function SkillsPicker({ name, disabled }: { name: string; disabled: boolean }): 
           <div className="space-y-2">
             <p className="text-2xs text-ink-subtle">The chat loads ticked skills when a message calls for them, below the style rules. Each one adds tokens. At most {STYLE_SKILLS_MAX}.</p>
             {view.missing.length > 0 && <p className="text-2xs text-warning">Not installed any more: {view.missing.join(', ')}</p>}
+            {(view.shadowed ?? []).map((name) => (
+              <div key={`shadowed-${name}`} className="flex flex-wrap items-center gap-2 text-2xs text-warning">
+                <span>Your imported skill <span className="font-mono">{name}</span> is hidden: Claude Code has a skill with the same name, and the chat uses that one.</span>
+                <Button size="sm" variant={removing === name ? 'danger' : 'ghost'} disabled={skillBusy !== null || disabled} onBlur={() => setRemoving(null)}
+                  onClick={() => { if (removing !== name) { setRemoving(name); return } void skillAction(`remove:${name}`, () => api.removeImportedSkill(name)) }}>
+                  {removing === name ? 'Remove for every style?' : 'Remove imported copy'}
+                </Button>
+              </div>
+            ))}
             <TextInput inputSize="sm" aria-label="Find a skill" placeholder="Find a skill" value={filter} onChange={(event) => setFilter(event.target.value)} />
             <ul className="max-h-56 space-y-1 overflow-y-auto pr-1">
               {shown.map((skill) => (
@@ -796,6 +805,8 @@ export function StyleVersionsPanel({ name, locked, refresh, onChanged }: { name:
       onChanged()
     } catch (err) {
       setError(errorMessage(err, 'Could not go back to that version.'))
+      // A go-back that stopped partway changed files and versions: show them as they are now.
+      onChanged()
     } finally {
       setBusy(false)
     }

@@ -154,6 +154,95 @@ test('zips with a "..", a link, a program, two skills or a bad name are refused 
   }
 })
 
+test('entries Windows can’t create or BridgeClip can’t unpack, and a name starting with a dash, are refused with the reason (BUG-125, BUG-126)', { skip: !CAN_ZIP && 'needs the engine Python' }, async () => {
+  const { app, dir, zip, cleanup } = workspace()
+  try {
+    /** The zip with one entry's compression method set to one zipfile can't read (as a zip made with another tool can be). */
+    const oddMethod = (name, entry) => {
+      const file = zip(name, [['SKILL.md', SKILL_MD], [entry, 'packed bytes']])
+      const patched = spawnSync(PYTHON, ['-I', '-c', [
+        'import sys',
+        'path, entry = sys.argv[1], sys.argv[2].encode()',
+        'data = bytearray(open(path, "rb").read())',
+        'for signature, name_at, length_at, method_at in ((b"PK\\x03\\x04", 30, 26, 8), (b"PK\\x01\\x02", 46, 28, 10)):',
+        '    at = data.find(signature)',
+        '    while at >= 0:',
+        '        length = int.from_bytes(data[at + length_at:at + length_at + 2], "little")',
+        '        if bytes(data[at + name_at:at + name_at + length]) == entry: data[at + method_at:at + method_at + 2] = (97).to_bytes(2, "little")',
+        '        at = data.find(signature, at + 4)',
+        'open(path, "wb").write(data)'
+      ].join('\n'), file, entry])
+      assert.equal(patched.status, 0, patched.stderr?.toString())
+      return file
+    }
+    /** A zip whose `broken` entry, compressed with `method` (lzma, bz2), has damaged data; or (method "utf8") a name that isn't UTF-8 though the zip says it is. */
+    const damaged = (name, broken, method) => {
+      const file = path.join(dir, name)
+      const made = spawnSync(PYTHON, ['-I', '-c', [
+        'import sys, zipfile, struct',
+        'path, broken, method, skill = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4].encode()',
+        'kind = {"lzma": zipfile.ZIP_LZMA, "bz2": zipfile.ZIP_BZIP2}.get(method, zipfile.ZIP_STORED)',
+        'with zipfile.ZipFile(path, "w") as z:',
+        '    for entry, data in (("SKILL.md", skill + b"filler " * 200), ("big.bin", b"abc" * 5000)):',
+        '        z.writestr(zipfile.ZipInfo(entry), data, compress_type=kind if entry == broken else zipfile.ZIP_DEFLATED)',
+        'data = bytearray(open(path, "rb").read())',
+        'if method == "utf8":',
+        '    at = data.find(b"big.bin")',
+        '    while at >= 0:',
+        '        data[at:at + 2] = b"\\xff\\xfe"',
+        '        at = data.find(b"big.bin", at + 1)',
+        '    for signature, flag_at in ((b"PK\\x03\\x04", 6), (b"PK\\x01\\x02", 8)):',
+        '        at = data.find(signature)',
+        '        while at >= 0:',
+        '            data[at + flag_at:at + flag_at + 2] = (int.from_bytes(data[at + flag_at:at + flag_at + 2], "little") | 0x800).to_bytes(2, "little")',
+        '            at = data.find(signature, at + 4)',
+        'else:',
+        '    info = zipfile.ZipFile(path).getinfo(broken)',
+        '    n, e = struct.unpack("<HH", data[info.header_offset + 26:info.header_offset + 30])',
+        '    start = info.header_offset + 30 + n + e',
+        '    for i in range(start + 4, start + min(info.compress_size, 60)):',
+        '        data[i] ^= 0x5A',
+        'open(path, "wb").write(data)'
+      ].join('\n'), file, broken, method, SKILL_MD])
+      assert.equal(made.status, 0, made.stderr?.toString())
+      return file
+    }
+    const cases = [
+      [damaged('lzma-other.zip', 'big.bin', 'lzma'), /big\.bin couldn't be unpacked/],
+      [damaged('lzma-skill.zip', 'SKILL.md', 'lzma'), /SKILL\.md couldn't be unpacked/],
+      [damaged('bz2-other.zip', 'big.bin', 'bz2'), /big\.bin couldn't be unpacked/],
+      [damaged('bz2-skill.zip', 'SKILL.md', 'bz2'), /SKILL\.md couldn't be unpacked/],
+      [damaged('utf8.zip', 'big.bin', 'utf8'), /couldn't read this zip|isn't a zip file BridgeClip can open/],
+      [zip('question.zip', [['SKILL.md', SKILL_MD], ['notes/what?.md', 'x']]), /notes\/what\?\.md has a character Windows doesn't allow/],
+      [zip('star.zip', [['SKILL.md', SKILL_MD], ['a*b.md', 'x']]), /a\*b\.md has a character Windows doesn't allow/],
+      [zip('quote.zip', [['SKILL.md', SKILL_MD], ['say "hi".md', 'x']]), /has a character Windows doesn't allow/],
+      [zip('angle.zip', [['SKILL.md', SKILL_MD], ['a<b>.md', 'x']]), /has a character Windows doesn't allow/],
+      [zip('pipe.zip', [['SKILL.md', SKILL_MD], ['a|b.md', 'x']]), /has a character Windows doesn't allow/],
+      [zip('control.zip', [['SKILL.md', SKILL_MD], ['tab\there.md', 'x']]), /tab\?here\.md has a character Windows doesn't allow/],
+      [oddMethod('method.zip', 'packed.bin'), /packed\.bin couldn't be unpacked/],
+      [zip('dash.zip', [['SKILL.md', '---\nname: -brand\ndescription: x\n---\n']]), /must be 1-64 lowercase letters, digits or dashes, starting with a letter or digit/],
+      [zip('dashes.zip', [['SKILL.md', '---\nname: --\ndescription: x\n---\n']]), /starting with a letter or digit/]
+    ]
+    for (const [file, why] of cases) {
+      const review = await app.skills.stageSkillZip(file)
+      assert.equal(review.stagingId, null, path.basename(file))
+      assert.match(review.problems.join(' '), why, path.basename(file))
+      assert.doesNotMatch(review.problems.join(' '), /didn’t answer/, path.basename(file))
+    }
+    // The custom folder icon macOS adds (Icon\r) is left out like its other extras, not refused.
+    const icon = await app.skills.stageSkillZip(zip('icon.zip', [['SKILL.md', SKILL_MD], ['Icon\r', ''], ['refs/Icon\r', '']]))
+    assert.deepEqual(icon.problems, [])
+    assert.deepEqual(icon.files.map((file) => file.path), ['SKILL.md'])
+    app.skills.cancelSkillImport(icon.stagingId)
+    // Nothing was left behind in the staging folder.
+    const staging = path.join(dir, 'userData', 'longform', 'skill-import')
+    assert.deepEqual(fs.existsSync(staging) ? fs.readdirSync(staging) : [], [])
+    assert.deepEqual(app.skills.importedSkills(), [])
+  } finally {
+    await cleanup()
+  }
+})
+
 // Skills with footage, fonts or sample renders run past 20 MB: zips up to 80 MB are accepted, and they
 // may unpack to 200 MB (raised from 20 MB and 50 MB at the user's request, 2026-12-04).
 test('a skill zip up to 80 MB installs, a bigger one is refused before it is opened, and unpacking stops at 200 MB', { skip: !CAN_ZIP && 'needs the engine Python' }, async () => {
@@ -275,6 +364,45 @@ test('a ticked imported skill reaches the chat as a fresh copy in .chat/skills, 
     assert.equal(call.copied, null)
     assert.doesNotMatch(call.prompt, /brand-colors/)
     assert.match(call.prompt, /No skills are ticked for this style any more\./)
+  } finally {
+    claude.restore()
+    await cleanup()
+  }
+})
+
+test('an imported skill that later shares its name with a Claude Code skill: Claude Code’s is used everywhere, and the hidden copy can still be removed (BUG-124)', { skip: !CAN_ZIP && 'needs the engine Python' }, async () => {
+  const { app, dir, claude: claudeConfig, zip, cleanup } = workspace()
+  const claude = fakeClaude(dir)
+  try {
+    // Only the fake may answer: it must be the claude found first on PATH.
+    const found = spawnSync(process.platform === 'win32' ? 'where' : 'which', ['claude'], { encoding: 'utf8' }).stdout.split(/\r?\n/)[0].trim()
+    assert.equal(path.dirname(found), path.join(dir, 'bin'), `the fake claude is first on PATH (found ${found})`)
+
+    app.chat.createStyle('clash', 'Clash')
+    app.skills.installSkillImport((await app.skills.stageSkillZip(zip('brand.zip', [['SKILL.md', SKILL_MD]]))).stagingId, false)
+    // Later, Claude Code gets a skill by the same name.
+    const own = path.join(claudeConfig, 'skills', 'brand-colors')
+    fs.mkdirSync(own, { recursive: true })
+    fs.writeFileSync(path.join(own, 'SKILL.md'), '---\nname: brand-colors\ndescription: Claude Code’s own brand colours\n---\n')
+
+    let view = app.chat.styleSkills('clash')
+    assert.deepEqual(view.available.filter((skill) => skill.name === 'brand-colors').map((skill) => skill.source), ['user'])
+    assert.deepEqual(view.shadowed, ['brand-colors'], 'the hidden imported copy is reported')
+    app.chat.setStyleSkills('clash', ['brand-colors'])
+    app.chat.sendStyleMessage('clash', { text: 'Warmer.', model: 'sonnet', effort: 'medium' })
+    await until('the reply', () => !app.chat.styleChatView('clash').running)
+    const call = claude.calls()[0]
+    assert.match(call.prompt, /Skills ticked for this style: brand-colors\. Load each one with the Skill tool/)
+    // A chat that once used the imported copy is told it is gone.
+    assert.match(call.prompt, /brand-colors is Claude Code’s skill now: use it with the Skill tool, not an imported copy/)
+    assert.doesNotMatch(call.prompt, /Imported skill brand-colors/)
+    assert.equal(call.copied, null, 'no imported copy is made for the chat')
+
+    // The hidden copy is still the person's to remove.
+    app.skills.removeImportedSkill('brand-colors')
+    view = app.chat.styleSkills('clash')
+    assert.deepEqual(view.shadowed, [])
+    assert.deepEqual(view.available.filter((skill) => skill.name === 'brand-colors').map((skill) => skill.source), ['user'])
   } finally {
     claude.restore()
     await cleanup()
