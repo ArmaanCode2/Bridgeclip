@@ -25,7 +25,7 @@ MAX_REQUEST_BYTES = 64_000
 MAX_RESPONSE_BYTES = 256_000
 TIMEOUT_SECONDS = 60.0
 # Waits after a busy reply (429 per minute, 408, 5xx) or a dropped connection, before the clip is given up.
-RETRY_WAITS = (5.0, 15.0, 30.0)
+RETRY_WAITS = (10.0, 30.0, 60.0)
 # Unreadable answers before any usable one: Google's answer format has changed, and every clip would be
 # rejected, so the job stops and says so. A refused request (400) isn't counted: Google refuses unsafe input so.
 UNUSABLE_BEFORE_STOP = 3

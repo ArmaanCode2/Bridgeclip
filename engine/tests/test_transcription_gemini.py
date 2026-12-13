@@ -305,6 +305,11 @@ class LongRunTest(GeminiTest):
         self.assertEqual(starts, sorted(starts))
         self.assertEqual(len(starts), 3)
 
+    def test_googles_high_demand_is_waited_out_for_several_minutes_before_the_run_stops(self):
+        # Google: "experiencing high demand, spikes in demand are usually temporary. Please try again later."
+        self.assertEqual(self.saved["GEMINI_RETRY_WAITS"], (10.0, 20.0, 40.0, 60.0, 90.0, 120.0))
+        self.assertGreaterEqual(sum(self.saved["GEMINI_RETRY_WAITS"]), 300)
+
     def test_busy_or_rate_limited_parts_are_retried_with_waits_before_the_run_gives_up(self):
         fake = self.serve([(503, {"error": {"code": "service_unavailable"}}), (429, {"error": {"code": "rate_limit_exceeded"}}),
                            (200, REPLY)])
@@ -371,7 +376,10 @@ class LongRunTest(GeminiTest):
         self.assertTrue(result.segments)
 
     def test_gemini_parts_have_their_own_length(self):
-        self.assertEqual(stt.GEMINI_CHUNK_SECONDS, 300)
+        # Two minutes: under Google's "high demand" 503s, 1- and 2-minute parts went through and every 5-minute one
+        # was refused (the owner's check, 2026-12-13). A four-to-five-hour video is 120-150 requests of 300 a day.
+        self.assertEqual(stt.GEMINI_CHUNK_SECONDS, 120)
+        self.assertEqual(stt.TRANSCRIPTION_CHUNK_SECONDS, 300, "the other sources keep their five-minute parts")
         stt.GEMINI_CHUNK_SECONDS = 1
         fake = self.serve([(200, reply_with([], ""))])
         asyncio.run(service().transcribe_audio(silent_wav(self.folder, 3.0)))

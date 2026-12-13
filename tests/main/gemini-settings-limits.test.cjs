@@ -89,20 +89,20 @@ test('before Start: a local video that needs more Gemini requests than are left 
     fs.writeFileSync(usage, Array.from({ length: 250 }, () => JSON.stringify({ t: now - 1000, m: 'transcribe', k: 7600 })).join('\n') + '\n')
     const settings = { transcriptionSource: 'gemini', geminiTranscriptionRpd: '300', jevEnabled: 'off' }
     const tenHours = async () => 10 * 60 * 60
-    // Ten hours is 120 five-minute parts; 50 are left today.
+    // Ten hours is 300 two-minute parts, as the engine cuts Gemini's audio; 50 are left today.
     const check = await geminiPreflight({ videoUrl: video, workflow: 'automatic', startTimeSeconds: null, endTimeSeconds: null }, { settings, duration: tenHours, now, usagePath: usage })
-    assert.equal(check.needed, 120)
+    assert.equal(check.needed, 300)
     assert.equal(check.remaining, 50)
     assert.equal(check.limit, 300)
     assert.equal(new Date(check.resetsAt).toISOString(), '2026-12-14T08:00:00.000Z')
-    // Only the chosen range is transcribed without review: an hour fits.
+    // Only the chosen range is transcribed without review: an hour (31 parts with its padding) fits.
     assert.equal(await geminiPreflight({ videoUrl: video, workflow: 'automatic', startTimeSeconds: 0, endTimeSeconds: 3600 }, { settings, duration: tenHours, now, usagePath: usage }), null)
-    // A range is padded five seconds each side, as the engine does: 600-4200 s is 3610 s, 13 parts.
+    // A range is padded five seconds each side, as the engine does: 600-4200 s is 3610 s, 31 two-minute parts.
     const padded = path.join(dir, 'padded.log')
     fs.writeFileSync(padded, Array.from({ length: 288 }, () => JSON.stringify({ t: now - 1000, m: 'transcribe', k: 7600 }) + '\n').join(''))
-    assert.equal((await geminiPreflight({ videoUrl: video, workflow: 'automatic', startTimeSeconds: 600, endTimeSeconds: 4200 }, { settings, duration: tenHours, now, usagePath: padded })).needed, 13)
+    assert.equal((await geminiPreflight({ videoUrl: video, workflow: 'automatic', startTimeSeconds: 600, endTimeSeconds: 4200 }, { settings, duration: tenHours, now, usagePath: padded })).needed, 31)
     // A reviewed run transcribes the whole source, whatever the range.
-    assert.equal((await geminiPreflight({ videoUrl: video, workflow: 'review', startTimeSeconds: 0, endTimeSeconds: 3600 }, { settings, duration: tenHours, now, usagePath: usage })).needed, 120)
+    assert.equal((await geminiPreflight({ videoUrl: video, workflow: 'review', startTimeSeconds: 0, endTimeSeconds: 3600 }, { settings, duration: tenHours, now, usagePath: usage })).needed, 300)
     for (const [why, request, overrides] of [
       ['a link: its length is checked by the engine', { videoUrl: 'https://www.youtube.com/watch?v=abcdefghijk' }, {}],
       ['continuing from a saved transcript', { videoUrl: video, resumeTranscriptPath: 'x/transcript.partial.json' }, {}],
@@ -111,6 +111,25 @@ test('before Start: a local video that needs more Gemini requests than are left 
     ]) {
       assert.equal(await geminiPreflight(request, { settings: { ...settings, ...overrides }, duration: tenHours, now, usagePath: usage }), null, why)
     }
+  } finally { cleanup() }
+})
+
+test('titles and captions wait out Google’s “high demand” and try again before giving up', async () => {
+  const { dir, cleanup } = tempDir('bridgeclip-gemini-busy-')
+  try {
+    const { electron } = fakeElectron(dir)
+    const gemini = loadMain("export * from './src/main/gemini-transcription'", { electron })
+    const file = path.join(dir, 'part.wav')
+    fs.writeFileSync(file, 'RIFF')
+    const busy = () => new Response(JSON.stringify({ error: { code: 'service_unavailable', message: 'high demand' } }), { status: 503 })
+    const done = () => new Response(JSON.stringify({ status: 'completed', steps: [{ type: 'model_output', content: [{ type: 'text', text: 'Back again.' }] }] }))
+    const replies = [busy(), busy(), done()]
+    const waits = []
+    const settings = { geminiApiKey: 'AIza-x', geminiTranscriptionModel: 'gemini-transcribe-1', customVocabulary: '' }
+    assert.equal(await gemini.transcribeWithGemini(settings, file, { fetch: async () => replies.shift(), sleep: async (ms) => { waits.push(ms) } }), 'Back again.')
+    assert.equal(waits.length, 2)
+    // Still busy after every wait: a fixed message, never Google's text.
+    await assert.rejects(gemini.transcribeWithGemini(settings, file, { fetch: async () => busy(), sleep: async () => {} }), /Gemini answered HTTP 503|busy/)
   } finally { cleanup() }
 })
 

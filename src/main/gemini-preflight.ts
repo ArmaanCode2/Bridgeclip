@@ -9,8 +9,8 @@ import { loadSettings, type AppSettings } from './settings-store'
  * when the day's requests are used and keeps the transcript so far.
  */
 
-/** As the engine cuts audio: one Gemini request per five-minute part. */
-const PART_SECONDS = 300
+/** As the engine cuts Gemini's audio (GEMINI_CHUNK_SECONDS): one request per two-minute part. */
+const PART_SECONDS = 120
 /** As the engine pads a chosen range on each side (TRANSCRIPTION_RANGE_PAD_SECONDS). */
 const RANGE_PAD_SECONDS = 5
 

@@ -22,10 +22,12 @@ export type GeminiTranscriptionSettings = Pick<AppSettings, 'geminiApiKey' | 'ge
 
 /** A transcription model may take a while to load; the spoken clip is 6 seconds. */
 const TEST_TIMEOUT_MS = 120_000
-/** A five-minute part for titles and captions. */
+/** A part for titles and captions (up to five minutes). */
 const PART_TIMEOUT_MS = 10 * 60_000
 const MAX_RESPONSE_BYTES = 4_000_000
 const MAX_ERROR_BYTES = 64_000
+/** Waits before trying a busy request again (titles and captions): about three minutes in all. */
+const BUSY_WAITS_MS = [10_000, 30_000, 60_000, 90_000]
 const SHOWN_WORDS = 40
 
 /**
@@ -157,7 +159,7 @@ function readReply(value: unknown): GeminiReply | null {
 }
 
 /** Text for titles and captions: one WAV part through Gemini. A vocabulary Gemini refuses is dropped and the part sent again. */
-export async function transcribeWithGemini(settings: GeminiTranscriptionSettings, file: string, deps: { fetch?: typeof fetch } = {}): Promise<string> {
+export async function transcribeWithGemini(settings: GeminiTranscriptionSettings, file: string, deps: { fetch?: typeof fetch; sleep?: (ms: number) => Promise<void> } = {}): Promise<string> {
   const key = settings.geminiApiKey.trim()
   if (!key) throw new Error('Add your Gemini API key in Settings → AI & transcription to transcribe clips for titles and captions.')
   const target = modelOf(settings)
@@ -173,9 +175,20 @@ export async function transcribeWithGemini(settings: GeminiTranscriptionSettings
     }
   }
   let response = await send(vocabulary)
+  let vocabularyRefused = false
   if (response.status === 400 && vocabulary.length) {
+    vocabularyRefused = true
     await response.body?.cancel().catch(() => {})
     response = await send([])
+  }
+  // Google's "high demand" (503) and per-minute limits (429) usually pass: wait and try again, as clip jobs do.
+  for (const wait of BUSY_WAITS_MS) {
+    if (response.status !== 503 && response.status !== 429 && response.status !== 408) break
+    const code = await errorCode(response.clone())
+    if (code === 'quota_exceeded') break
+    await response.body?.cancel().catch(() => {})
+    await (deps.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms))))(wait)
+    response = await send(vocabulary.length && !vocabularyRefused ? vocabulary : [])
   }
   if (!response.ok) {
     const failure = failureOf(response.status, await errorCode(response), target.model)

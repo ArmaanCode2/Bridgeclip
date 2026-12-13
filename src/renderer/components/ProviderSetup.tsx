@@ -760,7 +760,7 @@ function TranscriptionEndpointFields({ commit, keys }: { commit: CommitSettings;
 
 /**
  * Speech to text → Gemini: Google's transcription model with the Gemini key (the same key as the Gemini
- * AI provider), the model name, and its Test. Long videos go in five-minute parts, so their length
+ * AI provider), the model name, and its Test. Long videos go in two-minute parts, so their length
  * doesn't matter to Gemini; each part is one request against the key's rate limits.
  */
 function GeminiTranscriptionFields({ commit, keys }: { commit: CommitSettings; keys: Keys }): React.JSX.Element {
@@ -770,8 +770,9 @@ function GeminiTranscriptionFields({ commit, keys }: { commit: CommitSettings; k
   return (
     <div className="space-y-3">
       <p className="text-xs text-ink-subtle">
-        Audio goes to Google’s Gemini transcription model in five-minute parts, with a start and end time for every word.
-        A four-hour video is about 50 requests. If a part fails, the transcript so far is kept, so the job can continue from it.
+        Audio goes to Google’s Gemini transcription model in two-minute parts, with a start and end time for every word.
+        A four-hour video is about 120 requests. When Gemini is busy, a part waits and tries again for a few minutes; if it
+        still fails, the transcript so far is kept, so the job can continue from it.
       </p>
       <div className="glass-tile rounded-2xl px-3 py-2.5">
         <ApiKeyInput

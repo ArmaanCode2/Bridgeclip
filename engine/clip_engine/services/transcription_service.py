@@ -88,15 +88,17 @@ ENDPOINT_READ_TIMEOUT_SECONDS = 1800.0
 # Speech to text → Gemini: Google's transcription model through the Interactions API, one request per
 # chunk with the audio inline (https://ai.google.dev/gemini-api/docs/transcribe, read 2026-12-11).
 GEMINI_INTERACTIONS_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
-# Gemini's parts have their own length, so it can change without touching the other sources. Google
-# says ordinary requests "typically close after 60 seconds"; how long a five-minute part takes is
-# not documented.
-GEMINI_CHUNK_SECONDS = 300
-# A five-minute part that takes longer than this has stalled; the retries below take over.
+# Gemini's parts have their own length, so it can change without touching the other sources. Two minutes:
+# while Google answered "high demand" (503) for gemini-transcribe-1, 1- and 2-minute parts went through in
+# about 6 s and every 5-minute part was refused (the owner's check, 2026-12-13). A 4-5 hour video is 120-150
+# requests, within the free tier's 300 a day.
+GEMINI_CHUNK_SECONDS = 120
+# A part that takes longer than this has stalled; the retries below take over.
 GEMINI_READ_TIMEOUT_SECONDS = 300.0
-# Google sends no Retry-After and Gemini has no fallback model, so a busy or rate-limited chunk waits
-# longer than other sources before the run gives up. A four- or five-hour video is about 60 chunks.
-GEMINI_RETRY_WAITS = (5.0, 15.0, 30.0, 60.0)
+# Google sends no Retry-After and Gemini has no fallback model, so a busy or rate-limited part waits longer
+# than other sources before the run gives up: about five and a half minutes. Google's "high demand" 503 says
+# spikes "are usually temporary". Each try is a request Google counts against the day's limit.
+GEMINI_RETRY_WAITS = (10.0, 20.0, 40.0, 60.0, 90.0, 120.0)
 MAX_GEMINI_ERROR_BYTES = 64 * 1024
 MAI_PRICE_PER_HOUR = 0.10
 WHISPER_TURBO_PRICE_PER_HOUR = 0.0108
