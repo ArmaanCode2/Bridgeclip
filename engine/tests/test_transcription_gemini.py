@@ -241,7 +241,7 @@ class FailureTest(GeminiTest):
     def test_google_error_codes_become_fixed_reasons(self):
         for status, code, reason in [
             (401, "authentication", "auth"), (403, "permission_denied", "auth"), (402, "payment_required", "quota"),
-            (429, "quota_exceeded", "quota"), (429, "rate_limit_exceeded", "rate_limit"), (429, "too_many_requests", "rate_limit"),
+            (429, "quota_exceeded", "daily_limit"), (429, "rate_limit_exceeded", "rate_limit"), (429, "too_many_requests", "rate_limit"),
             (404, "model_not_found", "model_not_found"), (404, None, "model_not_found"),
             (400, "invalid_request", "bad_request"), (413, "payload_too_large", "too_large"),
             (503, "service_unavailable", "network"), (504, "deadline_exceeded", "network"),
@@ -257,7 +257,8 @@ class FailureTest(GeminiTest):
         import bridge_runner
         for status, code, engine_text, shown, hint in [
             (401, "authentication", "Gemini transcription rejected the API key", "Gemini rejected the API key for transcription.", "Test transcription"),
-            (429, "quota_exceeded", "Gemini transcription quota or credit is used up", "Gemini's quota or credit for transcription is used up.", "Continue from transcript"),
+            (429, "quota_exceeded", "Gemini transcription daily limit reached", "You've used today's Gemini transcription limit.", "Continue from transcript"),
+            (402, "payment_required", "Gemini transcription quota or credit is used up", "Gemini's quota or credit for transcription is used up.", "Continue from transcript"),
             (429, "rate_limit_exceeded", "Gemini transcription is rate limiting", "Gemini kept limiting transcription requests after several waits.", "Continue from transcript"),
             (503, "service_unavailable", "Gemini transcription could not be reached", "Gemini could not be reached for transcription, or stayed busy.", "Continue from transcript"),
             (404, "model_not_found", "Gemini transcription model was not found", "Gemini has no transcription model by that name.", "gemini-transcribe-1"),
@@ -375,6 +376,54 @@ class LongRunTest(GeminiTest):
         fake = self.serve([(200, reply_with([], ""))])
         asyncio.run(service().transcribe_audio(silent_wav(self.folder, 3.0)))
         self.assertEqual(len(fake.requests), 3)
+
+
+class LimitsTest(GeminiTest):
+    """The person's own limits (gemini_limits.py), shared with main through one file."""
+
+    def test_each_part_is_counted_in_the_shared_file_with_its_estimated_tokens(self):
+        stt.GEMINI_CHUNK_SECONDS = 2
+        self.serve([(200, reply_with([word("Part.", 1.3, 1.7)], "Part."))])
+        log = os.path.join(self.folder, "usage.log")
+        asyncio.run(service(gemini_usage_log=log).transcribe_audio(silent_wav(self.folder, 3.0)))
+        lines = [json.loads(line) for line in Path(log).read_text(encoding="utf-8").splitlines()]
+        sends = [line for line in lines if not line.get("fix")]
+        self.assertEqual(len(sends), 2)
+        self.assertTrue(all(line["m"] == "transcribe" for line in sends))
+        # About 25 tokens a second of audio: a part of 3 s (2 s and a 1 s lead-in) counts about 75, plus its text.
+        self.assertTrue(all(50 <= line["k"] <= 2000 for line in sends), sends)
+
+    def test_the_day_used_up_stops_the_run_with_the_transcript_so_far_saved(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bridge"))
+        import bridge_runner
+        stt.GEMINI_CHUNK_SECONDS = 2
+        fake = self.serve([(200, reply_with([word("Part.", 1.3, 1.7)], "Part."))])
+        log = os.path.join(self.folder, "usage.log")
+        svc = service(gemini_usage_log=log, gemini_transcription_rpd=1)
+        saved = []
+        svc.chunk_callback = lambda segments, language, until: saved.append((len(segments), until))
+        with self.assertRaises(stt.TranscriptionProviderError) as raised:
+            asyncio.run(svc.transcribe_audio(silent_wav(self.folder, 5.0)))
+        self.assertEqual(raised.exception.reason, "daily_limit")
+        self.assertEqual(len(fake.requests), 1, "the second part is never sent")
+        self.assertEqual(saved, [(1, 2.0)], "the first part is saved, so the job can continue from it")
+        message = safe_processing_error(raised.exception)
+        self.assertEqual(message, "Gemini transcription daily limit reached")
+        self.assertEqual(safe_failure_code(raised.exception), "transcription.daily_limit")
+        failure = bridge_runner.describe_failure(message)
+        self.assertEqual(failure["message"], "You've used today's Gemini transcription limit.")
+        self.assertIn("Continue from transcript", failure["hint"])
+        self.assertIn("midnight Pacific time", failure["hint"])
+
+    def test_requests_main_already_sent_today_count_too(self):
+        log = os.path.join(self.folder, "usage.log")
+        import time as clock
+        Path(log).write_text(json.dumps({"t": int(clock.time() * 1000), "m": "transcribe", "k": 150}) + "\n", encoding="utf-8")
+        fake = self.serve()
+        with self.assertRaises(stt.TranscriptionProviderError) as raised:
+            asyncio.run(service(gemini_usage_log=log, gemini_transcription_rpd=1).transcribe_audio(silent_wav(self.folder)))
+        self.assertEqual(raised.exception.reason, "daily_limit")
+        self.assertEqual(fake.requests, [])
 
 
 class SettingsTest(unittest.TestCase):

@@ -35,7 +35,8 @@ from clip_engine.services.media_process import (display_dimensions, guarded_ytdl
 logger = logging.getLogger(__name__)
 
 MAX_SOURCE_BYTES = 20 * 1000 ** 3
-DOWNLOAD_DEADLINE_SECONDS = 4 * 60 * 60
+# Raised with the ten-hour source cap: a 10-hour link can take more than four hours to download.
+DOWNLOAD_DEADLINE_SECONDS = 8 * 60 * 60
 # Stop a download before it leaves the disk this close to full.
 MIN_FREE_BYTES = 1000 ** 3
 PROBE_TIMEOUT_SECONDS = 30

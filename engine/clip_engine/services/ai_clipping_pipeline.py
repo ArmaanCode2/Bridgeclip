@@ -961,6 +961,10 @@ class AIClippingPipeline:
             )
             for i, error in failures:
                 logger.error(f"Clip {i + 1} failed to render, skipping it: {error}")
+            # The person's Gemini Decision 1 limits (or key) stop the job rather than leave it quietly short.
+            for _, error in failures:
+                if type(error).__name__ == "GeminiDecisionError":
+                    raise error
             for entry in edit_audit['candidates']:
                 matched = next(((k, segment) for k, (_, _, segment) in enumerate(successes) if segment.editorial is entry['report']), None)
                 if matched:
@@ -1648,6 +1652,9 @@ class AIClippingPipeline:
             except asyncio.CancelledError:
                 raise
             except Exception as error:
+                # The final review's limits or key stop the job, as they do for planned clips.
+                if type(error).__name__ == "GeminiDecisionError":
+                    raise
                 logger.warning("Chat moment at %ss could not be checked: %s", seconds, type(error).__name__)
                 spike['check'] = {'status': 'failed'}
                 failures_in_a_row += 1

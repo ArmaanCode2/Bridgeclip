@@ -16,6 +16,9 @@ export interface JobGateSettings {
   /** Your endpoint (Speech to text). Optional so older test fixtures without it still read as not set. */
   transcriptionEndpointUrl?: string
   transcriptionEndpointModel?: string
+  /** Jev for automatic clips, and the final review by Gemini Decision 1 ('on'/'off'). Optional as above. */
+  jevEnabled?: string
+  geminiDecisionReview?: string
 }
 
 export { claudePlanBlock } from '../shared/providers'
@@ -69,6 +72,15 @@ export function gateJobStart(settings: JobGateSettings, request: JobGateRequest,
       ? 'OpenRouter API key is required for AI clip planning. Go to Settings to add it.'
       : `${gap.message} Open Settings to finish setup.`
     return { ok: false, error, missing: gap.id }
+  }
+  // The final review runs wherever clips are reviewed, with the Gemini key.
+  const reviews = request.workflow === 'review' || settings.jevEnabled === 'on'
+  if (reviews && settings.geminiDecisionReview === 'on' && !settings.geminiApiKey) {
+    return {
+      ok: false,
+      missing: 'gemini-key',
+      error: 'Final review by Gemini Decision 1 uses your Google Gemini API key. Add it in Settings → AI & transcription, or turn the final review off.'
+    }
   }
   const openrouter = settings.aiProvider === 'openrouter'
   const requested: ClippingMode = request.clippingMode === 'economy' || request.clippingMode === 'advanced' ? request.clippingMode : 'quality'

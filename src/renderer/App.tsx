@@ -33,6 +33,7 @@ import { usePostsStore } from './store/use-posts-store'
 import { requestSettingsSection } from './lib/settings-focus'
 import { ChangelogDialog } from './components/Changelog'
 import { SettingsLoadError, UnreadableKeysNotice, type SettingsFileProblem } from './components/SettingsRecovery'
+import { GeminiLimitNotice } from './components/GeminiLimitNotice'
 import { getApi } from './lib/ipc'
 
 export default function App(): React.JSX.Element {
@@ -243,6 +244,7 @@ export default function App(): React.JSX.Element {
     <>
       {settingsLoaded ? (
         <Layout currentPage={mode === 'clips' ? page : lfPage} onNavigate={navigateRoot} onModeChange={switchMode}>
+          <GeminiLimitNotice />
           <Fragment key={pageVisit}>
             {mode === 'clips' && <UnreadableKeysNotice keys={unreadableKeys} onOpenSettings={() => openAssistantSettings('keys')}
               onForget={async () => { await getApi().settings.forgetUnreadableKeys(); await useSettingsStore.getState().load() }} />}

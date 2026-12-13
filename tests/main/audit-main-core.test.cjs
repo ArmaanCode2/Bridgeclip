@@ -50,6 +50,8 @@ function ipcWithLibrary(library) {
     './provider-checks': {},
     './transcription-endpoint': {},
     './gemini-transcription': {},
+    './gemini-preflight': {},
+    './gemini-limits': {},
     './assistant/providers': {},
     './whisper-models': {},
     './whisper-setup': {},

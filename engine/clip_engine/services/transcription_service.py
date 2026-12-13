@@ -321,7 +321,10 @@ def gemini_reply_words(reply: object) -> dict:
 def _gemini_failure(status: int, code: object) -> "TranscriptionProviderError":
     """A fixed reason for a Gemini error (https://ai.google.dev/gemini-api/docs/api-errors). The
     snake_case code tells a used-up daily quota from a per-minute limit, which share HTTP 429."""
-    if code in ("quota_exceeded", "payment_required") or status == 402:
+    # quota_exceeded is the daily quota (Google's api-errors page); the job stops and continues later.
+    if code == "quota_exceeded":
+        return TranscriptionProviderError("daily_limit", status)
+    if code == "payment_required" or status == 402:
         return TranscriptionProviderError("quota", status)
     # The URL is fixed, so a 404 there is about the model.
     if code == "model_not_found" or status == 404:
@@ -994,7 +997,8 @@ class TranscriptionService:
                 timeout=10, check=True,
             )
             duration = float(result.stdout)
-            if not math.isfinite(duration) or not 0 < duration <= 6 * 3600 + 1:
+            # Up to the 10-hour source cap (config.max_video_duration_seconds), with a second's rounding.
+            if not math.isfinite(duration) or not 0 < duration <= 10 * 3600 + 1:
                 raise ValueError()
             return duration
         except (OSError, ValueError, subprocess.SubprocessError):
@@ -1035,11 +1039,18 @@ class TranscriptionService:
         if os.path.getsize(audio_path) > MAX_TRANSCRIPTION_AUDIO_BYTES:
             raise TranscriptionError("Transcription audio chunk is too large", reason="audio_chunk_too_large")
         audio = base64.b64encode(await asyncio.to_thread(Path(audio_path).read_bytes)).decode("ascii")
+        try:
+            with wave.open(audio_path, "rb") as wav:
+                seconds = wav.getnframes() / float(wav.getframerate() or 16000)
+        except (OSError, EOFError, wave.Error):
+            seconds = GEMINI_CHUNK_SECONDS + 2
+        # Google's estimate: about 25 tokens a second of audio in, about 175 a minute of text out.
+        estimate = int(seconds * 25 + seconds / 60 * 175) + 50
         while True:
             vocabulary = [] if getattr(self, "_gemini_vocabulary_refused", False) else normalize_keyterms(keyterms)
             diarize = bool(getattr(self.settings, "transcription_diarize", False)) and not getattr(self, "_gemini_speakers_refused", False)
             try:
-                reply = await self._post_gemini(gemini_transcription_body(audio, model, language, vocabulary, words=True, diarize=diarize), key)
+                reply = await self._post_gemini(gemini_transcription_body(audio, model, language, vocabulary, words=True, diarize=diarize), key, estimate)
                 break
             except TranscriptionProviderError as error:
                 if error.reason != "bad_request" or not (vocabulary or diarize):
@@ -1050,6 +1061,7 @@ class TranscriptionService:
                 else:
                     logger.warning("Gemini refused the request with speakers; sending it again without them")
                     self._gemini_speakers_refused = True
+                # The fallback request is a request too: it is counted like the first.
         result = gemini_reply_words(reply)
         if result["words"]:
             # As for your endpoint: times clamped to the chunk and made monotonic, so one odd word
@@ -1064,7 +1076,30 @@ class TranscriptionService:
                 result["words"] = normalize_words(result["words"], duration)
         return result
 
-    async def _post_gemini(self, body: dict, key: str) -> object:
+    def _gemini_pacer(self):
+        """The person's own Gemini transcription limits, counted in the file every process shares."""
+        pacer = getattr(self, "_pacer", None)
+        if pacer is None:
+            from clip_engine.services.gemini_limits import GeminiPacer, UsageLedger
+            settings = getattr(self, "settings", None)
+            pacer = GeminiPacer("transcribe", getattr(settings, "gemini_transcription_rpm", 0), getattr(settings, "gemini_transcription_tpm", 0),
+                                getattr(settings, "gemini_transcription_rpd", 0), UsageLedger(getattr(settings, "gemini_usage_log", "") or ""))
+            self._pacer = pacer
+        return pacer
+
+    async def _post_gemini(self, body: dict, key: str, estimate: int = 0) -> object:
+        from clip_engine.services.gemini_limits import DailyLimitReached
+        pacer = self._gemini_pacer()
+        try:
+            sent = await pacer.acquire(estimate)
+        except DailyLimitReached:
+            raise TranscriptionProviderError("daily_limit") from None
+        reply = await self._send_gemini(body, key)
+        usage = reply.get("usage") if isinstance(reply, dict) and isinstance(reply.get("usage"), dict) else {}
+        await pacer.correct(sent, estimate, usage.get("total_input_tokens", usage.get("input_tokens")))
+        return reply
+
+    async def _send_gemini(self, body: dict, key: str) -> object:
         import httpx
         try:
             # An own transport: direct, never a system proxy the network guard would refuse (BUG-003).

@@ -51,6 +51,15 @@ TRANSCRIPTION_ENDPOINT_ERRORS = {
     "missing_word_timestamps": "Transcription endpoint returned no word timestamps",
 }
 
+# The final review by Gemini Decision 1 (services/gemini_decision.py): failures that stop the job.
+GEMINI_DECISION_ERRORS = {
+    "daily_limit": "Gemini Decision 1 daily limit reached",
+    "auth": "Gemini Decision 1 rejected the API key",
+    "model_not_found": "Gemini Decision 1 is not available for this key",
+    "quota": "Gemini Decision 1 quota or credit is used up",
+    "unusable": "Gemini Decision 1 answers could not be used",
+}
+
 # Speech to text → Gemini. bridge/bridge_runner.py turns each into the message and hint the job page shows.
 TRANSCRIPTION_GEMINI_ERRORS = {
     "auth": "Gemini transcription rejected the API key",
@@ -65,6 +74,7 @@ TRANSCRIPTION_GEMINI_ERRORS = {
     "invalid_response": "Gemini transcription returned an unusable response",
     "response_too_large": "Gemini transcription returned an unusable response",
     "missing_word_timestamps": "Gemini transcription returned no word timestamps",
+    "daily_limit": "Gemini transcription daily limit reached",
 }
 
 # Planning failures from Gemini or an OpenAI-compatible endpoint, by the
@@ -209,6 +219,8 @@ def safe_processing_error(error: Exception) -> str:
         return NO_CLIP_CANDIDATES_MESSAGE
     if type(error).__name__ == "VisualPlanningUnsupportedError":
         return "Selected planner requires a video with speech"
+    if type(error).__name__ == "GeminiDecisionError":
+        return GEMINI_DECISION_ERRORS.get(getattr(error, "reason", None), "Gemini Decision 1 review failed")
     reason = ai_provider_reason(error)
     if reason:
         return AI_PROVIDER_ERRORS[reason]
@@ -269,6 +281,9 @@ def safe_failure_code(error: Exception) -> str:
         return f'planning.{error.reason}' if error.reason else 'planning.no_candidates'
     if type(error).__name__ == "VisualPlanningUnsupportedError":
         return "planning.images_unsupported"
+    if type(error).__name__ == "GeminiDecisionError":
+        reason = getattr(error, "reason", None)
+        return f"review.{reason}" if reason in GEMINI_DECISION_ERRORS else "review.failed"
     reason = ai_provider_reason(error)
     if reason:
         return f"planning.ai_{reason}"
@@ -284,7 +299,7 @@ def safe_failure_code(error: Exception) -> str:
             "response_too_large", "source_missing", "audio_extraction_failed",
             "audio_extraction_empty", "audio_missing", "translation_unsupported",
             "audio_duration_unknown", "audio_chunk_failed", "audio_chunk_too_large",
-            "missing_word_timestamps", "saved_transcript_unusable", "endpoint_missing", "too_large", "model_not_found", *LOCAL_WHISPER_ERRORS,
+            "missing_word_timestamps", "saved_transcript_unusable", "endpoint_missing", "too_large", "model_not_found", "daily_limit", *LOCAL_WHISPER_ERRORS,
         }:
             return f"transcription.{reason}"
         return "transcription.unknown"
@@ -321,6 +336,7 @@ def safe_job_error_text(error: str | None) -> str | None:
         "Video render failed",
         *LOCAL_WHISPER_ERRORS.values(),
         *TRANSCRIPTION_GEMINI_ERRORS.values(),
+        *GEMINI_DECISION_ERRORS.values(), "Gemini Decision 1 review failed",
         *AI_PROVIDER_ERRORS.values(),
         *OPENROUTER_ERRORS.values(),
         UNUSABLE_PLAN_ERROR,

@@ -485,6 +485,7 @@ export function createBridgeClipTools(host: ToolHost): AssistantToolSpec[] {
           transcription: settings.transcriptionSource === 'local' ? `Local Whisper (${settings.localWhisperMode === 'server' ? 'server' : settings.localWhisperModel})`
             : settings.transcriptionSource === 'endpoint' ? `Your endpoint (${settings.transcriptionEndpointModel || 'no model set'})`
               : settings.transcriptionSource === 'gemini' ? `Gemini (${settings.geminiTranscriptionModel})` : 'Cloud (OpenRouter)',
+          finalReview: settings.geminiDecisionReview === 'on' ? 'Gemini Decision 1 after the AI review' : 'off',
           readyToMakeClips: gaps.length === 0,
           stillNeeded: gaps.map((gap) => gap.message),
           openrouterKeySaved: Boolean(settings.openrouterApiKey),
@@ -1388,6 +1389,7 @@ export function createBridgeClipTools(host: ToolHost): AssistantToolSpec[] {
           ...(settings.transcriptionSource === 'local' ? { localWhisperMode: settings.localWhisperMode, localWhisperModel: settings.localWhisperModel } : {}),
           ...(settings.transcriptionSource === 'endpoint' ? { transcriptionEndpointModel: settings.transcriptionEndpointModel } : {}),
           ...(settings.transcriptionSource === 'gemini' ? { geminiTranscriptionModel: settings.geminiTranscriptionModel } : {}),
+          geminiDecisionReview: settings.geminiDecisionReview,
           ...(settings.aiProvider === 'gemini' ? { geminiModel: settings.geminiModel } : {}),
           ...(settings.aiProvider === 'openai-compatible' ? { openaiCompatibleModel: settings.openaiCompatibleModel } : {}),
           ...(settings.aiProvider === 'claude-plan' ? { claudePlanModel: settings.claudePlanModel, claudePlanEffort: settings.claudePlanEffort } : {}),

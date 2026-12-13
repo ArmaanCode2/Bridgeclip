@@ -427,7 +427,7 @@ class BridgeTests(unittest.TestCase):
         cases = {
             "Unsupported Twitch source": "Choose a public, completed Twitch VOD.",
             "Twitch VOD is not completed": "This Twitch video is still live or processing.",
-            "Twitch VOD duration is invalid or too long": "This Twitch video has no usable duration or exceeds the six hour limit.",
+            "Twitch VOD duration is invalid or too long": "This Twitch video has no usable duration or exceeds the ten hour limit.",
             "Twitch VOD unavailable": "The Twitch VOD could not be downloaded.",
         }
         for error, message in cases.items():
@@ -629,6 +629,16 @@ class ProviderConfigurationTests(unittest.TestCase):
                 self.assertNotIn("OpenRouter", failure["message"] + failure["hint"])
         jev = bridge.describe_failure("No clips were approved because Jev review was unavailable for every candidate (3 of 3).")
         self.assertEqual(jev["message"], "Jev review was unavailable, so no clips were exported.")
+
+    def test_the_final_review_needs_the_gemini_key_only_in_a_run_that_reviews(self):
+        base = dict(openrouter_api_key="k", gemini_decision_enabled=True)
+        self.assertEqual(bridge.missing_configuration(self.settings(**base), reviews=True), ["GEMINI_API_KEY"])
+        self.assertEqual(bridge.missing_configuration(self.settings(**base, gemini_api_key="g"), reviews=True), [])
+        self.assertEqual(bridge.missing_configuration(self.settings(**base)), [])
+        self.assertEqual(bridge.missing_configuration(self.settings(openrouter_api_key="k"), reviews=True), [])
+        # Named once when Gemini also picks the clips.
+        self.assertEqual(bridge.missing_configuration(self.settings(ai_provider="gemini", transcription_source="local", gemini_decision_enabled=True), reviews=True),
+                         ["GEMINI_API_KEY"])
 
     def test_existing_openrouter_failures_are_unchanged(self):
         self.assertEqual(bridge.describe_failure("Transcription authentication failed")["message"],

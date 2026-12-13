@@ -10,6 +10,7 @@ import { registerIpcHandlers } from './ipc-handlers'
 import { initAutoUpdater, installingUpdate } from './auto-updater'
 import { restartBlocker, restartStops } from './restart-checks'
 import { logger, getLogFilePath, errorSummary } from './logger'
+import { pruneUsageLog } from './gemini-limits'
 import { authorizeMedia, isAudioPath, isLongformAuthorized, isTrustedExternalUrl, openAuthorizedAudio, openAuthorizedMedia } from './security'
 import { loadSettings } from './settings-store'
 import { cleanStaleWorkspaces, stopAllJobsForQuit } from './pipeline-runner'
@@ -322,6 +323,8 @@ app.whenReady().then(() => {
   } catch (error) {
     logger.warn('cli.ledger.unavailable', errorSummary(error))
   }
+  // Before any job: the Gemini usage file keeps only the last three days, so each request reads little.
+  pruneUsageLog()
   registerIpcHandlers(() => mainWindow)
   assistant = registerAssistant(() => mainWindow)
   stopAutomations = startAutomationScheduler()

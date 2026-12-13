@@ -94,6 +94,14 @@ export interface ClipSettings extends JevThresholdSettings {
   transcriptionEndpointConfigured: boolean
   /** Gemini under Speech to text: the transcription model. It uses the Gemini key (geminiConfigured). */
   geminiTranscriptionModel: string
+  /** The person's Gemini limits as typed (whole numbers, empty for none), and the Gemini Decision 1 review ('on'/'off'). */
+  geminiTranscriptionRpm: string
+  geminiTranscriptionTpm: string
+  geminiTranscriptionRpd: string
+  geminiDecisionReview: string
+  geminiDecisionRpm: string
+  geminiDecisionTpm: string
+  geminiDecisionRpd: string
   /** Saved keys this computer could not decrypt, by name; they need entering again. */
   unreadableKeys: string[]
   localWhisperMode: LocalWhisperMode
@@ -251,6 +259,8 @@ export interface BridgeClipAPI {
     checkLocalWhisper: () => Promise<LocalWhisperStatus>
     /** Sends the 6-second speech clip to the saved transcription endpoint and checks every word comes back timed. */
     testTranscriptionEndpoint: () => Promise<TranscriptionTestResult>
+    /** Requests sent to Gemini today (Pacific), by model, and when the day's limits reset ("1:30 PM"). */
+    geminiUsage: () => Promise<{ transcribe: number; decision: number; resetTime: string }>
     /** Why the settings file can't be loaded, with where it is; null when it loads. */
     fileProblem: () => Promise<{ path: string; problem: string } | null>
     showFile: () => Promise<void>
@@ -316,6 +326,8 @@ export interface BridgeClipAPI {
   job: {
     /** Queues a clipping run; it starts right away when a slot is free (`queued: false`). */
     start: (config: ClipJobRequest) => Promise<{ jobId?: string; queued?: boolean; job?: JobSnapshot; error?: string }>
+    /** Whether today's Gemini transcription requests cover this local video: null when they do or it can't be told. */
+    geminiPreflight: (config: ClipJobRequest) => Promise<{ needed: number; remaining: number; limit: number; resetsAt: number; resetTime: string } | null>
     /** Queues a failed or cancelled job again from its saved transcript, with the current Settings. */
     resume: (jobId: string) => Promise<{ jobId?: string; queued?: boolean; job?: JobSnapshot; error?: string }>
     /** Starts a run from an earlier session again with the options its folder saved. */
@@ -664,6 +676,7 @@ const api: BridgeClipAPI = {
     testAiProvider: (provider, presetId) => ipcRenderer.invoke('settings:testAiProvider', provider, presetId),
     checkLocalWhisper: () => ipcRenderer.invoke('settings:checkLocalWhisper'),
     testTranscriptionEndpoint: () => ipcRenderer.invoke('settings:testTranscriptionEndpoint'),
+    geminiUsage: () => ipcRenderer.invoke('settings:geminiUsage'),
     fileProblem: () => ipcRenderer.invoke('settings:fileProblem'),
     showFile: () => ipcRenderer.invoke('settings:showFile'),
     setAside: () => ipcRenderer.invoke('settings:setAside'),
@@ -708,6 +721,7 @@ const api: BridgeClipAPI = {
   },
   job: {
     start: (config) => ipcRenderer.invoke('job:start', config),
+    geminiPreflight: (config) => ipcRenderer.invoke('job:geminiPreflight', config),
     resume: (jobId) => ipcRenderer.invoke('job:resume', jobId),
     rerun: (jobId) => ipcRenderer.invoke('job:rerun', jobId),
     cancel: (jobId) => ipcRenderer.invoke('job:cancel', jobId),

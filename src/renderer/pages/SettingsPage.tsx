@@ -1,4 +1,5 @@
 import { JevSettings } from '../components/JevSettings'
+import { GeminiDecisionSettings } from '../components/GeminiLimits'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowUpRight, BookA, Check, ChevronDown, Cpu, Crop, FolderOpen, Gavel, Github, History, Info, KeyRound, Loader2, RefreshCw, ScrollText, SlidersHorizontal, Sparkles } from 'lucide-react'
 import { useSettingsStore } from '../store/use-settings-store'
@@ -246,6 +247,8 @@ export function SettingsPage({ showUpdates = 0 }: { showUpdates?: number }): Rea
           </Section>
 
           <JevSettings />
+
+          <GeminiDecisionSettings commit={commitProvider} />
 
           <Section id="vocabulary">
             <PanelHeader

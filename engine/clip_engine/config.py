@@ -630,6 +630,17 @@ class Settings(BaseSettings):
     transcription_source: Literal["cloud", "endpoint", "gemini", "local"] = "cloud"
     # "gemini" only: the transcription model, separate from gemini_model, which plans clips.
     gemini_transcription_model: str = "gemini-transcribe-1"
+    # The person's own Gemini limits (services/gemini_limits.py): requests and tokens per minute and
+    # requests per Pacific day, 0 for none. Every process counts in the file gemini_usage_log names.
+    gemini_transcription_rpm: int = Field(default=0, ge=0)
+    gemini_transcription_tpm: int = Field(default=0, ge=0)
+    gemini_transcription_rpd: int = Field(default=0, ge=0)
+    # A clip the AI review passes must also pass Gemini Decision 1 (services/gemini_decision.py).
+    gemini_decision_enabled: bool = False
+    gemini_decision_rpm: int = Field(default=0, ge=0)
+    gemini_decision_tpm: int = Field(default=0, ge=0)
+    gemini_decision_rpd: int = Field(default=0, ge=0)
+    gemini_usage_log: str = ""
     # "endpoint" only. The key may be empty for a service that needs none.
     transcription_endpoint_url: str = ""
     transcription_endpoint_api_key: Optional[str] = None
@@ -934,7 +945,7 @@ class Settings(BaseSettings):
 
     @property
     def max_video_duration_seconds(self) -> int:
-        return 21600  # 6 hours max (credit-guarded in API)
+        return 36000  # 10 hours max (raised from 6 at the user's request, 2026-12-13)
 
     # yt-dlp Configuration
     @property
@@ -947,7 +958,7 @@ class Settings(BaseSettings):
 
     @property
     def max_download_duration_seconds(self) -> int:
-        return 21600  # 6 hours max (credit-guarded in API)
+        return 36000  # 10 hours max (raised from 6 at the user's request, 2026-12-13)
 
     # Transcription uses OpenRouter, the person's own endpoint, Gemini, or Whisper running on this computer.
     @property

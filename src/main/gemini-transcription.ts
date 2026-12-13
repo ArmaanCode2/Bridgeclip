@@ -5,6 +5,7 @@ import {
   type ProviderCheck, type TranscriptionTestResult
 } from '../shared/providers'
 import { readResponseText } from './http-response'
+import { GeminiDailyLimitError, TRANSCRIBE_TOKENS_PER_SECOND, correctGeminiRequest, limitNumber, reserveGeminiRequest, resetTime, type GeminiLimits } from './gemini-limits'
 import { getEnginePath } from './pipeline-runner'
 import { vocabularyTerms, type AppSettings } from './settings-store'
 import { HEARD_SHARE, SPEECH_CHECK_SECONDS, heardCount, timedWords, type TimedWord } from './transcription-endpoint'
@@ -17,6 +18,7 @@ import { HEARD_SHARE, SPEECH_CHECK_SECONDS, heardCount, timedWords, type TimedWo
  */
 
 export type GeminiTranscriptionSettings = Pick<AppSettings, 'geminiApiKey' | 'geminiTranscriptionModel' | 'customVocabulary'>
+  & Partial<Pick<AppSettings, 'geminiTranscriptionRpm' | 'geminiTranscriptionTpm' | 'geminiTranscriptionRpd'>>
 
 /** A transcription model may take a while to load; the spoken clip is 6 seconds. */
 const TEST_TIMEOUT_MS = 120_000
@@ -53,7 +55,34 @@ function modelOf(settings: GeminiTranscriptionSettings): { model: string } | { e
   return { model }
 }
 
-async function postToGemini(key: string, body: Record<string, unknown>, timeoutMs: number, fetcher: typeof fetch = fetch): Promise<Response> {
+/** The person's own limits, kept with the engine in one shared file (gemini-limits.ts). */
+function limitsOf(settings: GeminiTranscriptionSettings): GeminiLimits {
+  return { rpm: limitNumber(settings.geminiTranscriptionRpm), tpm: limitNumber(settings.geminiTranscriptionTpm), rpd: limitNumber(settings.geminiTranscriptionRpd) }
+}
+
+/** A WAV's tokens as Google estimates them: about 25 a second of audio (16 kHz mono 16-bit is 32,000 bytes a second). */
+const tokensFor = (audioBase64: string): number => Math.round((audioBase64.length * 3 / 4) / 32_000 * TRANSCRIBE_TOKENS_PER_SECOND) + 50
+
+const dailyLimitText = (error: GeminiDailyLimitError): string =>
+  `You’ve used today’s Gemini transcription limit of ${error.limit} requests. It resets at ${resetTime(error.resetsAt)}.`
+
+/** One request, counted against the person's limits first; Google's own token count corrects the estimate. */
+async function postToGemini(key: string, body: Record<string, unknown>, timeoutMs: number, fetcher: typeof fetch = fetch, limits?: GeminiLimits): Promise<Response> {
+  const audio = ((body.input as { data?: string }[] | undefined)?.[0]?.data) ?? ''
+  const estimate = tokensFor(audio)
+  const sent = await reserveGeminiRequest('transcribe', limits ?? { rpm: 0, tpm: 0, rpd: 0 }, estimate)
+  const response = await sendToGemini(key, body, timeoutMs, fetcher)
+  if (response.ok) {
+    try {
+      void response.clone().json().then((reply: { usage?: { total_input_tokens?: unknown } }) => {
+        correctGeminiRequest('transcribe', sent, estimate, reply?.usage?.total_input_tokens)
+      }, () => {})
+    } catch { /* A body already read can't be cloned; the estimate stands. */ }
+  }
+  return response
+}
+
+async function sendToGemini(key: string, body: Record<string, unknown>, timeoutMs: number, fetcher: typeof fetch = fetch): Promise<Response> {
   return fetcher(GEMINI_INTERACTIONS_URL, {
     method: 'POST',
     body: JSON.stringify(body),
@@ -137,8 +166,9 @@ export async function transcribeWithGemini(settings: GeminiTranscriptionSettings
   const vocabulary = vocabularyTerms(settings.customVocabulary)
   const send = async (terms: readonly string[]): Promise<Response> => {
     try {
-      return await postToGemini(key, geminiTranscriptionBody(audio, target.model, undefined, terms, { words: false, diarize: false }), PART_TIMEOUT_MS, deps.fetch)
-    } catch {
+      return await postToGemini(key, geminiTranscriptionBody(audio, target.model, undefined, terms, { words: false, diarize: false }), PART_TIMEOUT_MS, deps.fetch, limitsOf(settings))
+    } catch (error) {
+      if (error instanceof GeminiDailyLimitError) throw new Error(dailyLimitText(error))
       throw new Error('Gemini could not be reached to transcribe this clip. Check your internet connection.')
     }
   }
@@ -193,7 +223,7 @@ export async function testGeminiTranscription(settings: GeminiTranscriptionSetti
   let speakersRefused = false
   try {
     const send = (diarize: boolean): Promise<Response> =>
-      postToGemini(key, geminiTranscriptionBody(sample.toString('base64'), target.model, 'en', [], { words: true, diarize }), TEST_TIMEOUT_MS, deps.fetch)
+      postToGemini(key, geminiTranscriptionBody(sample.toString('base64'), target.model, 'en', [], { words: true, diarize }), TEST_TIMEOUT_MS, deps.fetch, limitsOf(settings))
     response = await send(true)
     if (response.status === 400) {
       await response.body?.cancel().catch(() => {})
@@ -201,6 +231,10 @@ export async function testGeminiTranscription(settings: GeminiTranscriptionSetti
       speakersRefused = response.ok
     }
   } catch (error) {
+    if (error instanceof GeminiDailyLimitError) {
+      const message = dailyLimitText(error)
+      return result(false, message, [{ id: 'server', state: 'warning', message }])
+    }
     const timedOut = error instanceof Error && error.name === 'TimeoutError'
     const message = timedOut ? 'Gemini didn’t answer within 2 minutes.' : 'Gemini could not be reached. Check your internet connection.'
     return result(false, message, [{ id: 'server', state: 'failed', message }])

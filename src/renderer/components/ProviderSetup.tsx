@@ -242,7 +242,7 @@ export function ProviderPicker({ commit, compact = false }: { commit: CommitSett
  * A text setting that checks itself, then saves when you leave the field, on a page shortcut and
  * before the window closes (BUG-062). Errors show under it.
  */
-function TextSetting({ label, hint, value, placeholder, mono = true, validate, commit, suggestions }: {
+export function TextSetting({ label, hint, value, placeholder, mono = true, validate, commit, suggestions }: {
   label: string
   hint?: string
   value: string
@@ -795,6 +795,8 @@ function GeminiTranscriptionFields({ commit, keys }: { commit: CommitSettings; k
         validate={validateModel}
         commit={(value) => commit({ geminiTranscriptionModel: value })}
       />
+      <GeminiLimitFields model="transcribe" commit={commit} free={{ rpm: 30, tpm: 100_000, rpd: 300 }}
+        keys={{ rpm: 'geminiTranscriptionRpm', tpm: 'geminiTranscriptionTpm', rpd: 'geminiTranscriptionRpd' }} />
       <TestTranscription keys={keys} />
     </div>
   )
@@ -963,6 +965,58 @@ export function TranscriptionSettings({ commit, keys, compact = false }: { commi
         </div>
       )}
       {error && <p role="alert" className="text-xs text-danger">{error}</p>}
+    </div>
+  )
+}
+
+/**
+ * The person's own Gemini limits (requests and tokens per minute, requests per day) for one model, and how
+ * many requests it has sent today. BridgeClip waits to keep the per-minute limits and stops a job when the
+ * day's requests are used; it can then continue from its transcript after the reset.
+ */
+
+type LimitKeys = { rpm: 'geminiTranscriptionRpm' | 'geminiDecisionRpm'; tpm: 'geminiTranscriptionTpm' | 'geminiDecisionTpm'; rpd: 'geminiTranscriptionRpd' | 'geminiDecisionRpd' }
+
+const validLimit = (value: string): string | null =>
+  value === '' || (/^\d{1,9}$/.test(value) && Number(value) >= 1) ? null : 'Use a whole number from 1, or leave it empty for no limit.'
+
+export function GeminiLimitFields({ model, keys, free, commit }: {
+  model: 'transcribe' | 'decision'
+  keys: LimitKeys
+  /** Google's free-tier limits for this model, shown as examples. */
+  free: { rpm: number; tpm: number; rpd: number }
+  commit: CommitSettings
+}): React.JSX.Element {
+  const rpm = useSettingsStore((s) => s[keys.rpm])
+  const tpm = useSettingsStore((s) => s[keys.tpm])
+  const rpd = useSettingsStore((s) => s[keys.rpd])
+  const [usage, setUsage] = useState<{ used: number; resetTime: string } | null>(null)
+  useEffect(() => {
+    let current = true
+    const read = (): void => {
+      getApi().settings.geminiUsage().then((today) => { if (current) setUsage({ used: today[model], resetTime: today.resetTime }) }, () => {})
+    }
+    read()
+    const timer = setInterval(read, 60_000)
+    return () => { current = false; clearInterval(timer) }
+  }, [model, rpd])
+  const number = (value: number): string => value.toLocaleString('en-US')
+  return (
+    <div className="space-y-2">
+      <p className="text-xs text-ink-subtle">
+        Your Gemini limits for this model, from Google AI Studio. BridgeClip waits to stay under the per-minute limits, and stops a job when today’s
+        requests run out, keeping its transcript so it can continue after the reset. Leave a box empty for no limit.
+      </p>
+      <div className="grid gap-2 sm:grid-cols-3">
+        <TextSetting label="Requests per minute" hint={`Free tier: ${number(free.rpm)}.`} value={rpm} placeholder={String(free.rpm)} validate={validLimit} commit={(value) => commit({ [keys.rpm]: value })} />
+        <TextSetting label="Tokens per minute" hint={`Free tier: ${number(free.tpm)}.`} value={tpm} placeholder={String(free.tpm)} validate={validLimit} commit={(value) => commit({ [keys.tpm]: value })} />
+        <TextSetting label="Requests per day" hint={`Free tier: ${number(free.rpd)}. Resets at midnight Pacific time.`} value={rpd} placeholder={String(free.rpd)} validate={validLimit} commit={(value) => commit({ [keys.rpd]: value })} />
+      </div>
+      {usage && (
+        <p role="status" className="text-2xs text-ink-subtle">
+          Used today: {number(usage.used)}{rpd ? ` of ${number(Number(rpd))}` : ''} requests. Resets at {usage.resetTime}.
+        </p>
+      )}
     </div>
   )
 }

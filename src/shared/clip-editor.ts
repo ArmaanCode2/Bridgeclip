@@ -77,7 +77,7 @@ export const EDITOR_REVISION_CONFLICT = 'This project changed. Reopen it before 
 /** Fixed worker failure codes (see bridge/editor_runner.py); no tool output crosses the bridge. */
 export const editorErrorCodes = ['duration', 'geometry', 'audio', 'invalid', 'project_changed', 'invalid_edit', 'not_ready',
   'source_missing', 'source_incompatible', 'render_failed', 'scan_too_long', 'review_unavailable', 'engine_unavailable',
-  'cancelled', 'timeout'] as const
+  'gemini_decision', 'cancelled', 'timeout'] as const
 export type EditorErrorCode = typeof editorErrorCodes[number]
 export function isEditorErrorCode(value: unknown): value is EditorErrorCode {
   return typeof value === 'string' && (editorErrorCodes as readonly string[]).includes(value)
@@ -115,6 +115,7 @@ export function editorFailureMessage(action: Exclude<EditorOperation, 'save'>, c
   }
   if (action === 'review') {
     return code === 'review_unavailable' ? 'The AI review could not check this edit. Use Test connection in Settings → AI & transcription, then try again. Your previous review is preserved.'
+      : code === 'gemini_decision' ? 'Gemini Decision 1 could not give its final review: today’s limit is used, or your Gemini key or its access to the model failed. Check Settings, or turn off Final review by Gemini Decision 1. Your previous review is preserved.'
       : code === 'cancelled' ? 'Review cancelled. Your previous review is preserved.'
       : code && common[code] ? `${common[code]} Your previous review is preserved.`
       : 'Review stopped or failed. Your previous review is preserved. Try again.'

@@ -88,6 +88,7 @@ def turned_down_unreachable(report) -> bool:
     if trace.get('status') != 'rejected' or not attempts:
         return False
     last = attempts[-1]
+    # Not the final review's: it already waited out 50 s of retries, and has no breaker to wait on here.
     return any((judgment or {}).get('status') == 'unavailable' for judgment in (last.get('judgment'), last.get('policy_judgment')))
 
 
@@ -136,6 +137,17 @@ def no_approved_clips_message(reports):
         return (f'No clips were approved because Jev review was unavailable for every candidate ({unavailable} of {len(reports)}). '
                 'This does not establish that the video has no suitable clips. No clip was forced. '
                 'Retry later, ' + TURN_OFF_JEV)
+    # Every candidate the AI review passed, the final review (Gemini Decision 1) turned down.
+    final = [(((report.get('coherence') or {}).get('attempts') or [{}])[-1] or {}).get('reason') for report in reports]
+    if reports and all(reason in ('decision_rejected', 'decision_unavailable') for reason in final):
+        if 'decision_unavailable' in final:
+            missed = final.count('decision_unavailable')
+            return (f'No clips were approved. Your AI review passed {len(reports)} candidates, but Gemini Decision 1 could not review '
+                    f'{missed} of them (it was unavailable or refused the request). This does not establish that the video has no '
+                    'suitable clips. No clip was forced. Retry later, or turn off Final review by Gemini Decision 1 in Settings.')
+        return (f'No clips were approved. Your AI review passed {len(reports)} of {len(reports)} candidates, and Gemini Decision 1 turned down '
+                'each of them in the final review. No clip was forced. Inspect transcript & edits in Jobs for its answers, or turn off '
+                'Final review by Gemini Decision 1 in Settings and re-run.')
     # Only when the review read none of them: a few unreadable candidates among ones judged on their
     # merits are not why the run produced nothing.
     if reports and too_long + no_speech == len(reports):
@@ -220,6 +232,9 @@ class CoherenceReviewer:
         self.source_context = None
         self.repair_requests = 0
         self.repair_cost = 0.0
+        # The final review: a clip this review passes must also pass Gemini Decision 1, when it is on.
+        from clip_engine.services.gemini_decision import decision_for
+        self.decision = decision_for(settings)
 
     def trace(self, report):
         trace = report.setdefault('coherence', {'status': 'pending', 'policy': 'coherence-v9',
@@ -278,9 +293,22 @@ class CoherenceReviewer:
         visual_missing = visual_unreviewed and self.visual_observer is not None and not budget_spent
         accepted = bool(not visual_missing and judgment and policy and policy['status'] == 'success'
                         and approved({'status': judgment['status'], 'answers': {**judgment.get('answers', {}), **policy['answers']}}, [k for k in CLIP_QUESTIONS if k != 'evidence'], self.policy['threshold'], self.policy))
+        # The final review: Gemini Decision 1 on the same checks and pass marks, only for a clip passed above.
+        # Its limits or a refused key raise GeminiDecisionError, which stops the job.
+        # Only the candidate check, where a clip is chosen: the re-checks while rendering (after cuts, repairs,
+        # fallbacks) stay with the AI review, so a render never stops halfway on Gemini's limits.
+        decision = None
+        if accepted and self.decision is not None and stage == 'candidate':
+            decision = await self.decision.evaluate(state, CLIP_QUESTIONS)
+            accepted = decision['status'] == 'success' and approved(decision, [k for k in CLIP_QUESTIONS if k != 'evidence'], self.policy['threshold'], self.policy)
+        reason = ('approved' if accepted else 'missing_transcript' if not has_speech else 'needs_visual_evidence' if visual_missing and bounded
+                  else ('decision_rejected' if decision['status'] == 'success' else 'decision_unavailable') if decision is not None
+                  else self._unapproved_reason(judgment, policy))
         attempt = {'stage': stage, 'keeps': [list(p) for p in keeps],
             'decision': 'accept' if accepted else 'reject', 'evidence': state if bounded else {'title': title or '', 'retained_dialogue': '[Evidence exceeds review limit]'},
-            'judgment': judgment, 'policy_judgment': policy, 'reason': 'approved' if accepted else 'missing_transcript' if not has_speech else 'needs_visual_evidence' if visual_missing and bounded else self._unapproved_reason(judgment, policy)}
+            'judgment': judgment, 'policy_judgment': policy, 'reason': reason}
+        if decision is not None:
+            attempt['decision_judgment'] = decision
         if visual_unreviewed and not visual_missing:
             attempt['advisory'] = 'visual_context_budget_exhausted' if budget_spent else 'visual_context_not_reviewed'
         self.trace(report)['attempts'].append(attempt)
@@ -297,6 +325,10 @@ class CoherenceReviewer:
             if await self.judge(segment.summary, keeps, report, 'candidate'):
                 trace.update(status='accepted', accepted_interval=list(keeps[0]))
                 return True
+            # The AI review passed it and the final review didn't: a repair guided by checks that passed has nothing to fix.
+            if trace['attempts'][-1]['reason'] in ('decision_rejected', 'decision_unavailable'):
+                trace['reason'] = trace['attempts'][-1]['reason']
+                break
             # Disabled/unavailable providers cannot certify a repair, so do not spend on one.
             last = trace['attempts'][-1]['judgment']
             policy = trace['attempts'][-1].get('policy_judgment')

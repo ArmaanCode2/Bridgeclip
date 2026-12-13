@@ -206,7 +206,8 @@ export async function getJobOutput(outputDir: string, libraryDir = outputDir): P
   }
 }
 
-async function getVideoDurationSeconds(videoPath: string): Promise<number | null> {
+/** A local video's length in seconds (ffprobe), or null. */
+export async function getVideoDurationSeconds(videoPath: string): Promise<number | null> {
   try {
     const { stdout } = await execFileAsync(
       resolveBinary('ffprobe'),
@@ -228,7 +229,7 @@ async function getVideoDurationSeconds(videoPath: string): Promise<number | null
  */
 export async function generateThumbnail(videoPath: string, seekSeconds?: number): Promise<string | null> {
   if (!/\.(mp4|m4v|mkv|webm|mov|avi|flv)$/i.test(videoPath)) return null
-  if (seekSeconds !== undefined && (!Number.isFinite(seekSeconds) || seekSeconds < 0 || seekSeconds > 6 * 60 * 60)) return null
+  if (seekSeconds !== undefined && (!Number.isFinite(seekSeconds) || seekSeconds < 0 || seekSeconds > 10 * 60 * 60)) return null
   let source: string
   let sourceStat: ReturnType<typeof statSync>
   try {
@@ -249,7 +250,7 @@ export async function generateThumbnail(videoPath: string, seekSeconds?: number)
 
   if (seekTo === null) {
     const duration = await getVideoDurationSeconds(source)
-    if (duration !== null && duration > 6 * 60 * 60) return null
+    if (duration !== null && duration > 10 * 60 * 60) return null
     if (duration && duration > 0.5) {
       seekTo = Math.min(duration * 0.5, duration - 0.1)
     } else {

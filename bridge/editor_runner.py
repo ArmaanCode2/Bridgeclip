@@ -14,7 +14,7 @@ ACTIONS = ('review', 'export', 'replace-source', 'scan-cameras')
 # in src/shared/clip-editor.ts. Only these codes cross the bridge.
 ERROR_CODES = frozenset({'duration', 'geometry', 'audio', 'invalid', 'project_changed', 'invalid_edit', 'not_ready',
     'source_missing', 'source_incompatible', 'render_failed', 'scan_too_long', 'review_unavailable', 'engine_unavailable',
-    'cancelled'})
+    'gemini_decision', 'cancelled'})
 
 
 def failure_code(error):

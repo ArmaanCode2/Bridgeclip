@@ -1,5 +1,5 @@
 import { normalizeVideoSource, twitchSourceError, twitchVodId } from '../../shared/video-source'
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ArrowLeft, ArrowRight, Check, CheckCircle2, Clock3, ListVideo, Minus, Plus, Sparkles } from 'lucide-react'
 import { cn, MOD_KEY, parseTimecode, sourceLabel } from '../lib/utils'
 import { getApi } from '../lib/ipc'
@@ -23,6 +23,7 @@ import { useModelStore } from '../store/use-model-store'
 import { useSettingsStore } from '../store/use-settings-store'
 import { ModelPicker } from './ModelPicker'
 import { WorkflowPicker } from './WorkflowPicker'
+import { ConfirmDialog } from './ui/ConfirmDialog'
 
 const DURATIONS = DURATION_OPTIONS
 
@@ -136,8 +137,28 @@ export function JobForm({ onSubmit, onViewJob, blockedReason, submitting, classN
   const stepValid = videoValid && (step !== 'clips' || modelsValid)
   const canSubmit = videoValid && modelsValid && !blockedReason && !submitting && !draft.started
 
+  // Gemini transcription with a daily limit: a local video that needs more requests than are left today is
+  // started only after the person agrees; it then stops when they run out and continues from its transcript.
+  const [budget, setBudget] = useState<{ request: ClipJobRequest; needed: number; remaining: number; limit: number; resetTime: string } | null>(null)
+  const closeBudget = useCallback(() => setBudget(null), [])
+  // While the check runs (ffprobe can take seconds), a second click or Ctrl+Enter starts nothing.
+  const checking = useRef(false)
+  // A check that ends just after another one started a job must not start a second (one start per 3 s).
+  const submittedAt = useRef(0)
+  const startOnce = (request: ClipJobRequest): void => {
+    if (Date.now() - submittedAt.current < 3000) return
+    submittedAt.current = Date.now()
+    onSubmit(request)
+  }
   const submit = (): void => {
-    if (canSubmit) onSubmit(buildJobRequest(draft, trim, aiProvider, transcriptionSource))
+    if (!canSubmit || checking.current || budget) return
+    const request = buildJobRequest(draft, trim, aiProvider, transcriptionSource)
+    if (transcriptionSource !== 'gemini') { onSubmit(request); return }
+    checking.current = true
+    void getApi().job.geminiPreflight(request).then(
+      (check) => { if (check) setBudget({ request, ...check }); else startOnce(request) },
+      () => startOnce(request)
+    ).finally(() => { checking.current = false })
   }
 
   // ⌘↵ / Ctrl+↵ generates only once a video and workflow are chosen.
@@ -165,6 +186,23 @@ export function JobForm({ onSubmit, onViewJob, blockedReason, submitting, classN
 
   return (
     <div className={cn('space-y-3', className)}>
+      {budget && (
+        <ConfirmDialog
+          onClose={closeBudget}
+          request={{
+            title: 'Not enough Gemini requests left today',
+            body: (
+              <>
+                <span className="block">This video needs about {budget.needed} Gemini transcription requests, and {budget.remaining} of your {budget.limit} are left today. The limit resets at {budget.resetTime}.</span>
+                <span className="mt-2 block">If you start now, transcription stops when today’s requests run out. Whatever it transcribed is kept, and after the reset you can continue from it.</span>
+              </>
+            ),
+            confirmLabel: 'Start anyway',
+            tone: 'primary',
+            onConfirm: () => onSubmit(budget.request)
+          }}
+        />
+      )}
       <Stepper current={step} reachable={videoValid ? WIZARD_STEPS.length - 1 : 0} onSelect={goTo} />
 
       {step === 'captions' && draft.workflow === 'review' && (

@@ -1,4 +1,5 @@
 import { JEV_DEFAULTS, JEV_FEATURE_DEFAULTS, type JevThresholdSettings } from '../shared/jev-settings'
+import { GEMINI_USAGE_LOG_FILE, limitNumber } from '../shared/gemini-day'
 import {
   AGY_PLAN_MODEL_ID, AI_PROVIDERS, CLAUDE_PLAN_EFFORTS, CLAUDE_PLAN_MODELS, DEFAULT_AGY_PLAN_MODEL, DEFAULT_CLAUDE_PLAN_EFFORT, DEFAULT_CLAUDE_PLAN_MODEL, DEFAULT_GEMINI_MODEL,
   DEFAULT_GEMINI_TRANSCRIPTION_MODEL, DEFAULT_LOCAL_WHISPER_MODEL, DEFAULT_OPENAI_COMPATIBLE_TIMEOUT, LOCAL_WHISPER_MODES,
@@ -62,6 +63,16 @@ export interface AppSettings extends JevThresholdSettings {
   transcriptionEndpointModel: string
   /** Gemini under Speech to text: the transcription model. It uses geminiApiKey, the same key as the Gemini AI provider. */
   geminiTranscriptionModel: string
+  /** The person's Gemini transcription limits: requests and tokens per minute, requests per day. Whole numbers as text; empty is no limit. */
+  geminiTranscriptionRpm: string
+  geminiTranscriptionTpm: string
+  geminiTranscriptionRpd: string
+  /** 'on': a clip the AI review passes must also pass Gemini Decision 1, with the Gemini key. */
+  geminiDecisionReview: string
+  /** The person's Gemini Decision 1 limits, as for transcription. */
+  geminiDecisionRpm: string
+  geminiDecisionTpm: string
+  geminiDecisionRpd: string
   /** Built-in runs Whisper inside the engine's Python; server calls an OpenAI-compatible /audio/transcriptions URL. */
   localWhisperMode: LocalWhisperMode
   /** Only used in server mode. Empty means not configured. */
@@ -101,7 +112,10 @@ export interface StoredModelPreset extends ModelPreset {
 }
 
 export type ApiKeyName = 'openrouterApiKey' | 'zernioApiKey' | 'geminiApiKey' | 'openaiCompatibleApiKey' | 'transcriptionEndpointApiKey'
-export type PublicSettings = Pick<AppSettings, 'outputDirectory' | 'pythonPath' | 'customVocabulary' | 'jevEnabled' | 'jevVisualContext' | 'sourceContextWebResearch' | 'aiProvider' | 'claudePlanModel' | 'claudePlanEffort' | 'claudePlanVision' | 'agyPlanModel' | 'geminiModel' | 'openaiCompatibleUrl' | 'openaiCompatibleModel' | 'openaiCompatibleVision' | 'openaiCompatibleTimeout' | 'transcriptionSource' | 'transcriptionEndpointUrl' | 'transcriptionEndpointModel' | 'geminiTranscriptionModel' | 'localWhisperMode' | 'localWhisperUrl' | 'localWhisperModel' | 'localWhisperDevice' | 'localWhisperLanguage' | 'webcamPosition' | 'webcamLocation' | 'screenFraming' | 'videoEncoder' | 'clipJudge' | 'chatMomentChecks' | 'listenForReactions' | keyof JevThresholdSettings> & {
+/** The Gemini limit and review settings, saved and shown alike. */
+export const GEMINI_LIMIT_KEYS = ['geminiTranscriptionRpm', 'geminiTranscriptionTpm', 'geminiTranscriptionRpd', 'geminiDecisionReview', 'geminiDecisionRpm', 'geminiDecisionTpm', 'geminiDecisionRpd'] as const
+export type GeminiLimitKey = (typeof GEMINI_LIMIT_KEYS)[number]
+export type PublicSettings = Pick<AppSettings, 'outputDirectory' | 'pythonPath' | 'customVocabulary' | 'jevEnabled' | 'jevVisualContext' | 'sourceContextWebResearch' | 'aiProvider' | 'claudePlanModel' | 'claudePlanEffort' | 'claudePlanVision' | 'agyPlanModel' | 'geminiModel' | 'openaiCompatibleUrl' | 'openaiCompatibleModel' | 'openaiCompatibleVision' | 'openaiCompatibleTimeout' | 'transcriptionSource' | 'transcriptionEndpointUrl' | 'transcriptionEndpointModel' | 'geminiTranscriptionModel' | GeminiLimitKey | 'localWhisperMode' | 'localWhisperUrl' | 'localWhisperModel' | 'localWhisperDevice' | 'localWhisperLanguage' | 'webcamPosition' | 'webcamLocation' | 'screenFraming' | 'videoEncoder' | 'clipJudge' | 'chatMomentChecks' | 'listenForReactions' | keyof JevThresholdSettings> & {
   openrouterConfigured: boolean
   zernioConfigured: boolean
   geminiConfigured: boolean
@@ -170,6 +184,13 @@ const DEFAULT_SETTINGS: AppSettings = {
   transcriptionEndpointApiKey: '',
   transcriptionEndpointModel: '',
   geminiTranscriptionModel: DEFAULT_GEMINI_TRANSCRIPTION_MODEL,
+  geminiTranscriptionRpm: '',
+  geminiTranscriptionTpm: '',
+  geminiTranscriptionRpd: '',
+  geminiDecisionReview: 'off',
+  geminiDecisionRpm: '',
+  geminiDecisionTpm: '',
+  geminiDecisionRpd: '',
   localWhisperMode: 'builtin',
   localWhisperUrl: '',
   localWhisperModel: DEFAULT_LOCAL_WHISPER_MODEL,
@@ -227,6 +248,13 @@ interface PersistedSettings extends JevThresholdSettings {
   transcriptionEndpointApiKey?: PersistedSecret
   transcriptionEndpointModel?: string
   geminiTranscriptionModel?: string
+  geminiTranscriptionRpm?: string
+  geminiTranscriptionTpm?: string
+  geminiTranscriptionRpd?: string
+  geminiDecisionReview?: string
+  geminiDecisionRpm?: string
+  geminiDecisionTpm?: string
+  geminiDecisionRpd?: string
   localWhisperMode?: string
   localWhisperUrl?: string
   localWhisperModel?: string
@@ -305,6 +333,14 @@ function endpointUrl(value: string | undefined, label: string): string {
   const checked = checkEndpointUrl(value ?? '')
   if (!checked.ok) throw new Error(`${label}: ${checked.error}`)
   return checked.url
+}
+
+/** A rate limit as typed: empty (no limit) or a whole number from 1. */
+function rateLimit(value: string | undefined, label: string): string {
+  const trimmed = (value ?? '').trim()
+  if (!trimmed) return ''
+  if (!/^\d{1,9}$/.test(trimmed) || Number(trimmed) < 1) throw new Error(`${label} must be a whole number from 1, or empty for no limit.`)
+  return String(Number(trimmed))
 }
 
 /** A model name. `fallback` applies only to a missing or blank value. */
@@ -412,6 +448,13 @@ function normalizeSettings(settings: Partial<AppSettings>): AppSettings {
     transcriptionEndpointApiKey: (settings.transcriptionEndpointApiKey ?? DEFAULT_SETTINGS.transcriptionEndpointApiKey).trim(),
     transcriptionEndpointModel: modelName(settings.transcriptionEndpointModel, '', 'Transcription model'),
     geminiTranscriptionModel: modelName(settings.geminiTranscriptionModel, DEFAULT_GEMINI_TRANSCRIPTION_MODEL, 'Gemini transcription model'),
+    geminiTranscriptionRpm: rateLimit(settings.geminiTranscriptionRpm, 'Requests per minute'),
+    geminiTranscriptionTpm: rateLimit(settings.geminiTranscriptionTpm, 'Tokens per minute'),
+    geminiTranscriptionRpd: rateLimit(settings.geminiTranscriptionRpd, 'Requests per day'),
+    geminiDecisionReview: settings.geminiDecisionReview === 'on' ? 'on' : 'off',
+    geminiDecisionRpm: rateLimit(settings.geminiDecisionRpm, 'Requests per minute'),
+    geminiDecisionTpm: rateLimit(settings.geminiDecisionTpm, 'Tokens per minute'),
+    geminiDecisionRpd: rateLimit(settings.geminiDecisionRpd, 'Requests per day'),
     localWhisperMode,
     localWhisperUrl: whisperServerUrl(settings.localWhisperUrl),
     localWhisperModel: whisperModel(settings.localWhisperModel, localWhisperMode),
@@ -488,7 +531,7 @@ function savedJevSettings(raw: Record<string, unknown>): Pick<AppSettings, keyof
 function savedProviderSettings(raw: Record<string, unknown>): Pick<AppSettings,
   'aiProvider' | 'geminiModel' | 'openaiCompatibleUrl' | 'openaiCompatibleModel' | 'openaiCompatibleVision' | 'openaiCompatibleTimeout' |
   'claudePlanModel' | 'claudePlanEffort' | 'claudePlanVision' | 'agyPlanModel' |
-  'transcriptionSource' | 'transcriptionEndpointUrl' | 'transcriptionEndpointModel' | 'geminiTranscriptionModel' |
+  'transcriptionSource' | 'transcriptionEndpointUrl' | 'transcriptionEndpointModel' | 'geminiTranscriptionModel' | GeminiLimitKey |
   'localWhisperMode' | 'localWhisperUrl' | 'localWhisperModel' | 'localWhisperDevice' | 'localWhisperLanguage'> {
   const legacy = !Object.hasOwn(raw, 'localWhisperMode')
   const text = (value: unknown): string => typeof value === 'string' ? value.trim() : ''
@@ -541,6 +584,10 @@ function savedProviderSettings(raw: Record<string, unknown>): Pick<AppSettings,
     transcriptionEndpointUrl: urlOrEmpty(text(raw.transcriptionEndpointUrl)),
     transcriptionEndpointModel: modelOrEmpty(text(raw.transcriptionEndpointModel)),
     geminiTranscriptionModel: modelOrEmpty(text(raw.geminiTranscriptionModel)) || DEFAULT_GEMINI_TRANSCRIPTION_MODEL,
+    // A limit that can't be read loads as no limit; review loads as off.
+    ...Object.fromEntries(GEMINI_LIMIT_KEYS.map((key) => [key, key === 'geminiDecisionReview'
+      ? (raw[key] === 'on' ? 'on' : 'off')
+      : (/^\d{1,9}$/.test(text(raw[key])) && Number(text(raw[key])) >= 1 ? String(Number(text(raw[key]))) : '')])) as Pick<AppSettings, GeminiLimitKey>,
     localWhisperMode,
     localWhisperUrl: whisperUrlOrEmpty(localWhisperUrl),
     localWhisperModel: localModel,
@@ -753,6 +800,7 @@ function writeSettings(settings: AppSettings): void {
     transcriptionEndpointApiKey: keptSecret('transcriptionEndpointApiKey', settings.transcriptionEndpointApiKey),
     transcriptionEndpointModel: settings.transcriptionEndpointModel,
     geminiTranscriptionModel: settings.geminiTranscriptionModel,
+    ...Object.fromEntries(GEMINI_LIMIT_KEYS.map((key) => [key, settings[key]])),
     localWhisperMode: settings.localWhisperMode,
     localWhisperUrl: settings.localWhisperUrl,
     localWhisperModel: settings.localWhisperModel,
@@ -831,6 +879,7 @@ export function publicSettings(settings: AppSettings): PublicSettings {
     transcriptionEndpointUrl: settings.transcriptionEndpointUrl,
     transcriptionEndpointModel: settings.transcriptionEndpointModel,
     geminiTranscriptionModel: settings.geminiTranscriptionModel,
+    ...Object.fromEntries(GEMINI_LIMIT_KEYS.map((key) => [key, settings[key]])) as Pick<AppSettings, GeminiLimitKey>,
     localWhisperMode: settings.localWhisperMode,
     localWhisperUrl: settings.localWhisperUrl,
     localWhisperModel: settings.localWhisperModel,
@@ -887,6 +936,7 @@ export function savePublicSettings(update: Partial<PublicSettings>): PublicSetti
     transcriptionEndpointModel: update.transcriptionEndpointModel ?? current.transcriptionEndpointModel,
     // An emptied box goes back to the model saved before, not to a blank one.
     geminiTranscriptionModel: update.geminiTranscriptionModel?.trim() ? update.geminiTranscriptionModel : current.geminiTranscriptionModel,
+    ...Object.fromEntries(GEMINI_LIMIT_KEYS.map((key) => [key, update[key] ?? current[key]])) as Pick<AppSettings, GeminiLimitKey>,
     localWhisperMode: update.localWhisperMode ?? current.localWhisperMode,
     localWhisperUrl: update.localWhisperUrl ?? current.localWhisperUrl,
     localWhisperModel: update.localWhisperModel ?? current.localWhisperModel,
@@ -1050,13 +1100,24 @@ export function settingsWithModelPreset(settings: AppSettings, id: unknown): App
 export function getSettingsForBridge(settings: AppSettings): Record<string, string> {
   const openrouterPlanning = settings.aiProvider === 'openrouter'
   const needsOpenRouterKey = openrouterPlanning || settings.transcriptionSource === 'cloud'
+  // A run reviews when Jev is on; pipeline-runner turns it on for Review & edit, and the clip editor always does.
+  const finalReview = settings.geminiDecisionReview === 'on' && settings.jevEnabled === 'on'
   return {
     AI_PROVIDER: settings.aiProvider,
     OPENROUTER_API_KEY: needsOpenRouterKey ? settings.openrouterApiKey : '',
-    // The Gemini key goes when Gemini picks the clips, transcribes them, or both.
-    GEMINI_API_KEY: settings.aiProvider === 'gemini' || settings.transcriptionSource === 'gemini' ? settings.geminiApiKey : '',
+    // The Gemini key goes when Gemini picks the clips, transcribes them, or gives the final review of a run that reviews.
+    GEMINI_API_KEY: settings.aiProvider === 'gemini' || settings.transcriptionSource === 'gemini' || finalReview ? settings.geminiApiKey : '',
     GEMINI_MODEL: settings.geminiModel,
     GEMINI_TRANSCRIPTION_MODEL: settings.geminiTranscriptionModel,
+    // The person's own limits: whole numbers, 0 for none. Every process counts in one file (gemini-limits.ts).
+    GEMINI_TRANSCRIPTION_RPM: String(limitNumber(settings.geminiTranscriptionRpm)),
+    GEMINI_TRANSCRIPTION_TPM: String(limitNumber(settings.geminiTranscriptionTpm)),
+    GEMINI_TRANSCRIPTION_RPD: String(limitNumber(settings.geminiTranscriptionRpd)),
+    GEMINI_DECISION_ENABLED: finalReview ? 'true' : 'false',
+    GEMINI_DECISION_RPM: String(limitNumber(settings.geminiDecisionRpm)),
+    GEMINI_DECISION_TPM: String(limitNumber(settings.geminiDecisionTpm)),
+    GEMINI_DECISION_RPD: String(limitNumber(settings.geminiDecisionRpd)),
+    GEMINI_USAGE_LOG: join(app.getPath('userData'), GEMINI_USAGE_LOG_FILE),
     OPENAI_COMPATIBLE_URL: settings.aiProvider === 'openai-compatible' ? settings.openaiCompatibleUrl : '',
     OPENAI_COMPATIBLE_API_KEY: settings.aiProvider === 'openai-compatible' ? settings.openaiCompatibleApiKey : '',
     OPENAI_COMPATIBLE_MODEL: settings.openaiCompatibleModel,

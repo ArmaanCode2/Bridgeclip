@@ -1,0 +1,7 @@
+{"t":1765612800000,"m":"transcribe","k":7600}
+{"t":1765612800000,"m":"transcribe","k":-600,"fix":1}
+{"t":1765612830000,"m":"decision","k":4000}
+not json, skipped
+{"t":1765612860000,"m":"transcribe","k":7600}
+{"t":"bad","m":"transcribe","k":7600}
+{"t":1765526400000,"m":"transcribe","k":7600}

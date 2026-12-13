@@ -25,7 +25,8 @@ from clip_engine.services.media_process import MEDIA_INPUT_OPTIONS, PROBE_TIMEOU
 
 # Fixed failure codes; the only failure detail that crosses the bridge.
 EDITOR_ERROR_CODES = frozenset({'duration', 'geometry', 'audio', 'invalid', 'project_changed', 'invalid_edit', 'not_ready',
-    'source_missing', 'source_incompatible', 'render_failed', 'scan_too_long', 'review_unavailable', 'engine_unavailable'})
+    'source_missing', 'source_incompatible', 'render_failed', 'scan_too_long', 'review_unavailable', 'engine_unavailable',
+    'gemini_decision'})
 
 
 class EditorError(ValueError):
@@ -161,7 +162,16 @@ async def review_candidate(c, reviewer):
     accepted = accepted and all(q['probability'] is not None and q['probability'] >= q['threshold'] for cut in cuts for q in cut['questions'])
     c['review'] = {'signature': signature(c), 'reviewed_at': datetime.now(timezone.utc).isoformat(),
         'decision': 'passes' if accepted else 'needs_attention',
-        'questions': questions(CLIP_QUESTIONS, [attempt.get('judgment'), attempt.get('policy_judgment')], policy=reviewer.policy), 'cuts': cuts}
+        'questions': questions(CLIP_QUESTIONS, [attempt.get('judgment'), attempt.get('policy_judgment')], policy=reviewer.policy)
+            + final_review_questions(attempt.get('decision_judgment'), reviewer.policy), 'cuts': cuts}
+
+
+def final_review_questions(decision, policy):
+    """Gemini Decision 1's answers beside the AI review's, so a clip it turned down shows which check failed."""
+    if not decision:
+        return []
+    return [{**item, 'id': f"gemini_decision_{item['id']}", 'prompt': f"Gemini Decision 1: {item['prompt']}"}
+            for item in questions(CLIP_QUESTIONS, [decision], policy=policy)]
 
 
 def default_crop(w, h, aspect, cx=.5):

@@ -186,8 +186,8 @@ FAILURES = (
      "This Twitch video is still live or processing.",
      "Wait until the broadcast has ended and its saved video is ready, then retry."),
     (("twitch vod duration is invalid or too long",),
-     "This Twitch video has no usable duration or exceeds the six hour limit.",
-     "Choose a completed video under six hours, or trim a downloaded file before adding it."),
+     "This Twitch video has no usable duration or exceeds the ten hour limit.",
+     "Choose a completed video under ten hours, or trim a downloaded file before adding it."),
     (("twitch vod unavailable",),
      "The Twitch VOD could not be downloaded.",
      "Check that the saved video plays while signed out. Deleted, expired and subscriber-only videos are not supported. You can also use a local file."),
@@ -227,6 +227,34 @@ FAILURES = (
     (("gemini transcription rejected the api key",),
      "Gemini rejected the API key for transcription.",
      "Check the Gemini key in Settings → AI & transcription → Speech to text, then use Test transcription."),
+    # The final review by Gemini Decision 1 (GEMINI_DECISION_ERRORS, and the no-clips message when it turned all down).
+    (("gemini decision 1 daily limit reached",),
+     "You've used today's Gemini Decision 1 limit.",
+     "No clips were made this time; the transcript is kept. After the limit resets at midnight Pacific time, open the job and use Continue from transcript."),
+    (("gemini decision 1 rejected the api key",),
+     "Gemini Decision 1 rejected your Gemini API key.",
+     "Check the Gemini key in Settings → AI & transcription. The final review uses the same key."),
+    (("gemini decision 1 is not available for this key",),
+     "Gemini Decision 1 isn't available for your Gemini key.",
+     "It is in Beta. Check that your key's project can use gemini-decision-1 in Google AI Studio, or turn off Final review by Gemini Decision 1 in Settings."),
+    (("gemini decision 1 quota or credit is used up",),
+     "Gemini Decision 1's quota or credit is used up.",
+     "Check billing in Google AI Studio, or turn off Final review by Gemini Decision 1 in Settings and re-run."),
+    (("gemini decision 1 answers could not be used",),
+     "Gemini Decision 1's answers could not be used.",
+     "Its first answers could not be read, so the job stopped rather than reject every clip. Turn off Final review by Gemini Decision 1 in Settings and re-run."),
+    (("gemini decision 1 review failed",),
+     "Gemini Decision 1 could not finish the final review.",
+     "Retry the run, or turn off Final review by Gemini Decision 1 in Settings."),
+    (("but gemini decision 1 could not review",),
+     "Gemini Decision 1 could not review the clips your AI review passed.",
+     "It was unavailable or refused the request. This does not mean the video has no suitable clips. Retry later, or turn off Final review by Gemini Decision 1 in Settings."),
+    (("turned down each of them in the final review",),
+     "Gemini Decision 1 turned down every clip your AI review passed.",
+     "No clip was forced. Inspect transcript & edits in Jobs for its answers, or turn off Final review by Gemini Decision 1 in Settings and re-run."),
+    (("gemini transcription daily limit reached",),
+     "You've used today's Gemini transcription limit.",
+     "Whatever was transcribed is kept. After the limit resets at midnight Pacific time, open the job: Continue from transcript picks up there when it is offered; otherwise run the job again."),
     (("gemini transcription quota or credit is used up",),
      "Gemini's quota or credit for transcription is used up.",
      "Free keys allow about 300 five-minute parts a day. When the quota resets or billing is added, Continue from transcript picks up where the run stopped."),
@@ -375,7 +403,7 @@ FAILURES = (
 )
 
 
-def missing_configuration(settings, transcribes: bool = True) -> list[str]:
+def missing_configuration(settings, transcribes: bool = True, reviews: bool = False) -> list[str]:
     """Names of the settings the chosen providers need but do not have.
 
     A run that continues from a saved transcript does not transcribe, so it
@@ -399,6 +427,10 @@ def missing_configuration(settings, transcribes: bool = True) -> list[str]:
             missing.append("CLAUDE_PLAN_RUNNER")
     elif not settings.openrouter_api_key:
         missing.append("OPENROUTER_API_KEY")
+    # The final review by Gemini Decision 1 runs only where clips are reviewed, with the Gemini key.
+    if (reviews and getattr(settings, "gemini_decision_enabled", False) and not getattr(settings, "gemini_api_key", None)
+            and "GEMINI_API_KEY" not in missing):
+        missing.append("GEMINI_API_KEY")
     if not transcribes:
         return missing
     source = getattr(settings, "transcription_source", "cloud")
@@ -580,7 +612,8 @@ async def run(config: dict) -> bool:
 
     # A whole saved transcript skips transcription; a partial one (a run that stopped part-way) transcribes the rest.
     resume = config.get("resume_transcript")
-    missing = missing_configuration(settings, transcribes=not resume or os.path.basename(str(resume)) == PARTIAL_TRANSCRIPT)
+    missing = missing_configuration(settings, transcribes=not resume or os.path.basename(str(resume)) == PARTIAL_TRANSCRIPT,
+                                    reviews=config.get("workflow") == "review" or bool(getattr(settings, "jev_enabled", False)))
     if missing:
         prefix = "API keys" if all(m.endswith("_KEY") for m in missing) else "configuration"
         emit({"type": "error", "message": f"Missing required {prefix}: {', '.join(missing)}"})

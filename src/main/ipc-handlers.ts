@@ -15,6 +15,8 @@ import { getEnginePath, getBridgeRunnerPath, hasActiveJobs, resolvePythonPath, r
 import { checkLocalWhisper, testAiProvider } from './provider-checks'
 import { testTranscriptionEndpoint } from './transcription-endpoint'
 import { testGeminiTranscription } from './gemini-transcription'
+import { geminiPreflight } from './gemini-preflight'
+import { nextPacificMidnight, resetTime, usedToday } from './gemini-limits'
 import { deleteWhisperModel, listWhisperModels } from './whisper-models'
 import { cancelWhisperSetup, downloadWhisperModel, enableWhisperGpu, whisperSetupRunning, whisperSetupState, type SetupDeps } from './whisper-setup'
 import type { WhisperSetupProgress } from '../shared/whisper-models'
@@ -250,6 +252,13 @@ export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): 
   })
 
   handle('job:start', (_event, config: unknown) => startClipJobRequest(config))
+  // Before Start: whether today's Gemini transcription requests cover a local video (null when they do, or can't be told).
+  handle('job:geminiPreflight', (_event, config: unknown) => geminiPreflight(config))
+  // Settings: requests sent to Gemini today, by model, and when the day's limits reset.
+  handle('settings:geminiUsage', () => {
+    const now = Date.now()
+    return { transcribe: usedToday('transcribe', now), decision: usedToday('decision', now), resetTime: resetTime(nextPacificMidnight(now)) }
+  })
   handle('job:resume', (_event, jobId: unknown) => resumeClipJobRequest(jobId))
   // A run from an earlier session, started again with the options its folder saved (BUG-006).
   handle('job:rerun', (_event, jobId: unknown) => rerunClipJobRequest(jobId))
@@ -310,7 +319,7 @@ export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): 
   handle('thumbnails:generate', async (_event, videoPath: string, seekSeconds?: number) => {
     if (isAutomationMedia(videoPath)) authorizeMedia(videoPath)
     else assertMediaPath(videoPath, loadSettings().outputDirectory)
-    if (seekSeconds !== undefined && (!Number.isFinite(seekSeconds) || seekSeconds < 0 || seekSeconds > 6 * 60 * 60)) throw new Error('Invalid thumbnail time')
+    if (seekSeconds !== undefined && (!Number.isFinite(seekSeconds) || seekSeconds < 0 || seekSeconds > 10 * 60 * 60)) throw new Error('Invalid thumbnail time')
     const thumbnail = await generateThumbnail(videoPath, seekSeconds)
     if (thumbnail) authorizeMedia(thumbnail)
     return thumbnail
