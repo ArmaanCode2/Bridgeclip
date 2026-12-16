@@ -1,6 +1,6 @@
 import { useEffect } from 'react'
 import { FolderKanban, Plus, RefreshCw } from 'lucide-react'
-import type { VideoSummary } from '../../shared/longform-videos'
+import { lengthLabel, type VideoSummary } from '../../shared/longform-videos'
 import { cn } from '../lib/utils'
 import { Page } from '../components/ui/Page'
 import { PageHeader } from '../components/ui/PageHeader'
@@ -115,7 +115,8 @@ function VideoRow({ video }: { video: VideoSummary }): React.JSX.Element {
           </span>
         </span>
         <span className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-ink-muted">
-          <span className="font-mono tabular">{video.targetMinutes} min</span>
+          <span className="font-mono tabular">{lengthLabel(video.targetMinutes)}</span>
+          {video.format === 'vertical' && <Badge tone="accent">Short</Badge>}
           <span>{RUN_MODE_LABEL[video.runMode]}</span>
           {video.current && phase && (
             <span className="flex items-center gap-1.5">

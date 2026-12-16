@@ -1,6 +1,6 @@
 import { LONGFORM_TASK_INFO, type LongformTaskChoice, type LongformTaskId } from '../../shared/longform'
 import type {
-  ApprovalId, PhaseKind, PhaseProgress, PhaseStatus, PhaseView, RunMode, RunnerSlot, SkillTask, VideoStatus
+  ApprovalId, PhaseKind, PhaseProgress, PhaseStatus, PhaseView, RunMode, RunnerSlot, SkillTask, VideoFormat, VideoStatus
 } from '../../shared/longform-videos'
 import { frameCountMismatch, type ChapterScan } from '../../shared/longform-final'
 
@@ -119,6 +119,8 @@ export interface ProjectFile {
   workingTitle?: string
   slug: string
   targetMinutes: number
+  /** "vertical" for a short (shorts plan Phase 2); missing or anything else is a 16:9 video. Read it with formatOf. */
+  format?: unknown
   style: string
   newStyle: boolean
   autonomous: boolean
@@ -130,6 +132,11 @@ export interface ProjectFile {
   tasks: Record<string, TaskState>
   phases: Record<string, PhaseState>
   [key: string]: unknown
+}
+
+/** A project's frame: "vertical" only when project.json says so, so every older project stays 16:9. */
+export function formatOf(project: { format?: unknown } | null | undefined): VideoFormat {
+  return project?.format === 'vertical' ? 'vertical' : 'landscape'
 }
 
 export interface ChapterInfo {

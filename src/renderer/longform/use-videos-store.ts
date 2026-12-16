@@ -143,7 +143,7 @@ export const useVideosStore = create<VideosState>((set, get) => ({
 function summaryOf(detail: VideoDetail): VideoSummary {
   return {
     id: detail.id, title: detail.title, topic: detail.topic, slug: detail.slug, folder: detail.folder, folderExists: detail.folderExists,
-    createdAt: detail.createdAt, runMode: detail.runMode, targetMinutes: detail.targetMinutes, status: detail.status,
+    createdAt: detail.createdAt, runMode: detail.runMode, targetMinutes: detail.targetMinutes, format: detail.format, status: detail.status,
     phasesDone: detail.phasesDone, phasesTotal: detail.phasesTotal, current: detail.current
   }
 }

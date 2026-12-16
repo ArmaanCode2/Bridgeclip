@@ -21,13 +21,13 @@ import { chapterSource, renderChapterVideo, renderWorkers } from './hyperframes-
 import { backUpNotes, markFixRun, notesProblem, openNoteCount } from './review-notes'
 import { forgetReviewVideo, reviewChanged, stopReviewForQuit } from './review-preview'
 import { angleProblem } from './research'
-import { skillInfo } from './skill'
+import { shortsSkillProblem, skillInfo } from './skill'
 import { styleChatBusy } from './style-busy'
 import { syncKitAfterChapter } from './style-kit'
 import { stopStyleChatsForQuit } from './style-chat'
 import type { ChapterDraft } from '../../shared/longform-review'
 import {
-  MAX_REWRITE_ROUNDS, choiceFor, downstreamOf, missingNeeds, nextPause, nextTask, redoMarks, type LivePhase, type PhaseDef, type ProjectFile
+  MAX_REWRITE_ROUNDS, choiceFor, downstreamOf, formatOf, missingNeeds, nextPause, nextTask, redoMarks, type LivePhase, type PhaseDef, type ProjectFile
 } from './phases'
 import {
   APPROVAL_IDS, SKILL_TASKS, UUID, addOnce, createVideoFiles, factcheckProblem, findVideo, loadRegistry, phaseState, readFactcheck,
@@ -430,9 +430,9 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
     return
   }
   // A one-go chain reaches here without startPhase's check.
-  const sameModel = sameModelProblem(project, def)
-  if (sameModel) {
-    await refuseRun(video, def, entry.mode, sameModel, providerOf(project, def, null))
+  const problem = runProblem(project, def)
+  if (problem) {
+    await refuseRun(video, def, entry.mode, problem, providerOf(project, def, null))
     return
   }
   // A Style phase makes the same style folder the Style workspace's chat may be changing right now.
@@ -995,6 +995,15 @@ export async function createVideo(raw: unknown): Promise<VideoDetail> {
   return getVideo(video.id)
 }
 
+/**
+ * Why this phase can't start now: the Script phase's two models must differ, and a vertical short needs a skill
+ * that makes shorts (docs/LONGFORM_SHORTS_PLAN.md Phase 2), in case it was swapped back after the short was made.
+ * A 16:9 video never checks the version.
+ */
+function runProblem(project: ProjectFile, def: PhaseDef): string | null {
+  return sameModelProblem(project, def) ?? (formatOf(project) === 'vertical' ? shortsSkillProblem() : null)
+}
+
 /** Plan § 4: the fact-checker runs on a different model from the script writer, so one model checks another. */
 function sameModelProblem(project: ProjectFile, def: PhaseDef): string | null {
   if (def.id !== 'script') return null
@@ -1018,8 +1027,8 @@ function laterPhasesBusy(video: VideoEntry, defs: PhaseDef[], views: PhaseView[]
 
 export function startPhase(id: unknown, phaseId: unknown): VideoDetail {
   const { video, project, def, status } = loadPhase(id, phaseId)
-  const sameModel = sameModelProblem(project, def)
-  if (sameModel) throw new Error(sameModel)
+  const problem = runProblem(project, def)
+  if (problem) throw new Error(problem)
   switch (status.status) {
     case 'locked':
       throw new Error(def.placeholder ? 'Chapters appear once the script is written.' : `This phase needs ${status.needs.join(', ')} first.`)
@@ -1054,8 +1063,8 @@ export async function recheckScript(id: unknown): Promise<VideoDetail> {
       ? 'The Script phase is already running.'
       : 'Run the Script phase first.')
   }
-  const sameModel = sameModelProblem(project, def)
-  if (sameModel) throw new Error(sameModel)
+  const problem = runProblem(project, def)
+  if (problem) throw new Error(problem)
   // The writer must have finished: a fact-check of a half-written script checks nothing useful.
   if (!existsSync(join(video.folder, 'script', 'claims.json'))) throw new Error('The script isn’t finished yet. Continue the Script phase first.')
   // As with a redo: a later phase running now would finish on the script being checked.

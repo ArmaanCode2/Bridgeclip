@@ -116,8 +116,10 @@ export interface ScriptView {
   factcheck: { checkedBy: string | null; round: number | null; summary: Partial<Record<ClaimVerdict, number>> } | null
   /** Spoken words, tags and visuals left out. */
   words: number
-  /** At about 150 spoken words a minute. */
+  /** At `wordsPerMinute`. */
   estimatedSeconds: number
+  /** The pace the skill writes at: 150 a minute for a 16:9 video, 165 for a short. */
+  wordsPerMinute: number
   targetMinutes: number
   /** The script was saved by the user after the last fact-check. */
   editedAfterCheck: boolean

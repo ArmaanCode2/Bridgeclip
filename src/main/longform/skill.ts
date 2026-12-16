@@ -6,6 +6,7 @@ import { shell } from 'electron'
 import { cliEnvironment } from '../assistant/cli-process'
 import { isWithinDirectory } from '../security'
 import { LONGFORM_TASK_INFO, type LongformSkillCheck, type LongformSkillInfo, type LongformTaskId } from '../../shared/longform'
+import { shortsSkillProblemOf } from '../../shared/longform-videos'
 import type { LongformSettings } from './settings'
 import { qwenPython } from './qwen'
 
@@ -49,6 +50,11 @@ export function skillInfo(): LongformSkillInfo {
       return { dir: copy, version: copyVersion, matches: copyVersion !== null && copyVersion === version }
     })
   }
+}
+
+/** Why a vertical short can't be made or run now, or null: the rule is shortsSkillProblemOf, on the skill as installed now. */
+export function shortsSkillProblem(): string | null {
+  return shortsSkillProblemOf(skillInfo())
 }
 
 export async function openSkillFolder(): Promise<boolean> {

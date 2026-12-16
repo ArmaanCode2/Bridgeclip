@@ -200,6 +200,35 @@ test('after a chapter, the video’s new pieces go into the style when its kit i
   }
 })
 
+test('a vertical short’s kit stays in the short: never copied into the style, never offered to fill it (shorts plan D9)', async () => {
+  const { app, storage, addVideo, copyStyleInto, cleanup } = workspace()
+  try {
+    app.chat.createStyle('warm', 'Warm')
+    const source = addVideo('warm', 'Insulin', { ch00: KIT_CH00, ch01: KIT_CH01 })
+    await app.kit.fillStyleKit('warm', source.id, false)
+    const folder = path.join(storage, 'styles', 'warm')
+    await app.versions.ensureBaseline(folder)
+    const styleJs = read(path.join(folder, 'kit', 'kit.js'))
+    const short = addVideo('warm', 'Short one', { ch00: KIT_CH00, ch01: KIT_CH01 })
+    const projectFile = path.join(short.folder, 'project.json')
+    fs.writeFileSync(projectFile, JSON.stringify({ ...JSON.parse(read(projectFile)), format: 'vertical' }))
+    copyStyleInto('warm', short)
+
+    const versionsBefore = app.versions.styleVersions(folder).versions.length
+    addPiece(short, 'badge')
+    await app.kit.syncKitAfterChapter(short, 'ch02')
+    assert.equal(read(path.join(folder, 'kit', 'kit.js')), styleJs, 'the style’s kit is unchanged')
+    assert.equal(app.versions.styleVersions(folder).versions.length, versionsBefore)
+    assert.equal(marker(short).pending ?? null, null, 'nothing waits for the person either')
+    const view = app.kit.styleKit('warm')
+    assert.deepEqual(view.pending, [])
+    assert.deepEqual(view.candidates.map((entry) => entry.title), ['Insulin'], 'a short is not offered to fill the kit')
+    await assert.rejects(app.kit.fillStyleKit('warm', short.id, true), /A vertical short’s kit is sized for its tall frame/)
+  } finally {
+    cleanup()
+  }
+})
+
 test('a style kit changed since the video started is never overwritten: the copy waits for the person', async () => {
   const { app, storage, addVideo, copyStyleInto, cleanup } = workspace()
   try {

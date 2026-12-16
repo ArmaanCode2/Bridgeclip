@@ -11,7 +11,7 @@ import { interruptedOutcome, outcome, taskEnvironment, type TaskContext, type Ta
 import { getEnginePath, resolvePythonPath, runtimeEnvironment } from '../../pipeline-runner'
 import { loadSettings } from '../../settings-store'
 import { decode, joinSamples, level, measureFile, runFfmpeg, trimSpeech, writeWav } from './audio'
-import { chapterCuts, checkWords, type ParagraphRange, type WordTime } from './chapters'
+import { chapterCuts, checkWords, tailSilenceFor, type ParagraphRange, type WordTime } from './chapters'
 import { readManifest, writeManifest, type TakeRecord, type VoiceManifest } from './manifest'
 import { lastError, lastLines, readCheckAnswer, runPython } from './python'
 import { parseScript, spokenWords, type VoiceParagraph, type VoiceScript } from './script-text'
@@ -660,14 +660,17 @@ export async function runVoiceTask(context: TaskContext, onProgress: (progress: 
 
     // ---- 7. Chapter cuts ------------------------------------------------------------------------------------
     progress('Cutting chapters on whole frames')
-    const cuts = chapterCuts(script.chapters, wordList, narrationSeconds)
+    // A vertical short ends 0.5 s after its last word; every other video 2 s, as before (shorts plan D2).
+    const cuts = chapterCuts(script.chapters, wordList, narrationSeconds, tailSilenceFor(project.format))
     if (cuts.problems.length) return blocked(`The chapter cuts didn’t check out: ${cuts.problems.join('; ')}.`)
     await writeJsonAtomicAsync(join(folder, 'video', 'chapters.json'), cuts.file)
     report.chapters = cuts.file
 
     if (target) {
       const off = (narrationSeconds - target) / target
-      if (Math.abs(off) > 0.1) report.notes.push(`The narration is ${round(narrationSeconds / 60, 1)} min against a ${round(target / 60, 1)} min target (${off > 0 ? '+' : ''}${Math.round(off * 100)}%). Nothing was padded or retried; the script may need trimming.`)
+      // A short's lengths are said in seconds ("45 s", not "0.8 min"); a 16:9 video's note is unchanged.
+      const length = (seconds: number): string => (project.format === 'vertical' ? `${Math.round(seconds)} s` : `${round(seconds / 60, 1)} min`)
+      if (Math.abs(off) > 0.1) report.notes.push(`The narration is ${length(narrationSeconds)} against a ${length(target)} target (${off > 0 ? '+' : ''}${Math.round(off * 100)}%). Nothing was padded or retried; the script may need trimming.`)
     }
     report.status = 'done'
     report.outputs = [

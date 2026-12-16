@@ -4,6 +4,7 @@
  * Every `file` is an absolute path main has authorized for viewing through `local-file://media/…`,
  * or null. File formats follow the skill's references/project-contract.md § 2, § 5 and § 8.
  */
+import type { VideoFormat } from './longform-videos'
 
 // ---- Chapters and review (Phase 7) -------------------------------------------------------------------
 
@@ -121,6 +122,10 @@ export interface LibraryEntry {
 
 export interface YouTubeView {
   enabled: boolean
+  /** A vertical short's files are a Shorts package: no chapters, no thumbnails, an optional cover frame. */
+  format: VideoFormat
+  /** upload/cover.png, a short's 1080×1920 cover frame; always null for a 16:9 video. */
+  cover: SheetImage | null
   /** upload/ holds the task's files. */
   ready: boolean
   titles: string[]

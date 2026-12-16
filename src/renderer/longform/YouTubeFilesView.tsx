@@ -23,7 +23,7 @@ const LIVE = ['running', 'queued', 'stopping']
 /** Whether the upload folder holds anything to show. */
 function hasFiles(view: YouTubeView): boolean {
   return view.ready || view.titles.length > 0 || view.description !== null || view.chapters !== null || view.tags !== null ||
-    view.captions !== null || view.thumbnails.length > 0 || view.pinnedComment !== null || view.checklist !== null
+    view.captions !== null || view.thumbnails.length > 0 || view.cover !== null || view.pinnedComment !== null || view.checklist !== null
 }
 
 /** The checklist's [ ] and [x] marks as plain boxes, since the Markdown subset has no checkboxes. */
@@ -49,7 +49,7 @@ export function YouTubeFilesView({ videoId }: { videoId: string }): React.JSX.El
       leading={back}
       eyebrow={detail?.title ?? 'Long-form'}
       title="YouTube files"
-      description="What to paste and upload to YouTube for this video."
+      description={data?.format === 'vertical' ? 'What to paste and upload to YouTube for this Short.' : 'What to paste and upload to YouTube for this video.'}
       actions={<Button variant="ghost" iconOnly aria-label="Refresh the YouTube files" tooltip="Refresh the YouTube files" disabled={loading} icon={<RefreshCw className={cn('h-3.5 w-3.5', loading && 'animate-spin')} />} onClick={() => void reload()} />}
     />
   )
@@ -119,6 +119,12 @@ export function YouTubeFilesView({ videoId }: { videoId: string }): React.JSX.El
             {data.captions && (
               <Section title="Captions">
                 <p className="text-sm text-ink-muted"><span className="font-mono tabular text-ink">{data.captions.cues.toLocaleString('en-US')}</span> {data.captions.cues === 1 ? 'cue' : 'cues'}</p>
+              </Section>
+            )}
+
+            {data.cover && (
+              <Section title="Cover frame" description="For the Short’s cover in the YouTube app. Select it to see it full size.">
+                <SheetGrid sheets={[data.cover]} label="Cover frame" />
               </Section>
             )}
 

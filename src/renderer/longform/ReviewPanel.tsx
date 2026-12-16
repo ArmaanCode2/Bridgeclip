@@ -6,7 +6,7 @@ import {
 } from '../../shared/longform-review'
 import type { PhaseView, VideoDetail } from '../../shared/longform-videos'
 import { getApi } from '../lib/ipc'
-import { errorMessage, localFileUrl } from '../lib/utils'
+import { cn, errorMessage, localFileUrl } from '../lib/utils'
 import { Badge, type Tone } from '../components/ui/Badge'
 import { Button } from '../components/ui/Button'
 import { Callout } from '../components/ui/Callout'
@@ -248,7 +248,8 @@ export function ReviewPanel({ video, phase, view }: ReviewPanelProps): React.JSX
     <div className="grid gap-3 xl:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)]">
       <div className="space-y-3">
         <Panel padded={false} className="p-1.5">
-          <div ref={box} className="relative aspect-video w-full overflow-hidden rounded-xl bg-black">
+          {/* A short's tall frame gets a tall box, so the player isn't a thin strip in a wide one. */}
+          <div ref={box} className={cn('relative overflow-hidden rounded-xl bg-black', video.format === 'vertical' ? 'mx-auto aspect-[9/16] h-[min(70vh,760px)] max-w-full' : 'aspect-video w-full')}>
             {player !== 'ready' && (
               <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 px-6 text-center">
                 <p className="text-sm text-ink-muted">{player === 'starting' ? 'Starting HyperFrames’ player…' : 'The player isn’t running.'}</p>

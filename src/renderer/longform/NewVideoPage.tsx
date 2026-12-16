@@ -1,7 +1,9 @@
 import { useEffect, useId, useMemo, useState } from 'react'
 import { ChevronRight, ListChecks, Play, Settings } from 'lucide-react'
 import { COSTLY_EFFORTS, LONGFORM_TASK_INFO, type LongformTaskChoice, type LongformTaskId } from '../../shared/longform'
-import type { NewVideoRequest, RunMode } from '../../shared/longform-videos'
+import {
+  LANDSCAPE_LENGTHS, SHORT_LENGTHS, lengthLabel, shortsSkillProblemOf, type NewVideoRequest, type RunMode, type VideoFormat
+} from '../../shared/longform-videos'
 import { getApi } from '../lib/ipc'
 import { cn, errorMessage } from '../lib/utils'
 import { Page } from '../components/ui/Page'
@@ -22,7 +24,15 @@ import { useVoicesStore } from './use-voices-store'
 const NEW_STYLE = '__new__'
 /** The style's own voice; saved voice names can't hold underscores. */
 const STYLE_VOICE = '__style__'
-const LENGTHS = ['5', '6', '7', '8', '9', '10']
+/** Each frame's lengths, and the one chosen when the frame is picked. */
+const LENGTHS: Record<VideoFormat, { values: string[]; start: string }> = {
+  landscape: { values: LANDSCAPE_LENGTHS.map(String), start: '7' },
+  vertical: { values: SHORT_LENGTHS.map(String), start: '1' }
+}
+const FORMATS: { value: VideoFormat; label: string }[] = [
+  { value: 'landscape', label: '16:9 video' },
+  { value: 'vertical', label: 'Vertical short' }
+]
 const TOPIC_MIN = 3
 const TOPIC_MAX = 200
 
@@ -56,7 +66,11 @@ export function NewVideoPage({ onOpenVideo, onOpenSettings }: { onOpenVideo: (vi
   const modelsId = useId()
 
   const [topic, setTopic] = useState('')
-  const [minutes, setMinutes] = useState('7')
+  const [format, setFormat] = useState<VideoFormat>('landscape')
+  const [minutes, setMinutes] = useState(LENGTHS.landscape.start)
+  const skill = useLongformStore((s) => s.skill)
+  // The same rule main applies at Create and before each phase; shown only once the skill info has loaded.
+  const shortsSkillProblem = format === 'vertical' && skill ? shortsSkillProblemOf(skill) : null
   const [audience, setAudience] = useState('')
   const [angle, setAngle] = useState('')
   const [notes, setNotes] = useState('')
@@ -127,6 +141,7 @@ export function NewVideoPage({ onOpenVideo, onOpenSettings }: { onOpenVideo: (vi
     const request: NewVideoRequest = {
       topic: topicTrimmed,
       targetMinutes: Number(minutes),
+      ...(format === 'vertical' ? { format } : {}),
       audience: audience.trim(),
       angle: angle.trim(),
       notes: notes.trim(),
@@ -157,7 +172,7 @@ export function NewVideoPage({ onOpenVideo, onOpenSettings }: { onOpenVideo: (vi
 
   return (
     <Page width="narrow">
-      <PageHeader eyebrow="Long-form" title="New video" description="Start a 5–10 minute explainer from a topic." />
+      <PageHeader eyebrow="Long-form" title="New video" description="Start a 5–10 minute explainer, or a vertical short of up to 2 minutes, from a topic." />
 
       <Panel className="mt-5 space-y-4">
         {loadError && !settings && (
@@ -180,10 +195,34 @@ export function NewVideoPage({ onOpenVideo, onOpenSettings }: { onOpenVideo: (vi
           {topicError && <p role="alert" className="text-xs text-danger">{topicError}</p>}
         </Field>
 
+        <Field label="Frame" hint={format === 'vertical' ? '9:16, 1080×1920, for YouTube Shorts.' : '16:9, 1920×1080.'}>
+          <div>
+            <Segmented<VideoFormat>
+              label="Frame"
+              value={format}
+              options={FORMATS}
+              onChange={(value) => {
+                setFormat(value)
+                setMinutes(LENGTHS[value].start)
+              }}
+            />
+          </div>
+        </Field>
+        {shortsSkillProblem && (
+          <Callout tone="warning" title="Shorts need the armaan-longform skill updated">
+            {shortsSkillProblem} Update the skill when no video is running, then make the short.
+          </Callout>
+        )}
+
         <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="Length" hint="Minutes, 5 to 10.">
+          <Field label="Length" hint={format === 'vertical' ? '30 seconds to 2 minutes.' : 'Minutes, 5 to 10.'}>
             <div>
-              <Segmented label="Length in minutes" value={minutes} options={LENGTHS.map((value) => ({ value, label: value }))} onChange={setMinutes} />
+              <Segmented
+                label={format === 'vertical' ? 'Length' : 'Length in minutes'}
+                value={minutes}
+                options={LENGTHS[format].values.map((value) => ({ value, label: format === 'vertical' ? lengthLabel(Number(value)) : value }))}
+                onChange={setMinutes}
+              />
             </div>
           </Field>
           <Field label="Style" hint={stylesError ?? 'The look of the video. A new style is made in the first phase.'}>

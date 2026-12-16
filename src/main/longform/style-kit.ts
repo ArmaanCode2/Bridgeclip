@@ -9,6 +9,7 @@ import { holdStyle, holdStyleForVideo } from './style-busy'
 import { asVersion } from './style-versions'
 import { styleFolder, workspaceStyleFolder } from './styles'
 import { findVideo, loadRegistry, tryReadProject, type VideoEntry } from './videos'
+import { formatOf } from './phases'
 import type { StyleKitPending, StyleKitPiece, StyleKitVideo, StyleKitView } from '../../shared/longform-style-chat'
 
 /**
@@ -269,7 +270,9 @@ export function styleKit(name: unknown): StyleKitView {
   const kit = kitFolder(folder)
   const js = join(kit, 'kit.js')
   const users = videosUsing(name as string)
+  // A vertical short is never offered: its pieces are sized for a tall frame (shorts plan D9).
   const candidates: StyleKitVideo[] = users
+    .filter((video) => formatOf(tryReadProject(video.folder)) !== 'vertical')
     .map((video) => ({ videoId: video.id, title: video.title, chapters: chapterKits(video.folder).length }))
     .filter((entry) => entry.chapters > 0)
   const pending: StyleKitPending[] = users.flatMap((video) => {
@@ -345,6 +348,11 @@ export async function syncKitAfterChapter(video: VideoEntry, chapter: string): P
   try {
     const project = tryReadProject(video.folder)
     if (!project?.style) return
+    // A vertical short's pieces are sized for its 1080-wide frame; the style's kit is shared with 16:9 videos (shorts plan D9).
+    if (formatOf(project) === 'vertical') {
+      logger.info('longform.style_kit.vertical_kept', { chapter })
+      return
+    }
     const videoKit = videoKitFolder(video)
     const videoHash = videoKit ? kitHash(videoKit) : null
     if (!videoKit || !videoHash || !isWithinDirectory(join(videoKit, 'kit.js'), video.folder)) return
@@ -383,6 +391,7 @@ export async function addVideoKitToStyle(name: unknown, videoId: unknown, allowD
   const video = findVideo(videoId)
   const project = tryReadProject(video.folder)
   if (!project || project.style !== name) throw new Error('That video doesn’t use this style.')
+  if (formatOf(project) === 'vertical') throw new Error('A vertical short’s kit is sized for its tall frame, so it stays in the short. The style’s kit is shared with 16:9 videos.')
   const videoKit = videoKitFolder(video)
   const videoHash = videoKit ? kitHash(videoKit) : null
   if (!videoKit || !videoHash) throw new Error('That video has no motion kit in its style copy.')
@@ -403,6 +412,7 @@ export async function fillStyleKit(name: unknown, videoId: unknown, replace: unk
   const video = findVideo(videoId)
   const project = tryReadProject(video.folder)
   if (!project || project.style !== name) throw new Error('That video doesn’t use this style.')
+  if (formatOf(project) === 'vertical') throw new Error('A vertical short’s kit is sized for its tall frame, so it can’t fill the style’s kit. Choose a 16:9 video.')
   const kits = chapterKits(video.folder)
   if (!kits.length) throw new Error('That video has no chapter with a kit yet (video/chNN/assets/js/kit.js).')
   const kit = kitFolder(folder)

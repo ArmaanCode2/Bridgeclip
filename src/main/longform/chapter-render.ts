@@ -11,6 +11,7 @@ import { chapterSource } from './hyperframes-cli'
 import { isVideoBusy } from './runner'
 import { skillFolder } from './skill'
 import { findVideo, phaseState, tryReadProject, updateProject } from './videos'
+import { formatOf } from './phases'
 import { frameCountMismatch, type ChapterRenderView, type ChapterScan, type SheetImage } from '../../shared/longform-final'
 
 /**
@@ -196,7 +197,9 @@ export async function scanChapterRender(videoFolder: string, chapter: string, si
   env.PYTHONDONTWRITEBYTECODE = '1'
 
   const frames = number(chapterEntry(videoFolder, id)?.frames)
-  const args = [script, relative, ...(frames !== null && Number.isInteger(frames) && frames > 0 ? ['--frames', String(frames)] : [])]
+  // A vertical short is scanned at its own shape (9:16); a 16:9 video keeps the script's default, 240x135.
+  const vertical = formatOf(tryReadProject(videoFolder)) === 'vertical'
+  const args = [script, relative, ...(frames !== null && Number.isInteger(frames) && frames > 0 ? ['--frames', String(frames)] : []), ...(vertical ? ['--size', '135x240'] : [])]
   const run = spawnCli({ command: python, prefixArgs: [], pathValue: env.PATH }, args, { cwd: videoFolder, env })
   run.child.stdin?.on('error', () => {})
   run.child.stdin?.end()

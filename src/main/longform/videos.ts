@@ -5,7 +5,7 @@ import { randomUUID } from 'crypto'
 import { shell } from 'electron'
 import { readJson, writeJsonAtomic, writeJsonAtomicAsync } from './json-file'
 import { checkedChoice, loadLongformSettings, longformDataFolder } from './settings'
-import { skillInfo } from './skill'
+import { shortsSkillProblem, skillInfo } from './skill'
 import { sendToWindow } from './events'
 import { VOICE_NAME, setVideoVoiceFiles, usableVoice } from './voices'
 import { voiceChanging } from './qwen-turn'
@@ -14,7 +14,7 @@ import { styleChatBusy } from './style-busy'
 import { recordKitBase } from './style-kit'
 import { logger, errorSummary } from '../logger'
 import {
-  chapterAssetsReady, chaptersFromJson, chaptersFromScript, currentPhase, factcheckSummaryProblem, phaseDefs, phaseViews, videoStatus,
+  chapterAssetsReady, chaptersFromJson, chaptersFromScript, currentPhase, factcheckSummaryProblem, formatOf, phaseDefs, phaseViews, videoStatus,
   type Approval, type LivePhase, type PhaseDef, type PhaseInputs, type PhaseState, type ProjectFile, type SavedPhaseStatus
 } from './phases'
 import {
@@ -24,6 +24,7 @@ import type {
   PhaseProgress,
   ApprovalId, NewVideoRequest, PhaseView, SkillTask, VideoDetail, VideoSummary
 } from '../../shared/longform-videos'
+import { LANDSCAPE_LENGTHS, SHORT_LENGTHS, lengthLabel } from '../../shared/longform-videos'
 
 /**
  * Long-form videos on disk: the registry of every video's folder (`<userData>/longform/videos.json`),
@@ -329,6 +330,7 @@ function summaryOf(video: VideoEntry, project: ProjectFile | null, views: PhaseV
     createdAt: video.createdAt,
     runMode: project?.runMode ?? 'phases',
     targetMinutes: project?.targetMinutes ?? 0,
+    format: formatOf(project),
     status: views.length ? videoStatus(views) : 'idle',
     phasesDone: views.filter((view) => view.status === 'done' || view.status === 'skipped').length,
     phasesTotal: views.length,
@@ -422,9 +424,13 @@ export function checkedRequest(raw: unknown): NewVideoRequest {
   if (!value) throw new Error('Invalid video request')
   const topic = text(value.topic, 200, 'topic')
   if (topic.length < 3) throw new Error('Write a topic of at least 3 characters.')
-  const targetMinutes = value.targetMinutes
-  if (typeof targetMinutes !== 'number' || !Number.isInteger(targetMinutes) || targetMinutes < 5 || targetMinutes > 10) {
-    throw new Error('Choose a length between 5 and 10 minutes.')
+  // Missing is a 16:9 video, as every request was before shorts (docs/LONGFORM_SHORTS_PLAN.md Phase 2).
+  if (value.format !== undefined && value.format !== 'landscape' && value.format !== 'vertical') throw new Error('Invalid video request')
+  const format = value.format === 'vertical' ? 'vertical' : 'landscape'
+  const lengths = format === 'vertical' ? SHORT_LENGTHS : LANDSCAPE_LENGTHS
+  const targetMinutes = typeof value.targetMinutes === 'number' && lengths.includes(value.targetMinutes) ? value.targetMinutes : null
+  if (targetMinutes === null) {
+    throw new Error(format === 'vertical' ? 'Choose a short’s length: 30 s, 45 s, 1 min, 1.5 min or 2 min.' : 'Choose a length between 5 and 10 minutes.')
   }
   const style = typeof value.style === 'string' ? value.style.trim() : ''
   if (!STYLE_NAME.test(style)) throw new Error('Name the style with 1–40 lowercase letters, digits or dashes, for example “default”.')
@@ -448,6 +454,7 @@ export function checkedRequest(raw: unknown): NewVideoRequest {
   return {
     topic,
     targetMinutes,
+    ...(format === 'vertical' ? { format } : {}),
     audience: text(value.audience, 300, 'audience'),
     angle: text(value.angle, 1000, 'angle'),
     notes: text(value.notes, 5000, 'notes'),
@@ -490,7 +497,8 @@ function briefText(request: NewVideoRequest, voiceTitle: string | null): string 
   return [
     `# ${request.topic}`,
     '',
-    `- Length: about ${request.targetMinutes} minutes`,
+    // A 16:9 brief reads exactly as before; a short says its frame and its length in seconds or minutes.
+    ...(request.format === 'vertical' ? ['- Format: vertical short (9:16, 1080×1920)', `- Length: about ${lengthLabel(request.targetMinutes)}`] : [`- Length: about ${request.targetMinutes} minutes`]),
     `- Audience: ${request.audience || 'not given'}`,
     `- Angle: ${request.angle || 'not given; the research suggests three'}`,
     `- Style: ${request.style}${request.newStyle ? ' (a new style, made first)' : ''}`,
@@ -517,6 +525,7 @@ function projectFor(request: NewVideoRequest, slug: string, skillVersion: string
     topic: request.topic,
     slug,
     targetMinutes: request.targetMinutes,
+    ...(request.format === 'vertical' ? { format: 'vertical' } : {}),
     audience: request.audience,
     language: 'English',
     angle: request.angle,
@@ -532,7 +541,7 @@ function projectFor(request: NewVideoRequest, slug: string, skillVersion: string
       voice: request.voice ? 'voice/ref.wav' : 'style/voice/ref.wav', speed: qwen.speed, allowKokoroFallback: false,
       preset: request.voice, presetTitle: voiceTitle
     },
-    output: { width: 1920, height: 1080, fps: 30 },
+    output: request.format === 'vertical' ? { width: 1080, height: 1920, fps: 30 } : { width: 1920, height: 1080, fps: 30 },
     models: { ...request.models, voice: { provider: 'local' } },
     approvals: Object.fromEntries(APPROVAL_IDS.map((id) => [id, null])),
     tasks: {},
@@ -559,6 +568,8 @@ export async function createVideoFiles(raw: unknown): Promise<VideoEntry> {
   if (!storage || !existsSync(storage) || !statSync(storage).isDirectory()) throw new Error('Choose a storage folder in Long-form Settings first.')
   const skill = skillInfo()
   if (!skill.found) throw new Error('The armaan-longform skill was not found. Install it in ~/.claude/skills/armaan-longform, then try again.')
+  const shortsProblem = request.format === 'vertical' ? shortsSkillProblem() : null
+  if (shortsProblem) throw new Error(shortsProblem)
   const styleFolder = join(storage, 'styles', request.style)
   const styleExists = existsSync(join(styleFolder, 'style.json'))
   if (!request.newStyle && !styleExists) throw new Error('That style doesn’t exist yet. Tick New style to make it.')

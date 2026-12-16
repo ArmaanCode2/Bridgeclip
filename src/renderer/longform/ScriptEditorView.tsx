@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type TextareaHTMLAttributes } from 'react'
 import { Check, RefreshCw, RotateCcw, Save, ShieldCheck } from 'lucide-react'
 import type { ScriptClaim, ScriptParagraph, ScriptView } from '../../shared/longform-content'
+import { lengthLabel } from '../../shared/longform-videos'
 import { getApi } from '../lib/ipc'
 import { cn, errorMessage } from '../lib/utils'
 import { BackLink } from '../components/ClipList'
@@ -18,8 +19,6 @@ import { elapsed } from './format'
 import { useVideosStore } from './use-videos-store'
 
 const LIVE = ['running', 'queued', 'stopping']
-/** The script's pace: about 150 spoken words a minute. */
-const WORDS_PER_SECOND = 150 / 60
 
 interface Draft { text: string; visuals: string }
 
@@ -277,7 +276,8 @@ export function ScriptEditorView({ videoId }: { videoId: string }): React.JSX.El
   const savedWords = new Map(paragraphs.map((paragraph) => [paragraph.id, spokenWords(paragraph.text)]))
   const wordDelta = changedIds.reduce((total, id) => total + spokenWords(drafts[id].text) - (savedWords.get(id) ?? 0), 0)
   const words = Math.max(0, script.words + wordDelta)
-  const seconds = Math.max(0, script.estimatedSeconds + wordDelta / WORDS_PER_SECOND)
+  // The pace the skill writes at: 150 words a minute for a 16:9 video, 165 for a short.
+  const seconds = Math.max(0, script.estimatedSeconds + wordDelta / (script.wordsPerMinute / 60))
   const targetSeconds = script.targetMinutes * 60
   const offBy = targetSeconds > 0 ? (seconds - targetSeconds) / targetSeconds : 0
   const offTarget = Math.abs(offBy) > 0.1
@@ -307,7 +307,7 @@ export function ScriptEditorView({ videoId }: { videoId: string }): React.JSX.El
         <Panel>
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-ink-muted">
-              <span><span className="font-mono tabular text-ink">{script.targetMinutes}</span> min target</span>
+              <span><span className="font-mono tabular text-ink">{lengthLabel(script.targetMinutes)}</span> target</span>
               <span><span className="font-mono tabular text-ink">{words.toLocaleString('en-US')}</span> words</span>
               <span className="flex items-center gap-1.5">
                 About <span className="font-mono tabular text-ink">{elapsed(seconds * 1000)}</span> spoken

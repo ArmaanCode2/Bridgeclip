@@ -2,9 +2,59 @@
  * Long-form videos, their phases, the runner and the Activity log: the shapes main and the
  * renderer exchange. The phase list and its rules are in docs/LONGFORM_PLAN.md § 5a.
  */
-import type { LongformProvider, LongformTaskChoice, LongformTaskId } from './longform'
+import type { LongformProvider, LongformSkillInfo, LongformTaskChoice, LongformTaskId } from './longform'
 
 export type RunMode = 'one-go' | 'phases'
+
+/**
+ * A video's frame (docs/LONGFORM_SHORTS_PLAN.md Phase 2). `project.json` has `format: "vertical"` for a
+ * short; no `format` means landscape, so every project made before shorts reads as it always did.
+ */
+export type VideoFormat = 'landscape' | 'vertical'
+/** Lengths in minutes: a 16:9 video, and a vertical short (30 s, 45 s, 1 min, 1.5 min, 2 min). */
+export const LANDSCAPE_LENGTHS: readonly number[] = [5, 6, 7, 8, 9, 10]
+export const SHORT_LENGTHS: readonly number[] = [0.5, 0.75, 1, 1.5, 2]
+/** The first armaan-longform version that makes vertical shorts. */
+export const SHORTS_SKILL_VERSION: readonly number[] = [1, 9, 0]
+
+/** True for a version such as "1.8.0" below `minimum`, compared as numbers ("1.10.0" is newer than "1.9.0"); an unreadable one is below. */
+function versionBelow(version: string | null, minimum: readonly number[]): boolean {
+  const parts = version?.split('.').map(Number) ?? []
+  if (parts.length === 0 || parts.some((part) => !Number.isInteger(part))) return true
+  for (let index = 0; index < minimum.length; index++) {
+    const part = parts[index] ?? 0
+    if (part !== minimum[index]) return part < minimum[index]
+  }
+  return false
+}
+
+/**
+ * Why a vertical short can't be made or run with this skill, or null (docs/LONGFORM_SHORTS_PLAN.md Phase 2): the skill
+ * must be SHORTS_SKILL_VERSION or newer, and both copies agy reads the same version, as agy makes the short's images.
+ * Main checks it before a short is made and before each of its phases; the New video form shows it before Create.
+ */
+export function shortsSkillProblemOf(skill: Pick<LongformSkillInfo, 'found' | 'version' | 'copies'>): string | null {
+  const needed = SHORTS_SKILL_VERSION.join('.')
+  if (!skill.found || versionBelow(skill.version, SHORTS_SKILL_VERSION)) {
+    return `Vertical shorts need version ${needed} or newer of the armaan-longform skill${skill.version ? ` (installed: ${skill.version})` : ''}.`
+  }
+  if (!skill.copies.every((copy) => copy.matches)) {
+    return `Vertical shorts need the same armaan-longform skill everywhere: agy reads two copies of the skill (in ~/.gemini/skills and ~/.gemini/antigravity/skills), and they aren’t version ${skill.version}. Copy the skill there too.`
+  }
+  return null
+}
+
+/** The script's pace in spoken words a minute: the skill writes a short at 165 (plan D1) and a 16:9 video at 150. */
+export function wordsPerMinute(format: VideoFormat): number {
+  return format === 'vertical' ? 165 : 150
+}
+
+/** A length in plain words: 0.5 → "30 s", 0.75 → "45 s", 1 → "1 min", 1.5 → "1.5 min", 7 → "7 min". */
+export function lengthLabel(minutes: number): string {
+  if (!Number.isFinite(minutes) || minutes <= 0) return '—'
+  return minutes < 1 ? `${Math.round(minutes * 60)} s` : `${minutes} min`
+}
+
 export type ApprovalId = 'sources' | 'style' | 'script' | 'storyboard' | 'final'
 export type PhaseKind = 'research' | 'style' | 'script' | 'storyboard' | 'voice' | 'images' | 'sound' | 'chapter' | 'review' | 'ending'
 
@@ -83,6 +133,7 @@ export interface VideoSummary {
   createdAt: string
   runMode: RunMode
   targetMinutes: number
+  format: VideoFormat
   status: VideoStatus
   phasesDone: number
   phasesTotal: number
@@ -108,8 +159,10 @@ export interface VideoDetail extends VideoSummary {
 
 export interface NewVideoRequest {
   topic: string
-  /** 5–10. */
+  /** One of LANDSCAPE_LENGTHS, or of SHORT_LENGTHS for a vertical short. */
   targetMinutes: number
+  /** Missing means landscape. */
+  format?: VideoFormat
   audience: string
   angle: string
   notes: string

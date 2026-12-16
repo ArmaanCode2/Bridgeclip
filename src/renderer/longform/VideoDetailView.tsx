@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { FolderOpen, Play, Square, Trash2 } from 'lucide-react'
-import type { PhaseStatus } from '../../shared/longform-videos'
+import { lengthLabel, type PhaseStatus } from '../../shared/longform-videos'
 import { getApi } from '../lib/ipc'
 import { errorMessage } from '../lib/utils'
 import { BackLink } from '../components/ClipList'
@@ -124,7 +124,8 @@ export function VideoDetailView({ videoId, onOpenStyle }: { videoId: string; onO
             <span className="shrink-0 font-mono text-2xs tabular text-ink-subtle">{detail.phasesDone}/{detail.phasesTotal} phases</span>
           </div>
           <p className="mt-2 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-ink-subtle">
-            <span className="font-mono tabular">{detail.targetMinutes} min</span>
+            <span className="font-mono tabular">{lengthLabel(detail.targetMinutes)}</span>
+            {detail.format === 'vertical' && <span>Vertical short (9:16)</span>}
             <span>
               Style:{' '}
               {styleReady ? (

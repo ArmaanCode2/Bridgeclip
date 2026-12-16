@@ -4,6 +4,7 @@ import { authorizeImage } from '../security'
 import { readTextFile } from './research'
 import { getVideo, isVideoBusy } from './runner'
 import { findVideo, readProject, updateProject } from './videos'
+import { formatOf } from './phases'
 import type { SheetImage, YouTubeView } from '../../shared/longform-final'
 import type { VideoDetail } from '../../shared/longform-videos'
 
@@ -131,6 +132,21 @@ function thumbnailsOf(folder: string, problems: string[]): SheetImage[] {
   return images
 }
 
+/** upload/cover.png, a short's cover frame: shown when it is there, and said when it isn't 1080×1920. */
+function coverOf(folder: string, problems: string[]): SheetImage | null {
+  const path = join(folder, 'upload', 'cover.png')
+  const bytes = plainFileSize(path)
+  if (bytes === null) return null
+  const size = pngSize(path)
+  if (!size || size.width !== 1080 || size.height !== 1920) problems.push('cover.png is not 1080×1920')
+  if (bytes > MAX_THUMBNAIL_BYTES) problems.push('cover.png is over 2 MB')
+  try {
+    return { name: 'cover.png', file: authorizeImage(path, folder) }
+  } catch {
+    return { name: 'cover.png', file: null }
+  }
+}
+
 function chapterProblems(chapters: string, problems: string[]): void {
   const lines = chapters.split('\n').map((line) => line.trim()).filter(Boolean)
   if (!/^0{1,2}:00(?::00)?(\s|$)/.test(lines[0] ?? '')) problems.push('chapters.txt does not start with 00:00')
@@ -140,36 +156,41 @@ function chapterProblems(chapters: string, problems: string[]): void {
 export function youtubeView(id: unknown): YouTubeView {
   const video = findVideo(id)
   const folder = video.folder
-  const enabled = readProject(folder).youtube.enabled
+  const project = readProject(folder)
+  const enabled = project.youtube.enabled
+  // A short's files are a Shorts package (docs/LONGFORM_SHORTS_PLAN.md): no chapters and no thumbnails, an optional cover.
+  const format = formatOf(project)
+  const vertical = format === 'vertical'
   const problems: string[] = []
 
   const titleFile = uploadText(folder, 'title-options.md', MAX_TITLE_FILE_BYTES)
   const description = uploadText(folder, 'description.md', MAX_TEXT_BYTES)
-  const chapters = uploadText(folder, 'chapters.txt', MAX_TEXT_BYTES)
+  const chapters = vertical ? null : uploadText(folder, 'chapters.txt', MAX_TEXT_BYTES)
   const tags = uploadText(folder, 'tags.txt', MAX_TEXT_BYTES)
   const pinned = uploadText(folder, 'pinned-comment.md', MAX_TEXT_BYTES)
   const checklist = uploadText(folder, 'checklist.md', MAX_CHECKLIST_BYTES)
   const captionsText = uploadText(folder, 'captions.srt', MAX_CAPTIONS_BYTES)
   const titles = titleFile ? parseTitles(titleFile.text) : []
-  const thumbnails = thumbnailsOf(folder, problems)
+  const thumbnails = vertical ? [] : thumbnailsOf(folder, problems)
+  const cover = vertical ? coverOf(folder, problems) : null
   const ready = !!(titleFile || description)
-  const anyFile = !!(titleFile || description || chapters || tags || pinned || checklist || captionsText || thumbnails.length)
+  const anyFile = !!(titleFile || description || chapters || tags || pinned || checklist || captionsText || thumbnails.length || cover)
 
   if (!enabled) problems.unshift('YouTube files are off for this video')
   if (!anyFile) {
     problems.push(enabled ? 'upload/ is empty. Run the Ending phase to make the YouTube files.' : 'upload/ is empty')
     return {
-      enabled, ready, titles, description: null, chapters: null, tags: null, captions: null, thumbnails, pinnedComment: null, checklist: null, problems
+      enabled, format, cover, ready, titles, description: null, chapters: null, tags: null, captions: null, thumbnails, pinnedComment: null, checklist: null, problems
     }
   }
 
   if (enabled) {
     const missing = [
-      ['title-options.md', titleFile], ['description.md', description], ['chapters.txt', chapters], ['tags.txt', tags],
+      ['title-options.md', titleFile], ['description.md', description], ...(vertical ? [] : [['chapters.txt', chapters]]), ['tags.txt', tags],
       ['captions.srt', captionsText], ['pinned-comment.md', pinned], ['checklist.md', checklist]
     ].filter(([, file]) => !file).map(([name]) => name as string)
     if (missing.length) problems.push(`upload/ is missing ${missing.join(', ')}`)
-    if (!thumbnails.length) problems.push('upload/ has no thumbnail')
+    if (!vertical && !thumbnails.length) problems.push('upload/ has no thumbnail')
   }
   if (titleFile && !titles.length) problems.push('title-options.md has no numbered or bulleted titles')
   const tooLong = titles.filter((title) => title.length > TITLE_LIMIT).length
@@ -186,6 +207,8 @@ export function youtubeView(id: unknown): YouTubeView {
 
   return {
     enabled,
+    format,
+    cover,
     ready,
     titles,
     description: description?.text ?? null,

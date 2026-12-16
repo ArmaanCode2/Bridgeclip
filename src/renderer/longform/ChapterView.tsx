@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { Check, Play, RotateCcw, ScanSearch } from 'lucide-react'
 import { frameCountMismatch, type ChapterRenderView, type ChapterScan } from '../../shared/longform-final'
 import { getApi } from '../lib/ipc'
-import { errorMessage, formatTimecode } from '../lib/utils'
+import { cn, errorMessage, formatTimecode } from '../lib/utils'
 import { BackLink } from '../components/ClipList'
 import { Page } from '../components/ui/Page'
 import { PageHeader } from '../components/ui/PageHeader'
@@ -37,6 +37,8 @@ function scanBadge(scan: ChapterScan | null): { label: string; tone: Tone } {
 /** Phase 7: one chapter's render, what the animate task reported and the app's own glitch scan. */
 export function ChapterView({ videoId, chapter }: { videoId: string; chapter: string }): React.JSX.Element {
   const detail = useVideoDetail(videoId)
+  // A short's render is tall, so its player box is too.
+  const tall = detail?.format === 'vertical'
   const phase = detail?.phases.find((entry) => entry.id === chapter) ?? null
   const live = phase ? LIVE.includes(phase.status) : false
   const { data, error, reload } = useVideoData(
@@ -260,9 +262,9 @@ export function ChapterView({ videoId, chapter }: { videoId: string; chapter: st
         <div className="grid gap-3 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
           <Panel padded={false} className="p-1.5">
             {view.render ? (
-              <VideoPlayer file={view.render} label={`Render of ${name}`} version={view.renderBytes} />
+              <VideoPlayer file={view.render} label={`Render of ${name}`} version={view.renderBytes} className={tall ? 'mx-auto aspect-[9/16] h-[70vh] max-h-none w-auto max-w-full' : undefined} />
             ) : (
-              <div className="flex aspect-video w-full flex-col items-center justify-center gap-1 rounded-xl bg-black/30 px-4 text-center">
+              <div className={cn('flex aspect-video w-full flex-col items-center justify-center gap-1 rounded-xl bg-black/30 px-4 text-center', tall && 'mx-auto aspect-[9/16] h-[70vh] max-h-none w-auto max-w-full')}>
                 <p className="text-sm text-ink-muted">{live ? 'This chapter is rendering.' : 'There is no render for this chapter yet.'}</p>
                 <p className="text-xs text-ink-subtle">renders/chapters/{chapter}.mp4</p>
               </div>

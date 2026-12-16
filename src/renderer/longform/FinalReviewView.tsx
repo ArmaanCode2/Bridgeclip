@@ -25,6 +25,8 @@ const LIVE = ['running', 'queued', 'stopping']
 /** Phase 7's review: the final video, what blocks it, what needs your call, a fix round, and approval. */
 export function FinalReviewView({ videoId }: { videoId: string }): React.JSX.Element {
   const detail = useVideoDetail(videoId)
+  // A short's final video is tall, so its player box is too.
+  const tall = detail?.format === 'vertical'
   const phase = detail?.phases.find((entry) => entry.kind === 'review') ?? null
   const anyLive = detail ? detail.phases.some((entry) => LIVE.includes(entry.status)) : false
   const { data, error, loading, reload } = useVideoData(
@@ -159,9 +161,9 @@ export function FinalReviewView({ videoId }: { videoId: string }): React.JSX.Ele
 
         <Panel padded={false} className="p-1.5">
           {final?.file ? (
-            <VideoPlayer file={final.file} label="Final video" version={final.sizeBytes} />
+            <VideoPlayer file={final.file} label="Final video" version={final.sizeBytes} className={tall ? 'mx-auto aspect-[9/16] h-[70vh] max-h-none w-auto max-w-full' : undefined} />
           ) : (
-            <div className="flex aspect-video max-h-[60vh] w-full flex-col items-center justify-center gap-1 rounded-xl bg-black/30 px-4 text-center">
+            <div className={cn('flex aspect-video max-h-[60vh] w-full flex-col items-center justify-center gap-1 rounded-xl bg-black/30 px-4 text-center', tall && 'mx-auto aspect-[9/16] h-[70vh] max-h-none w-auto max-w-full')}>
               <p className="text-sm text-ink-muted">There is no final video yet.</p>
               <p className="text-xs text-ink-subtle">Run the Review phase to make it.</p>
             </div>

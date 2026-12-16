@@ -1,11 +1,12 @@
 import { createHash } from 'crypto'
 import { lstatSync, readFileSync, statSync } from 'fs'
 import { join } from 'path'
-import { redoMarks, type PhaseState } from './phases'
+import { formatOf, redoMarks, type PhaseState } from './phases'
 import { logRestarted } from './activity'
 import { assertIdle, writeTextAtomic } from './research'
 import { findVideo, phaseState, readFactcheck, readProject, revertWhereUnchanged, updateProject, videoPhases, type VideoEntry } from './videos'
 import { readJson } from './json-file'
+import { wordsPerMinute } from '../../shared/longform-videos'
 import type {
   ClaimVerdict, ScriptChapter, ScriptClaim, ScriptParagraph, ScriptView
 } from '../../shared/longform-content'
@@ -22,7 +23,6 @@ const MAX_EDITED_PARAGRAPHS = 300
 const MAX_PARAGRAPH_CHARS = 5000
 const MAX_VISUAL_CHARS = 1000
 const MAX_VISUALS = 12
-const WORDS_PER_MINUTE = 150
 const VERDICTS: readonly ClaimVerdict[] = ['supported', 'partly', 'unsupported', 'contradicted', 'unverifiable']
 const PARAGRAPH_ID = /^p\d{2,3}$/
 const TITLE = /^#\s+(.+?)\s*#*\s*$/
@@ -239,7 +239,8 @@ export function scriptView(id: unknown): ScriptView {
       ? { checkedBy: checkedBy(factcheck.checkedBy), round: typeof factcheck.round === 'number' && Number.isFinite(factcheck.round) ? factcheck.round : null, summary }
       : null,
     words,
-    estimatedSeconds: Math.round(words / WORDS_PER_MINUTE * 60),
+    estimatedSeconds: Math.round(words / wordsPerMinute(formatOf(project)) * 60),
+    wordsPerMinute: wordsPerMinute(formatOf(project)),
     targetMinutes: project.targetMinutes,
     editedAfterCheck: Number.isFinite(editedAt) && checkedAt !== null && editedAt > checkedAt,
     approved: project.approvals.script !== null,

@@ -9,7 +9,8 @@ import { longformWindow, sendToWindow } from './events'
 import { chapterSource, outputTail, startHyperframes } from './hyperframes-cli'
 import { checkedBox, checkedShape, checkedShot, checkedTargets, forgetPointing, rememberPointing } from './review-notes'
 import { storageOf } from './runner'
-import { findVideo } from './videos'
+import { findVideo, tryReadProject } from './videos'
+import { formatOf } from './phases'
 import type { ReviewBox, ReviewPlayerState, ReviewPointing, ReviewSession, ReviewShape } from '../../shared/longform-review'
 
 /**
@@ -437,6 +438,32 @@ const HIT_TEST = `(area) => {
   return { shot, targets: (small.length ? small : list).sort((a, b) => b.count - a.count || a.area - b.area).slice(0, 8) }
 }`
 
+type Rect = { left: number; top: number; width: number; height: number }
+type Drawn = { x: number; y: number; w: number; h: number }
+
+/** A 16:9 chapter: the drawn shape in composition pixels, with the iframe's own x and y scales (as before shorts). */
+export function wideBox(drawn: Drawn, frame: Rect, cw: number, ch: number): Drawn {
+  const sx = cw / frame.width
+  const sy = ch / frame.height
+  return { x: (drawn.x - frame.left) * sx, y: (drawn.y - frame.top) * sy, w: drawn.w * sx, h: drawn.h * sy }
+}
+
+/**
+ * A tall (vertical short) chapter: one scale, with the picture centred in the iframe's rectangle, so it
+ * is right whether the player sizes the iframe to the picture or letterboxes the picture inside it.
+ */
+export function tallBox(drawn: Drawn, frame: Rect, cw: number, ch: number): Drawn {
+  const scale = Math.min(frame.width / cw, frame.height / ch)
+  const left = frame.left + (frame.width - cw * scale) / 2
+  const top = frame.top + (frame.height - ch * scale) / 2
+  return { x: (drawn.x - left) / scale, y: (drawn.y - top) / scale, w: drawn.w / scale, h: drawn.h / scale }
+}
+
+/** The drawn shape in composition pixels: a tall picture (a short) with tallBox, any other with wideBox, as before shorts. */
+export function frameBox(drawn: Drawn, frame: Rect, cw: number, ch: number): Drawn {
+  return cw < ch ? tallBox(drawn, frame, cw, ch) : wideBox(drawn, frame, cw, ch)
+}
+
 /** The drawing layer reports a finished shape, in the player page's CSS pixels. */
 async function pointAt(review: Review, raw: unknown): Promise<void> {
   const value = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {}
@@ -459,13 +486,13 @@ async function pointAt(review: Review, raw: unknown): Promise<void> {
   const top = finiteIn(frame?.top, -20000, 20000)
   const width = finiteIn(frame?.width, 1, 20000)
   const height = finiteIn(frame?.height, 1, 20000)
-  const cw = finiteIn(frame?.cw, 16, 8000) ?? 1920
-  const ch = finiteIn(frame?.ch, 16, 8000) ?? 1080
+  // When the player doesn't say the picture's size, it is the video's own frame: 1080×1920 for a short, 1920×1080 otherwise.
+  const vertical = formatOf(tryReadProject(review.videoFolder)) === 'vertical'
+  const cw = finiteIn(frame?.cw, 16, 8000) ?? (vertical ? 1080 : 1920)
+  const ch = finiteIn(frame?.ch, 16, 8000) ?? (vertical ? 1920 : 1080)
   if (left === null || top === null || width === null || height === null) throw new Error('The player isn’t showing the chapter yet.')
   const time = finiteIn(frame?.time, 0, 36000) ?? 0
-  const sx = cw / width
-  const sy = ch / height
-  const box: ReviewBox | null = checkedBox({ x: (drawn.x - left) * sx, y: (drawn.y - top) * sy, w: drawn.w * sx, h: drawn.h * sy })
+  const box: ReviewBox | null = checkedBox(frameBox(drawn, { left, top, width, height }, cw, ch))
   if (!box) throw new Error('That spot is outside the chapter’s picture.')
   const composition = review.view.webContents.mainFrame.framesInSubtree.find((candidate) => {
     try { return candidate.origin === review.origin && new URL(candidate.url).pathname.endsWith('/composition/index.html') } catch { return false }

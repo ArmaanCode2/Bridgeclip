@@ -7,6 +7,13 @@ import type { VoiceChapter, VoiceParagraph } from './script-text'
 
 export const FPS = 30
 export const TAIL_SILENCE = 2
+/** A vertical short's tail (docs/LONGFORM_SHORTS_PLAN.md D2): Shorts loop, so 2 s of silence at the end would drag. */
+export const SHORT_TAIL_SILENCE = 0.5
+
+/** The silent tail for a project: 0.5 s for a vertical short, 2 s for anything else (every project made before shorts). */
+export function tailSilenceFor(format: unknown): number {
+  return format === 'vertical' ? SHORT_TAIL_SILENCE : TAIL_SILENCE
+}
 
 export interface ParagraphRange {
   id: string
@@ -73,9 +80,10 @@ export function checkWords(words: unknown, paragraphs: VoiceParagraph[], ranges:
 
 /**
  * One entry per `##` heading. Boundaries sit midway between one chapter's last word and the next
- * one's first word, on a whole frame; the last chapter ends 2 s after the narration.
+ * one's first word, on a whole frame; the last chapter ends `tail` seconds after the narration (2 s, or
+ * SHORT_TAIL_SILENCE for a vertical short).
  */
-export function chapterCuts(chapters: VoiceChapter[], words: WordTime[], narrationSeconds: number): { file: ChaptersFile; problems: string[] } {
+export function chapterCuts(chapters: VoiceChapter[], words: WordTime[], narrationSeconds: number, tail = TAIL_SILENCE): { file: ChaptersFile; problems: string[] } {
   const byParagraph = new Map<string, WordTime[]>()
   for (const word of words) {
     const list = byParagraph.get(word.p) ?? []
@@ -87,7 +95,7 @@ export function chapterCuts(chapters: VoiceChapter[], words: WordTime[], narrati
     return { chapter, first: own.length ? own[0].start : null, last: own.length ? own[own.length - 1].end : null, words: own }
   })
   const problems: string[] = []
-  const totalFrames = Math.round((narrationSeconds + TAIL_SILENCE) * FPS)
+  const totalFrames = Math.round((narrationSeconds + tail) * FPS)
   const boundaries = [0]
   for (let i = 1; i < spans.length; i++) {
     const before = spans[i - 1].last
@@ -113,7 +121,7 @@ export function chapterCuts(chapters: VoiceChapter[], words: WordTime[], narrati
       start: startFrame / FPS,
       end: endFrame / FPS
     } as ChapterCut
-    if (index === spans.length - 1) cut.tailSilence = TAIL_SILENCE
+    if (index === spans.length - 1) cut.tailSilence = tail
     cut.seconds = round(frames / FPS, 4)
     cut.frames = frames
     for (const word of span.words) {
@@ -131,7 +139,7 @@ export function chapterCuts(chapters: VoiceChapter[], words: WordTime[], narrati
     file: {
       fps: FPS,
       narrationSeconds: round(narrationSeconds),
-      note: 'Written by BridgeClip\'s voice runner. Chapters tile the narration with no gaps or overlaps; boundaries sit midway between chapters and are rounded to whole frames. Each chapter project renders exactly [start,end) of narration.wav, shifted to 0. The last chapter adds a 2 s silent tail. Concatenating the chapter MP4s in order keeps sync.',
+      note: `Written by BridgeClip's voice runner. Chapters tile the narration with no gaps or overlaps; boundaries sit midway between chapters and are rounded to whole frames. Each chapter project renders exactly [start,end) of narration.wav, shifted to 0. The last chapter adds a ${tail} s silent tail. Concatenating the chapter MP4s in order keeps sync.`,
       chapters: cuts
     },
     problems
