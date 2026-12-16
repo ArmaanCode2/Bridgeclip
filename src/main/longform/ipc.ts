@@ -41,6 +41,7 @@ import { libraryEntries } from './library'
 import { chapterRenderView, rescanChapter } from './chapter-render'
 import { reviewView } from './review-view'
 import { setYoutube, youtubeView } from './youtube-view'
+import { setCaptions } from './captions'
 import { deleteVoice, openVoicesFolder, renameVoice, voiceLibrary } from './voices'
 import { saveStyleVoice, setStyleVoice, setVideoVoice } from './voice-use'
 import {
@@ -222,6 +223,7 @@ export function registerLongformIpc(handle: typeof ipcMain.handle, getMainWindow
   handle('longform:library', () => libraryEntries())
   handle('longform:youtube', (_event, id: unknown) => youtubeView(id))
   handle('longform:setYoutube', (_event, id: unknown, enabled: unknown) => setYoutube(id, enabled))
+  handle('longform:setCaptions', (_event, id: unknown, burn: unknown) => setCaptions(id, burn))
 
   // Saved voices and the voice lab (Phase 9). The lab's file picker opens in main.
   initVoiceLab()

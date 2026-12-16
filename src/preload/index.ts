@@ -565,6 +565,8 @@ export interface BridgeClipAPI {
     library: () => Promise<LibraryEntry[]>
     youtube: (id: string) => Promise<YouTubeView>
     setYoutube: (id: string, enabled: boolean) => Promise<VideoDetail>
+    /** A vertical short's captions, burned in or not; refused once Review has run or while a phase is busy. */
+    setCaptions: (id: string, burn: boolean) => Promise<VideoDetail>
     /** Saved narrator voices (docs/LONGFORM_PLAN.md § 12). */
     voices: () => Promise<SavedVoice[]>
     renameVoice: (name: string, title: string) => Promise<SavedVoice[]>
@@ -901,6 +903,7 @@ const api: BridgeClipAPI = {
     library: () => ipcRenderer.invoke('longform:library'),
     youtube: (id) => ipcRenderer.invoke('longform:youtube', id),
     setYoutube: (id, enabled) => ipcRenderer.invoke('longform:setYoutube', id, enabled),
+    setCaptions: (id, burn) => ipcRenderer.invoke('longform:setCaptions', id, burn),
     voices: () => ipcRenderer.invoke('longform:voices'),
     renameVoice: (name, title) => ipcRenderer.invoke('longform:renameVoice', name, title),
     deleteVoice: (name) => ipcRenderer.invoke('longform:deleteVoice', name),

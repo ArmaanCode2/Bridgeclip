@@ -9,7 +9,7 @@ const { loadMain, tempDir, fakeElectron } = require('../zernio/support/load-main
 // 16:9 video exactly as before; a vertical one needs skill 1.9.0 or newer, with both agy copies the same.
 
 /** A storage folder with a "default" style, the skill at `version` and its two agy copies, and the runner loaded. */
-function shortsApp(t, version = '1.9.0', copies = [version, version]) {
+function shortsApp(t, version = '1.10.0', copies = [version, version]) {
   const { dir, cleanup } = tempDir('bridgeclip-shorts-')
   const env = { CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR, HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, ARMAAN_LONGFORM_ROOT: process.env.ARMAAN_LONGFORM_ROOT }
   const storage = path.join(dir, 'storage')
@@ -37,6 +37,7 @@ function shortsApp(t, version = '1.9.0', copies = [version, version]) {
     export { loadLongformSettings } from './src/main/longform/settings'
     export { youtubeView } from './src/main/longform/youtube-view'
     export { scriptView } from './src/main/longform/script'
+    export { setCaptions } from './src/main/longform/captions'
   `, { electron, child_process: noProcess, 'node:child_process': noProcess })
   t.after(() => {
     try { app.stopLongformForQuit() } catch { /* nothing was started */ }
@@ -195,6 +196,7 @@ function renderLongform(frame = 'landscape') {
     stdin: {
       contents: `export { NewVideoPage } from './src/renderer/longform/NewVideoPage';
         export { ProjectsPage } from './src/renderer/longform/ProjectsPage';
+        export { CaptionsSwitch } from './src/renderer/longform/CaptionsSwitch';
         export { useLongformStore } from './src/renderer/longform/use-longform-store';
         export { useVideosStore } from './src/renderer/longform/use-videos-store';
         export { lengthLabel } from './src/shared/longform-videos';`,
@@ -243,6 +245,7 @@ test('the New video form offers a 16:9 video or a vertical short, each with its 
   for (const minutes of ['5', '6', '7', '8', '9', '10']) assert.match(html, new RegExp(`>${minutes}</`), minutes)
   assert.match(html, /aria-checked="true"[^>]*>7</, '7 minutes is chosen')
   assert.doesNotMatch(html, />30 s</)
+  assert.doesNotMatch(html, /aria-label="Captions"/, 'a 16:9 video has no Captions switch')
   // Pressing Vertical short sets the frame and resets the length to 1 minute; pressing 16:9 back resets it to 7.
   landscape.handlers.frame('vertical')
   landscape.handlers.frame('landscape')
@@ -255,15 +258,28 @@ test('the New video form offers a 16:9 video or a vertical short, each with its 
   for (const label of ['30 s', '45 s', '1 min', '1.5 min', '2 min']) assert.match(html, new RegExp(`>${label.replace('.', '\\.')}</`), label)
   assert.match(html, /aria-checked="true"[^>]*>1 min</, '1 minute is chosen')
   assert.match(html, /9:16, 1080×1920, for YouTube Shorts\./)
-  assert.match(html, /Vertical shorts need version 1\.9\.0 or newer of the armaan-longform skill \(installed: 1\.8\.0\)/)
+  assert.match(html, /role="switch" aria-checked="true" aria-label="Captions"/, 'a short has the Captions switch, on')
+  // Captions are on, so the form asks for the skill that burns them in.
+  assert.match(html, /Vertical shorts with captions need version 1\.10\.0 or newer of the armaan-longform skill \(installed: 1\.8\.0\)/)
   // The same rule as main: an agy copy that isn't the skill's version is shown too, before Create.
-  vertical.useLongformStore.setState({ skill: { found: true, dir: 'x', version: '1.9.0', copies: [{ dir: 'a', version: '1.9.0', matches: true }, { dir: 'b', version: '1.8.0', matches: false }] } })
+  vertical.useLongformStore.setState({ skill: { found: true, dir: 'x', version: '1.10.0', copies: [{ dir: 'a', version: '1.10.0', matches: true }, { dir: 'b', version: '1.9.0', matches: false }] } })
   assert.match(vertical.html(page(vertical)), /agy reads two copies of the skill/)
   vertical.useLongformStore.setState({ skill: { found: true, dir: 'x', version: '1.10.0', copies: [{ dir: 'a', version: '1.10.0', matches: true }, { dir: 'b', version: '1.10.0', matches: true }] } })
   assert.doesNotMatch(vertical.html(page(vertical)), /Shorts need the armaan-longform skill updated/, '1.10.0 is newer than 1.9.0')
   // A 16:9 video never shows it, whatever the skill.
   landscape.useLongformStore.setState({ skill: { found: true, dir: 'x', version: '1.8.0', copies: copies('1.8.0') } })
   assert.doesNotMatch(landscape.html(page(landscape)), /Shorts need/)
+})
+
+test('the video page’s Captions switch can change until Review starts, then is locked', () => {
+  const app = renderLongform()
+  const render = (reviewStarted) => app.html(app.React.createElement(app.CaptionsSwitch, { videoId: 'v', burn: true, reviewStarted }))
+  let html = render(false)
+  assert.doesNotMatch(html, /disabled/)
+  assert.match(html, /Can change until the Review phase starts/)
+  html = render(true)
+  assert.match(html, /role="switch"[^>]*disabled/)
+  assert.match(html, /The Review phase has started, and it is where captions are burned in/)
 })
 
 test('the Projects list says a short’s length in seconds or minutes and marks it as a short', () => {
@@ -323,25 +339,80 @@ test('a chapter render is scanned at the video’s own shape: 240x135 for 16:9, 
   assert.deepEqual(await argsFor('vertical'), ['renders/chapters/ch00.mp4', '--frames', '60', '--size', '135x240'])
 })
 
-test('a vertical short needs skill 1.9.0 and both agy copies the same, when it is made and before each phase', async (t) => {
+test('a vertical short needs skill 1.9.0 (1.10.0 with captions) and both agy copies the same, when it is made and before each phase', async (t) => {
   const { app, request, setVersions } = shortsApp(t, '1.8.0', ['1.8.0', '1.8.0'])
-  await assert.rejects(app.createVideo(request({ format: 'vertical', targetMinutes: 1 })), /Vertical shorts need version 1\.9\.0 or newer of the armaan-longform skill \(installed: 1\.8\.0\)\./)
+  const short = (fields) => request({ format: 'vertical', targetMinutes: 1, ...fields })
+  const status = (video) => app.getVideo(video.id).phases.find((phase) => phase.id === 'research').status
+  await assert.rejects(app.createVideo(short({ captions: false })), /Vertical shorts need version 1\.9\.0 or newer of the armaan-longform skill \(installed: 1\.8\.0\)\./)
   setVersions('1.9.0', ['1.9.0', '1.8.0'])
-  await assert.rejects(app.createVideo(request({ format: 'vertical', targetMinutes: 1 })), /agy reads two copies of the skill/)
-  setVersions('1.10.0', ['1.10.0', '1.10.0'])
-  const video = await app.createVideo(request({ format: 'vertical', targetMinutes: 1 }))
-  // The skill went back to an older version after the short was made: no phase of it starts.
-  setVersions('1.8.0', ['1.8.0', '1.8.0'])
-  assert.throws(() => app.startPhase(video.id, 'research'), /Vertical shorts need version 1\.9\.0 or newer/)
-  assert.equal(app.getVideo(video.id).phases.find((phase) => phase.id === 'research').status, 'ready')
+  await assert.rejects(app.createVideo(short({ captions: false })), /agy reads two copies of the skill/)
   setVersions('1.9.0', ['1.9.0', '1.9.0'])
-  app.startPhase(video.id, 'research')
-  assert.equal(app.getVideo(video.id).phases.find((phase) => phase.id === 'research').status, 'queued')
+  // Captions are on unless turned off, and burning them in needs 1.10.0.
+  await assert.rejects(app.createVideo(short({})), /Vertical shorts with captions need version 1\.10\.0 or newer of the armaan-longform skill \(installed: 1\.9\.0\)\./)
+  const plain = await app.createVideo(short({ captions: false, topic: 'A short without captions' }))
+  setVersions('1.10.0', ['1.10.0', '1.10.0'])
+  const captioned = await app.createVideo(short({ topic: 'A short with captions' }))
+  // The skill went back after the shorts were made: a short that needs more than it has starts nothing.
+  setVersions('1.9.0', ['1.9.0', '1.9.0'])
+  assert.throws(() => app.startPhase(captioned.id, 'research'), /Vertical shorts with captions need version 1\.10\.0 or newer/)
+  assert.equal(status(captioned), 'ready')
+  app.startPhase(plain.id, 'research')
+  assert.equal(status(plain), 'queued', '1.9.0 is enough for a short without captions')
+  setVersions('1.10.0', ['1.10.0', '1.10.0'])
+  app.startPhase(captioned.id, 'research')
+  assert.equal(status(captioned), 'queued')
+})
+
+test('captions: on by default for a short, written to project.json and the brief, switchable until Review starts; never for 16:9', async (t) => {
+  const { app, request, project, setVersions } = shortsApp(t)
+  const brief = (video) => fs.readFileSync(path.join(video.folder, 'brief.md'), 'utf8')
+  const on = await app.createVideo(request({ format: 'vertical', targetMinutes: 0.5, topic: 'Captions on' }))
+  assert.deepEqual(project(on).captions, { burn: true })
+  assert.equal(on.captions, true)
+  assert.match(brief(on), /- Captions burned in: yes\n/)
+  const off = await app.createVideo(request({ format: 'vertical', targetMinutes: 0.5, captions: false, topic: 'Captions off' }))
+  assert.deepEqual(project(off).captions, { burn: false })
+  assert.match(brief(off), /- Captions burned in: no\n/)
+  const wide = await app.createVideo(request({ captions: true, topic: 'A 16:9 video' }))
+  assert.equal('captions' in project(wide), false, 'a 16:9 video never gets captions, even when asked')
+  assert.equal(wide.captions, null)
+  assert.doesNotMatch(brief(wide), /Captions/)
+  await assert.rejects(app.createVideo(request({ format: 'vertical', targetMinutes: 1, captions: 'yes', topic: 'Bad captions' })), /Invalid video request/)
+
+  // The switch: off and on again while nothing runs; not for 16:9; not with a non-boolean.
+  assert.equal((await app.setCaptions(on.id, false)).captions, false)
+  assert.deepEqual(project(on).captions, { burn: false })
+  assert.match(brief(on), /- Captions burned in: no\n/, 'the brief says the new setting')
+  assert.equal((await app.setCaptions(on.id, true)).captions, true)
+  await assert.rejects(app.setCaptions(wide.id, true), /only for vertical shorts/)
+  await assert.rejects(app.setCaptions(on.id, 'off'), /Invalid captions setting/)
+  // Turning them on needs a skill that burns them in; turning them off doesn't.
+  setVersions('1.9.0', ['1.9.0', '1.9.0'])
+  await assert.rejects(app.setCaptions(off.id, true), /with captions need version 1\.10\.0 .*Or turn the captions off: this version makes shorts without them\./)
+  assert.equal((await app.setCaptions(on.id, false)).captions, false)
+  setVersions('1.10.0', ['1.10.0', '1.10.0'])
+  // Refused while a phase of the video is queued.
+  app.startPhase(on.id, 'research')
+  await assert.rejects(app.setCaptions(on.id, true), /Stop it first, then change the captions/)
+  // A Review that never ran (refused at pickup, or stopped while queued) has no start time: the captions can still change.
+  const save = (video, review) => {
+    const file = project(video)
+    file.phases.review = review
+    fs.writeFileSync(path.join(video.folder, 'project.json'), JSON.stringify(file))
+  }
+  save(off, { status: 'blocked', reason: 'Vertical shorts with captions need version 1.10.0 or newer.' })
+  assert.equal((await app.setCaptions(off.id, true)).captions, true)
+  save(off, { status: 'interrupted', reason: 'Stopped before it started.' })
+  assert.equal((await app.setCaptions(off.id, false)).captions, false)
+  // Once Review has really started, whatever its result, they can't.
+  save(off, { status: 'blocked', startedAt: '2026-12-16T10:00:00.000Z', reason: 'Loudness check failed.' })
+  await assert.rejects(app.setCaptions(off.id, true), /The Review phase has started for this short/)
+  assert.deepEqual(project(off).captions, { burn: false })
 })
 
 test('a short queued on skill 1.9.0 is refused when the runner gets to it on an older skill, before anything starts', async (t) => {
   const { app, request, project, setVersions } = shortsApp(t)
-  const video = await app.createVideo(request({ format: 'vertical', targetMinutes: 1 }))
+  const video = await app.createVideo(request({ format: 'vertical', targetMinutes: 1, captions: false }))
   app.startPhase(video.id, 'research')
   assert.equal(app.getVideo(video.id).phases.find((phase) => phase.id === 'research').status, 'queued')
   // The skill went back to 1.8.0 while the phase waited: the runner's own check (one-go chains, Continue, timers) refuses it.

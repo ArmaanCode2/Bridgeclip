@@ -27,7 +27,7 @@ import { syncKitAfterChapter } from './style-kit'
 import { stopStyleChatsForQuit } from './style-chat'
 import type { ChapterDraft } from '../../shared/longform-review'
 import {
-  MAX_REWRITE_ROUNDS, choiceFor, downstreamOf, formatOf, missingNeeds, nextPause, nextTask, redoMarks, type LivePhase, type PhaseDef, type ProjectFile
+  MAX_REWRITE_ROUNDS, burnsCaptions, choiceFor, downstreamOf, formatOf, missingNeeds, nextPause, nextTask, redoMarks, type LivePhase, type PhaseDef, type ProjectFile
 } from './phases'
 import {
   APPROVAL_IDS, SKILL_TASKS, UUID, addOnce, createVideoFiles, factcheckProblem, findVideo, loadRegistry, phaseState, readFactcheck,
@@ -1001,7 +1001,7 @@ export async function createVideo(raw: unknown): Promise<VideoDetail> {
  * A 16:9 video never checks the version.
  */
 function runProblem(project: ProjectFile, def: PhaseDef): string | null {
-  return sameModelProblem(project, def) ?? (formatOf(project) === 'vertical' ? shortsSkillProblem() : null)
+  return sameModelProblem(project, def) ?? (formatOf(project) === 'vertical' ? shortsSkillProblem(burnsCaptions(project)) : null)
 }
 
 /** Plan § 4: the fact-checker runs on a different model from the script writer, so one model checks another. */

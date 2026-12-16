@@ -15,6 +15,7 @@ import { Skeleton } from '../components/ui/Skeleton'
 import { DeleteVideoDialog } from './DeleteVideoDialog'
 import { PhaseRow, isStyleReady } from './PhaseRow'
 import { YouTubeSwitch } from './YouTubeSwitch'
+import { CaptionsSwitch } from './CaptionsSwitch'
 import { shortDate } from './format'
 import { useVideosStore } from './use-videos-store'
 import { RUN_MODE_LABEL, videoStatusLabel } from './video-labels'
@@ -138,6 +139,11 @@ export function VideoDetailView({ videoId, onOpenStyle }: { videoId: string; onO
           </p>
           <div className="mt-3">
             <YouTubeSwitch videoId={detail.id} enabled={detail.youtube} bare />
+            {detail.captions !== null && (
+              <div className="mt-2">
+                <CaptionsSwitch videoId={detail.id} burn={detail.captions} reviewStarted={!!detail.phases.find((phase) => phase.id === 'review')?.startedAt} />
+              </div>
+            )}
           </div>
         </Panel>
 

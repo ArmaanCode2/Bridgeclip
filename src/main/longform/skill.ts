@@ -52,9 +52,9 @@ export function skillInfo(): LongformSkillInfo {
   }
 }
 
-/** Why a vertical short can't be made or run now, or null: the rule is shortsSkillProblemOf, on the skill as installed now. */
-export function shortsSkillProblem(): string | null {
-  return shortsSkillProblemOf(skillInfo())
+/** Why a vertical short (with captions or not) can't be made or run now, or null: shortsSkillProblemOf, on the skill as installed now. */
+export function shortsSkillProblem(captions = false): string | null {
+  return shortsSkillProblemOf(skillInfo(), captions)
 }
 
 export async function openSkillFolder(): Promise<boolean> {

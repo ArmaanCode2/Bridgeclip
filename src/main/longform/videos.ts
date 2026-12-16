@@ -14,7 +14,7 @@ import { styleChatBusy } from './style-busy'
 import { recordKitBase } from './style-kit'
 import { logger, errorSummary } from '../logger'
 import {
-  chapterAssetsReady, chaptersFromJson, chaptersFromScript, currentPhase, factcheckSummaryProblem, formatOf, phaseDefs, phaseViews, videoStatus,
+  burnsCaptions, chapterAssetsReady, chaptersFromJson, chaptersFromScript, currentPhase, factcheckSummaryProblem, formatOf, phaseDefs, phaseViews, videoStatus,
   type Approval, type LivePhase, type PhaseDef, type PhaseInputs, type PhaseState, type ProjectFile, type SavedPhaseStatus
 } from './phases'
 import {
@@ -379,6 +379,7 @@ export function videoDetail(id: unknown, live: LiveLookup, progressFor: (videoId
     newStyle: project.newStyle,
     autonomous: project.autonomous,
     youtube: project.youtube.enabled,
+    captions: formatOf(project) === 'vertical' ? burnsCaptions(project) : null,
     models,
     phases: views,
     accounts,
@@ -426,6 +427,7 @@ export function checkedRequest(raw: unknown): NewVideoRequest {
   if (topic.length < 3) throw new Error('Write a topic of at least 3 characters.')
   // Missing is a 16:9 video, as every request was before shorts (docs/LONGFORM_SHORTS_PLAN.md Phase 2).
   if (value.format !== undefined && value.format !== 'landscape' && value.format !== 'vertical') throw new Error('Invalid video request')
+  if (value.captions !== undefined && typeof value.captions !== 'boolean') throw new Error('Invalid video request')
   const format = value.format === 'vertical' ? 'vertical' : 'landscape'
   const lengths = format === 'vertical' ? SHORT_LENGTHS : LANDSCAPE_LENGTHS
   const targetMinutes = typeof value.targetMinutes === 'number' && lengths.includes(value.targetMinutes) ? value.targetMinutes : null
@@ -454,7 +456,8 @@ export function checkedRequest(raw: unknown): NewVideoRequest {
   return {
     topic,
     targetMinutes,
-    ...(format === 'vertical' ? { format } : {}),
+    // A short's captions are on unless the request turns them off; a 16:9 video has none.
+    ...(format === 'vertical' ? { format, captions: value.captions !== false } : {}),
     audience: text(value.audience, 300, 'audience'),
     angle: text(value.angle, 1000, 'angle'),
     notes: text(value.notes, 5000, 'notes'),
@@ -498,7 +501,9 @@ function briefText(request: NewVideoRequest, voiceTitle: string | null): string 
     `# ${request.topic}`,
     '',
     // A 16:9 brief reads exactly as before; a short says its frame and its length in seconds or minutes.
-    ...(request.format === 'vertical' ? ['- Format: vertical short (9:16, 1080×1920)', `- Length: about ${lengthLabel(request.targetMinutes)}`] : [`- Length: about ${request.targetMinutes} minutes`]),
+    ...(request.format === 'vertical'
+      ? ['- Format: vertical short (9:16, 1080×1920)', `- Length: about ${lengthLabel(request.targetMinutes)}`, `- Captions burned in: ${request.captions === false ? 'no' : 'yes'}`]
+      : [`- Length: about ${request.targetMinutes} minutes`]),
     `- Audience: ${request.audience || 'not given'}`,
     `- Angle: ${request.angle || 'not given; the research suggests three'}`,
     `- Style: ${request.style}${request.newStyle ? ' (a new style, made first)' : ''}`,
@@ -525,7 +530,7 @@ function projectFor(request: NewVideoRequest, slug: string, skillVersion: string
     topic: request.topic,
     slug,
     targetMinutes: request.targetMinutes,
-    ...(request.format === 'vertical' ? { format: 'vertical' } : {}),
+    ...(request.format === 'vertical' ? { format: 'vertical', captions: { burn: request.captions !== false } } : {}),
     audience: request.audience,
     language: 'English',
     angle: request.angle,
@@ -568,7 +573,7 @@ export async function createVideoFiles(raw: unknown): Promise<VideoEntry> {
   if (!storage || !existsSync(storage) || !statSync(storage).isDirectory()) throw new Error('Choose a storage folder in Long-form Settings first.')
   const skill = skillInfo()
   if (!skill.found) throw new Error('The armaan-longform skill was not found. Install it in ~/.claude/skills/armaan-longform, then try again.')
-  const shortsProblem = request.format === 'vertical' ? shortsSkillProblem() : null
+  const shortsProblem = request.format === 'vertical' ? shortsSkillProblem(request.captions !== false) : null
   if (shortsProblem) throw new Error(shortsProblem)
   const styleFolder = join(storage, 'styles', request.style)
   const styleExists = existsSync(join(styleFolder, 'style.json'))

@@ -121,6 +121,8 @@ export interface ProjectFile {
   targetMinutes: number
   /** "vertical" for a short (shorts plan Phase 2); missing or anything else is a 16:9 video. Read it with formatOf. */
   format?: unknown
+  /** A short's `{ burn: boolean }` (shorts plan Phase 3). Read it with burnsCaptions. */
+  captions?: unknown
   style: string
   newStyle: boolean
   autonomous: boolean
@@ -137,6 +139,15 @@ export interface ProjectFile {
 /** A project's frame: "vertical" only when project.json says so, so every older project stays 16:9. */
 export function formatOf(project: { format?: unknown } | null | undefined): VideoFormat {
   return project?.format === 'vertical' ? 'vertical' : 'landscape'
+}
+
+/**
+ * Whether the final export burns captions in: only a short that says `captions.burn: true`. A short made before
+ * captions existed has no block and keeps none; a 16:9 video never has them.
+ */
+export function burnsCaptions(project: { format?: unknown; captions?: unknown } | null | undefined): boolean {
+  const captions = project?.captions
+  return formatOf(project) === 'vertical' && !!captions && typeof captions === 'object' && (captions as { burn?: unknown }).burn === true
 }
 
 export interface ChapterInfo {

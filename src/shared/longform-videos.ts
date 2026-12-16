@@ -16,6 +16,8 @@ export const LANDSCAPE_LENGTHS: readonly number[] = [5, 6, 7, 8, 9, 10]
 export const SHORT_LENGTHS: readonly number[] = [0.5, 0.75, 1, 1.5, 2]
 /** The first armaan-longform version that makes vertical shorts. */
 export const SHORTS_SKILL_VERSION: readonly number[] = [1, 9, 0]
+/** The first that burns a short's captions into it (plan Phase 3): a short with captions on needs it. */
+export const CAPTIONS_SKILL_VERSION: readonly number[] = [1, 10, 0]
 
 /** True for a version such as "1.8.0" below `minimum`, compared as numbers ("1.10.0" is newer than "1.9.0"); an unreadable one is below. */
 function versionBelow(version: string | null, minimum: readonly number[]): boolean {
@@ -32,11 +34,15 @@ function versionBelow(version: string | null, minimum: readonly number[]): boole
  * Why a vertical short can't be made or run with this skill, or null (docs/LONGFORM_SHORTS_PLAN.md Phase 2): the skill
  * must be SHORTS_SKILL_VERSION or newer, and both copies agy reads the same version, as agy makes the short's images.
  * Main checks it before a short is made and before each of its phases; the New video form shows it before Create.
+ * A short with captions on needs CAPTIONS_SKILL_VERSION, so an older skill never leaves them out without a word.
  */
-export function shortsSkillProblemOf(skill: Pick<LongformSkillInfo, 'found' | 'version' | 'copies'>): string | null {
-  const needed = SHORTS_SKILL_VERSION.join('.')
-  if (!skill.found || versionBelow(skill.version, SHORTS_SKILL_VERSION)) {
-    return `Vertical shorts need version ${needed} or newer of the armaan-longform skill${skill.version ? ` (installed: ${skill.version})` : ''}.`
+export function shortsSkillProblemOf(skill: Pick<LongformSkillInfo, 'found' | 'version' | 'copies'>, captions = false): string | null {
+  const minimum = captions ? CAPTIONS_SKILL_VERSION : SHORTS_SKILL_VERSION
+  if (!skill.found || versionBelow(skill.version, minimum)) {
+    const what = captions ? 'Vertical shorts with captions' : 'Vertical shorts'
+    // With captions on and a skill that makes shorts but doesn't burn captions, turning them off is the other way out.
+    const offWorks = captions && skill.found && !versionBelow(skill.version, SHORTS_SKILL_VERSION)
+    return `${what} need version ${minimum.join('.')} or newer of the armaan-longform skill${skill.version ? ` (installed: ${skill.version})` : ''}.${offWorks ? ' Or turn the captions off: this version makes shorts without them.' : ''}`
   }
   if (!skill.copies.every((copy) => copy.matches)) {
     return `Vertical shorts need the same armaan-longform skill everywhere: agy reads two copies of the skill (in ~/.gemini/skills and ~/.gemini/antigravity/skills), and they aren’t version ${skill.version}. Copy the skill there too.`
@@ -146,6 +152,8 @@ export interface VideoDetail extends VideoSummary {
   newStyle: boolean
   autonomous: boolean
   youtube: boolean
+  /** A short's captions burned in (true) or not; null for a 16:9 video, which never has them. */
+  captions: boolean | null
   models: Record<LongformTaskId, LongformTaskChoice>
   phases: PhaseView[]
   /** Google account label per task that ran on agy. */
@@ -163,6 +171,8 @@ export interface NewVideoRequest {
   targetMinutes: number
   /** Missing means landscape. */
   format?: VideoFormat
+  /** A vertical short's captions, burned in at the final export; missing means on. Ignored for 16:9. */
+  captions?: boolean
   audience: string
   angle: string
   notes: string

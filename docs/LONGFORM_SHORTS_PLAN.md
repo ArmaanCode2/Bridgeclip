@@ -247,16 +247,18 @@ Checked every style for fixed frame-sized values (2026-12-16): riks-clips has on
 
 | Part | State |
 |---|---|
-| Phase 1 (zip import) | Built in the app, tested. Not committed. |
-| Phase 2.1 (app) | Built, tested (`tests/main/longform-shorts.test.cjs`, a D9 test in `longform-kit.test.cjs`). Not committed. A 16:9 project takes the same code paths as before. |
-| Phase 2.2 (skill 1.9.0) | Built in `E:\antigravity\bridgeclip\staging\armaan-longform-1.9.0`. **Not installed.** 1.8.0 is backed up in `skill-backups\armaan-longform-1.8.0`. |
-| Phase 2.3 (riks-clips) | Built in `E:\antigravity\bridgeclip\staging\riks-clips-vertical` (5 files). **Not installed.** |
-| Phase 2.4 (test short) | Waits for a yes: it uses Claude runs and agy image quota. |
-| Phase 3 (captions) | Not started. |
+| Phase 1 (zip import) | Built, tested, committed (`12c6b99`). |
+| Phase 2.1 (app) | Built, tested (`tests/main/longform-shorts.test.cjs`, a D9 test in `longform-kit.test.cjs`), committed (`9f3a590`). A 16:9 project takes the same code paths as before. |
+| Phase 2.2 + 3 (skill) | Built as one skill, 1.10.0 (vertical shorts and their captions), in `E:\antigravity\bridgeclip\staging\armaan-longform-1.10.0`. **Not installed.** 1.8.0 is backed up in `skill-backups\armaan-longform-1.8.0`, the staged 1.9.0 in `skill-backups\armaan-longform-1.9.0`. |
+| Phase 2.3 + 3 (riks-clips) | Built in `E:\antigravity\bridgeclip\staging\riks-clips-vertical` (6 files, with the `style.json` `captions` block). **Not installed.** |
+| Phase 3 (app) | Built, tested (`longform-shorts.test.cjs`). Not committed. |
+| Phase 2.4 (test short) | Waits for a yes: it uses Claude runs and agy image quota. It can run only after the install. |
 
 Two places the build differs from § 4:
 
 - **Layout check:** HyperFrames 0.10.29 has `check --safe-zone shorts` (text leaving the Shorts safe area on 9:16), so `tasks/animate.md` uses that instead of a hand-made `--caption-zone`.
+- **Captions lock:** the switch locks once the Review phase has a start time (`phases.review.startedAt`), not on any status other than `pending`. A Review refused at pickup (an old skill, say) or stopped while it waited in Run in one go never started, so the captions can still change; Start over clears the time and opens the switch again.
+- **Caption band:** `captions_ass.py` prints the band (`y0`/`y1`), and `tasks/animate.md` adds it as `--caption-zone` next to `--safe-zone shorts`.
 - **Click mapping:** HyperFrames' player sizes the composition iframe to the picture and scales it (read in its source), so a tall picture is not letterboxed inside the iframe. The vertical mapping uses one scale with the picture centred anyway: it gives the same numbers when the iframe is the picture, and stays right if a player version letterboxes. 16:9 keeps its old formula.
 
 **Checks run on the staged files (2026-12-16, all on scratch copies):**
@@ -266,9 +268,10 @@ Two places the build differs from § 4:
 - 3D: HyperFrames 0.10.29 `snapshot` of the started video's ch00 (riks-clips 3D shots at 2 s and 4.5 s): repeatable run to run, and byte-identical PNGs with the old and the new `world.js`, also with the canvas size attributes removed. The same shots at 1080×1920 with the 40° default: not stretched (looked at).
 - The skill's `three-kit.js` (the three.js path for every other style): the Style workspace's 3D test shot, snapshotted with 1.8.0's and 1.9.0's kit, and with 1.9.0's and no canvas size attributes: byte-identical PNGs, 1920×1080. At 1080×1920 with `fov: 40`: not stretched (looked at).
 - `K.histFrame`: the CSS and the plate are the same strings as before at 1920×1080; in a 1080×1920 frame each plate is 1028×1868, also when its mount isn't attached yet.
+- Captions: `scripts/test_captions_ass.py` (6 tests: grouping, timing, no two captions at once, escaping, bad settings and bad times, off for 16:9). A real burn with ffmpeg on a 1080×1920 clip with riks-clips' look: libass picked `EricaOne-Regular` from `fonts/`, and the frame shows the word at y 1250, white with the dark outline (looked at). The 16:9 preflight Project block is still identical to 1.8.0's.
 
 **Install, after the started video's Review and Ending are done, with BridgeClip closed (D8):** `python E:\antigravity\bridgeclip\staging\install_shorts.py` checks and changes nothing; `--apply` installs; `--undo` takes it out.
 
-- Skill: the three copies must be exactly 1.8.0 (the backup); they become exactly the staged 1.9.0.
-- Style: never whole files, because BridgeClip copies each finished chapter's new kit pieces into riks-clips' `kit.js` and `kit.md`. Only the changed lines (between `staging\riks-clips-original` and `staging\riks-clips-vertical`) are placed, each by its exact text; if one can't be placed exactly once, nothing is written. The five files are backed up to `style-backups\riks-clips-<date-time>\` first. Undo changes the same lines back, so pieces added later stay.
-- Tested on scratch copies: install gives exactly the staged files, undo exactly the originals, a kit piece synced in before the install survives both, and an edited skill copy stops everything before any write. A dry run on the real folders passes today.
+- Skill: the three copies must be exactly 1.8.0 (the backup); they become exactly the staged 1.10.0. Each copy is built in a work folder beside its skills folder (never inside it, so no tool loads a half copy), checked, then swapped in by renames, so a copy is never half one version. If a copy is locked (agy open, say), the run stops with a message and running it again finishes the rest; copies already done are left alone. It refuses while BridgeClip, agy or Antigravity is running.
+- Style: never whole files, because BridgeClip copies each finished chapter's new kit pieces into riks-clips' `kit.js` and `kit.md`. Only the changed lines (between `staging\riks-clips-original` and `staging\riks-clips-vertical`) are placed, each by its exact text; if one can't be placed exactly once, nothing is written. The six files are backed up to `style-backups\riks-clips-<date-time>\` first (undo backs them up too). Each file is written whole by a rename. A file whose changes are all in already is left alone; one with only some of them stops the run before any write. Undo changes the same lines back, so pieces added later stay.
+- Tested on scratch copies: install gives exactly the staged files, undo exactly the originals, and both are safe to run twice; a kit piece synced in before the install survives both; an edited skill copy stops everything before any write; a locked copy is finished by a second run; a run stopped between its two renames is put right by the next; read-only files are handled. A dry run on the real folders passes today.

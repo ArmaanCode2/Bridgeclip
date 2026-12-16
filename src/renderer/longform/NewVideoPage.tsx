@@ -67,10 +67,12 @@ export function NewVideoPage({ onOpenVideo, onOpenSettings }: { onOpenVideo: (vi
 
   const [topic, setTopic] = useState('')
   const [format, setFormat] = useState<VideoFormat>('landscape')
+  // A short's captions: on unless turned off.
+  const [captions, setCaptions] = useState(true)
   const [minutes, setMinutes] = useState(LENGTHS.landscape.start)
   const skill = useLongformStore((s) => s.skill)
   // The same rule main applies at Create and before each phase; shown only once the skill info has loaded.
-  const shortsSkillProblem = format === 'vertical' && skill ? shortsSkillProblemOf(skill) : null
+  const shortsSkillProblem = format === 'vertical' && skill ? shortsSkillProblemOf(skill, captions) : null
   const [audience, setAudience] = useState('')
   const [angle, setAngle] = useState('')
   const [notes, setNotes] = useState('')
@@ -141,7 +143,7 @@ export function NewVideoPage({ onOpenVideo, onOpenSettings }: { onOpenVideo: (vi
     const request: NewVideoRequest = {
       topic: topicTrimmed,
       targetMinutes: Number(minutes),
-      ...(format === 'vertical' ? { format } : {}),
+      ...(format === 'vertical' ? { format, captions } : {}),
       audience: audience.trim(),
       angle: angle.trim(),
       notes: notes.trim(),
@@ -208,6 +210,14 @@ export function NewVideoPage({ onOpenVideo, onOpenSettings }: { onOpenVideo: (vi
             />
           </div>
         </Field>
+        {format === 'vertical' && (
+          <SettingRow
+            bare
+            title="Captions"
+            description="Burned into the short at the final export, word by word, in the style’s caption look. You can change this on the video’s page until the Review phase starts."
+            control={<Switch label="Captions" checked={captions} disabled={creating} onChange={setCaptions} />}
+          />
+        )}
         {shortsSkillProblem && (
           <Callout tone="warning" title="Shorts need the armaan-longform skill updated">
             {shortsSkillProblem} Update the skill when no video is running, then make the short.
