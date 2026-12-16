@@ -124,15 +124,15 @@ test('a skill zip is checked and staged, installs for every style, can be replac
   }
 })
 
-test('zips with a "..", a link, a program, two skills or a bad name are refused and leave nothing behind', { skip: !CAN_ZIP && 'needs the engine Python' }, async () => {
+test('zips with a "..", a link or a program are refused and leave nothing behind', { skip: !CAN_ZIP && 'needs the engine Python' }, async () => {
   const { app, zip, cleanup } = workspace()
   try {
     const cases = [
       [zip('dotdot.zip', [['SKILL.md', SKILL_MD], ['../evil.txt', 'x']]), /reaches outside the skill/],
       [zip('link.zip', [['SKILL.md', SKILL_MD]], 'shortcut'), /is a link/],
       [zip('exe.zip', [['SKILL.md', SKILL_MD], ['tool.exe', 'MZ']]), /is a program/],
-      [zip('two.zip', [['a/SKILL.md', SKILL_MD], ['b/SKILL.md', SKILL_MD]]), /more than one skill/],
-      [zip('name.zip', [['SKILL.md', '---\nname: Bad Name\ndescription: x\n---\n']]), /lowercase letters, digits or dashes/],
+      // A program is refused wherever it is, also outside the folder a nested SKILL.md makes the skill.
+      [zip('exe-outside.zip', [['pkg/inner/SKILL.md', SKILL_MD], ['pkg/tool.exe', 'MZ']]), /is a program/],
       // Windows drops a trailing dot or space: these would land as tool.exe, run.ps1 and run.py (BUG-095).
       [zip('dot-exe.zip', [['SKILL.md', SKILL_MD], ['tool.exe.', 'MZ']]), /ends in a dot or a space/],
       [zip('space-exe.zip', [['SKILL.md', SKILL_MD], ['tool.exe ', 'MZ']]), /ends in a dot or a space/],
@@ -154,7 +154,7 @@ test('zips with a "..", a link, a program, two skills or a bad name are refused 
   }
 })
 
-test('entries Windows can’t create or BridgeClip can’t unpack, and a name starting with a dash, are refused with the reason (BUG-125, BUG-126)', { skip: !CAN_ZIP && 'needs the engine Python' }, async () => {
+test('entries Windows can’t create or BridgeClip can’t unpack are refused with the reason (BUG-125)', { skip: !CAN_ZIP && 'needs the engine Python' }, async () => {
   const { app, dir, zip, cleanup } = workspace()
   try {
     /** The zip with one entry's compression method set to one zipfile can't read (as a zip made with another tool can be). */
@@ -219,9 +219,7 @@ test('entries Windows can’t create or BridgeClip can’t unpack, and a name st
       [zip('angle.zip', [['SKILL.md', SKILL_MD], ['a<b>.md', 'x']]), /has a character Windows doesn't allow/],
       [zip('pipe.zip', [['SKILL.md', SKILL_MD], ['a|b.md', 'x']]), /has a character Windows doesn't allow/],
       [zip('control.zip', [['SKILL.md', SKILL_MD], ['tab\there.md', 'x']]), /tab\?here\.md has a character Windows doesn't allow/],
-      [oddMethod('method.zip', 'packed.bin'), /packed\.bin couldn't be unpacked/],
-      [zip('dash.zip', [['SKILL.md', '---\nname: -brand\ndescription: x\n---\n']]), /must be 1-64 lowercase letters, digits or dashes, starting with a letter or digit/],
-      [zip('dashes.zip', [['SKILL.md', '---\nname: --\ndescription: x\n---\n']]), /starting with a letter or digit/]
+      [oddMethod('method.zip', 'packed.bin'), /packed\.bin couldn't be unpacked/]
     ]
     for (const [file, why] of cases) {
       const review = await app.skills.stageSkillZip(file)
@@ -238,6 +236,166 @@ test('entries Windows can’t create or BridgeClip can’t unpack, and a name st
     const staging = path.join(dir, 'userData', 'longform', 'skill-import')
     assert.deepEqual(fs.existsSync(staging) ? fs.readdirSync(staging) : [], [])
     assert.deepEqual(app.skills.importedSkills(), [])
+  } finally {
+    await cleanup()
+  }
+})
+
+// docs/LONGFORM_SHORTS_PLAN.md Phase 1: a zip refused only for its SKILL.md is accepted. BridgeClip gives it a
+// safe folder name, writes a SKILL.md when there is none or when the zip holds several skills, and says what it did.
+test('zips with a SKILL.md problem are accepted, get a safe name, and the review says what BridgeClip did', { skip: !CAN_ZIP && 'needs the engine Python' }, async () => {
+  const { app, storage, zip, cleanup } = workspace()
+  /** Stages a zip and checks it was accepted. */
+  const staged = async (file) => {
+    const review = await app.skills.stageSkillZip(file)
+    assert.deepEqual(review.problems, [], path.basename(file))
+    assert.ok(review.stagingId, path.basename(file))
+    return review
+  }
+  const paths = (review) => review.files.map((file) => file.path).sort()
+  try {
+    // A name that isn't 1-64 lowercase letters, digits or dashes becomes one.
+    const bad = await staged(zip('name.zip', [['SKILL.md', '---\nname: Bad Name\ndescription: x\n---\n']]))
+    assert.equal(bad.name, 'bad-name')
+    assert.equal(bad.generatedSkillMd, false)
+    assert.match(bad.fixes.join(' '), /"Bad Name".*installed as "bad-name"/)
+    app.skills.installSkillImport(bad.stagingId, false)
+    const folder = path.join(storage, 'skills', 'bad-name')
+    assert.equal(JSON.parse(fs.readFileSync(path.join(folder, 'skill.json'), 'utf8')).originalName, 'Bad Name')
+    // Listed although its SKILL.md says another name; Allow scripts keeps the record whole.
+    assert.ok(app.skills.importedSkills().some((skill) => skill.name === 'bad-name'))
+    app.skills.setImportedSkillScripts('bad-name', true)
+    const record = JSON.parse(fs.readFileSync(path.join(folder, 'skill.json'), 'utf8'))
+    assert.equal(record.originalName, 'Bad Name')
+    assert.equal(record.allowScripts, true)
+
+    // A dash first is dropped; a name with nothing usable falls back to the zip's file name.
+    assert.equal((await staged(zip('dash.zip', [['SKILL.md', '---\nname: -brand\ndescription: x\n---\n']]))).name, 'brand')
+    assert.equal((await staged(zip('dashes.zip', [['SKILL.md', '---\nname: --\ndescription: x\n---\n']]))).name, 'dashes')
+
+    // No name and no description: the folder the zip wraps it in names it.
+    const plain = await staged(zip('plain.zip', [['my-skill/SKILL.md', '# Just text\n'], ['my-skill/notes.md', 'x']]))
+    assert.equal(plain.name, 'my-skill')
+    assert.equal(plain.description, '')
+    assert.match(plain.fixes.join(' '), /no name/)
+    assert.match(plain.fixes.join(' '), /no description/)
+    assert.deepEqual(paths(plain), ['SKILL.md', 'notes.md'])
+
+    // skill.md in lower case is unpacked as SKILL.md.
+    const lower = await staged(zip('lower.zip', [['skill.md', SKILL_MD], ['notes.md', 'x']]))
+    assert.equal(lower.name, 'brand-colors')
+    assert.deepEqual(paths(lower), ['SKILL.md', 'notes.md'])
+    assert.match(lower.fixes.join(' '), /skill\.md/)
+    assert.equal(lower.skillMd, SKILL_MD)
+
+    // A SKILL.md deeper in: its folder is the skill, and files outside it are left out and named.
+    const nested = await staged(zip('nested.zip', [['pkg/inner/SKILL.md', SKILL_MD], ['pkg/inner/notes.md', 'x'], ['pkg/README.md', 'r']]))
+    assert.deepEqual(paths(nested), ['SKILL.md', 'notes.md'])
+    assert.match(nested.fixes.join(' '), /pkg\/inner/)
+    assert.deepEqual(nested.leftOut, ['pkg/README.md'])
+
+    // A SKILL.md at the top with others inside is one skill, as before: nothing written, nothing left out.
+    const top = await staged(zip('top.zip', [['SKILL.md', SKILL_MD], ['sub/a/SKILL.md', '---\nname: a\ndescription: A\n---\n']]))
+    assert.equal(top.generatedSkillMd, false)
+    assert.deepEqual(top.fixes, [])
+    assert.deepEqual(paths(top), ['SKILL.md', 'sub/a/SKILL.md'])
+
+    // Several skills side by side: installed together, with a SKILL.md that lists them.
+    const two = await staged(zip('two.zip', [['a/SKILL.md', '---\nname: alpha\ndescription: First one\n---\n'], ['b/SKILL.md', '---\nname: beta\ndescription: Second one\n---\n']]))
+    assert.equal(two.name, 'two')
+    assert.equal(two.generatedSkillMd, true)
+    assert.deepEqual(paths(two), ['SKILL.md', 'a/SKILL.md', 'b/SKILL.md'])
+    assert.match(two.skillMd, /a\/SKILL\.md/)
+    assert.match(two.skillMd, /alpha/)
+    assert.match(two.skillMd, /b\/SKILL\.md/)
+    assert.match(two.fixes.join(' '), /2 skills/)
+    app.skills.installSkillImport(two.stagingId, false)
+    assert.ok(app.skills.importedSkills().some((skill) => skill.name === 'two'))
+
+    // No SKILL.md at all: one is written that points to the README, and the README's first line describes it.
+    const kit = await staged(zip('Kit Files.zip', [['kit/README.md', '# Kit\n\nA set of shapes.\n'], ['kit/shapes.svg', '<svg/>']]))
+    assert.equal(kit.name, 'kit')
+    assert.equal(kit.generatedSkillMd, true)
+    assert.equal(kit.description, 'A set of shapes.')
+    assert.match(kit.skillMd, /README\.md/)
+    assert.deepEqual(paths(kit), ['README.md', 'SKILL.md', 'shapes.svg'])
+    app.skills.installSkillImport(kit.stagingId, false)
+    assert.ok(fs.existsSync(path.join(storage, 'skills', 'kit', 'SKILL.md')))
+
+    // No SKILL.md and no README: the written SKILL.md lists the files; the zip's file name names it.
+    const loose = await staged(zip('loose.zip', [['a.txt', 'x'], ['b.txt', 'y']]))
+    assert.equal(loose.name, 'loose')
+    assert.match(loose.skillMd, /a\.txt/)
+    assert.match(loose.skillMd, /b\.txt/)
+    app.skills.cancelSkillImport(loose.stagingId)
+
+    // A name that becomes Claude Code's is still refused at Install, with advice that fits where the name came from.
+    const own = await staged(zip('own.zip', [['SKILL.md', '---\nname: Armaan Longform\ndescription: x\n---\n']]))
+    assert.equal(own.name, 'armaan-longform')
+    assert.equal(own.conflict, 'claude')
+    assert.equal(own.nameSource, 'skillmd')
+    assert.throws(() => app.skills.installSkillImport(own.stagingId, true), /Claude Code already has a skill named armaan-longform\. Change the name in the skill’s SKILL\.md/)
+    app.skills.cancelSkillImport(own.stagingId)
+    const ownFolder = await staged(zip('x.zip', [['armaan-longform/notes.md', 'x']]))
+    assert.equal(ownFolder.name, 'armaan-longform')
+    assert.equal(ownFolder.nameSource, 'folder')
+    assert.throws(() => app.skills.installSkillImport(ownFolder.stagingId, true), /Rename the skill’s folder in the zip/)
+    app.skills.cancelSkillImport(ownFolder.stagingId)
+
+    // A name Windows keeps for a device gets "-skill" added, from SKILL.md or from the zip's file name.
+    const device = await staged(zip('dev.zip', [['SKILL.md', '---\nname: NUL\ndescription: x\n---\n']]))
+    assert.equal(device.name, 'nul-skill')
+    assert.match(device.fixes.join(' '), /keeps for devices/)
+    app.skills.cancelSkillImport(device.stagingId)
+    const con = await staged(zip('CON.zip', [['a.txt', 'x']]))
+    assert.equal(con.name, 'con-skill')
+    app.skills.cancelSkillImport(con.stagingId)
+
+    // Every file left out is named, past ten; the skill's folder matches in any letter case, as on Windows.
+    const many = await staged(zip('many.zip', [['pkg/inner/SKILL.md', SKILL_MD], ...Array.from({ length: 12 }, (_, i) => [`pkg/extra-${String(i).padStart(2, '0')}.md`, 'x'])]))
+    assert.equal(many.leftOut.length, 12)
+    assert.equal(many.leftOut[11], 'pkg/extra-11.md')
+    assert.match(many.fixes.join(' '), /12 files outside the skill's folder "pkg\/inner" were left out/)
+    app.skills.cancelSkillImport(many.stagingId)
+    const cased = await staged(zip('cased.zip', [['Pkg/SKILL.md', SKILL_MD], ['pkg/notes.md', 'x']]))
+    assert.deepEqual(paths(cased), ['SKILL.md', 'notes.md'])
+    assert.deepEqual(cased.leftOut, [])
+    app.skills.cancelSkillImport(cased.stagingId)
+
+    // A licence above the skill's folder is named; a README's badges and HTML are not its description.
+    const licensed = await staged(zip('repo.zip', [['repo/LICENSE', 'MIT'], ['repo/skill/SKILL.md', SKILL_MD]]))
+    assert.match(licensed.licence, /^repo\/LICENSE \(outside the skill's folder, left out\)$/)
+    app.skills.cancelSkillImport(licensed.stagingId)
+    const badges = await staged(zip('badges.zip', [['README.md', '<p align="center"><img src="x.png"></p>\n[![ci](b.svg)](c)\n\nDraws arrows.\n']]))
+    assert.equal(badges.description, 'Draws arrows.')
+    app.skills.cancelSkillImport(badges.stagingId)
+
+    // Several skills under a generic folder are named from the zip.
+    const bundle = await staged(zip('bundle.zip', [['skills/a/SKILL.md', '---\nname: a\ndescription: A\n---\n'], ['skills/b/SKILL.md', '---\nname: b\ndescription: B\n---\n']]))
+    assert.equal(bundle.name, 'bundle')
+    assert.deepEqual(paths(bundle), ['SKILL.md', 'a/SKILL.md', 'b/SKILL.md'])
+
+    // A SKILL.md BridgeClip wrote is checked like any other: changed after the review, Install refuses it.
+    fs.writeFileSync(path.join(path.dirname(storage), 'userData', 'longform', 'skill-import', bundle.stagingId, 'files', 'SKILL.md'), 'swapped')
+    assert.throws(() => app.skills.installSkillImport(bundle.stagingId, false), /changed after you reviewed it/)
+    app.skills.cancelSkillImport(bundle.stagingId)
+
+    // skill.json keeps the folder's name and SKILL.md's own name.
+    const kitRecord = JSON.parse(fs.readFileSync(path.join(storage, 'skills', 'kit', 'skill.json'), 'utf8'))
+    assert.equal(kitRecord.name, 'kit')
+    assert.equal(kitRecord.originalName, undefined)
+
+    // An empty zip is still refused.
+    const empty = await app.skills.stageSkillZip(zip('empty.zip', []))
+    assert.equal(empty.stagingId, null)
+    assert.match(empty.problems.join(' '), /no files/)
+
+    // A skill installed before this change (no originalName in skill.json) is still listed.
+    const old = path.join(storage, 'skills', 'old-skill')
+    fs.mkdirSync(old, { recursive: true })
+    fs.writeFileSync(path.join(old, 'SKILL.md'), '---\nname: old-skill\ndescription: Old\n---\n')
+    fs.writeFileSync(path.join(old, 'skill.json'), JSON.stringify({ zipName: 'old.zip', installedAt: '2026-12-01T00:00:00.000Z', sha256: '', allowScripts: false }))
+    assert.ok(app.skills.importedSkills().some((skill) => skill.name === 'old-skill' && skill.description === 'Old'))
   } finally {
     await cleanup()
   }

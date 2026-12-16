@@ -11,7 +11,7 @@ import { readJson, writeJsonAtomic } from './json-file'
 import { loadLongformSettings, longformDataFolder } from './settings'
 import { anyStyleChatRunning } from './style-busy'
 import { claudeSkillNames, skillFrontMatter } from './style-skills'
-import type { SkillImportReview, StyleSkill } from '../../shared/longform-style-chat'
+import { claudeNameAdvice, type SkillImportReview, type SkillNameSource, type StyleSkill } from '../../shared/longform-style-chat'
 
 /**
  * Skills added from a zip in the Style workspace (docs/LONGFORM_NEXT_PLAN.md Phase 8). The engine's
@@ -27,11 +27,17 @@ const SKILL_MD_MAX = 256 * 1024
 const UNPACK_TIMEOUT_MS = 2 * 60 * 1000
 /** As skill_zip.py checks it: a letter or digit first, as the Skills list's own check wants (BUG-126). */
 const NAME = /^[a-z0-9][a-z0-9-]{0,63}$/
+/** Names Windows keeps for devices: no folder can have one. skill_zip.py renames them; this is the second line. */
+const DEVICE_NAME = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/i
+const NAME_SOURCES: readonly SkillNameSource[] = ['skillmd', 'folder', 'zip', 'default']
 const STAGING_ID = /^[0-9a-f]{32}$/
 
 interface Staged {
   dir: string
   name: string
+  /** SKILL.md's own name, '' when it has none. */
+  originalName: string
+  nameSource: SkillNameSource
   zipName: string
   sha256: string
   /** The SKILL.md the person reviewed, as main read it from the staging folder. */
@@ -50,7 +56,8 @@ export function importedSkillsFolder(): string {
 }
 
 
-interface SkillRecord { zipName: string; installedAt: string; sha256: string; allowScripts: boolean }
+/** `name`: the folder's name; `originalName`: SKILL.md's own name, when it has one (shorts plan Phase 1). Both absent in older records. */
+interface SkillRecord { zipName: string; installedAt: string; sha256: string; allowScripts: boolean; name?: string; originalName?: string }
 
 function readRecord(folder: string): SkillRecord | null {
   const raw = readJson(join(folder, 'skill.json'), 64 * 1024, folder) as Partial<SkillRecord> | null
@@ -59,7 +66,9 @@ function readRecord(folder: string): SkillRecord | null {
     zipName: typeof raw.zipName === 'string' ? raw.zipName.slice(0, 200) : '',
     installedAt: typeof raw.installedAt === 'string' ? raw.installedAt : '',
     sha256: typeof raw.sha256 === 'string' ? raw.sha256 : '',
-    allowScripts: raw.allowScripts === true
+    allowScripts: raw.allowScripts === true,
+    ...(typeof raw.name === 'string' && NAME.test(raw.name) ? { name: raw.name } : {}),
+    ...(typeof raw.originalName === 'string' && raw.originalName ? { originalName: raw.originalName.slice(0, 200) } : {})
   }
 }
 
@@ -76,8 +85,9 @@ export function importedSkills(): StyleSkill[] {
     } catch {
       return []
     }
+    // The folder's name is the skill's name: SKILL.md may say another (BridgeClip made a safe one from it).
     const meta = skillFrontMatter(join(folder, 'SKILL.md'), SKILL_MD_MAX)
-    if (!meta || meta.name !== name) return []
+    if (!meta) return []
     return [{ name, description: meta.description, source: 'imported' as const, bytes: meta.bytes, allowScripts: readRecord(folder)?.allowScripts === true }]
   }).sort((a, b) => a.name.localeCompare(b.name))
 }
@@ -143,7 +153,10 @@ const sha256Of = (file: string): string => createHash('sha256').update(readFileS
 /** Checks a zip and unpacks it for review. Exported for tests; the page goes through pickSkillZip. */
 export async function stageSkillZip(zip: string): Promise<SkillImportReview> {
   const zipName = basename(zip).slice(0, 200)
-  const refused = (problems: string[]): SkillImportReview => ({ stagingId: null, zipName, name: null, description: '', skillMd: '', files: [], licence: null, scripts: [], conflict: null, problems })
+  const refused = (problems: string[]): SkillImportReview => ({
+    stagingId: null, zipName, name: null, description: '', skillMd: '', files: [], licence: null, scripts: [], conflict: null, problems,
+    fixes: [], generatedSkillMd: false, nameSource: 'default', leftOut: []
+  })
   const info = statSync(zip)
   if (!info.isFile()) return refused(['That isn’t a file.'])
   if (info.size > ZIP_MAX) return refused([`The zip is over ${ZIP_MAX / 1024 / 1024} MB.`])
@@ -155,18 +168,22 @@ export async function stageSkillZip(zip: string): Promise<SkillImportReview> {
     rmSync(dir, { recursive: true, force: true })
     return refused(result ? strings(result.problems, 40) : ['BridgeClip couldn’t check the zip (its Python didn’t answer).'])
   }
-  // What the person reviews is the SKILL.md as unpacked, read here, not the checker's own reading of the zip.
+  // What the person reviews is the SKILL.md as unpacked (or as BridgeClip wrote it), read here, not the checker's
+  // own reading of the zip. The checker's name is the folder name; it only has to be a safe one.
   const skillFile = join(dir, 'files', 'SKILL.md')
   const meta = skillFrontMatter(skillFile, SKILL_MD_MAX)
-  const name = typeof result.name === 'string' && NAME.test(result.name) && meta?.name === result.name ? result.name : null
+  const name = typeof result.name === 'string' && NAME.test(result.name) && !DEVICE_NAME.test(result.name) && meta ? result.name : null
   if (!name) {
     rmSync(dir, { recursive: true, force: true })
-    return refused(['SKILL.md has no usable name.'])
+    return refused(['BridgeClip couldn\u2019t name this skill or read its SKILL.md.'])
   }
   const skillMd = readFileSync(skillFile, 'utf8').replace(/^\uFEFF/, '')
-  staged.set(id, { dir, name, zipName, sha256: sha256Of(zip), skillMdSha: sha256Of(skillFile) })
+  const originalName = typeof result.originalName === 'string' ? result.originalName.slice(0, 200) : ''
+  const nameSource = NAME_SOURCES.find((source) => source === result.nameSource) ?? 'default'
+  staged.set(id, { dir, name, originalName, nameSource, zipName, sha256: sha256Of(zip), skillMdSha: sha256Of(skillFile) })
+  // 501: the checker's 500 files, plus a SKILL.md it wrote.
   const files = Array.isArray(result.files)
-    ? result.files.filter((entry): entry is { path: string; size: number } => !!entry && typeof (entry as { path?: unknown }).path === 'string' && typeof (entry as { size?: unknown }).size === 'number').slice(0, 500)
+    ? result.files.filter((entry): entry is { path: string; size: number } => !!entry && typeof (entry as { path?: unknown }).path === 'string' && typeof (entry as { size?: unknown }).size === 'number').slice(0, 501)
     : []
   return {
     stagingId: id,
@@ -178,7 +195,11 @@ export async function stageSkillZip(zip: string): Promise<SkillImportReview> {
     licence: typeof result.licence === 'string' ? result.licence.slice(0, 200) : null,
     scripts: strings(result.scripts, 500),
     conflict: conflictOf(name),
-    problems: []
+    problems: [],
+    fixes: strings(result.fixes, 20),
+    generatedSkillMd: result.generatedSkillMd === true,
+    nameSource,
+    leftOut: strings(result.leftOut, 500)
   }
 }
 
@@ -206,7 +227,7 @@ function takeStaged(stagingId: unknown): Staged {
 export function installSkillImport(stagingId: unknown, replace: unknown): StyleSkill[] {
   const entry = takeStaged(stagingId)
   const conflict = conflictOf(entry.name)
-  if (conflict === 'claude') throw new Error(`Claude Code already has a skill named ${entry.name}. Rename the skill in its SKILL.md, zip it again and add it.`)
+  if (conflict === 'claude') throw new Error(claudeNameAdvice(entry.name, entry.nameSource))
   if (conflict === 'imported' && replace !== true) throw new Error(`A skill named ${entry.name} is already imported. Confirm to replace it.`)
   if (anyStyleChatRunning()) throw new Error('A style chat reply is being written and may be using skills. Install once it has finished.')
   const root = importedSkillsFolder()
@@ -217,7 +238,10 @@ export function installSkillImport(stagingId: unknown, replace: unknown): StyleS
   try {
     cpSync(join(entry.dir, 'files'), incoming, { recursive: true, dereference: false, errorOnExist: false })
     if (sha256Of(join(incoming, 'SKILL.md')) !== entry.skillMdSha) throw new Error('The skill changed after you reviewed it. Add the zip again.')
-    writeJsonAtomic(join(incoming, 'skill.json'), { zipName: entry.zipName, installedAt: new Date().toISOString(), sha256: entry.sha256, allowScripts: false } satisfies SkillRecord)
+    writeJsonAtomic(join(incoming, 'skill.json'), {
+      zipName: entry.zipName, installedAt: new Date().toISOString(), sha256: entry.sha256, allowScripts: false, name: entry.name,
+      ...(entry.originalName ? { originalName: entry.originalName } : {})
+    } satisfies SkillRecord)
     if (existsSync(target)) renameSync(target, outgoing)
     try {
       renameSync(incoming, target)

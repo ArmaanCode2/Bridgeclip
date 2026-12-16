@@ -102,6 +102,27 @@ export interface SkillImportReview {
   /** claude: an installed Claude Code skill has the name (refused); imported: an imported skill has it (Replace asks). */
   conflict: 'claude' | 'imported' | null
   problems: string[]
+  /** What BridgeClip did to a zip with a SKILL.md problem (docs/LONGFORM_SHORTS_PLAN.md Phase 1), one sentence each. */
+  fixes: string[]
+  /** True when the zip had no SKILL.md of its own (none, or several side by side) and BridgeClip wrote the one shown. */
+  generatedSkillMd: boolean
+  /** Where the skill's name came from, for the advice when Claude Code already has it. */
+  nameSource: SkillNameSource
+  /** Files outside the skill's folder, left out (paths in the zip, at most 500). */
+  leftOut: string[]
+}
+
+export type SkillNameSource = 'skillmd' | 'folder' | 'zip' | 'default'
+
+/** Refusal text when an imported skill's name is one Claude Code already has: what to change depends on where the name came from. */
+export function claudeNameAdvice(name: string, source: SkillNameSource): string {
+  const how = {
+    skillmd: 'Change the name in the skill’s SKILL.md, zip it again',
+    folder: 'Rename the skill’s folder in the zip (or give it a SKILL.md with another name), zip it again',
+    zip: 'Rename the zip file (or give the skill a SKILL.md with another name)',
+    default: 'Give the skill a SKILL.md with another name, zip it again'
+  }[source]
+  return `Claude Code already has a skill named ${name}. ${how} and add it.`
 }
 
 export interface StyleSkillsView {

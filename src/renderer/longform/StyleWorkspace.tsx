@@ -4,7 +4,7 @@ import {
   CLAUDE_MODEL_ALIASES, CLAUDE_MODEL_LABELS, COSTLY_EFFORTS, LONGFORM_EFFORTS, LONGFORM_EFFORT_LABELS, type LongformEffort
 } from '../../shared/longform'
 import {
-  STYLE_MESSAGE_MAX, STYLE_SKILLS_MAX, STYLE_STARRED_MAX, type ApplyStyleChoice, type ApplyStylePreview, type StyleBoardView, type StyleChatView, type SkillImportReview, type StyleKitPending, type StyleKitView, type StyleSkillsView, type StyleVersionLook, type StyleVersionsView
+  STYLE_MESSAGE_MAX, STYLE_SKILLS_MAX, STYLE_STARRED_MAX, claudeNameAdvice, type ApplyStyleChoice, type ApplyStylePreview, type StyleBoardView, type StyleChatView, type SkillImportReview, type StyleKitPending, type StyleKitView, type StyleSkillsView, type StyleVersionLook, type StyleVersionsView
 } from '../../shared/longform-style-chat'
 import type { StyleSummary } from '../../shared/longform-look'
 import { videoLinkKind } from '../../shared/video-source'
@@ -259,7 +259,9 @@ function SkillsPicker({ name, disabled }: { name: string; disabled: boolean }): 
                       <span className="font-mono text-ink">{skill.name}</span>
                       <span className="text-ink-subtle"> · {Math.max(1, Math.round(skill.bytes / 1024))} KB</span>
                       {skill.source === 'imported' && <Badge tone="accent" className="ml-1.5">Imported</Badge>}
-                      {skill.description && <span className="block truncate text-2xs text-ink-subtle" title={skill.description}>{skill.description}</span>}
+                      {skill.description
+                        ? <span className="block truncate text-2xs text-ink-subtle" title={skill.description}>{skill.description}</span>
+                        : skill.source === 'imported' && <span className="block text-2xs italic text-ink-subtle">No description</span>}
                     </span>
                   </label>
                   {skill.source === 'imported' && (
@@ -343,7 +345,12 @@ function SkillImportDialog({ review, onClose, onInstalled }: { review: SkillImpo
         ) : (
           <>
             {review.description && <p className="text-sm text-ink-muted" data-selectable>{review.description}</p>}
-            {review.conflict === 'claude' && <Callout tone="danger">Claude Code already has a skill named {review.name}. Rename the skill in its SKILL.md, zip it again and add it.</Callout>}
+            {review.fixes.length > 0 && (
+              <Callout tone="info" title="BridgeClip fixed this zip">
+                <ul className="list-disc space-y-0.5 pl-4" aria-label="What BridgeClip did">{review.fixes.map((fix) => <li key={fix} data-selectable>{fix}</li>)}</ul>
+              </Callout>
+            )}
+            {review.conflict === 'claude' && review.name && <Callout tone="danger">{claudeNameAdvice(review.name, review.nameSource)}</Callout>}
             {review.conflict === 'imported' && <Callout tone="warning">A skill named {review.name} is already imported. Installing replaces it in every style.</Callout>}
             {review.scripts.length > 0 && (
               <Callout tone="warning" title="Claude can run these">
@@ -352,9 +359,16 @@ function SkillImportDialog({ review, onClose, onInstalled }: { review: SkillImpo
               </Callout>
             )}
             <p className="text-xs text-ink-muted">{review.licence ? <>Licence file: <span className="font-mono">{review.licence}</span></> : 'No licence file.'}</p>
-            <Disclosure title={`SKILL.md`} defaultOpen>
+            <Disclosure title={review.generatedSkillMd ? 'SKILL.md (written by BridgeClip)' : 'SKILL.md'} defaultOpen>
               <pre className="glass-well max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-xl p-3 font-mono text-xs leading-relaxed text-ink-muted" data-selectable>{review.skillMd}</pre>
             </Disclosure>
+            {review.leftOut.length > 0 && (
+              <Disclosure title={`${review.leftOut.length} ${review.leftOut.length === 1 ? 'file' : 'files'} left out`}>
+                <ul className="max-h-56 space-y-0.5 overflow-y-auto font-mono text-2xs text-ink-muted" aria-label="Files left out">
+                  {review.leftOut.map((file) => <li key={file} className="truncate" data-selectable>{file}</li>)}
+                </ul>
+              </Disclosure>
+            )}
             <Disclosure title={`${review.files.length} ${review.files.length === 1 ? 'file' : 'files'}`}>
               <ul className="max-h-56 space-y-0.5 overflow-y-auto font-mono text-2xs text-ink-muted" aria-label="Files">
                 {review.files.map((file) => <li key={file.path} className="flex justify-between gap-3"><span className="truncate" data-selectable>{file.path}</span><span className="tabular">{file.size.toLocaleString('en-US')} B</span></li>)}
