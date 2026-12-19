@@ -261,7 +261,7 @@ export interface BridgeClipAPI {
     /** Sends the 6-second speech clip to the saved transcription endpoint and checks every word comes back timed. */
     testTranscriptionEndpoint: () => Promise<TranscriptionTestResult>
     /** Requests sent to Gemini today (Pacific), by model, and when the day's limits reset ("1:30 PM"). */
-    geminiUsage: () => Promise<{ transcribe: number; decision: number; resetTime: string }>
+    geminiUsage: () => Promise<{ transcribe: number; decision: number; decision2: number; resetTime: string }>
     /** Why the settings file can't be loaded, with where it is; null when it loads. */
     fileProblem: () => Promise<{ path: string; problem: string } | null>
     showFile: () => Promise<void>
@@ -328,7 +328,7 @@ export interface BridgeClipAPI {
     /** Queues a clipping run; it starts right away when a slot is free (`queued: false`). */
     start: (config: ClipJobRequest) => Promise<{ jobId?: string; queued?: boolean; job?: JobSnapshot; error?: string }>
     /** Whether today's Gemini transcription requests cover this local video: null when they do or it can't be told. */
-    geminiPreflight: (config: ClipJobRequest) => Promise<{ model: 'transcribe' | 'decision'; needed: number; remaining: number; limit: number; resetsAt: number; resetTime: string } | null>
+    geminiPreflight: (config: ClipJobRequest) => Promise<{ model: 'transcribe' | 'decision' | 'decision-both'; needed: number; remaining: number; limit: number; resetsAt: number; resetTime: string } | null>
     /** Queues a failed or cancelled job again from its saved transcript, with the current Settings. */
     resume: (jobId: string) => Promise<{ jobId?: string; queued?: boolean; job?: JobSnapshot; error?: string }>
     /** Starts a run from an earlier session again with the options its folder saved. */

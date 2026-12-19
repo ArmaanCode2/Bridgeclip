@@ -21,6 +21,13 @@ import { Select } from './ui/Select'
 import { EditInspector } from './EditInspector'
 
 const labels: Record<string, string> = { not_sponsored: 'Not sponsored', opening_context: 'Opening context', self_contained: 'Self contained', complete_ending: 'Complete ending', logical_flow: 'Logical flow', faithful_to_source: 'Faithful to source', title_supported: 'Title supported', evidence: 'Enough evidence', removal_safe: 'Safe to remove', join_logical: 'Natural join' }
+/** A review row's name: Gemini Decision's rows (manual_editor.final_review_questions) are its answers to the same checks. */
+export function questionLabel(id: string): string {
+  if (labels[id]) return labels[id]
+  if (id === 'gemini_decision_not_checked') return 'Gemini Decision: not checked'
+  const check = id.startsWith('gemini_decision_') ? labels[id.slice('gemini_decision_'.length)] : undefined
+  return check ? `Gemini Decision: ${check}` : id
+}
 const clock = (n: number): string => `${formatTimecode(n)}.${String(Math.floor(n % 1000)).padStart(3, '0')}`
 const cropCorners: CropCorner[] = ['top-left', 'top-right', 'bottom-left', 'bottom-right']
 const statusLabels = { refining: 'Refining', ready: 'Ready', baked: 'Baked', discarded: 'Discarded' }
@@ -28,13 +35,15 @@ const formatBytes = (n: number): string => n >= 1e9 ? `${(n / 1e9).toFixed(1)} G
 const reviewCurrent = (c: EditorCandidate): boolean => {
   try { return JSON.stringify(JSON.parse(c.review?.signature ?? 'null')) === editSignature(c) } catch { return false }
 }
-function Question({ q }: { q: EditorQuestion }): React.JSX.Element {
+export function Question({ q }: { q: EditorQuestion }): React.JSX.Element {
   const passed = q.probability !== null && q.probability >= q.threshold
   const words = (text: string): string => text.replaceAll('`retained_dialogue`', 'this clip').replaceAll('`before`', 'the preceding context').replaceAll('`after`', 'the following context').replaceAll('`title`', 'the title').replaceAll('`visual_observations`', 'visual evidence')
   return <details className="editor-question">
-    <summary><span className={cn('editor-dot', passed ? 'bg-success' : 'bg-warning')} /><span>{labels[q.id] ?? q.id}</span><span className={cn('ml-auto font-mono', passed ? 'text-success' : 'text-warning')}>{q.probability === null ? 'Not rated' : `${Math.round(q.probability * 100)}%`}</span><ChevronDown size={12} /></summary>
+    <summary><span className={cn('editor-dot', passed ? 'bg-success' : 'bg-warning')} /><span>{questionLabel(q.id)}</span><span className={cn('ml-auto font-mono', passed ? 'text-success' : 'text-warning')}>{q.probability === null ? 'Not rated' : `${Math.round(q.probability * 100)}%`}</span><ChevronDown size={12} /></summary>
+    {q.status === 'limits_used' ? <p>{q.prompt}</p> : <>
     <p>{words(q.prompt)}</p><p className="text-ink-subtle">{q.probability === null ? `Review ${q.status.replaceAll('_', ' ')}. ` : ''}Target: {Math.round(q.threshold * 100)}%</p>
     <p><span className="text-success">Pass: </span>{q.yes}</p><p><span className="text-warning">Consider: </span>{q.no}</p>
+    </>}
   </details>
 }
 

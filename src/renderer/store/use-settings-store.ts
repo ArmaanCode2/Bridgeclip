@@ -1,5 +1,5 @@
 import { JEV_DEFAULTS, JEV_FEATURE_DEFAULTS } from '../../shared/jev-settings'
-import { DEFAULT_AGY_PLAN_MODEL, DEFAULT_CLAUDE_PLAN_EFFORT, DEFAULT_CLAUDE_PLAN_MODEL, DEFAULT_GEMINI_DECISION_MODEL, DEFAULT_GEMINI_MODEL, DEFAULT_GEMINI_TRANSCRIPTION_MODEL, GEMINI_DECISION_MODEL_IDS, DEFAULT_LOCAL_WHISPER_MODEL, DEFAULT_OPENAI_COMPATIBLE_TIMEOUT, describeGaps, metadataWriterGap, setupGaps, type SetupGap } from '../../shared/providers'
+import { DEFAULT_AGY_PLAN_MODEL, DEFAULT_CLAUDE_PLAN_EFFORT, DEFAULT_CLAUDE_PLAN_MODEL, DEFAULT_GEMINI_DECISION_MODEL, DEFAULT_GEMINI_MODEL, DEFAULT_GEMINI_TRANSCRIPTION_MODEL, GEMINI_DECISION_CHOICE_IDS, DEFAULT_LOCAL_WHISPER_MODEL, DEFAULT_OPENAI_COMPATIBLE_TIMEOUT, describeGaps, metadataWriterGap, setupGaps, type SetupGap } from '../../shared/providers'
 import { DEFAULT_SCREEN_FRAMING, DEFAULT_WEBCAM_LOCATION, DEFAULT_WEBCAM_POSITION } from '../../shared/framing'
 import { DEFAULT_VIDEO_ENCODER } from '../../shared/video-encoder'
 import { create } from 'zustand'
@@ -183,7 +183,7 @@ function pickSettings(s: ClipSettings): ClipSettings {
     geminiTranscriptionTpm: s.geminiTranscriptionTpm ?? '',
     geminiTranscriptionRpd: s.geminiTranscriptionRpd ?? '',
     geminiDecisionReview: s.geminiDecisionReview === 'on' ? 'on' : 'off',
-    geminiDecisionModel: (GEMINI_DECISION_MODEL_IDS as readonly string[]).includes(s.geminiDecisionModel) ? s.geminiDecisionModel : DEFAULT_GEMINI_DECISION_MODEL,
+    geminiDecisionModel: (GEMINI_DECISION_CHOICE_IDS as readonly string[]).includes(s.geminiDecisionModel) ? s.geminiDecisionModel : DEFAULT_GEMINI_DECISION_MODEL,
     geminiDecisionRpm: s.geminiDecisionRpm ?? '',
     geminiDecisionTpm: s.geminiDecisionTpm ?? '',
     geminiDecisionRpd: s.geminiDecisionRpd ?? '',

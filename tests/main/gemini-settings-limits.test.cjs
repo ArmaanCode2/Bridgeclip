@@ -42,6 +42,10 @@ test('limits save as whole numbers, empty is no limit, and the engine gets 0 for
     assert.equal(t.store.savePublicSettings({ geminiDecisionModel: 'gemini-decision-2' }).geminiDecisionModel, 'gemini-decision-2')
     assert.equal(t.raw().geminiDecisionModel, 'gemini-decision-2')
     assert.equal(t.store.getSettingsForBridge(t.store.loadSettings()).GEMINI_DECISION_MODEL, 'gemini-decision-2')
+    // Both: Decision 2, then Decision 1, then no review (the engine's FallbackDecision).
+    assert.equal(t.store.savePublicSettings({ geminiDecisionModel: 'both' }).geminiDecisionModel, 'both')
+    assert.equal(t.store.getSettingsForBridge(t.store.loadSettings()).GEMINI_DECISION_MODEL, 'both')
+    assert.equal(t.store.savePublicSettings({ geminiDecisionModel: 'gemini-decision-2' }).geminiDecisionModel, 'gemini-decision-2')
     assert.throws(() => t.store.savePublicSettings({ geminiDecisionModel: 'gemini-decision-9' }), /Invalid Gemini Decision model/)
     assert.equal(t.store.loadSettings().geminiDecisionModel, 'gemini-decision-2', 'a refused model changes nothing')
     for (const bad of ['0', '-1', '2.5', 'many', '1e3']) {
@@ -136,6 +140,25 @@ test('before Start: a local video that needs more Gemini requests than are left 
     assert.equal(await geminiPreflight({ videoUrl: video }, { settings: { ...reviewing, geminiDecisionReview: 'off' }, now, usagePath: decisionLog }), null)
     assert.equal(await geminiPreflight({ videoUrl: video }, { settings: { ...reviewing, geminiDecisionRpd: '' }, now, usagePath: decisionLog }), null)
     assert.equal(await geminiPreflight({ videoUrl: video }, { settings: reviewing, now: now + 24 * 3600 * 1000, usagePath: decisionLog }), null)
+    // Each Decision model has its own count: Decision 1's used day doesn't stop a run that reviews with Decision 2.
+    const second = { ...reviewing, geminiDecisionModel: 'gemini-decision-2' }
+    assert.equal(await geminiPreflight({ videoUrl: video }, { settings: second, now, usagePath: decisionLog }), null)
+    const bothLog = path.join(dir, 'both.log')
+    fs.writeFileSync(bothLog, Array.from({ length: 10 }, () => JSON.stringify({ t: now - 1000, m: 'decision-2', k: 900 }) + '\n').join(''))
+    assert.equal((await geminiPreflight({ videoUrl: video }, { settings: second, now, usagePath: bothLog })).model, 'decision')
+    // Both: Decision 2's day used leaves Decision 1, so nothing to say; both used, the clips would be made without review.
+    const bothSet = { ...reviewing, geminiDecisionModel: 'both' }
+    assert.equal(await geminiPreflight({ videoUrl: video }, { settings: bothSet, now, usagePath: bothLog }), null)
+    fs.appendFileSync(bothLog, Array.from({ length: 10 }, () => JSON.stringify({ t: now - 1000, m: 'decision', k: 900 }) + '\n').join(''))
+    const unreviewed = await geminiPreflight({ videoUrl: 'https://www.youtube.com/watch?v=abcdefghijk' }, { settings: bothSet, now, usagePath: bothLog })
+    assert.deepEqual([unreviewed.model, unreviewed.needed, unreviewed.remaining, unreviewed.limit], ['decision-both', 1, 0, 10])
+    // A transcription shortfall stops the job, so it is what's flagged.
+    fs.appendFileSync(bothLog, Array.from({ length: 250 }, () => JSON.stringify({ t: now - 1000, m: 'transcribe', k: 7600 }) + '\n').join(''))
+    const short = await geminiPreflight({ videoUrl: video, workflow: 'automatic' }, {
+      settings: { ...bothSet, transcriptionSource: 'gemini', geminiTranscriptionRpd: '300' }, duration: tenHours, now, usagePath: bothLog })
+    assert.deepEqual([short.model, short.needed, short.remaining], ['transcribe', 300, 50])
+    assert.equal((await geminiPreflight({ videoUrl: video, workflow: 'automatic', startTimeSeconds: 0, endTimeSeconds: 60 }, {
+      settings: { ...bothSet, transcriptionSource: 'gemini', geminiTranscriptionRpd: '300' }, duration: tenHours, now, usagePath: bothLog })).model, 'decision-both')
   } finally { cleanup() }
 })
 

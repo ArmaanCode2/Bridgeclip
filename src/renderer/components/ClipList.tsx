@@ -173,6 +173,8 @@ function GeneratedClipList({ output, outputDir: runDirectory, leading, onNewClip
   const settings = output.metrics?.requested_settings
   // The Twitch chat check's one-line result, when the run had a chat file.
   const chatCheck = output.metrics?.chat_check
+  // Review by Gemini Decision's one-line result: which model checked how many clips, and any kept without its review.
+  const geminiReview = output.metrics?.gemini_review
   const requestedAspect = settings && typeof settings === 'object' && !Array.isArray(settings)
     ? (settings as Record<string, unknown>).aspect_ratio : null
   const videoSpeed = settings && typeof settings === 'object' && !Array.isArray(settings)
@@ -389,6 +391,7 @@ function GeneratedClipList({ output, outputDir: runDirectory, leading, onNewClip
       )}
 
       {typeof chatCheck === 'string' && <p className="mt-3 text-xs text-ink-muted">{chatCheck.slice(0, 300)}</p>}
+      {typeof geminiReview === 'string' && <p className="mt-3 text-xs text-ink-muted">{geminiReview.slice(0, 300)}</p>}
 
       {(deleteError || exportError) && (
         <Callout tone="danger" className="mt-3" onDismiss={() => { setExportError(null); setDeleteError(null) }}>

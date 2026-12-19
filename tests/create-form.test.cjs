@@ -260,6 +260,13 @@ test('visual-only runs disclose unavailable captions and preserve analysis statu
   assert.match(sourceAnalysisNotice(output), /No speech was detected/)
 })
 
+test('the run keeps Review by Gemini Decision’s one line, bounded, and drops anything that is not text', () => {
+  const line = "Gemini Decision checked 2 clips (1 with Decision 2, 1 with Decision 1). Today's Gemini Decision limits were used, so 1 clip was kept without its review."
+  assert.equal(parseJobOutput({ clips: [], metrics: { gemini_review: line } }).metrics.gemini_review, line)
+  assert.equal(parseJobOutput({ clips: [], metrics: { gemini_review: 'x'.repeat(5000) } }).metrics.gemini_review.length <= 300, true)
+  assert.equal(parseJobOutput({ clips: [], metrics: { gemini_review: { html: '<b>' } } }).metrics.gemini_review, undefined)
+})
+
 test('Twitch VOD links canonicalize while other Twitch pages are rejected', () => {
   const { normalizeVideoSource, twitchVodId, SourcePicker } = form.exports
   for (const host of ['twitch.tv', 'www.twitch.tv', 'm.twitch.tv', 'go.twitch.tv']) {

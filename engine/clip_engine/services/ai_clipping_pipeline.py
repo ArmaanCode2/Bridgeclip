@@ -31,7 +31,7 @@ from clip_engine.error_policy import NoClipCandidatesError, NoRequestedMomentsEr
 from clip_engine.services.source_context import SourceContextService, context_for_prompt, transcription_terms
 from clip_engine.services.editorial_evidence import discovery_feedback, overlaps
 from clip_engine.services.model_judge import judge_for, judge_model
-from clip_engine.services.coherence_review import CoherenceReviewer, CoherenceRejected, no_approved_clips_message, turned_down_unreachable
+from clip_engine.services.coherence_review import CoherenceReviewer, CoherenceRejected, gemini_review_summary, no_approved_clips_message, turned_down_unreachable
 from clip_engine.services.editorial_context import analyze_reactions, empty_report, repair_context_boundaries
 from clip_engine.services.editorial_vision import EditorialVision
 from clip_engine.services.editorial_review import protect_acknowledgments, review_duplicate_candidates, editorial_summary
@@ -625,7 +625,8 @@ class AIClippingPipeline:
                         'api_costs': self._review_costs(clip_plan, costs),
                         'diagnostics': self._diagnostics.snapshot(),
                         'pipeline_stages': self._stage_progress.update('completed'),
-                        **({'chat_check': chat_summary(edit_audit['chat'])} if edit_audit.get('chat') else {})})
+                        **({'chat_check': chat_summary(edit_audit['chat'])} if edit_audit.get('chat') else {}),
+                        **({'gemini_review': review_line} if (review_line := gemini_review_summary(edit_audit['candidates'])) else {})})
                 self._save_local_json(job_id, 'job_output', asdict(output))
                 self._update_progress(job_id, JobStatus.COMPLETED, 100, 'Ready to edit')
                 return ClippingJobResult(job_id=job_id, status=JobStatus.COMPLETED, output=output,
@@ -653,7 +654,9 @@ class AIClippingPipeline:
                     i = len(edit_audit['candidates'])
                     self._update_progress(job_id, JobStatus.PLANNING, 35,
                         f"Reviewing candidate {i + 1} for coherence (discovery {discovery_pass})..." if jev_enabled
-                        else f"Gemini Decision is reviewing clip {i + 1}..." if decision_only else f"Selecting planned clip {i + 1}...",
+                        else (f"Making clip {i + 1} without Gemini's review: today's Gemini Decision limits are used..."
+                              if getattr(reviewer.decision, 'exhausted', False) else f"Gemini Decision is reviewing clip {i + 1}...")
+                        if decision_only else f"Selecting planned clip {i + 1}...",
                         stage_id="reviewing" if jev_enabled or decision_only else "planning", stage_percent=None)
                     # Reaction protection and boundary expansion belong to Jev
                     # review; without it, planned clips render as planned.
@@ -1282,6 +1285,10 @@ class AIClippingPipeline:
             }
             if edit_audit and edit_audit.get('chat'):
                 metrics["chat_check"] = chat_summary(edit_audit['chat'])
+            # Which Gemini Decision model checked how many clips, and how many were made without its review (Both, days used).
+            gemini_review = gemini_review_summary(edit_audit['candidates']) if edit_audit else None
+            if gemini_review:
+                metrics["gemini_review"] = gemini_review
 
             job_output = JobOutput(
                 job_id=job_id,

@@ -30,8 +30,9 @@ export interface EditorialTrace {
   prevented_cuts: { interval: [number, number]; kind: string }[]
 }
 const keys = ['not_sponsored', 'opening_context', 'self_contained', 'complete_ending', 'logical_flow', 'faithful_to_source', 'removal_safe', 'join_logical', 'introduces_event', 'refers_back', 'necessary_event', 'evidence', 'missing_context', 'unresolved_payoff', 'title_supported', 'acknowledgment', 'relationship', ...scoreNames]
-// The last three are Gemini Decision's (services/gemini_decision.py): Google blocked the input, refused the request, or answered unreadably.
-const statuses = ['disabled', 'success', 'unavailable', 'out_of_credits', 'evidence_limit', 'budget_exhausted', 'blocked', 'rejected', 'invalid_response']
+// The last four are Gemini Decision's (services/gemini_decision.py): Google blocked the input, refused the request, or answered
+// unreadably, or (Both) today's requests of both models were used, so the clip went ahead without its review.
+const statuses = ['disabled', 'success', 'unavailable', 'out_of_credits', 'evidence_limit', 'budget_exhausted', 'blocked', 'rejected', 'invalid_response', 'limits_used']
 const obj = (v: unknown): Record<string, unknown> => {
   if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error('Invalid editorial object')
   return v as Record<string, unknown>

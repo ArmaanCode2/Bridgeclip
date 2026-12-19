@@ -637,7 +637,9 @@ class Settings(BaseSettings):
     gemini_transcription_rpd: int = Field(default=0, ge=0)
     # Gemini Decision reviews the clips (services/gemini_decision.py): after Jev where Jev runs, alone otherwise.
     gemini_decision_enabled: bool = False
-    # gemini-decision-1 or gemini-decision-2; anything else reviews with gemini-decision-1 (gemini_decision.decision_for).
+    # gemini-decision-1, gemini-decision-2, or both (Decision 2, then Decision 1 when its day is used, then no review);
+    # anything else reviews with gemini-decision-1 (gemini_decision.decision_for). Each model's daily requests are counted
+    # on their own against the same limits below.
     gemini_decision_model: str = "gemini-decision-1"
     gemini_decision_rpm: int = Field(default=0, ge=0)
     gemini_decision_tpm: int = Field(default=0, ge=0)

@@ -991,22 +991,31 @@ export function GeminiLimitFields({ model, keys, free, commit }: {
   const rpm = useSettingsStore((s) => s[keys.rpm])
   const tpm = useSettingsStore((s) => s[keys.tpm])
   const rpd = useSettingsStore((s) => s[keys.rpd])
-  const [usage, setUsage] = useState<{ used: number; resetTime: string } | null>(null)
+  // Gemini Decision: each model has its own count, so the counts shown are those of the models the choice uses.
+  const decisionChoice = useSettingsStore((s) => s.geminiDecisionModel)
+  const [usage, setUsage] = useState<{ used: { label: string | null; count: number }[]; resetTime: string } | null>(null)
   useEffect(() => {
     let current = true
     const read = (): void => {
-      getApi().settings.geminiUsage().then((today) => { if (current) setUsage({ used: today[model], resetTime: today.resetTime }) }, () => {})
+      getApi().settings.geminiUsage().then((today) => {
+        if (!current) return
+        const used = model === 'transcribe' ? [{ label: null, count: today.transcribe }]
+          : decisionChoice === 'both' ? [{ label: 'Decision 2', count: today.decision2 }, { label: 'Decision 1', count: today.decision }]
+            : decisionChoice === 'gemini-decision-2' ? [{ label: null, count: today.decision2 }] : [{ label: null, count: today.decision }]
+        setUsage({ used, resetTime: today.resetTime })
+      }, () => {})
     }
     read()
     const timer = setInterval(read, 60_000)
     return () => { current = false; clearInterval(timer) }
-  }, [model, rpd])
+  }, [model, rpd, decisionChoice])
   const number = (value: number): string => value.toLocaleString('en-US')
   return (
     <div className="space-y-2">
       <p className="text-xs text-ink-subtle">
-        Your Gemini limits for this model, from Google AI Studio. BridgeClip waits to stay under the per-minute limits, and stops a job when today’s
-        requests run out, keeping its transcript so it can continue after the reset. Leave a box empty for no limit.
+        {model === 'decision'
+          ? 'Your limits for each Gemini Decision model, from Google AI Studio. BridgeClip counts each model on its own and waits to stay under the per-minute limits. Leave a box empty for no limit.'
+          : 'Your Gemini limits for this model, from Google AI Studio. BridgeClip waits to stay under the per-minute limits, and stops a job when today’s requests run out, keeping its transcript so it can continue after the reset. Leave a box empty for no limit.'}
       </p>
       <div className="grid gap-2 sm:grid-cols-3">
         <TextSetting label="Requests per minute" hint={`Free tier: ${number(free.rpm)}.`} value={rpm} placeholder={String(free.rpm)} validate={validLimit} commit={(value) => commit({ [keys.rpm]: value })} />
@@ -1015,7 +1024,7 @@ export function GeminiLimitFields({ model, keys, free, commit }: {
       </div>
       {usage && (
         <p role="status" className="text-2xs text-ink-subtle">
-          Used today: {number(usage.used)}{rpd ? ` of ${number(Number(rpd))}` : ''} requests. Resets at {usage.resetTime}.
+          Used today: {usage.used.map((entry) => `${entry.label ? `${entry.label} ` : ''}${number(entry.count)}${rpd ? ` of ${number(Number(rpd))}` : ''}`).join(', ')} requests. Resets at {usage.resetTime}.
         </p>
       )}
     </div>

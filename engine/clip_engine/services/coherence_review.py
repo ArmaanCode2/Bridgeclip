@@ -113,6 +113,44 @@ def decision_only_message(reports):
             'or turn off Review by Gemini Decision in Settings to clip moments without speech.')
 
 
+def _decision_label(model):
+    return {'gemini-decision-1': 'Decision 1', 'gemini-decision-2': 'Decision 2'}.get(model, model)
+
+
+def gemini_review_summary(candidates):
+    """One line for the finished run (metrics gemini_review, shown under the clips): how many candidates each Gemini Decision
+    model answered for, and how many clips went ahead without its review because the chosen models' days were used (made,
+    or in Review & edit kept for editing). None when Gemini Decision didn't take part."""
+    answered, unreviewed = {}, 0
+    for entry in candidates:
+        attempts = ((entry.get('report') or {}).get('coherence') or {}).get('attempts') or []
+        decisions = [a['decision_judgment'] for a in attempts if a.get('stage') == 'candidate' and isinstance(a.get('decision_judgment'), dict)]
+        if not decisions:
+            continue
+        last = decisions[-1]
+        if last.get('status') == 'limits_used':
+            unreviewed += entry.get('status') in ('rendered', 'accepted')
+        elif last.get('status') == 'success':
+            answered[last.get('model')] = answered.get(last.get('model'), 0) + 1
+    if not answered and not unreviewed:
+        return None
+    total = sum(answered.values())
+    plural = lambda n, word: f"{n} {word}{'' if n == 1 else 's'}"
+    if len(answered) > 1:
+        order = sorted(answered, key=lambda model: model != 'gemini-decision-2')
+        line = (f"Gemini Decision checked {plural(total, 'clip')} "
+                f"({', '.join(f'{answered[m]} with {_decision_label(m)}' for m in order)}).")
+    elif answered:
+        model = next(iter(answered))
+        line = f"Gemini {_decision_label(model)} checked {plural(total, 'clip')}."
+    else:
+        line = ''
+    if unreviewed:
+        line += (f" Today's Gemini Decision limits were used, so {plural(unreviewed, 'clip')} "
+                 f"{'was' if unreviewed == 1 else 'were'} kept without its review.")
+    return line.strip()
+
+
 def no_approved_clips_message(reports):
     """Do not mistake incomplete review infrastructure for unsuitable content.
 
@@ -324,7 +362,9 @@ class CoherenceReviewer:
         decision = None
         if accepted and self.decision is not None and stage == 'candidate':
             decision = await self.decision.evaluate(state, CLIP_QUESTIONS)
-            accepted = decision['status'] == 'success' and approved(decision, [k for k in CLIP_QUESTIONS if k != 'evidence'], self.policy['threshold'], self.policy)
+            # Both, with both models' days used: Jev's verdict stands, as the person chose (gemini_decision.FallbackDecision).
+            if decision['status'] != 'limits_used':
+                accepted = decision['status'] == 'success' and approved(decision, [k for k in CLIP_QUESTIONS if k != 'evidence'], self.policy['threshold'], self.policy)
         reason = ('approved' if accepted else 'missing_transcript' if not has_speech else 'needs_visual_evidence' if visual_missing and bounded
                   else ('decision_rejected' if decision['status'] == 'success' else 'decision_unavailable') if decision is not None
                   else self._unapproved_reason(judgment, policy))
@@ -352,12 +392,15 @@ class CoherenceReviewer:
             report['moment'] = segment.moment
         state = self.state(segment.summary, keeps, report)
         has_speech = any(s.text.strip() and any(s.start_time_ms < b and s.end_time_ms > a for a, b in keeps) for s in self.segments)
-        decision = await self.decision.evaluate(state, CLIP_QUESTIONS) if has_speech else None
-        accepted = bool(decision and decision['status'] == 'success'
-                        and approved(decision, [k for k in CLIP_QUESTIONS if k != 'evidence'], self.policy['threshold'], self.policy))
+        # Both, with both models' days used: every later clip is made as planned without Gemini's review, as it would be
+        # with the review off, so a clip without speech isn't turned down for it either.
+        exhausted = getattr(self.decision, 'exhausted', False)
+        decision = await self.decision.evaluate(state, CLIP_QUESTIONS) if has_speech or exhausted else None
         status = decision['status'] if decision else None
-        reason = ('approved' if accepted else 'missing_transcript' if decision is None else 'request_size_limit' if status == 'evidence_limit'
-                  else 'decision_rejected' if status == 'success' else 'decision_unavailable')
+        accepted = status == 'limits_used' or bool(decision and status == 'success'
+                        and approved(decision, [k for k in CLIP_QUESTIONS if k != 'evidence'], self.policy['threshold'], self.policy))
+        reason = ('decision_limits_used' if status == 'limits_used' else 'approved' if accepted else 'missing_transcript' if decision is None
+                  else 'request_size_limit' if status == 'evidence_limit' else 'decision_rejected' if status == 'success' else 'decision_unavailable')
         attempt = {'stage': 'candidate', 'keeps': [list(keeps[0])], 'decision': 'accept' if accepted else 'reject',
                    'evidence': state if status != 'evidence_limit' else {'title': segment.summary or '', 'retained_dialogue': '[Evidence exceeds review limit]'},
                    'judgment': None, 'policy_judgment': None, 'reason': reason}

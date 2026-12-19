@@ -170,6 +170,11 @@ def final_review_questions(decision, policy):
     """Gemini Decision's answers beside the AI review's, so a clip it turned down shows which check failed."""
     if not decision:
         return []
+    # Both, with both models' days used: Gemini didn't check this clip, and the editor says so beside the AI review's answers.
+    if decision.get('status') == 'limits_used':
+        return [{'id': 'gemini_decision_not_checked', 'yes': '', 'no': '', 'probability': None, 'threshold': policy['threshold'],
+                 'status': 'limits_used', 'prompt': "Gemini Decision: not checked. Today's Gemini Decision 2 and Decision 1 requests were "
+                                                   "used, so only the AI review checked this clip."}]
     return [{**item, 'id': f"gemini_decision_{item['id']}", 'prompt': f"Gemini Decision: {item['prompt']}"}
             for item in questions(CLIP_QUESTIONS, [decision], policy=policy)]
 

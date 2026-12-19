@@ -114,6 +114,8 @@ function safeMetrics(value: unknown): Record<string, unknown> | null {
   if (nonNegative(value.visual_frame_count)) result.visual_frame_count = value.visual_frame_count
   const chatCheck = boundedText(value.chat_check, 300)
   if (chatCheck) result.chat_check = chatCheck
+  const geminiReview = boundedText(value.gemini_review, 300)
+  if (geminiReview) result.gemini_review = geminiReview
   if (record(value.requested_settings)) {
     const requested = value.requested_settings
     const safe: Record<string, unknown> = {}

@@ -237,7 +237,7 @@ FAILURES = (
      "Check the Gemini key in Settings → AI & transcription. The review uses the same key."),
     (("gemini decision is not available for this key", "gemini decision 1 is not available for this key"),
      "The Gemini Decision model you chose isn't available for your Gemini key.",
-     "Check that your key's project can use it in Google AI Studio, pick the other Gemini Decision model in Settings, or turn off Review by Gemini Decision in Settings."),
+     "Check that your key's project can use it in Google AI Studio, pick another Gemini Decision model in Settings, or turn off Review by Gemini Decision in Settings."),
     (("gemini decision quota or credit is used up", "gemini decision 1 quota or credit is used up"),
      "Gemini Decision's quota or credit is used up.",
      "Check billing in Google AI Studio, or turn off Review by Gemini Decision in Settings and re-run."),

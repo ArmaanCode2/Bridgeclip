@@ -158,6 +158,30 @@ test('Gemini Decision as the only review shows its answers in the edit inspector
   assert.equal(parseEditAudit(copy).candidates[0].report.coherence.attempts[0].decision_judgment.status, 'blocked')
   trace.attempts[0].decision_judgment = { status: 'success', cache_hit: false, answers: { self_contained: { type: 'nonsense' } } }
   assert.equal(parseEditAudit(copy).candidates[0].report.coherence.attempts[0].decision_judgment, null)
+  // Both, with both models' days used: the clip was made without review, and the Inspector says so (gemini_decision.limits_used_record).
+  trace.status = 'accepted'
+  trace.attempts[0] = { ...trace.attempts[0], decision: 'accept', reason: 'decision_limits_used', decision_judgment: { status: 'limits_used',
+    model: 'both', judge: 'gemini_decision', cache_id: '', cache_hit: false, attempts: 0, input_tokens: null, answers: {}, questions: {} } }
+  const unreviewed = parseEditAudit(copy)
+  assert.equal(unreviewed.candidates[0].report.coherence.attempts[0].decision_judgment.status, 'limits_used')
+  const { JevTrace } = load('src/renderer/components/JevTrace.tsx')
+  const shown = renderToStaticMarkup(React.createElement(JevTrace, { trace: unreviewed.candidates[0].report }))
+  assert.match(shown, /Gemini didn.t review this clip\. No request was sent/)
+  assert.doesNotMatch(shown, /both · /, 'no model or timing line for a request that was never sent')
+  assert.match(shown, /Gemini Decision request and result/)
+})
+
+test('the clip editor names Gemini Decision’s rows and shows the row for a clip it didn’t check', () => {
+  const { Question, questionLabel } = load('src/renderer/components/ClipEditor.tsx')
+  assert.equal(questionLabel('self_contained'), 'Self contained')
+  assert.equal(questionLabel('gemini_decision_self_contained'), 'Gemini Decision: Self contained')
+  assert.equal(questionLabel('gemini_decision_not_checked'), 'Gemini Decision: not checked')
+  assert.equal(questionLabel('something_new'), 'something_new')
+  const shown = renderToStaticMarkup(React.createElement(Question, { q: { id: 'gemini_decision_not_checked', yes: '', no: '', probability: null,
+    threshold: 0.5, status: 'limits_used', prompt: 'Gemini Decision: not checked. Only the AI review checked this clip.' } }))
+  assert.match(shown, /Gemini Decision: not checked<\/span>/)
+  assert.match(shown, /Only the AI review checked this clip/)
+  assert.doesNotMatch(shown, /Target:|Pass: |Consider: /)
 })
 
 test('edit inspector renders repairs and omissions without inference or framing capture', () => {

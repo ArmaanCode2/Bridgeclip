@@ -139,7 +139,7 @@ export function JobForm({ onSubmit, onViewJob, blockedReason, submitting, classN
 
   // Gemini transcription with a daily limit: a local video that needs more requests than are left today is
   // started only after the person agrees; it then stops when they run out and continues from its transcript.
-  const [budget, setBudget] = useState<{ request: ClipJobRequest; model: 'transcribe' | 'decision'; needed: number; remaining: number; limit: number; resetTime: string } | null>(null)
+  const [budget, setBudget] = useState<{ request: ClipJobRequest; model: 'transcribe' | 'decision' | 'decision-both'; needed: number; remaining: number; limit: number; resetTime: string } | null>(null)
   const decisionReview = useSettingsStore((s) => s.geminiDecisionReview === 'on')
   const closeBudget = useCallback(() => setBudget(null), [])
   // While the check runs (ffprobe can take seconds), a second click or Ctrl+Enter starts nothing.
@@ -191,8 +191,14 @@ export function JobForm({ onSubmit, onViewJob, blockedReason, submitting, classN
         <ConfirmDialog
           onClose={closeBudget}
           request={{
-            title: budget.model === 'decision' ? 'Today’s Gemini Decision requests are used' : 'Not enough Gemini requests left today',
-            body: budget.model === 'decision' ? (
+            title: budget.model === 'decision' ? 'Today’s Gemini Decision requests are used'
+              : budget.model === 'decision-both' ? 'Clips will be made without Gemini’s review' : 'Not enough Gemini requests left today',
+            body: budget.model === 'decision-both' ? (
+              <>
+                <span className="block">All {budget.limit} of today’s Gemini Decision 2 requests and all {budget.limit} of Decision 1’s are used. The limits reset at {budget.resetTime}.</span>
+                <span className="mt-2 block">Review by Gemini Decision is set to Both, so if you start now the clips go ahead without Gemini’s review.</span>
+              </>
+            ) : budget.model === 'decision' ? (
               <>
                 <span className="block">All {budget.limit} of today’s Gemini Decision requests are used, and Review by Gemini Decision is on. The limit resets at {budget.resetTime}.</span>
                 <span className="mt-2 block">If you start now, the video is transcribed and its clips are planned, then the job stops at the first review and no clips are made. The transcript is kept, and after the reset you can continue from it.</span>

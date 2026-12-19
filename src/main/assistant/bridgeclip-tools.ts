@@ -46,7 +46,8 @@ import { AssistantToolError, type AssistantToolSpec } from './tool-types'
 
 /** How the Gemini Decision review runs, in words: alone in Automatic runs with Jev off, after the AI review otherwise. */
 function decisionReviewLabel(model: string, jev: boolean): string {
-  const name = GEMINI_DECISION_MODELS.find((option) => option.id === model)?.label ?? 'Gemini Decision'
+  const name = model === 'both' ? 'Gemini Decision 2 (Decision 1 when its day is used, none once both are)'
+    : GEMINI_DECISION_MODELS.find((option) => option.id === model)?.label ?? 'Gemini Decision'
   return jev ? `${name} after the AI review` : `${name}: the only review in Automatic runs, after the AI review in Review & edit`
 }
 export type DataScope = 'library' | 'automations' | 'posts' | 'settings' | 'accounts'

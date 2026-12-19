@@ -137,8 +137,16 @@ export const GEMINI_DECISION_MODELS = [
 ] as const
 export type GeminiDecisionModel = (typeof GEMINI_DECISION_MODELS)[number]['id']
 export const GEMINI_DECISION_MODEL_IDS: readonly GeminiDecisionModel[] = GEMINI_DECISION_MODELS.map((model) => model.id)
+/**
+ * What reviews the clips: one model, or both. Both: Decision 2 reviews each clip; once its requests for the day are used,
+ * Decision 1 reviews the rest; once Decision 1's are used too, the rest are made without Gemini's review
+ * (engine/clip_engine/services/gemini_decision.py FallbackDecision). With one model, its used day stops the job.
+ */
+export const GEMINI_DECISION_CHOICES = [...GEMINI_DECISION_MODELS, { id: 'both', label: 'Both' }] as const
+export type GeminiDecisionChoice = (typeof GEMINI_DECISION_CHOICES)[number]['id']
+export const GEMINI_DECISION_CHOICE_IDS: readonly GeminiDecisionChoice[] = GEMINI_DECISION_CHOICES.map((choice) => choice.id)
 /** Decision 1 stays the default, so a review that is already on keeps the model it had. */
-export const DEFAULT_GEMINI_DECISION_MODEL: GeminiDecisionModel = 'gemini-decision-1'
+export const DEFAULT_GEMINI_DECISION_MODEL: GeminiDecisionChoice = 'gemini-decision-1'
 
 export const LOCAL_WHISPER_MODES = ['builtin', 'server'] as const
 export type LocalWhisperMode = (typeof LOCAL_WHISPER_MODES)[number]

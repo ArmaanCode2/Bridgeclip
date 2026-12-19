@@ -9,13 +9,16 @@ import { GEMINI_USAGE_LOG_FILE, nextPacificMidnight, pacificDate } from '../shar
  * app itself (the Test button, titles and captions). They share one append-only file in userData, one JSON
  * line per request sent; tests/fixtures/gemini/usage-log.txt pins the format both sides read:
  *
- *   {"t": <send time, epoch ms>, "m": "transcribe" | "decision", "k": <tokens>}
+ *   {"t": <send time, epoch ms>, "m": "transcribe" | "decision" | "decision-2", "k": <tokens>}
  *   {"t": <that send time>, "m": ..., "k": <actual minus estimate>, "fix": 1}
  *
  * Google counts a day from midnight Pacific time.
  */
 
-export type GeminiUsageModel = 'transcribe' | 'decision'
+/** decision is Gemini Decision 1 (the key its lines were always written with), decision-2 is Gemini Decision 2. */
+export type GeminiUsageModel = 'transcribe' | 'decision' | 'decision-2'
+/** Each Gemini Decision model's key in the usage file: each has its own count against the same limits. */
+export const DECISION_USAGE_KEYS = { 'gemini-decision-1': 'decision', 'gemini-decision-2': 'decision-2' } as const satisfies Record<string, GeminiUsageModel>
 export interface GeminiLimits { rpm: number; tpm: number; rpd: number }
 interface Entry { t: number; m: string; k: number; fix?: number }
 
@@ -64,7 +67,7 @@ export function usedToday(model: GeminiUsageModel, now = Date.now(), path = usag
 
 export class GeminiDailyLimitError extends Error {
   constructor(readonly model: GeminiUsageModel, readonly limit: number, readonly resetsAt: number) {
-    super(`${model === 'decision' ? 'Gemini Decision' : 'Gemini transcription'} daily limit reached`)
+    super(`${model === 'transcribe' ? 'Gemini transcription' : 'Gemini Decision'} daily limit reached`)
   }
 }
 

@@ -257,7 +257,7 @@ export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): 
   // Settings: requests sent to Gemini today, by model, and when the day's limits reset.
   handle('settings:geminiUsage', () => {
     const now = Date.now()
-    return { transcribe: usedToday('transcribe', now), decision: usedToday('decision', now), resetTime: resetTime(nextPacificMidnight(now)) }
+    return { transcribe: usedToday('transcribe', now), decision: usedToday('decision', now), decision2: usedToday('decision-2', now), resetTime: resetTime(nextPacificMidnight(now)) }
   })
   handle('job:resume', (_event, jobId: unknown) => resumeClipJobRequest(jobId))
   // A run from an earlier session, started again with the options its folder saved (BUG-006).

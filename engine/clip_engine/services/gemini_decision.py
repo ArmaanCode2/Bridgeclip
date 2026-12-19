@@ -1,5 +1,6 @@
 """Gemini Decision: the review after the AI review (coherence_review.CoherenceReviewer.judge), or the only one
-(CoherenceReviewer.decide_alone, Jev off). The person picks gemini-decision-1 or gemini-decision-2.
+(CoherenceReviewer.decide_alone, Jev off). The person picks gemini-decision-1, gemini-decision-2, or both
+(FallbackDecision: Decision 2, then Decision 1 when its day is used, then no Gemini review).
 
 Google's Decisions API (https://aistudio.google.com/docs/decisions-api, read 2026-12-13; Beta) answers the
 same kinds of question as Jev (yes/no, choice, score) with calibrated probabilities, through the Gemini key.
@@ -13,6 +14,7 @@ import asyncio
 import copy
 import hashlib
 import json
+import logging
 
 import httpx
 
@@ -24,6 +26,12 @@ MODEL = "gemini-decision-1"
 # Google's two Decision models (https://aistudio.google.com/docs/decisions-api, read 2026-12-19): the same request and
 # answers; Decision 2's yes/no answers use the whole 0-1 range (jev_service.validate_answers accepts 0 and 1).
 MODELS = ("gemini-decision-1", "gemini-decision-2")
+# "both": Decision 2 first, then Decision 1 (FallbackDecision).
+BOTH = "both"
+# Each model's sends are counted on their own in the shared usage file, against the same per-model limits. Decision 1
+# keeps "decision", the key every earlier line was written with, so today's count carries on.
+LEDGER_KEYS = {"gemini-decision-1": "decision", "gemini-decision-2": "decision-2"}
+logger = logging.getLogger(__name__)
 DECISIONS_URL = "https://generativelanguage.googleapis.com/v1beta/decisions"
 # As Jev's: a request that would not fit is not sent, and the clip is not passed.
 MAX_REQUEST_BYTES = 64_000
@@ -36,7 +44,7 @@ RETRY_WAITS = (10.0, 30.0, 60.0)
 UNUSABLE_BEFORE_STOP = 3
 # Clips in a row Google didn't answer for, each after all its retries: the job stops (the transcript is kept for
 # Continue from transcript) rather than wait out every clip's retries and drop them all.
-UNAVAILABLE_BEFORE_STOP = 2
+UNAVAILABLE_BEFORE_STOP = 3
 _sleep = asyncio.sleep  # Indirection so tests skip real waits.
 
 
@@ -73,7 +81,7 @@ class GeminiDecisionService:
         self._semaphore = asyncio.Semaphore(2)
         self._cache: dict = {}
         self.timeout = timeout
-        self.pacer = GeminiPacer("decision", rpm, tpm, rpd, UsageLedger(usage_log))
+        self.pacer = GeminiPacer(LEDGER_KEYS[self.model], rpm, tpm, rpd, UsageLedger(usage_log))
         self.requests = 0
         self.input_tokens = 0
         self.usable = 0
@@ -198,13 +206,84 @@ class MissingKeyDecision:
         raise GeminiDecisionError("auth")
 
 
+# A model whose day is used moves the clip on to the next one. A key that can't use a model moves it on too, except
+# from the last: then no Gemini Decision model can review, which isn't a limit, so the job stops.
+FALLBACK_REASONS = {"daily_limit"}
+FALLBACK_REASONS_BEFORE_LAST = {"daily_limit", "model_not_found"}
+
+
+def limits_used_record() -> dict:
+    """What a clip gets when every chosen model's day is used: nothing was asked or answered, and the callers make it
+    without Gemini's review."""
+    return {"status": "limits_used", "model": BOTH, "judge": "gemini_decision", "cache_id": "", "cache_hit": False,
+            "attempts": 0, "input_tokens": None, "answers": {}, "questions": {}}
+
+
+class FallbackDecision:
+    """Both: Decision 2 reviews each clip. Once its day is used (the person's own daily limit, or Google's quota_exceeded)
+    or the key can't use it, Decision 1 reviews that clip and the rest. Once Decision 1's day is used too, and Decision 2's
+    was, every later clip gets limits_used_record and goes ahead without Gemini's review: decide_alone keeps it as planned,
+    judge keeps Jev's verdict. If Decision 2 stopped for any other reason, Decision 1's used day stops the job as it would
+    with Decision 1 alone. A model is never asked again in the run once it moved on. Everything else that stops one model
+    stops the job as with one model: a refused key, billing or credit used up, unusable answers, Google not answering for
+    clips in a row (counted across the switch, so three in a row still stop it)."""
+
+    enabled = True
+
+    def __init__(self, services):
+        self.services = list(services)  # In order: Decision 2, then Decision 1.
+        self.current = 0
+        self.moved_on = []  # (model, reason), in order: why each model stopped reviewing.
+
+    @property
+    def exhausted(self) -> bool:
+        return self.current >= len(self.services)
+
+    @property
+    def model(self) -> str:
+        return BOTH if self.exhausted else self.services[self.current].model
+
+    async def evaluate(self, state, questions: dict) -> dict:
+        while not self.exhausted:
+            index = self.current
+            service = self.services[index]
+            try:
+                return await service.evaluate(state, questions)
+            except GeminiDecisionError as error:
+                last = index == len(self.services) - 1
+                if error.reason not in (FALLBACK_REASONS if last else FALLBACK_REASONS_BEFORE_LAST):
+                    raise
+                # Clips go ahead unreviewed only when every model's day is used, as the person chose.
+                if last and any(reason != "daily_limit" for _, reason in self.moved_on):
+                    raise
+                # Two clips can meet the same limit at once: only the first moves the run on.
+                if self.current == index:
+                    self.current += 1
+                    self.moved_on.append((service.model, error.reason))
+                    if not self.exhausted:
+                        # The streaks that stop the job carry on into the next model.
+                        following = self.services[self.current]
+                        following.outages, following.usable, following.unusable = service.outages, service.usable, service.unusable
+                    logger.warning("Gemini Decision: %s stopped (%s); %s", service.model, error.reason,
+                                   "the rest are made without its review" if self.exhausted else f"{self.model} reviews the rest")
+        return limits_used_record()
+
+
 def decision_for(settings):
-    """The final reviewer when the person turned it on (one that stops the run if the Gemini key is missing); otherwise None."""
+    """The reviewer when the person turned it on (one that stops the run if the Gemini key is missing); otherwise None.
+    gemini_decision_model is gemini-decision-1, gemini-decision-2 or both; anything else reviews with Decision 1."""
     if not getattr(settings, "gemini_decision_enabled", False):
         return None
     key = getattr(settings, "gemini_api_key", None)
     if not key:
         return MissingKeyDecision()
-    return GeminiDecisionService(key, model=getattr(settings, "gemini_decision_model", MODEL),
-                                 rpm=getattr(settings, "gemini_decision_rpm", 0), tpm=getattr(settings, "gemini_decision_tpm", 0),
-                                 rpd=getattr(settings, "gemini_decision_rpd", 0), usage_log=getattr(settings, "gemini_usage_log", "") or "")
+
+    def service(model):
+        return GeminiDecisionService(key, model=model, rpm=getattr(settings, "gemini_decision_rpm", 0),
+                                     tpm=getattr(settings, "gemini_decision_tpm", 0), rpd=getattr(settings, "gemini_decision_rpd", 0),
+                                     usage_log=getattr(settings, "gemini_usage_log", "") or "")
+
+    choice = getattr(settings, "gemini_decision_model", MODEL)
+    if choice == BOTH:
+        return FallbackDecision([service("gemini-decision-2"), service("gemini-decision-1")])
+    return service(choice)

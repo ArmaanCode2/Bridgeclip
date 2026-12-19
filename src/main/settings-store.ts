@@ -2,7 +2,7 @@ import { JEV_DEFAULTS, JEV_FEATURE_DEFAULTS, type JevThresholdSettings } from '.
 import { GEMINI_USAGE_LOG_FILE, limitNumber } from '../shared/gemini-day'
 import {
   AGY_PLAN_MODEL_ID, AI_PROVIDERS, CLAUDE_PLAN_EFFORTS, CLAUDE_PLAN_MODELS, DEFAULT_AGY_PLAN_MODEL, DEFAULT_CLAUDE_PLAN_EFFORT, DEFAULT_CLAUDE_PLAN_MODEL, DEFAULT_GEMINI_MODEL,
-  DEFAULT_GEMINI_DECISION_MODEL, DEFAULT_GEMINI_TRANSCRIPTION_MODEL, DEFAULT_LOCAL_WHISPER_MODEL, GEMINI_DECISION_MODEL_IDS, DEFAULT_OPENAI_COMPATIBLE_TIMEOUT, LOCAL_WHISPER_MODES,
+  DEFAULT_GEMINI_DECISION_MODEL, DEFAULT_GEMINI_TRANSCRIPTION_MODEL, DEFAULT_LOCAL_WHISPER_MODEL, GEMINI_DECISION_CHOICE_IDS, DEFAULT_OPENAI_COMPATIBLE_TIMEOUT, LOCAL_WHISPER_MODES,
   MAX_MODEL_PRESETS, OPENAI_COMPATIBLE_TIMEOUTS, TRANSCRIPTION_SOURCES,
   aiProviderChange, aiReady, checkEndpointUrl, checkLocalWhisperUrl, isBuiltinWhisperModel, isSafeModelName, modelPresetName, providerReadsImages,
   type AiProvider, type ClaudePlanEffort, type ClaudePlanModel, type LocalWhisperMode, type ModelPreset, type OpenaiCompatibleTimeout, type PublicModelPreset, type TranscriptionSource
@@ -69,9 +69,10 @@ export interface AppSettings extends JevThresholdSettings {
   geminiTranscriptionRpd: string
   /** 'on': Gemini Decision reviews every run's clips, with the Gemini key: after Jev where Jev runs, alone otherwise. */
   geminiDecisionReview: string
-  /** Which Gemini Decision model reviews: 'gemini-decision-1' or 'gemini-decision-2'. */
+  /** Which Gemini Decision model reviews: 'gemini-decision-1', 'gemini-decision-2', or 'both' (Decision 2, then Decision 1 when
+   *  its day is used, then no review). */
   geminiDecisionModel: string
-  /** The person's Gemini Decision limits, as for transcription (both models count against them together). */
+  /** The person's Gemini Decision limits, as for transcription (each model's requests are counted on their own against them). */
   geminiDecisionRpm: string
   geminiDecisionTpm: string
   geminiDecisionRpd: string
@@ -456,7 +457,7 @@ function normalizeSettings(settings: Partial<AppSettings>): AppSettings {
     geminiTranscriptionTpm: rateLimit(settings.geminiTranscriptionTpm, 'Tokens per minute'),
     geminiTranscriptionRpd: rateLimit(settings.geminiTranscriptionRpd, 'Requests per day'),
     geminiDecisionReview: settings.geminiDecisionReview === 'on' ? 'on' : 'off',
-    geminiDecisionModel: oneOf(settings.geminiDecisionModel, GEMINI_DECISION_MODEL_IDS, DEFAULT_GEMINI_DECISION_MODEL, 'Gemini Decision model'),
+    geminiDecisionModel: oneOf(settings.geminiDecisionModel, GEMINI_DECISION_CHOICE_IDS, DEFAULT_GEMINI_DECISION_MODEL, 'Gemini Decision model'),
     geminiDecisionRpm: rateLimit(settings.geminiDecisionRpm, 'Requests per minute'),
     geminiDecisionTpm: rateLimit(settings.geminiDecisionTpm, 'Tokens per minute'),
     geminiDecisionRpd: rateLimit(settings.geminiDecisionRpd, 'Requests per day'),
@@ -592,7 +593,7 @@ function savedProviderSettings(raw: Record<string, unknown>): Pick<AppSettings,
     // A limit that can't be read loads as no limit; review loads as off; a model that isn't one of Google's two loads as Decision 1.
     ...Object.fromEntries(GEMINI_LIMIT_KEYS.map((key) => [key, key === 'geminiDecisionReview'
       ? (raw[key] === 'on' ? 'on' : 'off')
-      : key === 'geminiDecisionModel' ? pick(raw[key], GEMINI_DECISION_MODEL_IDS, DEFAULT_GEMINI_DECISION_MODEL)
+      : key === 'geminiDecisionModel' ? pick(raw[key], GEMINI_DECISION_CHOICE_IDS, DEFAULT_GEMINI_DECISION_MODEL)
       : (/^\d{1,9}$/.test(text(raw[key])) && Number(text(raw[key])) >= 1 ? String(Number(text(raw[key]))) : '')])) as Pick<AppSettings, GeminiLimitKey>,
     localWhisperMode,
     localWhisperUrl: whisperUrlOrEmpty(localWhisperUrl),

@@ -7,6 +7,15 @@ const fixture = require('../fixtures/editor/project.json')
 const schema = loadMain("export * from './src/shared/clip-editor'")
 const clone = () => structuredClone(fixture)
 
+test('a clip Gemini Decision didn’t check (Both, both days used) opens in the editor with that row', () => {
+  // As engine/clip_engine/services/manual_editor.py final_review_questions writes it.
+  const row = { id: 'gemini_decision_not_checked', yes: '', no: '', probability: null, threshold: 0.5, status: 'limits_used',
+    prompt: "Gemini Decision: not checked. Today's Gemini Decision 2 and Decision 1 requests were used, so only the AI review checked this clip." }
+  const p = clone(); p.candidates[0].review.questions.push(row)
+  const parsed = schema.parseEditorProject(p).candidates[0].review.questions
+  assert.deepEqual(parsed.at(-1), row)
+})
+
 test('editor project validates cuts, geometry and candidate identity; strips extra authority', () => {
   const p = clone(); p.apiKey = 'secret'; p.candidates[0].sourcePath = '/private.mp4'
   const parsed = schema.parseEditorProject(p)
