@@ -118,18 +118,25 @@ def _decision_label(model):
 
 
 def gemini_review_summary(candidates):
-    """One line for the finished run (metrics gemini_review, shown under the clips): how many candidates each Gemini Decision
-    model answered for, and how many clips went ahead without its review because the chosen models' days were used (made,
-    or in Review & edit kept for editing). None when Gemini Decision didn't take part."""
-    answered, unreviewed = {}, 0
+    """gemini_review_line for an Automatic run's candidates (edit_audit): a candidate counts as kept once it is made."""
+    pairs = []
     for entry in candidates:
         attempts = ((entry.get('report') or {}).get('coherence') or {}).get('attempts') or []
         decisions = [a['decision_judgment'] for a in attempts if a.get('stage') == 'candidate' and isinstance(a.get('decision_judgment'), dict)]
-        if not decisions:
-            continue
-        last = decisions[-1]
+        if decisions:
+            pairs.append((entry.get('status') == 'rendered', decisions[-1]))
+    return gemini_review_line(pairs)
+
+
+def gemini_review_line(decisions):
+    """One line for the finished run (metrics gemini_review, shown under the clips): how many candidates each Gemini Decision
+    model answered for, and how many clips went ahead without its review because the chosen models' days were used (made,
+    or in Review & edit kept for editing). decisions: (kept, the candidate's last Gemini Decision record) for each candidate
+    it took part in. None when Gemini Decision didn't take part."""
+    answered, unreviewed = {}, 0
+    for kept, last in decisions:
         if last.get('status') == 'limits_used':
-            unreviewed += entry.get('status') in ('rendered', 'accepted')
+            unreviewed += bool(kept)
         elif last.get('status') == 'success':
             answered[last.get('model')] = answered.get(last.get('model'), 0) + 1
     if not answered and not unreviewed:
@@ -225,6 +232,18 @@ def no_approved_clips_message(reports):
                 'No clip was forced. Inspect transcript & edits in Jobs for the failed requests.')
     return ('No clips passed the coherence review. No clip was forced. '
             'Inspect transcript & edits in Jobs for the candidate judgments and repairs.')
+
+
+def without_cuts(start, end, cuts):
+    """The parts of [start, end] a render keeps once the planned cuts are taken out, in order."""
+    keeps, at = [], start
+    for a, b in sorted((max(start, a), min(end, b)) for a, b in (cuts or []) if b > start and a < end):
+        if a > at:
+            keeps.append((at, a))
+        at = max(at, b)
+    if at < end:
+        keeps.append((at, end))
+    return keeps
 
 
 def dialogue(segments, keeps):
@@ -386,8 +405,11 @@ class CoherenceReviewer:
         failures every clip would meet raise GeminiDecisionError, which stops the job.
         """
         trace = self.trace(report)
-        keeps = [(segment.start_time_ms, segment.end_time_ms)]
-        trace.update(reviewer='gemini_decision', original_interval=list(keeps[0]))
+        interval = [segment.start_time_ms, segment.end_time_ms]
+        # Nothing re-checks the clip at render time without Jev, so Gemini reads it as it will be made: the planned cuts
+        # taken out, with the joins marked. A clip whose cuts leave nothing has no speech to check.
+        keeps = without_cuts(*interval, getattr(segment, 'skip_ranges_ms', None)) or [tuple(interval)]
+        trace.update(reviewer='gemini_decision', original_interval=interval)
         if getattr(segment, 'moment', None):
             report['moment'] = segment.moment
         state = self.state(segment.summary, keeps, report)
@@ -401,14 +423,14 @@ class CoherenceReviewer:
                         and approved(decision, [k for k in CLIP_QUESTIONS if k != 'evidence'], self.policy['threshold'], self.policy))
         reason = ('decision_limits_used' if status == 'limits_used' else 'approved' if accepted else 'missing_transcript' if decision is None
                   else 'request_size_limit' if status == 'evidence_limit' else 'decision_rejected' if status == 'success' else 'decision_unavailable')
-        attempt = {'stage': 'candidate', 'keeps': [list(keeps[0])], 'decision': 'accept' if accepted else 'reject',
+        attempt = {'stage': 'candidate', 'keeps': [list(k) for k in keeps], 'decision': 'accept' if accepted else 'reject',
                    'evidence': state if status != 'evidence_limit' else {'title': segment.summary or '', 'retained_dialogue': '[Evidence exceeds review limit]'},
                    'judgment': None, 'policy_judgment': None, 'reason': reason}
         if decision is not None:
             attempt['decision_judgment'] = decision
         trace['attempts'].append(attempt)
         if accepted:
-            trace.update(status='accepted', accepted_interval=list(keeps[0]))
+            trace.update(status='accepted', accepted_interval=interval)
         else:
             trace.update(status='rejected', reason=reason)
         return accepted

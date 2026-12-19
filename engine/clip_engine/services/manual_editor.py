@@ -145,6 +145,7 @@ def questions(schema, judgments, threshold=None, policy=None):
 
 
 async def review_candidate(c, reviewer):
+    """Reviews a candidate for the editor (c['review']); returns Gemini Decision's record for it, or None."""
     report = {'moment': {'requires_visual_context': c.get('requires_visual_context', False)}}
     accepted = await reviewer.judge(c['title'], c['ranges'], report, 'candidate')
     attempt = report['coherence']['attempts'][-1]
@@ -164,6 +165,7 @@ async def review_candidate(c, reviewer):
         'decision': 'passes' if accepted else 'needs_attention',
         'questions': questions(CLIP_QUESTIONS, [attempt.get('judgment'), attempt.get('policy_judgment')], policy=reviewer.policy)
             + final_review_questions(attempt.get('decision_judgment'), reviewer.policy), 'cuts': cuts}
+    return attempt.get('decision_judgment')
 
 
 def final_review_questions(decision, policy):
@@ -184,7 +186,8 @@ def default_crop(w, h, aspect, cx=.5):
     return [max(0, min(1 - cw, cx - cw / 2)), (1 - ch) / 2, cw, ch]
 
 
-async def prepare_project(request, segments, transcript, download, renderer, reviewer, output_dir, progress):
+async def prepare_project(request, segments, transcript, download, renderer, reviewer, output_dir, progress, decisions=None):
+    """decisions, when given, gets each candidate's Gemini Decision record, for the run's line (gemini_review_line)."""
     if not segments:
         raise NoClipCandidatesError()
     w, h = await renderer._get_video_dimensions(download.video_path)
@@ -263,7 +266,9 @@ async def prepare_project(request, segments, transcript, download, renderer, rev
             diagnostics.phase('jev')
         with_jev = uses_openrouter(getattr(reviewer, 'settings', None))
         progress(f'Reviewing candidate {i + 1} of {total}{" with Jev" if with_jev else ""}…', 100 * i / total)
-        await review_candidate(c, reviewer)
+        decision = await review_candidate(c, reviewer)
+        if decisions is not None and isinstance(decision, dict):
+            decisions.append(decision)
         project['candidates'].append(c)
         if diagnostics:
             diagnostics.phase(None)

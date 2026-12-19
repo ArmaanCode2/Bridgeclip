@@ -31,7 +31,7 @@ from clip_engine.error_policy import NoClipCandidatesError, NoRequestedMomentsEr
 from clip_engine.services.source_context import SourceContextService, context_for_prompt, transcription_terms
 from clip_engine.services.editorial_evidence import discovery_feedback, overlaps
 from clip_engine.services.model_judge import judge_for, judge_model
-from clip_engine.services.coherence_review import CoherenceReviewer, CoherenceRejected, gemini_review_summary, no_approved_clips_message, turned_down_unreachable
+from clip_engine.services.coherence_review import CoherenceReviewer, CoherenceRejected, gemini_review_line, gemini_review_summary, no_approved_clips_message, turned_down_unreachable
 from clip_engine.services.editorial_context import analyze_reactions, empty_report, repair_context_boundaries
 from clip_engine.services.editorial_vision import EditorialVision
 from clip_engine.services.editorial_review import protect_acknowledgments, review_duplicate_candidates, editorial_summary
@@ -605,11 +605,12 @@ class AIClippingPipeline:
                         edit_audit['outcome'] = 'no_candidates'
                         save_edit_audit()
                         raise empty_plan_error(request, clip_plan)
+                review_decisions = []  # Gemini Decision's record for each candidate, for the run's line.
                 project = await prepare_project(request, candidates, transcription_result.segments,
                     download_result, self.rendering_service, reviewer, self._get_local_output_dir(job_id),
                     lambda message, percent=None, stage='preparing': self._update_progress(job_id, JobStatus.PLANNING,
                         {'preparing': 40, 'saving': 80, 'preview': 85}[stage] + (percent or 0) * {'preparing': .4, 'saving': .05, 'preview': .1}[stage], message,
-                        stage_id=stage, stage_percent=percent))
+                        stage_id=stage, stage_percent=percent), decisions=review_decisions)
                 edit_audit['outcome'] = 'ready_for_review'
                 save_edit_audit()
                 costs = source_context_cost + coherence_service.estimated_cost_usd
@@ -626,7 +627,7 @@ class AIClippingPipeline:
                         'diagnostics': self._diagnostics.snapshot(),
                         'pipeline_stages': self._stage_progress.update('completed'),
                         **({'chat_check': chat_summary(edit_audit['chat'])} if edit_audit.get('chat') else {}),
-                        **({'gemini_review': review_line} if (review_line := gemini_review_summary(edit_audit['candidates'])) else {})})
+                        **({'gemini_review': review_line} if (review_line := gemini_review_line([(True, d) for d in review_decisions])) else {})})
                 self._save_local_json(job_id, 'job_output', asdict(output))
                 self._update_progress(job_id, JobStatus.COMPLETED, 100, 'Ready to edit')
                 return ClippingJobResult(job_id=job_id, status=JobStatus.COMPLETED, output=output,

@@ -259,6 +259,11 @@ class TestTheGate:
         assert len(shown) == len(CLIP_QUESTIONS)
         assert all(q["id"].startswith("gemini_decision_") and q["prompt"].startswith("Gemini Decision: ") for q in shown)
         assert final_review_questions(None, None) == []
+        from clip_engine.services.manual_editor import review_candidate
+        judge, _ = self.gated(lambda: None)
+        c = {"title": "Title", "ranges": [[0, 8000]], "scenes": [], "requires_visual_context": False}
+        record = asyncio.run(review_candidate(c, judge))
+        assert record["status"] == "success" and record["model"] == "gemini-decision-1" and c["review"]["decision"] == "passes"
         sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bridge"))
         import editor_runner
         assert editor_runner.failure_code(gd.GeminiDecisionError("daily_limit")) == "gemini_decision"
@@ -322,6 +327,20 @@ class TestDecisionAlone:
         assert (attempt["reason"], attempt["decision"], attempt["decision_judgment"]["status"]) == ("approved", "accept", "success")
         # Its planned cuts stay: nothing is repaired or moved.
         assert (segment.start_time_ms, segment.end_time_ms, segment.skip_ranges_ms) == (0, 8000, [(4000, 5000)])
+
+    def test_the_clip_is_read_as_it_will_be_made_with_its_planned_cuts_taken_out(self):
+        from clip_engine.services.coherence_review import without_cuts
+        assert without_cuts(0, 8000, [(4000, 5000)]) == [(0, 4000), (5000, 8000)]
+        assert without_cuts(0, 8000, [(6000, 9000), (-50, 1000), (2000, 3000), (2500, 3500)]) == [(1000, 2000), (3500, 6000)]
+        assert without_cuts(0, 8000, []) == [(0, 8000)] and without_cuts(0, 8000, None) == [(0, 8000)]
+        assert without_cuts(0, 8000, [(0, 8000)]) == []
+        sent = []
+        report = {}
+        assert asyncio.run(alone(recording(sent)).decide_alone(SimpleNamespace(**SEGMENT), report)) is True
+        read = json.loads(sent[0]["input"])["retained_dialogue"]
+        assert read.startswith("[source 0..4000 ms]") and "[EDIT JOIN]\n[source 5000..8000 ms]" in read
+        assert report["coherence"]["attempts"][-1]["keeps"] == [[0, 4000], [5000, 8000]]
+        assert (report["coherence"]["original_interval"], report["coherence"]["accepted_interval"]) == ([0, 8000], [0, 8000])
 
     def test_a_clip_gemini_turns_down_is_dropped_without_repairs(self):
         sent = []
@@ -485,7 +504,7 @@ def test_an_automatic_run_with_jev_off_is_reviewed_by_gemini_decision_alone(monk
         sent.append(payload)
         if case == "daily_limit":
             return 429, {"error": {"code": "quota_exceeded"}}
-        low = "self_contained" if case == "turns_down_all" or (case == "keeps_some" and "[source 0..11000 ms]" in payload["input"]) else None
+        low = "self_contained" if case == "turns_down_all" or (case == "keeps_some" and "[source 0..4000 ms]" in payload["input"]) else None
         return 200, gemini_body(payload["questions"], low=low)
 
     monkeypatch.setattr(gd.GeminiDecisionService, "_post", post)
@@ -558,6 +577,9 @@ def test_an_automatic_run_with_jev_off_is_reviewed_by_gemini_decision_alone(monk
         return
     # The first is turned down, so its overlapping alternative is asked about and kept; the fourth isn't needed.
     assert len(sent) == 3
+    # Gemini read the first clip as it would be made: its planned cut taken out, the join marked.
+    first_read = json.loads(sent[0]["input"])["retained_dialogue"]
+    assert first_read.startswith("[source 0..4000 ms]") and "[EDIT JOIN]\n[source 5000..11000 ms]" in first_read
     assert [c["status"] for c in audit["candidates"]] == ["rejected", "rendered", "rendered", "selection_limit"]
     assert [r.start_time_ms for r in rendered] == [2000, 40000]
     first = audit["candidates"][0]["report"]["coherence"]
@@ -691,6 +713,27 @@ class TestBoth:
             asyncio.run(judge.evaluate({**STATE, "title": "Three"}, CLIP_QUESTIONS))
         assert raised.value.reason == "unavailable" and "gemini-decision-1" in sent
 
+    def test_decision_1s_unreadable_answers_still_stop_the_job_after_decision_2s_good_ones(self):
+        sent = []
+
+        def handler(request):
+            payload = json.loads(request.content)
+            sent.append(payload["model"])
+            if payload["model"] == "gemini-decision-1":
+                return httpx.Response(200, json={"answers": {"self_contained": {"type": "nonsense"}}})
+            if sent.count("gemini-decision-2") > 2:  # Decision 2 answers two clips, then Google says its day is used.
+                return httpx.Response(429, json={"error": {"code": "quota_exceeded"}})
+            return httpx.Response(200, json=gemini_body(payload["questions"]))
+
+        judge = both(handler)
+        for title in ("One", "Two"):
+            assert asyncio.run(judge.evaluate({**STATE, "title": title}, CLIP_QUESTIONS))["model"] == "gemini-decision-2"
+        statuses = []
+        with pytest.raises(gd.GeminiDecisionError) as raised:
+            for n in range(10):
+                statuses.append(asyncio.run(judge.evaluate({**STATE, "title": f"Later {n}"}, CLIP_QUESTIONS))["status"])
+        assert raised.value.reason == "unusable" and statuses == ["invalid_response"] * (gd.UNUSABLE_BEFORE_STOP - 1)
+
     def test_one_chosen_model_still_stops_the_job_when_its_day_is_used(self):
         judge = service(answering([]), model="gemini-decision-2", rpd=1)
         asyncio.run(judge.evaluate(STATE, CLIP_QUESTIONS))
@@ -764,8 +807,12 @@ def test_the_runs_line_says_which_model_checked_how_many_and_how_many_were_made_
         "without its review.")
     assert gemini_review_summary([candidate("rendered", ("limits_used", "both"))]) == \
         "Today's Gemini Decision limits were used, so 1 clip was kept without its review."
-    # Review & edit: kept for editing ("accepted"), not yet made; a candidate that wasn't kept isn't counted.
-    assert gemini_review_summary([candidate("accepted", ("limits_used", "both")), candidate("overlap_not_selected", ("limits_used", "both"))]) == \
+    # An Automatic candidate counts as kept once it is made; one that wasn't (an overlap) isn't counted.
+    assert gemini_review_summary([candidate("rendered", ("limits_used", "both")), candidate("overlap_not_selected", ("limits_used", "both"))]) == \
         "Today's Gemini Decision limits were used, so 1 clip was kept without its review."
+    # Review & edit: every prepared candidate is kept for editing (manual_editor.prepare_project's records).
+    from clip_engine.services.coherence_review import gemini_review_line
+    assert gemini_review_line([(True, {"status": "success", "model": one}), (True, gd.limits_used_record())]) == \
+        "Gemini Decision 1 checked 1 clip. Today's Gemini Decision limits were used, so 1 clip was kept without its review."
     # Gemini didn't take part (Jev only, or the review off), or every request failed: no line.
     assert gemini_review_summary([candidate("rendered"), candidate("rejected", ("unavailable", one))]) is None

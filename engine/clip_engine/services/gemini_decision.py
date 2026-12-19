@@ -225,8 +225,8 @@ class FallbackDecision:
     was, every later clip gets limits_used_record and goes ahead without Gemini's review: decide_alone keeps it as planned,
     judge keeps Jev's verdict. If Decision 2 stopped for any other reason, Decision 1's used day stops the job as it would
     with Decision 1 alone. A model is never asked again in the run once it moved on. Everything else that stops one model
-    stops the job as with one model: a refused key, billing or credit used up, unusable answers, Google not answering for
-    clips in a row (counted across the switch, so three in a row still stop it)."""
+    stops the job as with one model: a refused key, billing or credit used up, unusable answers (each model's own count),
+    Google not answering for clips in a row (counted across the switch, so three in a row still stop it)."""
 
     enabled = True
 
@@ -261,9 +261,9 @@ class FallbackDecision:
                     self.current += 1
                     self.moved_on.append((service.model, error.reason))
                     if not self.exhausted:
-                        # The streaks that stop the job carry on into the next model.
-                        following = self.services[self.current]
-                        following.outages, following.usable, following.unusable = service.outages, service.usable, service.unusable
+                        # Clips in a row without an answer carry on into the next model. Its unreadable answers are its own:
+                        # Decision 2's good answers say nothing about whether Decision 1's can be read.
+                        self.services[self.current].outages = service.outages
                     logger.warning("Gemini Decision: %s stopped (%s); %s", service.model, error.reason,
                                    "the rest are made without its review" if self.exhausted else f"{self.model} reviews the rest")
         return limits_used_record()
