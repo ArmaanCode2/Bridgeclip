@@ -635,8 +635,10 @@ class Settings(BaseSettings):
     gemini_transcription_rpm: int = Field(default=0, ge=0)
     gemini_transcription_tpm: int = Field(default=0, ge=0)
     gemini_transcription_rpd: int = Field(default=0, ge=0)
-    # A clip the AI review passes must also pass Gemini Decision 1 (services/gemini_decision.py).
+    # Gemini Decision reviews the clips (services/gemini_decision.py): after Jev where Jev runs, alone otherwise.
     gemini_decision_enabled: bool = False
+    # gemini-decision-1 or gemini-decision-2; anything else reviews with gemini-decision-1 (gemini_decision.decision_for).
+    gemini_decision_model: str = "gemini-decision-1"
     gemini_decision_rpm: int = Field(default=0, ge=0)
     gemini_decision_tpm: int = Field(default=0, ge=0)
     gemini_decision_rpd: int = Field(default=0, ge=0)

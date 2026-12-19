@@ -115,7 +115,7 @@ export function editorFailureMessage(action: Exclude<EditorOperation, 'save'>, c
   }
   if (action === 'review') {
     return code === 'review_unavailable' ? 'The AI review could not check this edit. Use Test connection in Settings → AI & transcription, then try again. Your previous review is preserved.'
-      : code === 'gemini_decision' ? 'Gemini Decision 1 could not give its final review: today’s limit is used, or your Gemini key or its access to the model failed. Check Settings, or turn off Final review by Gemini Decision 1. Your previous review is preserved.'
+      : code === 'gemini_decision' ? 'Gemini Decision could not give its review: today’s limit is used, or your Gemini key or its access to the model failed. Check Settings, or turn off Review by Gemini Decision. Your previous review is preserved.'
       : code === 'cancelled' ? 'Review cancelled. Your previous review is preserved.'
       : code && common[code] ? `${common[code]} Your previous review is preserved.`
       : 'Review stopped or failed. Your previous review is preserved. Try again.'

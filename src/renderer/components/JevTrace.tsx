@@ -20,8 +20,10 @@ export function jevTraceEntries(trace: EditorialTrace): Entry[] {
   coherence?.attempts.forEach((attempt, i) => {
     const base = { group: 'Coherence & cuts', title: `${i + 1}. ${label(attempt.stage)}`, decision: attempt.decision,
       reason: attempt.reason, range: intervals(attempt.keeps), evidence: attempt.evidence, coherence, stage: attempt.stage }
-    entries.push({ ...base, judgment: attempt.judgment })
+    // With Gemini Decision as the only review (Jev off) there is no Jev request to show, only Gemini's.
+    if (attempt.judgment || !attempt.decision_judgment) entries.push({ ...base, judgment: attempt.judgment })
     if (attempt.policy_judgment) entries.push({ ...base, title: `${base.title} · sponsorship & opening`, judgment: attempt.policy_judgment })
+    if (attempt.decision_judgment) entries.push({ ...base, title: `${base.title} · Gemini Decision`, judgment: attempt.decision_judgment })
   })
   const records = (group: string, rows: EditorialRecord[]): void => rows.forEach((row, i) => {
     const history = row.judgment_history.length ? row.judgment_history : [row.judgment]
@@ -119,7 +121,7 @@ export function JevTrace({ trace }: { trace: EditorialTrace | null }): React.JSX
     </div>
     {judgment && <p className="break-words text-xs text-ink-muted">{judgment.model} · {label(judgment.status)} · {judgment.cache_hit ? 'Cached result' : `${judgment.latency_ms} ms`}</p>}
     <div className="space-y-3">{names.map(name => <QuestionResult key={name} name={name} entry={entry} />)}
-      {names.length === 0 && <p className="text-sm text-ink-muted">{judgment ? 'No questions or answers were saved for this evaluation.' : 'Jev was not called for this evaluation. The recorded reason above explains the skipped check.'}</p>}
+      {names.length === 0 && <p className="text-sm text-ink-muted">{judgment ? 'No questions or answers were saved for this evaluation.' : 'No review request was sent for this evaluation. The recorded reason above explains why.'}</p>}
     </div>
     <details className="text-xs text-ink-muted"><summary className="cursor-pointer">How to read probabilities & confidence</summary>
       <p className="mt-2">Yes percentages are Jev’s probability of “yes.” For choices and scores, confidence describes distribution concentration, not guaranteed correctness. The recorded decision also accounts for evidence and edit constraints.</p>
@@ -128,7 +130,7 @@ export function JevTrace({ trace }: { trace: EditorialTrace | null }): React.JSX
       <div className="mt-3">{entry.evidence ? <JsonViewer label="Saved input evidence" value={entry.evidence} /> : <p>Input evidence was not saved for this evaluation.</p>}</div>
     </details>
     {judgment && <details className="rounded-lg border border-white/10 p-3 text-xs"><summary className="cursor-pointer text-ink-muted">Full saved request / result · model, tokens, cost & cache</summary>
-      <JsonViewer className="mt-3" label="Jev request and result" value={{ state: entry.evidence, ...judgment }} />
+      <JsonViewer className="mt-3" label={judgment.model.startsWith('gemini-decision') ? 'Gemini Decision request and result' : 'Jev request and result'} value={{ state: entry.evidence, ...judgment }} />
     </details>}
   </section>
 }

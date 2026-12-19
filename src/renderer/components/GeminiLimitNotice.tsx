@@ -6,7 +6,7 @@ import { ConfirmDialog, type ConfirmRequest } from './ui/ConfirmDialog'
 
 /**
  * A dialog when a job started in this session stops because the person's own Gemini daily limit is used
- * (transcription or Gemini Decision 1). Jobs already failed when the app opened are not announced again.
+ * (transcription or Gemini Decision). Jobs already failed when the app opened are not announced again.
  */
 export function GeminiLimitNotice(): React.JSX.Element | null {
   const jobs = useJobStore((state) => state.jobs)
@@ -26,12 +26,12 @@ export function GeminiLimitNotice(): React.JSX.Element | null {
       const review = code === 'review.daily_limit'
       const time = resetTime(nextPacificMidnight(Date.now()))
       setNotice({
-        title: review ? 'Today’s Gemini Decision 1 limit is used' : 'Today’s Gemini transcription limit is used',
+        title: review ? 'Today’s Gemini Decision limit is used' : 'Today’s Gemini transcription limit is used',
         body: (
           <>
             <span className="block">
               {review
-                ? 'The job stopped during the final review, so no clips were made this time. Its transcript is kept: after the reset, open the job in Jobs and choose Continue from transcript.'
+                ? 'The job stopped during the review by Gemini Decision, so no clips were made this time. Its transcript is kept: after the reset, open the job in Jobs and choose Continue from transcript.'
                 : 'The job stopped. Whatever it had transcribed is kept: after the reset, open the job in Jobs and choose Continue from transcript if it is offered, or run the job again.'}
             </span>
             <span className="mt-2 block">Your limit resets at {time} (midnight Pacific time).</span>

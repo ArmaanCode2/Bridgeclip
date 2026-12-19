@@ -64,7 +64,7 @@ export function usedToday(model: GeminiUsageModel, now = Date.now(), path = usag
 
 export class GeminiDailyLimitError extends Error {
   constructor(readonly model: GeminiUsageModel, readonly limit: number, readonly resetsAt: number) {
-    super(`${model === 'decision' ? 'Gemini Decision 1' : 'Gemini transcription'} daily limit reached`)
+    super(`${model === 'decision' ? 'Gemini Decision' : 'Gemini transcription'} daily limit reached`)
   }
 }
 

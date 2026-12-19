@@ -51,13 +51,14 @@ TRANSCRIPTION_ENDPOINT_ERRORS = {
     "missing_word_timestamps": "Transcription endpoint returned no word timestamps",
 }
 
-# The final review by Gemini Decision 1 (services/gemini_decision.py): failures that stop the job.
+# The final review by Gemini Decision (services/gemini_decision.py): failures that stop the job.
 GEMINI_DECISION_ERRORS = {
-    "daily_limit": "Gemini Decision 1 daily limit reached",
-    "auth": "Gemini Decision 1 rejected the API key",
-    "model_not_found": "Gemini Decision 1 is not available for this key",
-    "quota": "Gemini Decision 1 quota or credit is used up",
-    "unusable": "Gemini Decision 1 answers could not be used",
+    "daily_limit": "Gemini Decision daily limit reached",
+    "auth": "Gemini Decision rejected the API key",
+    "model_not_found": "Gemini Decision is not available for this key",
+    "quota": "Gemini Decision quota or credit is used up",
+    "unusable": "Gemini Decision answers could not be used",
+    "unavailable": "Gemini Decision kept being unavailable",
 }
 
 # Speech to text → Gemini. bridge/bridge_runner.py turns each into the message and hint the job page shows.
@@ -220,7 +221,7 @@ def safe_processing_error(error: Exception) -> str:
     if type(error).__name__ == "VisualPlanningUnsupportedError":
         return "Selected planner requires a video with speech"
     if type(error).__name__ == "GeminiDecisionError":
-        return GEMINI_DECISION_ERRORS.get(getattr(error, "reason", None), "Gemini Decision 1 review failed")
+        return GEMINI_DECISION_ERRORS.get(getattr(error, "reason", None), "Gemini Decision review failed")
     reason = ai_provider_reason(error)
     if reason:
         return AI_PROVIDER_ERRORS[reason]
@@ -336,7 +337,7 @@ def safe_job_error_text(error: str | None) -> str | None:
         "Video render failed",
         *LOCAL_WHISPER_ERRORS.values(),
         *TRANSCRIPTION_GEMINI_ERRORS.values(),
-        *GEMINI_DECISION_ERRORS.values(), "Gemini Decision 1 review failed",
+        *GEMINI_DECISION_ERRORS.values(), "Gemini Decision review failed",
         *AI_PROVIDER_ERRORS.values(),
         *OPENROUTER_ERRORS.values(),
         UNUSABLE_PLAN_ERROR,

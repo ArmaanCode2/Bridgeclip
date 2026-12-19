@@ -18,7 +18,7 @@ import { getJobHistory, getJobOutput } from '../file-manager'
 import { cancelTrackedJob, getJob, listJobs, liveJobIds, onJobUpdate } from '../job-manager'
 import { startClipJobRequest } from '../job-start'
 import { setupInputFromSettings } from '../job-gates'
-import { AI_PROVIDER_LABELS, setupGaps } from '../../shared/providers'
+import { AI_PROVIDER_LABELS, GEMINI_DECISION_MODELS, setupGaps } from '../../shared/providers'
 import { authorizeMedia, isWebUrl } from '../security'
 import { getYouTubePreview } from '../youtube-preview'
 import { resolveBinary } from '../tools'
@@ -44,6 +44,11 @@ import { cancelPost, listPosts, probeClipForPosting, publishClip, refreshPosts, 
 import { logger } from '../logger'
 import { AssistantToolError, type AssistantToolSpec } from './tool-types'
 
+/** How the Gemini Decision review runs, in words: alone in Automatic runs with Jev off, after the AI review otherwise. */
+function decisionReviewLabel(model: string, jev: boolean): string {
+  const name = GEMINI_DECISION_MODELS.find((option) => option.id === model)?.label ?? 'Gemini Decision'
+  return jev ? `${name} after the AI review` : `${name}: the only review in Automatic runs, after the AI review in Review & edit`
+}
 export type DataScope = 'library' | 'automations' | 'posts' | 'settings' | 'accounts'
 export type AppPage = 'clip' | 'library' | 'jobs' | 'accounts' | 'posts' | 'automations' | 'settings'
 
@@ -485,7 +490,7 @@ export function createBridgeClipTools(host: ToolHost): AssistantToolSpec[] {
           transcription: settings.transcriptionSource === 'local' ? `Local Whisper (${settings.localWhisperMode === 'server' ? 'server' : settings.localWhisperModel})`
             : settings.transcriptionSource === 'endpoint' ? `Your endpoint (${settings.transcriptionEndpointModel || 'no model set'})`
               : settings.transcriptionSource === 'gemini' ? `Gemini (${settings.geminiTranscriptionModel})` : 'Cloud (OpenRouter)',
-          finalReview: settings.geminiDecisionReview === 'on' ? 'Gemini Decision 1 after the AI review' : 'off',
+          finalReview: settings.geminiDecisionReview === 'on' ? decisionReviewLabel(settings.geminiDecisionModel, settings.jevEnabled === 'on') : 'off',
           readyToMakeClips: gaps.length === 0,
           stillNeeded: gaps.map((gap) => gap.message),
           openrouterKeySaved: Boolean(settings.openrouterApiKey),
@@ -1390,6 +1395,7 @@ export function createBridgeClipTools(host: ToolHost): AssistantToolSpec[] {
           ...(settings.transcriptionSource === 'endpoint' ? { transcriptionEndpointModel: settings.transcriptionEndpointModel } : {}),
           ...(settings.transcriptionSource === 'gemini' ? { geminiTranscriptionModel: settings.geminiTranscriptionModel } : {}),
           geminiDecisionReview: settings.geminiDecisionReview,
+          ...(settings.geminiDecisionReview === 'on' ? { geminiDecisionModel: settings.geminiDecisionModel } : {}),
           ...(settings.aiProvider === 'gemini' ? { geminiModel: settings.geminiModel } : {}),
           ...(settings.aiProvider === 'openai-compatible' ? { openaiCompatibleModel: settings.openaiCompatibleModel } : {}),
           ...(settings.aiProvider === 'claude-plan' ? { claudePlanModel: settings.claudePlanModel, claudePlanEffort: settings.claudePlanEffort } : {}),

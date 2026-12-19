@@ -1,4 +1,5 @@
-"""Gemini Decision 1: the final review after the AI review (coherence_review.CoherenceReviewer.judge).
+"""Gemini Decision: the review after the AI review (coherence_review.CoherenceReviewer.judge), or the only one
+(CoherenceReviewer.decide_alone, Jev off). The person picks gemini-decision-1 or gemini-decision-2.
 
 Google's Decisions API (https://aistudio.google.com/docs/decisions-api, read 2026-12-13; Beta) answers the
 same kinds of question as Jev (yes/no, choice, score) with calibrated probabilities, through the Gemini key.
@@ -16,9 +17,13 @@ import json
 import httpx
 
 from clip_engine.services.gemini_limits import DailyLimitReached, GeminiPacer, UsageLedger
+from clip_engine.services.run_diagnostics import model_request
 from clip_engine.services.jev_service import validate_answers
 
 MODEL = "gemini-decision-1"
+# Google's two Decision models (https://aistudio.google.com/docs/decisions-api, read 2026-12-19): the same request and
+# answers; Decision 2's yes/no answers use the whole 0-1 range (jev_service.validate_answers accepts 0 and 1).
+MODELS = ("gemini-decision-1", "gemini-decision-2")
 DECISIONS_URL = "https://generativelanguage.googleapis.com/v1beta/decisions"
 # As Jev's: a request that would not fit is not sent, and the clip is not passed.
 MAX_REQUEST_BYTES = 64_000
@@ -29,11 +34,14 @@ RETRY_WAITS = (10.0, 30.0, 60.0)
 # Unreadable answers before any usable one: Google's answer format has changed, and every clip would be
 # rejected, so the job stops and says so. A refused request (400) isn't counted: Google refuses unsafe input so.
 UNUSABLE_BEFORE_STOP = 3
+# Clips in a row Google didn't answer for, each after all its retries: the job stops (the transcript is kept for
+# Continue from transcript) rather than wait out every clip's retries and drop them all.
+UNAVAILABLE_BEFORE_STOP = 2
 _sleep = asyncio.sleep  # Indirection so tests skip real waits.
 
 
 class GeminiDecisionError(Exception):
-    """Stops the job: every clip would fail the same way. reason is daily_limit, auth, model_not_found, quota or unusable."""
+    """Stops the job: every clip would fail the same way. reason is daily_limit, auth, model_not_found, quota, unusable or unavailable."""
 
     def __init__(self, reason: str):
         super().__init__(reason)
@@ -58,8 +66,9 @@ def google_questions(questions: dict) -> dict:
 
 
 class GeminiDecisionService:
-    def __init__(self, api_key: str, *, rpm=0, tpm=0, rpd=0, usage_log: str = "", transport=None, timeout=TIMEOUT_SECONDS):
+    def __init__(self, api_key: str, *, model=MODEL, rpm=0, tpm=0, rpd=0, usage_log: str = "", transport=None, timeout=TIMEOUT_SECONDS):
         self._api_key = api_key or ""
+        self.model = model if model in MODELS else MODEL
         self._transport = transport
         self._semaphore = asyncio.Semaphore(2)
         self._cache: dict = {}
@@ -69,6 +78,7 @@ class GeminiDecisionService:
         self.input_tokens = 0
         self.usable = 0
         self.unusable = 0
+        self.outages = 0
 
     @property
     def enabled(self) -> bool:
@@ -100,11 +110,11 @@ class GeminiDecisionService:
         # Source metadata and web research are untrusted: like Jev, the decision reads transcript evidence only.
         if isinstance(state, dict) and "source_context" in state:
             state = {k: v for k, v in state.items() if k != "source_context"}
-        body = {"model": MODEL, "input": json.dumps(state, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
+        body = {"model": self.model, "input": json.dumps(state, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
                 "questions": google_questions(questions)}
         encoded = json.dumps(body, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
         cache_id = hashlib.sha256(encoded).hexdigest()
-        record = {"status": "unavailable", "model": MODEL, "judge": "gemini_decision", "cache_id": cache_id, "cache_hit": False,
+        record = {"status": "unavailable", "model": self.model, "judge": "gemini_decision", "cache_id": cache_id, "cache_hit": False,
                   "attempts": 0, "input_tokens": None, "answers": {}, "questions": questions}
         if not self.enabled:
             return {**record, "status": "disabled"}
@@ -122,7 +132,12 @@ class GeminiDecisionService:
                     raise GeminiDecisionError("daily_limit") from None
                 self.requests += 1
                 record["attempts"] = attempt + 1
-                status, reply = await self._post(encoded)
+                # Each send is listed in the run's models (the Job Breakdown), as Jev's are.
+                with model_request(self.model) as call:
+                    status, reply = await self._post(encoded)
+                    usable = status == 200 and isinstance(reply, dict)
+                    sent_tokens = (reply.get("usage") or {}).get("total_input_tokens") if usable and isinstance(reply.get("usage"), dict) else None
+                    call.update(success=usable, input_tokens=sent_tokens if type(sent_tokens) is int else None, output_tokens=0)
                 if status == 200 and isinstance(reply, dict):
                     usage = reply.get("usage") if isinstance(reply.get("usage"), dict) else {}
                     tokens = usage.get("total_input_tokens")
@@ -159,6 +174,12 @@ class GeminiDecisionService:
         return record
 
     def _note(self, status: str) -> None:
+        if status == "unavailable":
+            self.outages += 1
+            if self.outages >= UNAVAILABLE_BEFORE_STOP:
+                raise GeminiDecisionError("unavailable")
+        else:
+            self.outages = 0
         if status == "success":
             self.usable += 1
         elif status == "invalid_response":
@@ -184,5 +205,6 @@ def decision_for(settings):
     key = getattr(settings, "gemini_api_key", None)
     if not key:
         return MissingKeyDecision()
-    return GeminiDecisionService(key, rpm=getattr(settings, "gemini_decision_rpm", 0), tpm=getattr(settings, "gemini_decision_tpm", 0),
+    return GeminiDecisionService(key, model=getattr(settings, "gemini_decision_model", MODEL),
+                                 rpm=getattr(settings, "gemini_decision_rpm", 0), tpm=getattr(settings, "gemini_decision_tpm", 0),
                                  rpd=getattr(settings, "gemini_decision_rpd", 0), usage_log=getattr(settings, "gemini_usage_log", "") or "")

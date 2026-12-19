@@ -125,6 +125,21 @@ export type TranscriptionSource = (typeof TRANSCRIPTION_SOURCES)[number]
 export const GEMINI_INTERACTIONS_URL = 'https://generativelanguage.googleapis.com/v1beta/interactions'
 export const DEFAULT_GEMINI_TRANSCRIPTION_MODEL = 'gemini-transcribe-1'
 
+/**
+ * Google's Gemini Decision models for the clip review, through the Decisions API with the Gemini key
+ * (https://aistudio.google.com/docs/decisions-api, read 2026-12-19). Both take the same request and give the same
+ * answers; Decision 2 (released 2026-12-15) is more accurate and faster at the same price, and its yes/no answers use
+ * the whole 0–1 range, so the same pass marks can keep or drop different clips than Decision 1.
+ */
+export const GEMINI_DECISION_MODELS = [
+  { id: 'gemini-decision-1', label: 'Gemini Decision 1' },
+  { id: 'gemini-decision-2', label: 'Gemini Decision 2' }
+] as const
+export type GeminiDecisionModel = (typeof GEMINI_DECISION_MODELS)[number]['id']
+export const GEMINI_DECISION_MODEL_IDS: readonly GeminiDecisionModel[] = GEMINI_DECISION_MODELS.map((model) => model.id)
+/** Decision 1 stays the default, so a review that is already on keeps the model it had. */
+export const DEFAULT_GEMINI_DECISION_MODEL: GeminiDecisionModel = 'gemini-decision-1'
+
 export const LOCAL_WHISPER_MODES = ['builtin', 'server'] as const
 export type LocalWhisperMode = (typeof LOCAL_WHISPER_MODES)[number]
 

@@ -630,11 +630,13 @@ class ProviderConfigurationTests(unittest.TestCase):
         jev = bridge.describe_failure("No clips were approved because Jev review was unavailable for every candidate (3 of 3).")
         self.assertEqual(jev["message"], "Jev review was unavailable, so no clips were exported.")
 
-    def test_the_final_review_needs_the_gemini_key_only_in_a_run_that_reviews(self):
+    def test_gemini_decision_needs_the_gemini_key_in_every_run_whether_jev_reviews_or_not(self):
         base = dict(openrouter_api_key="k", gemini_decision_enabled=True)
         self.assertEqual(bridge.missing_configuration(self.settings(**base), reviews=True), ["GEMINI_API_KEY"])
         self.assertEqual(bridge.missing_configuration(self.settings(**base, gemini_api_key="g"), reviews=True), [])
-        self.assertEqual(bridge.missing_configuration(self.settings(**base)), [])
+        # Jev off: Gemini Decision is the only review, and still needs the key.
+        self.assertEqual(bridge.missing_configuration(self.settings(**base)), ["GEMINI_API_KEY"])
+        self.assertEqual(bridge.missing_configuration(self.settings(**base, gemini_api_key="g")), [])
         self.assertEqual(bridge.missing_configuration(self.settings(openrouter_api_key="k"), reviews=True), [])
         # Named once when Gemini also picks the clips.
         self.assertEqual(bridge.missing_configuration(self.settings(ai_provider="gemini", transcription_source="local", gemini_decision_enabled=True), reviews=True),

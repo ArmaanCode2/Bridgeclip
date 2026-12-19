@@ -16,7 +16,7 @@ export interface JobGateSettings {
   /** Your endpoint (Speech to text). Optional so older test fixtures without it still read as not set. */
   transcriptionEndpointUrl?: string
   transcriptionEndpointModel?: string
-  /** Jev for automatic clips, and the final review by Gemini Decision 1 ('on'/'off'). Optional as above. */
+  /** Jev for automatic clips, and the review by Gemini Decision ('on'/'off'). Optional as above. */
   jevEnabled?: string
   geminiDecisionReview?: string
 }
@@ -73,13 +73,12 @@ export function gateJobStart(settings: JobGateSettings, request: JobGateRequest,
       : `${gap.message} Open Settings to finish setup.`
     return { ok: false, error, missing: gap.id }
   }
-  // The final review runs wherever clips are reviewed, with the Gemini key.
-  const reviews = request.workflow === 'review' || settings.jevEnabled === 'on'
-  if (reviews && settings.geminiDecisionReview === 'on' && !settings.geminiApiKey) {
+  // Gemini Decision reviews every run's clips when it is on (after Jev where Jev runs, alone otherwise), with the Gemini key.
+  if (settings.geminiDecisionReview === 'on' && !settings.geminiApiKey) {
     return {
       ok: false,
       missing: 'gemini-key',
-      error: 'Final review by Gemini Decision 1 uses your Google Gemini API key. Add it in Settings → AI & transcription, or turn the final review off.'
+      error: 'Review by Gemini Decision uses your Google Gemini API key. Add it in Settings → AI & transcription, or turn the review off.'
     }
   }
   const openrouter = settings.aiProvider === 'openrouter'

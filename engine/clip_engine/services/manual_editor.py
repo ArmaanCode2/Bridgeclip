@@ -167,10 +167,10 @@ async def review_candidate(c, reviewer):
 
 
 def final_review_questions(decision, policy):
-    """Gemini Decision 1's answers beside the AI review's, so a clip it turned down shows which check failed."""
+    """Gemini Decision's answers beside the AI review's, so a clip it turned down shows which check failed."""
     if not decision:
         return []
-    return [{**item, 'id': f"gemini_decision_{item['id']}", 'prompt': f"Gemini Decision 1: {item['prompt']}"}
+    return [{**item, 'id': f"gemini_decision_{item['id']}", 'prompt': f"Gemini Decision: {item['prompt']}"}
             for item in questions(CLIP_QUESTIONS, [decision], policy=policy)]
 
 

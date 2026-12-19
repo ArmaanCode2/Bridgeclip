@@ -134,6 +134,32 @@ test('sponsor and opening checks survive parsing and appear in the edit inspecto
   assert.match(html, /Sponsor disclosures are not trimmed/)
 })
 
+test('Gemini Decision as the only review shows its answers in the edit inspector, and an odd record never breaks the trace', () => {
+  const copy = structuredClone(editFixture)
+  const trace = copy.candidates[0].report.coherence
+  const jev = trace.attempts[0].judgment
+  trace.reviewer = 'gemini_decision'
+  // What services/gemini_decision.py saves: no latency_ms, its own model and judge, and no Jev request beside it.
+  trace.attempts[0] = { ...trace.attempts[0], judgment: null, policy_judgment: null, reason: 'decision_rejected',
+    decision_judgment: { status: 'success', model: 'gemini-decision-2', judge: 'gemini_decision', cache_id: 'c'.repeat(64), cache_hit: false,
+      attempts: 1, input_tokens: 1200, answers: structuredClone(jev.answers), questions: structuredClone(jev.questions) } }
+  const audit = parseEditAudit(copy)
+  const decision = audit.candidates[0].report.coherence.attempts[0].decision_judgment
+  assert.equal(decision.model, 'gemini-decision-2')
+  assert.equal(decision.latency_ms, 0)
+  const { jevTraceEntries } = load('src/renderer/components/JevTrace.tsx')
+  const entries = jevTraceEntries(audit.candidates[0].report).filter((entry) => entry.title.startsWith('1. '))
+  assert.deepEqual(entries.map((entry) => entry.title.replace(/^1\. [^·]*/, '').trim()), ['· Gemini Decision'], 'no empty Jev row beside Gemini’s')
+  assert.equal(entries[0].judgment.model, 'gemini-decision-2')
+  const { RecordedEditView } = load('src/renderer/components/EditInspector.tsx')
+  assert.match(renderToStaticMarkup(React.createElement(RecordedEditView, { audit })), /Gemini Decision/)
+  // Google's own statuses are kept; a record that can't be read shows as none instead of failing the whole trace.
+  trace.attempts[0].decision_judgment = { ...trace.attempts[0].decision_judgment, status: 'blocked', answers: {} }
+  assert.equal(parseEditAudit(copy).candidates[0].report.coherence.attempts[0].decision_judgment.status, 'blocked')
+  trace.attempts[0].decision_judgment = { status: 'success', cache_hit: false, answers: { self_contained: { type: 'nonsense' } } }
+  assert.equal(parseEditAudit(copy).candidates[0].report.coherence.attempts[0].decision_judgment, null)
+})
+
 test('edit inspector renders repairs and omissions without inference or framing capture', () => {
   const { RecordedEditView } = load('src/renderer/components/EditInspector.tsx')
   const html = renderToStaticMarkup(React.createElement(RecordedEditView, { audit: parseEditAudit(editFixture) }))
@@ -267,7 +293,7 @@ test('Jev trace distinguishes unavailable answers, skipped calls and legacy trac
   assert.doesNotMatch(html, />Pass</)
   assert.equal(jevQuestionGate('self_contained', { type: 'noul', noul: 1 }, { coherence: trace.coherence, judgment: attempt.judgment }), null)
   attempt.judgment = null
-  assert.match(renderToStaticMarkup(React.createElement(JevTrace, { trace })), /Jev was not called/)
+  assert.match(renderToStaticMarkup(React.createElement(JevTrace, { trace })), /No review request was sent for this evaluation/)
   assert.match(renderToStaticMarkup(React.createElement(JevTrace, { trace: null })), /No Jev question trace was recorded/)
 })
 

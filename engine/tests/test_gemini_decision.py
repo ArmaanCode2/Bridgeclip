@@ -1,4 +1,4 @@
-"""Gemini Decision 1 as the final review: a clip the AI review passes must also pass it, on the same checks."""
+"""Gemini Decision as the final review: a clip the AI review passes must also pass it, on the same checks."""
 
 import asyncio
 import json
@@ -87,10 +87,10 @@ def test_failures_every_clip_would_meet_stop_the_job_with_a_message_naming_gemin
         asyncio.run(service(lambda r: httpx.Response(status, json={"error": {"code": code, "message": "secret"}})).evaluate(STATE, CLIP_QUESTIONS))
     assert raised.value.reason == reason
     message = safe_processing_error(raised.value)
-    assert message.startswith("Gemini Decision 1") and "secret" not in message
+    assert message.startswith("Gemini Decision") and "secret" not in message
     assert safe_failure_code(raised.value) == f"review.{reason}"
     failure = bridge_runner.describe_failure(message)
-    assert "Gemini Decision 1" in failure["message"]
+    assert "Gemini Decision" in failure["message"]
     assert len(failure["hint"]) <= 300 and "/" not in failure["hint"] and "\\" not in failure["hint"]
     if reason == "daily_limit":
         assert "Continue from transcript" in failure["hint"]
@@ -146,7 +146,7 @@ def test_it_runs_only_when_turned_on_with_a_gemini_key():
 
 
 class TestTheGate:
-    """CoherenceReviewer.judge: the AI review first, then Gemini Decision 1 for a clip it passed."""
+    """CoherenceReviewer.judge: the AI review first, then Gemini Decision for a clip it passed."""
 
     def gated(self, decide):
         first, first_calls = reviewer()
@@ -220,7 +220,7 @@ class TestTheGate:
         assert "turned down" not in message and "could not review" in message
         sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bridge"))
         import bridge_runner
-        assert bridge_runner.describe_failure(message)["message"] == "Gemini Decision 1 could not review the clips your AI review passed."
+        assert bridge_runner.describe_failure(message)["message"] == "Gemini Decision could not review the clips your AI review passed."
 
     def test_answers_that_keep_being_unusable_stop_the_job_instead_of_rejecting_every_clip(self):
         judge = service(lambda r: httpx.Response(200, json={"answers": {"not": "usable"}}))
@@ -229,7 +229,7 @@ class TestTheGate:
         with pytest.raises(gd.GeminiDecisionError) as raised:
             asyncio.run(judge.evaluate({**STATE, "title": "Clip 3"}, CLIP_QUESTIONS))
         assert raised.value.reason == "unusable"
-        assert safe_processing_error(raised.value).startswith("Gemini Decision 1")
+        assert safe_processing_error(raised.value).startswith("Gemini Decision")
         # Refused requests (Google refuses unsafe input with a 400) reject only their clips, however many.
         refusing = service(lambda r: httpx.Response(400, json={"error": {"code": "invalid_request"}}))
         assert [asyncio.run(refusing.evaluate({**STATE, "title": f"Unsafe {n}"}, CLIP_QUESTIONS))["status"] for n in range(5)] == ["rejected"] * 5
@@ -257,7 +257,7 @@ class TestTheGate:
         decision = {"status": "success", "questions": CLIP_QUESTIONS, "answers": response(CLIP_QUESTIONS)["answers"]}
         shown = final_review_questions(decision, None)
         assert len(shown) == len(CLIP_QUESTIONS)
-        assert all(q["id"].startswith("gemini_decision_") and q["prompt"].startswith("Gemini Decision 1: ") for q in shown)
+        assert all(q["id"].startswith("gemini_decision_") and q["prompt"].startswith("Gemini Decision: ") for q in shown)
         assert final_review_questions(None, None) == []
         sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bridge"))
         import editor_runner
@@ -275,7 +275,299 @@ class TestTheGate:
         reports = [{"coherence": {"attempts": [{"judgment": {"status": "success"}, "policy_judgment": {"status": "success"},
                                                 "decision_judgment": {"status": "success"}, "reason": "decision_rejected"}]}} for _ in range(3)]
         message = no_approved_clips_message(reports)
-        assert "Gemini Decision 1 turned down" in message and "3 of 3" in message
+        assert "Gemini Decision turned down" in message and "3 of 3" in message
         failure = bridge_runner.describe_failure(message)
-        assert failure["message"] == "Gemini Decision 1 turned down every clip your AI review passed."
-        assert "Final review by Gemini Decision 1" in failure["hint"]
+        assert failure["message"] == "Gemini Decision turned down every clip your AI review passed."
+        assert "Review by Gemini Decision" in failure["hint"]
+
+
+
+# Gemini Decision as the only review (Jev off): CoherenceReviewer.decide_alone, the model choice, and the run's models.
+
+SEGMENT = dict(start_time_ms=0, end_time_ms=8000, summary="Title", moment=None, skip_ranges_ms=[(4000, 5000)])
+
+
+def alone(handler, model="gemini-decision-1"):
+    """A reviewer whose only review is Gemini Decision: its Jev service and repairs must never be used."""
+    judge, _ = reviewer()
+
+    async def never(*args, **kwargs):
+        raise AssertionError("Jev and repairs are never used when Gemini Decision reviews alone")
+
+    judge.service.evaluate = never
+    judge.repair = never
+    judge.decision = gd.GeminiDecisionService("AIza-test", model=model, transport=httpx.MockTransport(handler))
+    return judge
+
+
+def recording(sent, low=None, status=200, body=None):
+    def handler(request):
+        payload = json.loads(request.content)
+        sent.append(payload)
+        return httpx.Response(status, json=body if body is not None else gemini_body(payload["questions"], low=low))
+    return handler
+
+
+class TestDecisionAlone:
+    def test_a_clip_gemini_passes_is_kept_as_planned_with_one_request_and_no_jev(self):
+        sent = []
+        segment = SimpleNamespace(**SEGMENT)
+        report = {}
+        assert asyncio.run(alone(recording(sent)).decide_alone(segment, report)) is True
+        assert len(sent) == 1 and set(sent[0]["questions"]) == set(CLIP_QUESTIONS) and sent[0]["model"] == "gemini-decision-1"
+        trace = report["coherence"]
+        attempt = trace["attempts"][-1]
+        assert (trace["reviewer"], trace["status"], trace["accepted_interval"]) == ("gemini_decision", "accepted", [0, 8000])
+        assert attempt["judgment"] is None and attempt["policy_judgment"] is None
+        assert (attempt["reason"], attempt["decision"], attempt["decision_judgment"]["status"]) == ("approved", "accept", "success")
+        # Its planned cuts stay: nothing is repaired or moved.
+        assert (segment.start_time_ms, segment.end_time_ms, segment.skip_ranges_ms) == (0, 8000, [(4000, 5000)])
+
+    def test_a_clip_gemini_turns_down_is_dropped_without_repairs(self):
+        sent = []
+        report = {}
+        assert asyncio.run(alone(recording(sent, low="self_contained")).decide_alone(SimpleNamespace(**SEGMENT), report)) is False
+        assert (report["coherence"]["status"], report["coherence"]["reason"]) == ("rejected", "decision_rejected")
+        assert len(sent) == 1
+
+    def test_a_clip_with_no_speech_is_turned_down_without_a_request(self):
+        sent = []
+        report = {}
+        silent = SimpleNamespace(**{**SEGMENT, "start_time_ms": 20000, "end_time_ms": 30000})
+        assert asyncio.run(alone(recording(sent)).decide_alone(silent, report)) is False
+        assert report["coherence"]["reason"] == "missing_transcript" and sent == []
+        assert "decision_judgment" not in report["coherence"]["attempts"][-1]
+
+    def test_an_outage_turns_the_clip_down_unreviewed_and_never_passes_it(self):
+        report = {}
+        assert asyncio.run(alone(recording([], status=503, body={})).decide_alone(SimpleNamespace(**SEGMENT), report)) is False
+        assert report["coherence"]["reason"] == "decision_unavailable"
+
+    def test_too_much_text_is_not_sent_and_the_clip_is_turned_down(self, monkeypatch):
+        monkeypatch.setattr(gd, "MAX_REQUEST_BYTES", 100)
+        sent = []
+        report = {}
+        assert asyncio.run(alone(recording(sent)).decide_alone(SimpleNamespace(**SEGMENT), report)) is False
+        assert report["coherence"]["reason"] == "request_size_limit" and sent == []
+
+    def test_the_days_limit_stops_the_job(self):
+        judge = alone(recording([], status=429, body={"error": {"code": "quota_exceeded"}}))
+        with pytest.raises(gd.GeminiDecisionError) as raised:
+            asyncio.run(judge.decide_alone(SimpleNamespace(**SEGMENT), {}))
+        assert raised.value.reason == "daily_limit"
+
+
+def test_gemini_decision_2_is_sent_by_name_and_its_whole_range_answers_are_read():
+    sent = []
+
+    def certain(request):
+        payload = json.loads(request.content)
+        sent.append(payload)
+        body = gemini_body(payload["questions"])
+        for answer in body["answers"].values():
+            if answer["type"] == "noul":
+                answer["noul"] = 1.0  # Decision 2 answers on the whole 0-1 range; Decision 1 stays inside 0.01-0.99.
+        return httpx.Response(200, json=body)
+
+    report = {}
+    assert asyncio.run(alone(certain, model="gemini-decision-2").decide_alone(SimpleNamespace(**SEGMENT), report)) is True
+    assert sent[0]["model"] == "gemini-decision-2"
+    assert report["coherence"]["attempts"][-1]["decision_judgment"]["model"] == "gemini-decision-2"
+
+    def certain_no(request):
+        payload = json.loads(request.content)
+        body = gemini_body(payload["questions"])
+        body["answers"]["self_contained"]["noul"] = 0.0
+        return httpx.Response(200, json=body)
+
+    report = {}
+    assert asyncio.run(alone(certain_no, model="gemini-decision-2").decide_alone(SimpleNamespace(**SEGMENT), report)) is False
+    # A 0 is read as an answer (turned down), not as an unreadable one.
+    assert report["coherence"]["reason"] == "decision_rejected"
+    # The settings choose the model; anything but Google's two reviews with Decision 1.
+    chosen = gd.decision_for(SimpleNamespace(gemini_decision_enabled=True, gemini_api_key="AIza", gemini_decision_model="gemini-decision-2"))
+    assert chosen.model == "gemini-decision-2"
+    assert gd.decision_for(SimpleNamespace(gemini_decision_enabled=True, gemini_api_key="AIza")).model == "gemini-decision-1"
+    assert gd.GeminiDecisionService("AIza", model="gemini-decision-9").model == "gemini-decision-1"
+
+
+def test_each_send_is_listed_in_the_runs_models():
+    from clip_engine.services.run_diagnostics import CURRENT, RunDiagnostics
+    diagnostics = RunDiagnostics()
+    token = CURRENT.set(diagnostics)
+    try:
+        ok = service(lambda r: httpx.Response(200, json=gemini_body(json.loads(r.content)["questions"])), model="gemini-decision-2")
+        assert asyncio.run(ok.evaluate(STATE, CLIP_QUESTIONS))["status"] == "success"
+        down = service(lambda r: httpx.Response(503, json={}), model="gemini-decision-2")
+        assert asyncio.run(down.evaluate({**STATE, "title": "Another"}, CLIP_QUESTIONS))["status"] == "unavailable"
+    finally:
+        CURRENT.reset(token)
+    row = next(r for r in diagnostics.snapshot()["models"] if r["model"] == "gemini-decision-2")
+    # One send that answered, then a first try and three retries that didn't.
+    assert (row["requests"], row["failed"], row["input_tokens"]) == (5, 4, 1200)
+
+
+class TestNoClipsWhenGeminiDecisionReviewedAlone:
+    @staticmethod
+    def reports(*reasons):
+        return [{"coherence": {"reviewer": "gemini_decision", "attempts": [{"judgment": None, "policy_judgment": None, "reason": reason,
+                 **({"decision_judgment": {"status": "success" if reason == "decision_rejected" else "unavailable"}} if reason.startswith("decision") else {})}]}}
+                for reason in reasons]
+
+    @staticmethod
+    def shown(message):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bridge"))
+        import bridge_runner
+        return bridge_runner.describe_failure(message)
+
+    def test_every_clip_turned_down(self):
+        message = no_approved_clips_message(self.reports("decision_rejected", "decision_rejected", "decision_rejected"))
+        assert "Gemini Decision turned down 3 of 3 candidates" in message
+        assert "AI review" not in message and "Jev" not in message
+        failure = self.shown(message)
+        assert failure["message"] == "Gemini Decision didn't approve any clip."
+        assert "Review by Gemini Decision" in failure["hint"] and "Jev" not in failure["hint"]
+
+    def test_some_turned_down_and_some_unreadable(self):
+        message = no_approved_clips_message(self.reports("decision_rejected", "decision_rejected", "missing_transcript"))
+        assert "turned down 2 of 3 candidates and could not read 1 (no speech, or too long to send)" in message
+        assert self.shown(message)["message"] == "Gemini Decision didn't approve any clip."
+
+    def test_judged_clips_win_over_one_it_couldnt_review(self):
+        # Nine judged on their merits and one outage: it did turn them down, so "retry later" would mislead.
+        message = no_approved_clips_message(self.reports(*["decision_rejected"] * 9, "decision_unavailable"))
+        assert "turned down 9 of 10 candidates and could not review 1" in message and "Retry later" not in message
+
+    def test_an_outage_is_not_called_turned_down(self):
+        message = no_approved_clips_message(self.reports("decision_unavailable", "missing_transcript"))
+        assert "could not review 1 of 2 candidates" in message and "turned down" not in message
+        assert self.shown(message)["message"] == "Gemini Decision could not review the clips."
+
+    def test_nothing_could_be_read(self):
+        message = no_approved_clips_message(self.reports("missing_transcript", "request_size_limit"))
+        assert "could not read any of the 2 candidates" in message
+        assert self.shown(message)["message"] == "Gemini Decision could not read any of the clips."
+
+
+@pytest.mark.parametrize("case", ["keeps_some", "keeps_first", "turns_down_all", "daily_limit", "off"])
+def test_an_automatic_run_with_jev_off_is_reviewed_by_gemini_decision_alone(monkeypatch, tmp_path, case):
+    from unittest.mock import AsyncMock
+    from clip_engine.services import ai_clipping_pipeline as module
+    from clip_engine.services.ai_clipping_pipeline import AIClippingPipeline, ClippingJobRequest, JobStatus
+    from clip_engine.services.coherence_review import CoherenceReviewer
+    from clip_engine.services.intelligence_planner import ClipPlanResponse, ClipPlanSegment
+    from clip_engine.services.jev_service import JevService
+    from clip_engine.services.rendering_service import RenderingService, RenderResult
+    from clip_engine.services.transcription_service import TranscriptionResult, TranscriptSegment
+    settings = module.get_settings()
+    for name, value in {"local_mode": True, "jev_enabled": False, "openrouter_api_key": "fixture", "local_output_dir": str(tmp_path / "out"),
+                        "gemini_decision_enabled": case != "off", "gemini_api_key": "AIza-test", "gemini_decision_model": "gemini-decision-2",
+                        "gemini_decision_rpm": 0, "gemini_decision_tpm": 0, "gemini_decision_rpd": 0, "gemini_usage_log": ""}.items():
+        monkeypatch.setattr(settings, name, value)
+    monkeypatch.setattr(settings.__class__, "temp_directory", property(lambda self: str(tmp_path / "work")))
+    monkeypatch.setattr(RenderingService, "_verify_ffmpeg", lambda self: None)
+
+    async def no_jev(self, state, questions):
+        if self.enabled:
+            raise AssertionError("Jev is off: it must not be asked")
+        return {"status": "disabled", "questions": questions, "answers": {}}
+
+    monkeypatch.setattr(JevService, "evaluate", no_jev)
+    monkeypatch.setattr(CoherenceReviewer, "repair", AsyncMock(side_effect=AssertionError("No repairs when Gemini Decision reviews alone")))
+    monkeypatch.setattr(module.EditorialVision, "observe", AsyncMock(side_effect=AssertionError("No frame checks")))
+    sent = []
+
+    async def post(self, encoded):
+        payload = json.loads(encoded)
+        sent.append(payload)
+        if case == "daily_limit":
+            return 429, {"error": {"code": "quota_exceeded"}}
+        low = "self_contained" if case == "turns_down_all" or (case == "keeps_some" and "[source 0..11000 ms]" in payload["input"]) else None
+        return 200, gemini_body(payload["questions"], low=low)
+
+    monkeypatch.setattr(gd.GeminiDecisionService, "_post", post)
+    pipeline = AIClippingPipeline()
+    source = SimpleNamespace(video_path=str(tmp_path / "source.mp4"), file_size_bytes=1,
+                             metadata=SimpleNamespace(title="Synthetic source", duration_seconds=360, width=1920, height=1080))
+    monkeypatch.setattr(pipeline.video_downloader, "download_video", AsyncMock(return_value=source))
+    transcript = TranscriptionResult(segments=[TranscriptSegment(0, 20000, "A complete first idea."),
+        TranscriptSegment(40000, 60000, "A complete second idea."), TranscriptSegment(80000, 100000, "A third idea.")], full_text="Source")
+    monkeypatch.setattr(pipeline.transcription_service, "transcribe", AsyncMock(return_value=transcript))
+    monkeypatch.setattr(pipeline.source_context_service, "build", AsyncMock(return_value={
+        "status": "metadata_only", "source": {}, "brief": None, "research_status": "not_applicable",
+        "citations": [], "cost_usd": 0, "cost_incomplete": False, "requests": []}))
+    monkeypatch.setattr(pipeline.intelligence_planner, "plan_clips", AsyncMock(return_value=ClipPlanResponse(segments=[
+        ClipPlanSegment(0, 11000, .9, skip_ranges_ms=[(4000, 5000)]), ClipPlanSegment(2000, 13000, .8),
+        ClipPlanSegment(40000, 51000, .7), ClipPlanSegment(80000, 91000, .6)], total_clips=4)))
+    rendered = []
+
+    async def render(request):
+        assert request.coherence_reviewer is None and request.editorial_service is None  # Render-time re-checks are Jev's.
+        rendered.append(request)
+        Path(request.output_path).write_bytes(b"fixture")
+        return RenderResult(output_path=request.output_path, file_size_bytes=7, duration_ms=11000)
+
+    monkeypatch.setattr(pipeline.rendering_service, "render_clip", AsyncMock(side_effect=render))
+    result = asyncio.run(pipeline.process_video(ClippingJobRequest(video_url="fixture.mp4", job_id="fixture", max_clips=2, auto_clip_count=False)))
+    audit = json.loads((tmp_path / "out/fixture/edit_audit.json").read_text())
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bridge"))
+    import bridge_runner
+
+    if case == "off":
+        assert sent == [] and result.status == JobStatus.COMPLETED, result.error
+        assert [c["report"]["coherence"]["reason"] for c in audit["candidates"][:3]] == ["disabled_by_user"] * 3
+        return
+    assert all(payload["model"] == "gemini-decision-2" and set(payload["questions"]) == set(CLIP_QUESTIONS) for payload in sent)
+    if case == "daily_limit":
+        assert result.status == JobStatus.FAILED and rendered == [] and len(sent) == 1
+        assert audit["outcome"] == "review_failed" and audit["gemini_decision_only"] is True
+        assert bridge_runner.describe_failure(result.error)["message"] == "You've used today's Gemini Decision limit."
+        return
+    if case == "turns_down_all":
+        assert result.status == JobStatus.FAILED and rendered == [] and audit["outcome"] == "no_approved_clips"
+        assert len(sent) == 4
+        assert bridge_runner.describe_failure(result.error)["message"] == "Gemini Decision didn't approve any clip."
+        return
+    assert result.status == JobStatus.COMPLETED, result.error
+    if case == "keeps_first":
+        # The first is kept, so its overlapping alternative is never sent (its edges can't move without Jev).
+        assert len(sent) == 2 and all("[source 2000..13000 ms]" not in payload["input"] for payload in sent)
+        assert [c["status"] for c in audit["candidates"]] == ["rendered", "overlap_not_selected", "rendered", "selection_limit"]
+        assert audit["candidates"][1]["report"]["coherence"]["reason"] == "overlaps_a_chosen_clip"
+        assert [r.start_time_ms for r in rendered] == [0, 40000] and rendered[0].skip_ranges_ms == [(4000, 5000)]
+        return
+    # The first is turned down, so its overlapping alternative is asked about and kept; the fourth isn't needed.
+    assert len(sent) == 3
+    assert [c["status"] for c in audit["candidates"]] == ["rejected", "rendered", "rendered", "selection_limit"]
+    assert [r.start_time_ms for r in rendered] == [2000, 40000]
+    first = audit["candidates"][0]["report"]["coherence"]
+    assert (first["reviewer"], first["reason"], first["attempts"][-1]["judgment"]) == ("gemini_decision", "decision_rejected", None)
+    output = json.loads((tmp_path / "out/fixture/job_output.json").read_text())
+    assert next(row for row in output["metrics"]["pipeline_stages"] if row["id"] == "reviewing")["state"] != "skipped"
+    row = next(r for r in output["metrics"]["diagnostics"]["models"] if r["model"] == "gemini-decision-2")
+    assert row["requests"] == 3 and row["failed"] == 0
+
+
+def test_two_clips_in_a_row_without_an_answer_stop_the_job_instead_of_waiting_out_every_clip():
+    replies = []
+
+    def flaky(request):
+        replies.append(1)
+        return httpx.Response(503, json={}) if len(replies) <= 4 or len(replies) > 5 else httpx.Response(200, json=gemini_body(json.loads(request.content)["questions"]))
+
+    judge = service(flaky)
+    assert asyncio.run(judge.evaluate({**STATE, "title": "One"}, CLIP_QUESTIONS))["status"] == "unavailable"  # Four tries, no answer.
+    assert asyncio.run(judge.evaluate({**STATE, "title": "Two"}, CLIP_QUESTIONS))["status"] == "success"  # Answered: the count starts again.
+    assert asyncio.run(judge.evaluate({**STATE, "title": "Three"}, CLIP_QUESTIONS))["status"] == "unavailable"
+    with pytest.raises(gd.GeminiDecisionError) as raised:
+        asyncio.run(judge.evaluate({**STATE, "title": "Four"}, CLIP_QUESTIONS))
+    assert raised.value.reason == "unavailable"
+    message = safe_processing_error(raised.value)
+    assert message == "Gemini Decision kept being unavailable" and safe_failure_code(raised.value) == "review.unavailable"
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "bridge"))
+    import bridge_runner
+    failure = bridge_runner.describe_failure(message)
+    assert failure["message"] == "Gemini Decision kept being unavailable." and "Continue from transcript" in failure["hint"]
+    # A refused request (400, as Google answers unsafe input) is an answer, not an outage: any number of them only reject their clips.
+    refusing = service(lambda r: httpx.Response(400, json={"error": {"code": "safety"}}))
+    assert [asyncio.run(refusing.evaluate({**STATE, "title": f"Unsafe {n}"}, CLIP_QUESTIONS))["status"] for n in range(4)] == ["rejected"] * 4

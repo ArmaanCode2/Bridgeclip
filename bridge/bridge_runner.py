@@ -227,31 +227,45 @@ FAILURES = (
     (("gemini transcription rejected the api key",),
      "Gemini rejected the API key for transcription.",
      "Check the Gemini key in Settings → AI & transcription → Speech to text, then use Test transcription."),
-    # The final review by Gemini Decision 1 (GEMINI_DECISION_ERRORS, and the no-clips message when it turned all down).
-    (("gemini decision 1 daily limit reached",),
-     "You've used today's Gemini Decision 1 limit.",
+    # Gemini Decision's review (GEMINI_DECISION_ERRORS, and the no-clips messages). Each marker also matches the
+    # older "Gemini Decision 1" wording. Specific phrases come before the general ones they contain.
+    (("gemini decision daily limit reached", "gemini decision 1 daily limit reached"),
+     "You've used today's Gemini Decision limit.",
      "No clips were made this time; the transcript is kept. After the limit resets at midnight Pacific time, open the job and use Continue from transcript."),
-    (("gemini decision 1 rejected the api key",),
-     "Gemini Decision 1 rejected your Gemini API key.",
-     "Check the Gemini key in Settings → AI & transcription. The final review uses the same key."),
-    (("gemini decision 1 is not available for this key",),
-     "Gemini Decision 1 isn't available for your Gemini key.",
-     "It is in Beta. Check that your key's project can use gemini-decision-1 in Google AI Studio, or turn off Final review by Gemini Decision 1 in Settings."),
-    (("gemini decision 1 quota or credit is used up",),
-     "Gemini Decision 1's quota or credit is used up.",
-     "Check billing in Google AI Studio, or turn off Final review by Gemini Decision 1 in Settings and re-run."),
-    (("gemini decision 1 answers could not be used",),
-     "Gemini Decision 1's answers could not be used.",
-     "Its first answers could not be read, so the job stopped rather than reject every clip. Turn off Final review by Gemini Decision 1 in Settings and re-run."),
-    (("gemini decision 1 review failed",),
-     "Gemini Decision 1 could not finish the final review.",
-     "Retry the run, or turn off Final review by Gemini Decision 1 in Settings."),
-    (("but gemini decision 1 could not review",),
-     "Gemini Decision 1 could not review the clips your AI review passed.",
-     "It was unavailable or refused the request. This does not mean the video has no suitable clips. Retry later, or turn off Final review by Gemini Decision 1 in Settings."),
+    (("gemini decision rejected the api key", "gemini decision 1 rejected the api key"),
+     "Gemini Decision rejected your Gemini API key.",
+     "Check the Gemini key in Settings → AI & transcription. The review uses the same key."),
+    (("gemini decision is not available for this key", "gemini decision 1 is not available for this key"),
+     "The Gemini Decision model you chose isn't available for your Gemini key.",
+     "Check that your key's project can use it in Google AI Studio, pick the other Gemini Decision model in Settings, or turn off Review by Gemini Decision in Settings."),
+    (("gemini decision quota or credit is used up", "gemini decision 1 quota or credit is used up"),
+     "Gemini Decision's quota or credit is used up.",
+     "Check billing in Google AI Studio, or turn off Review by Gemini Decision in Settings and re-run."),
+    (("gemini decision answers could not be used", "gemini decision 1 answers could not be used"),
+     "Gemini Decision's answers could not be used.",
+     "Its first answers could not be read, so the job stopped rather than reject every clip. Turn off Review by Gemini Decision in Settings and re-run."),
+    (("gemini decision kept being unavailable",),
+     "Gemini Decision kept being unavailable.",
+     "Google didn't answer for several clips in a row, so the job stopped instead of dropping every clip. Nothing was made; the transcript is kept. Try again later with Continue from transcript, or turn off Review by Gemini Decision in Settings."),
+    (("gemini decision review failed", "gemini decision 1 review failed"),
+     "Gemini Decision could not finish the review.",
+     "Retry the run, or turn off Review by Gemini Decision in Settings."),
+    (("but gemini decision could not review", "but gemini decision 1 could not review"),
+     "Gemini Decision could not review the clips your AI review passed.",
+     "It was unavailable or refused the request. This does not mean the video has no suitable clips. Retry later, or turn off Review by Gemini Decision in Settings."),
     (("turned down each of them in the final review",),
-     "Gemini Decision 1 turned down every clip your AI review passed.",
-     "No clip was forced. Inspect transcript & edits in Jobs for its answers, or turn off Final review by Gemini Decision 1 in Settings and re-run."),
+     "Gemini Decision turned down every clip your AI review passed.",
+     "No clip was forced. Inspect transcript & edits in Jobs for its answers, or turn off Review by Gemini Decision in Settings and re-run."),
+    # Gemini Decision as the only review (Jev off): coherence_review.decision_only_message.
+    (("gemini decision could not review",),
+     "Gemini Decision could not review the clips.",
+     "It was unavailable or refused the request. This does not mean the video has no suitable clips. Retry later, or turn off Review by Gemini Decision in Settings."),
+    (("gemini decision turned down",),
+     "Gemini Decision didn't approve any clip.",
+     "No clip was forced. Inspect transcript & edits in Jobs for its answers, or turn off Review by Gemini Decision in Settings and re-run."),
+    (("gemini decision could not read any of the",),
+     "Gemini Decision could not read any of the clips.",
+     "They had no speech, or too much to send. This does not mean the video has no suitable clips. Choose a shorter clip length, or turn off Review by Gemini Decision in Settings to clip moments without speech."),
     (("gemini transcription daily limit reached",),
      "You've used today's Gemini transcription limit.",
      "Whatever was transcribed is kept. After the limit resets at midnight Pacific time, open the job: Continue from transcript picks up there when it is offered; otherwise run the job again."),
@@ -427,8 +441,8 @@ def missing_configuration(settings, transcribes: bool = True, reviews: bool = Fa
             missing.append("CLAUDE_PLAN_RUNNER")
     elif not settings.openrouter_api_key:
         missing.append("OPENROUTER_API_KEY")
-    # The final review by Gemini Decision 1 runs only where clips are reviewed, with the Gemini key.
-    if (reviews and getattr(settings, "gemini_decision_enabled", False) and not getattr(settings, "gemini_api_key", None)
+    # Gemini Decision reviews every run's clips when it is on (after Jev where Jev runs, alone otherwise), with the Gemini key.
+    if (getattr(settings, "gemini_decision_enabled", False) and not getattr(settings, "gemini_api_key", None)
             and "GEMINI_API_KEY" not in missing):
         missing.append("GEMINI_API_KEY")
     if not transcribes:

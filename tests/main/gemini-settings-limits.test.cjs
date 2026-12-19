@@ -5,7 +5,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { loadMain, tempDir, fakeElectron } = require('../zernio/support/load-main.cjs')
 
-// The person's own Gemini limits and the Gemini Decision 1 review: settings, what the engine gets, the
+// The person's own Gemini limits and the Gemini Decision review: settings, what the engine gets, the
 // check before Start, and main's own requests (the Test button, titles and captions). No request reaches Google.
 
 function openStore() {
@@ -30,12 +30,20 @@ test('limits save as whole numbers, empty is no limit, and the engine gets 0 for
     assert.deepEqual([env.GEMINI_TRANSCRIPTION_RPM, env.GEMINI_TRANSCRIPTION_TPM, env.GEMINI_TRANSCRIPTION_RPD], ['30', '100000', '300'])
     assert.deepEqual([env.GEMINI_DECISION_ENABLED, env.GEMINI_DECISION_RPM, env.GEMINI_DECISION_TPM, env.GEMINI_DECISION_RPD], ['true', '200', '50000', '10000'])
     assert.equal(env.GEMINI_USAGE_LOG, path.join(t.dir, 'userData', 'gemini-usage.log'))
-    // The final review needs the Gemini key even when OpenRouter picks and transcribes.
+    // The review needs the Gemini key even when OpenRouter picks and transcribes.
     assert.equal(env.GEMINI_API_KEY, 'AIza-limits')
-    // A run that doesn't review gets neither the switch nor the key.
-    const unreviewed = t.store.getSettingsForBridge({ ...t.store.loadSettings(), jevEnabled: 'off' })
-    assert.equal(unreviewed.GEMINI_DECISION_ENABLED, 'false')
-    assert.equal(unreviewed.GEMINI_API_KEY, '')
+    // Decision 1 unless the person picks Decision 2.
+    assert.equal(env.GEMINI_DECISION_MODEL, 'gemini-decision-1')
+    // With Jev off, Gemini Decision is the only review: the engine still gets the switch and the key.
+    const alone = t.store.getSettingsForBridge({ ...t.store.loadSettings(), jevEnabled: 'off' })
+    assert.equal(alone.GEMINI_DECISION_ENABLED, 'true')
+    assert.equal(alone.GEMINI_API_KEY, 'AIza-limits')
+    // The model: one of Google's two, saved and sent; anything else is refused.
+    assert.equal(t.store.savePublicSettings({ geminiDecisionModel: 'gemini-decision-2' }).geminiDecisionModel, 'gemini-decision-2')
+    assert.equal(t.raw().geminiDecisionModel, 'gemini-decision-2')
+    assert.equal(t.store.getSettingsForBridge(t.store.loadSettings()).GEMINI_DECISION_MODEL, 'gemini-decision-2')
+    assert.throws(() => t.store.savePublicSettings({ geminiDecisionModel: 'gemini-decision-9' }), /Invalid Gemini Decision model/)
+    assert.equal(t.store.loadSettings().geminiDecisionModel, 'gemini-decision-2', 'a refused model changes nothing')
     for (const bad of ['0', '-1', '2.5', 'many', '1e3']) {
       assert.throws(() => t.store.savePublicSettings({ geminiTranscriptionRpd: bad }), /Requests per day must be a whole number from 1/, bad)
     }
@@ -47,7 +55,7 @@ test('limits save as whole numbers, empty is no limit, and the engine gets 0 for
   } finally { t.cleanup() }
 })
 
-test('a job that reviews clips with the final review on needs the Gemini key; one that doesn’t review does not', () => {
+test('with Gemini Decision on, every job needs the Gemini key, whether Jev reviews too or not', () => {
   const gates = loadMain("export * from './src/main/job-gates'")
   const settings = {
     aiProvider: 'openrouter', openrouterApiKey: 'sk-or', geminiApiKey: '', openaiCompatibleUrl: '', openaiCompatibleModel: '', openaiCompatibleVision: 'off',
@@ -56,9 +64,11 @@ test('a job that reviews clips with the final review on needs the Gemini key; on
   const review = gates.gateJobStart(settings, { workflow: 'review' })
   assert.equal(review.ok, false)
   assert.equal(review.missing, 'gemini-key')
-  assert.match(review.error, /Final review by Gemini Decision 1 uses your Google Gemini API key/)
+  assert.match(review.error, /Review by Gemini Decision uses your Google Gemini API key/)
   assert.equal(gates.gateJobStart({ ...settings, jevEnabled: 'on' }, { workflow: 'automatic' }).ok, false)
-  assert.equal(gates.gateJobStart(settings, { workflow: 'automatic' }).ok, true)
+  // An Automatic run with Jev off is reviewed by Gemini Decision alone, so it needs the key too.
+  assert.equal(gates.gateJobStart(settings, { workflow: 'automatic' }).ok, false)
+  assert.equal(gates.gateJobStart({ ...settings, geminiApiKey: 'AIza' }, { workflow: 'automatic' }).ok, true)
   assert.equal(gates.gateJobStart({ ...settings, geminiApiKey: 'AIza' }, { workflow: 'review' }).ok, true)
   assert.equal(gates.gateJobStart({ ...settings, geminiDecisionReview: 'off' }, { workflow: 'review' }).ok, true)
 })
@@ -68,12 +78,13 @@ test('a settings file from before these settings, or with unreadable ones, loads
   try {
     const { electron } = fakeElectron(dir)
     fs.mkdirSync(path.join(dir, 'userData'), { recursive: true })
-    fs.writeFileSync(path.join(dir, 'userData', 'settings.json'), JSON.stringify({ localWhisperMode: 'builtin', transcriptionSource: 'gemini', geminiTranscriptionRpd: 'lots', geminiDecisionReview: 'yes' }))
+    fs.writeFileSync(path.join(dir, 'userData', 'settings.json'), JSON.stringify({ localWhisperMode: 'builtin', transcriptionSource: 'gemini', geminiTranscriptionRpd: 'lots', geminiDecisionReview: 'yes', geminiDecisionModel: 'gemini-decision-9' }))
     const store = loadMain("export * from './src/main/settings-store'", { electron })
     const loaded = store.loadSettings()
     assert.equal(loaded.geminiTranscriptionRpd, '')
     assert.equal(loaded.geminiDecisionRpm, '')
     assert.equal(loaded.geminiDecisionReview, 'off')
+    assert.equal(loaded.geminiDecisionModel, 'gemini-decision-1', 'an unknown model loads as Decision 1')
   } finally { cleanup() }
 })
 
@@ -91,6 +102,7 @@ test('before Start: a local video that needs more Gemini requests than are left 
     const tenHours = async () => 10 * 60 * 60
     // Ten hours is 300 two-minute parts, as the engine cuts Gemini's audio; 50 are left today.
     const check = await geminiPreflight({ videoUrl: video, workflow: 'automatic', startTimeSeconds: null, endTimeSeconds: null }, { settings, duration: tenHours, now, usagePath: usage })
+    assert.equal(check.model, 'transcribe')
     assert.equal(check.needed, 300)
     assert.equal(check.remaining, 50)
     assert.equal(check.limit, 300)
@@ -111,6 +123,19 @@ test('before Start: a local video that needs more Gemini requests than are left 
     ]) {
       assert.equal(await geminiPreflight(request, { settings: { ...settings, ...overrides }, duration: tenHours, now, usagePath: usage }), null, why)
     }
+    // Review by Gemini Decision is on and today's Decision requests are used: flagged before anything is spent, whatever
+    // the transcription, the video (a link too) or its length.
+    const decisionLog = path.join(dir, 'decision.log')
+    fs.writeFileSync(decisionLog, Array.from({ length: 10 }, () => JSON.stringify({ t: now - 1000, m: 'decision', k: 900 }) + '\n').join(''))
+    const reviewing = { transcriptionSource: 'endpoint', geminiTranscriptionRpd: '', jevEnabled: 'off', geminiDecisionReview: 'on', geminiDecisionRpd: '10' }
+    const used = await geminiPreflight({ videoUrl: 'https://www.youtube.com/watch?v=abcdefghijk' }, { settings: reviewing, now, usagePath: decisionLog })
+    assert.deepEqual([used.model, used.needed, used.remaining, used.limit], ['decision', 1, 0, 10])
+    assert.equal(new Date(used.resetsAt).toISOString(), '2026-12-14T08:00:00.000Z')
+    // One request left, the review off, no Decision limit set, or the sends from yesterday: nothing to flag.
+    assert.equal(await geminiPreflight({ videoUrl: video }, { settings: { ...reviewing, geminiDecisionRpd: '11' }, now, usagePath: decisionLog }), null)
+    assert.equal(await geminiPreflight({ videoUrl: video }, { settings: { ...reviewing, geminiDecisionReview: 'off' }, now, usagePath: decisionLog }), null)
+    assert.equal(await geminiPreflight({ videoUrl: video }, { settings: { ...reviewing, geminiDecisionRpd: '' }, now, usagePath: decisionLog }), null)
+    assert.equal(await geminiPreflight({ videoUrl: video }, { settings: reviewing, now: now + 24 * 3600 * 1000, usagePath: decisionLog }), null)
   } finally { cleanup() }
 })
 

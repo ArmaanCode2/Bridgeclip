@@ -30,7 +30,8 @@ export interface EditorialTrace {
   prevented_cuts: { interval: [number, number]; kind: string }[]
 }
 const keys = ['not_sponsored', 'opening_context', 'self_contained', 'complete_ending', 'logical_flow', 'faithful_to_source', 'removal_safe', 'join_logical', 'introduces_event', 'refers_back', 'necessary_event', 'evidence', 'missing_context', 'unresolved_payoff', 'title_supported', 'acknowledgment', 'relationship', ...scoreNames]
-const statuses = ['disabled', 'success', 'unavailable', 'out_of_credits', 'evidence_limit', 'budget_exhausted']
+// The last three are Gemini Decision's (services/gemini_decision.py): Google blocked the input, refused the request, or answered unreadably.
+const statuses = ['disabled', 'success', 'unavailable', 'out_of_credits', 'evidence_limit', 'budget_exhausted', 'blocked', 'rejected', 'invalid_response']
 const obj = (v: unknown): Record<string, unknown> => {
   if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error('Invalid editorial object')
   return v as Record<string, unknown>
@@ -108,6 +109,16 @@ function judgment(value: unknown): Judgment {
   return { status, model: str(v.model, 160), requested_model: str(v.requested_model ?? v.model, 160), rule_version: str(v.rule_version, 80), cache_id: str(v.cache_id, 64), cache_hit: v.cache_hit,
     latency_ms: num(v.latency_ms), input_tokens: maybeNumber(v.input_tokens), output_tokens: maybeNumber(v.output_tokens),
     cost_usd: maybeNumber(v.cost_usd), estimated_cost_usd: maybeNumber(v.estimated_cost_usd), answers: answers(v.answers), questions }
+}
+/** Gemini Decision's answers for one clip, read like Jev's. Never fails the trace: an odd record shows as none. */
+function decisionJudgment(value: unknown): Judgment | null {
+  if (value == null) return null
+  try {
+    const v = obj(value)
+    // Gemini saves no latency or rule version (Jev's fields); those read as 0 and empty.
+    return judgment({ ...v, cache_hit: v.cache_hit === true, latency_ms: typeof v.latency_ms === 'number' ? v.latency_ms : 0,
+      rule_version: typeof v.rule_version === 'string' ? v.rule_version : '' })
+  } catch { return null }
 }
 function observations(value: unknown): Record<string, unknown>[] {
   return list(value ?? [], 24, (x) => { const o = obj(x); return { timestamp_ms: num(o.timestamp_ms), description: str(o.description, 1000),
@@ -193,7 +204,7 @@ export interface CoherenceTrace {
   status: string; policy: string; threshold: number; self_contained_threshold?: number; faithful_to_source_threshold?: number; title_supported_threshold?: number; sponsor_threshold?: number; evidence_threshold: number; cut_threshold: number
   original_interval?: [number, number]; accepted_interval?: [number, number]
   reason: string | null; visual_reviews: { interval: [number, number]; result: Record<string, unknown> | null }[]
-  attempts: { stage: string; keeps: [number, number][]; decision: string; reason: string; evidence: Record<string, unknown>; judgment: Judgment | null; policy_judgment?: Judgment | null }[]
+  attempts: { stage: string; keeps: [number, number][]; decision: string; reason: string; evidence: Record<string, unknown>; judgment: Judgment | null; policy_judgment?: Judgment | null; decision_judgment?: Judgment | null }[]
   repairs: { diagnosis: Record<string, unknown> | null; status: string; model: string; repair_round: number | null; finish_reason: string | null; reasoning_tokens: number | null; cost_usd: number | null; latency_ms: number; proposal: unknown; request_parameters: string | null; response: string | null; usage: Record<string, number | null> | null; request_messages: { role: string; content: string }[]; evidence: Record<string, unknown> }[]
 }
 function parseCoherence(value: unknown): CoherenceTrace | null {
@@ -215,7 +226,8 @@ function parseCoherence(value: unknown): CoherenceTrace | null {
         ...(e.interval ? { interval: span(e.interval) } : {}),
         ...(e.overlapping_layouts ? { overlapping_layouts: list(e.overlapping_layouts, 14401, (x) => str(x, 40)) } : {}) },
       judgment: a.judgment == null ? null : judgment(a.judgment),
-      policy_judgment: a.policy_judgment == null ? null : judgment(a.policy_judgment) } }),
+      policy_judgment: a.policy_judgment == null ? null : judgment(a.policy_judgment),
+      decision_judgment: decisionJudgment(a.decision_judgment) } }),
     repairs: list(v.repairs, 4, (x) => { const r = obj(x), e = obj(r.evidence); return {
       diagnosis: diagnosis(r.diagnosis), status: str(r.status, 40), model: str(r.model, 160), cost_usd: maybeNumber(r.cost_usd), latency_ms: num(r.latency_ms),
       repair_round: r.repair_round == null ? null : num(r.repair_round, 2),

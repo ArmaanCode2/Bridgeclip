@@ -2,7 +2,7 @@ import { JEV_DEFAULTS, JEV_FEATURE_DEFAULTS, type JevThresholdSettings } from '.
 import { GEMINI_USAGE_LOG_FILE, limitNumber } from '../shared/gemini-day'
 import {
   AGY_PLAN_MODEL_ID, AI_PROVIDERS, CLAUDE_PLAN_EFFORTS, CLAUDE_PLAN_MODELS, DEFAULT_AGY_PLAN_MODEL, DEFAULT_CLAUDE_PLAN_EFFORT, DEFAULT_CLAUDE_PLAN_MODEL, DEFAULT_GEMINI_MODEL,
-  DEFAULT_GEMINI_TRANSCRIPTION_MODEL, DEFAULT_LOCAL_WHISPER_MODEL, DEFAULT_OPENAI_COMPATIBLE_TIMEOUT, LOCAL_WHISPER_MODES,
+  DEFAULT_GEMINI_DECISION_MODEL, DEFAULT_GEMINI_TRANSCRIPTION_MODEL, DEFAULT_LOCAL_WHISPER_MODEL, GEMINI_DECISION_MODEL_IDS, DEFAULT_OPENAI_COMPATIBLE_TIMEOUT, LOCAL_WHISPER_MODES,
   MAX_MODEL_PRESETS, OPENAI_COMPATIBLE_TIMEOUTS, TRANSCRIPTION_SOURCES,
   aiProviderChange, aiReady, checkEndpointUrl, checkLocalWhisperUrl, isBuiltinWhisperModel, isSafeModelName, modelPresetName, providerReadsImages,
   type AiProvider, type ClaudePlanEffort, type ClaudePlanModel, type LocalWhisperMode, type ModelPreset, type OpenaiCompatibleTimeout, type PublicModelPreset, type TranscriptionSource
@@ -67,9 +67,11 @@ export interface AppSettings extends JevThresholdSettings {
   geminiTranscriptionRpm: string
   geminiTranscriptionTpm: string
   geminiTranscriptionRpd: string
-  /** 'on': a clip the AI review passes must also pass Gemini Decision 1, with the Gemini key. */
+  /** 'on': Gemini Decision reviews every run's clips, with the Gemini key: after Jev where Jev runs, alone otherwise. */
   geminiDecisionReview: string
-  /** The person's Gemini Decision 1 limits, as for transcription. */
+  /** Which Gemini Decision model reviews: 'gemini-decision-1' or 'gemini-decision-2'. */
+  geminiDecisionModel: string
+  /** The person's Gemini Decision limits, as for transcription (both models count against them together). */
   geminiDecisionRpm: string
   geminiDecisionTpm: string
   geminiDecisionRpd: string
@@ -113,7 +115,7 @@ export interface StoredModelPreset extends ModelPreset {
 
 export type ApiKeyName = 'openrouterApiKey' | 'zernioApiKey' | 'geminiApiKey' | 'openaiCompatibleApiKey' | 'transcriptionEndpointApiKey'
 /** The Gemini limit and review settings, saved and shown alike. */
-export const GEMINI_LIMIT_KEYS = ['geminiTranscriptionRpm', 'geminiTranscriptionTpm', 'geminiTranscriptionRpd', 'geminiDecisionReview', 'geminiDecisionRpm', 'geminiDecisionTpm', 'geminiDecisionRpd'] as const
+export const GEMINI_LIMIT_KEYS = ['geminiTranscriptionRpm', 'geminiTranscriptionTpm', 'geminiTranscriptionRpd', 'geminiDecisionReview', 'geminiDecisionModel', 'geminiDecisionRpm', 'geminiDecisionTpm', 'geminiDecisionRpd'] as const
 export type GeminiLimitKey = (typeof GEMINI_LIMIT_KEYS)[number]
 export type PublicSettings = Pick<AppSettings, 'outputDirectory' | 'pythonPath' | 'customVocabulary' | 'jevEnabled' | 'jevVisualContext' | 'sourceContextWebResearch' | 'aiProvider' | 'claudePlanModel' | 'claudePlanEffort' | 'claudePlanVision' | 'agyPlanModel' | 'geminiModel' | 'openaiCompatibleUrl' | 'openaiCompatibleModel' | 'openaiCompatibleVision' | 'openaiCompatibleTimeout' | 'transcriptionSource' | 'transcriptionEndpointUrl' | 'transcriptionEndpointModel' | 'geminiTranscriptionModel' | GeminiLimitKey | 'localWhisperMode' | 'localWhisperUrl' | 'localWhisperModel' | 'localWhisperDevice' | 'localWhisperLanguage' | 'webcamPosition' | 'webcamLocation' | 'screenFraming' | 'videoEncoder' | 'clipJudge' | 'chatMomentChecks' | 'listenForReactions' | keyof JevThresholdSettings> & {
   openrouterConfigured: boolean
@@ -188,6 +190,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   geminiTranscriptionTpm: '',
   geminiTranscriptionRpd: '',
   geminiDecisionReview: 'off',
+  geminiDecisionModel: DEFAULT_GEMINI_DECISION_MODEL,
   geminiDecisionRpm: '',
   geminiDecisionTpm: '',
   geminiDecisionRpd: '',
@@ -252,6 +255,7 @@ interface PersistedSettings extends JevThresholdSettings {
   geminiTranscriptionTpm?: string
   geminiTranscriptionRpd?: string
   geminiDecisionReview?: string
+  geminiDecisionModel?: string
   geminiDecisionRpm?: string
   geminiDecisionTpm?: string
   geminiDecisionRpd?: string
@@ -452,6 +456,7 @@ function normalizeSettings(settings: Partial<AppSettings>): AppSettings {
     geminiTranscriptionTpm: rateLimit(settings.geminiTranscriptionTpm, 'Tokens per minute'),
     geminiTranscriptionRpd: rateLimit(settings.geminiTranscriptionRpd, 'Requests per day'),
     geminiDecisionReview: settings.geminiDecisionReview === 'on' ? 'on' : 'off',
+    geminiDecisionModel: oneOf(settings.geminiDecisionModel, GEMINI_DECISION_MODEL_IDS, DEFAULT_GEMINI_DECISION_MODEL, 'Gemini Decision model'),
     geminiDecisionRpm: rateLimit(settings.geminiDecisionRpm, 'Requests per minute'),
     geminiDecisionTpm: rateLimit(settings.geminiDecisionTpm, 'Tokens per minute'),
     geminiDecisionRpd: rateLimit(settings.geminiDecisionRpd, 'Requests per day'),
@@ -584,9 +589,10 @@ function savedProviderSettings(raw: Record<string, unknown>): Pick<AppSettings,
     transcriptionEndpointUrl: urlOrEmpty(text(raw.transcriptionEndpointUrl)),
     transcriptionEndpointModel: modelOrEmpty(text(raw.transcriptionEndpointModel)),
     geminiTranscriptionModel: modelOrEmpty(text(raw.geminiTranscriptionModel)) || DEFAULT_GEMINI_TRANSCRIPTION_MODEL,
-    // A limit that can't be read loads as no limit; review loads as off.
+    // A limit that can't be read loads as no limit; review loads as off; a model that isn't one of Google's two loads as Decision 1.
     ...Object.fromEntries(GEMINI_LIMIT_KEYS.map((key) => [key, key === 'geminiDecisionReview'
       ? (raw[key] === 'on' ? 'on' : 'off')
+      : key === 'geminiDecisionModel' ? pick(raw[key], GEMINI_DECISION_MODEL_IDS, DEFAULT_GEMINI_DECISION_MODEL)
       : (/^\d{1,9}$/.test(text(raw[key])) && Number(text(raw[key])) >= 1 ? String(Number(text(raw[key]))) : '')])) as Pick<AppSettings, GeminiLimitKey>,
     localWhisperMode,
     localWhisperUrl: whisperUrlOrEmpty(localWhisperUrl),
@@ -1100,12 +1106,13 @@ export function settingsWithModelPreset(settings: AppSettings, id: unknown): App
 export function getSettingsForBridge(settings: AppSettings): Record<string, string> {
   const openrouterPlanning = settings.aiProvider === 'openrouter'
   const needsOpenRouterKey = openrouterPlanning || settings.transcriptionSource === 'cloud'
-  // A run reviews when Jev is on; pipeline-runner turns it on for Review & edit, and the clip editor always does.
-  const finalReview = settings.geminiDecisionReview === 'on' && settings.jevEnabled === 'on'
+  // Gemini Decision reviews every run's clips when it is on: after Jev where Jev runs (Jev on, Review & edit, the clip
+  // editor), and as the only review where it doesn't.
+  const finalReview = settings.geminiDecisionReview === 'on'
   return {
     AI_PROVIDER: settings.aiProvider,
     OPENROUTER_API_KEY: needsOpenRouterKey ? settings.openrouterApiKey : '',
-    // The Gemini key goes when Gemini picks the clips, transcribes them, or gives the final review of a run that reviews.
+    // The Gemini key goes when Gemini picks the clips, transcribes them, or reviews them (Gemini Decision).
     GEMINI_API_KEY: settings.aiProvider === 'gemini' || settings.transcriptionSource === 'gemini' || finalReview ? settings.geminiApiKey : '',
     GEMINI_MODEL: settings.geminiModel,
     GEMINI_TRANSCRIPTION_MODEL: settings.geminiTranscriptionModel,
@@ -1114,6 +1121,7 @@ export function getSettingsForBridge(settings: AppSettings): Record<string, stri
     GEMINI_TRANSCRIPTION_TPM: String(limitNumber(settings.geminiTranscriptionTpm)),
     GEMINI_TRANSCRIPTION_RPD: String(limitNumber(settings.geminiTranscriptionRpd)),
     GEMINI_DECISION_ENABLED: finalReview ? 'true' : 'false',
+    GEMINI_DECISION_MODEL: settings.geminiDecisionModel,
     GEMINI_DECISION_RPM: String(limitNumber(settings.geminiDecisionRpm)),
     GEMINI_DECISION_TPM: String(limitNumber(settings.geminiDecisionTpm)),
     GEMINI_DECISION_RPD: String(limitNumber(settings.geminiDecisionRpd)),

@@ -578,6 +578,12 @@ class AIClippingPipeline:
             # Only a model that can read images may supply visual evidence; otherwise a clip that
             # needs it would be rejected as "missing visual evidence" instead of judged on dialogue.
             reviewer.visual_observer = editorial_vision.observe if editorial_vision._available() else None
+            # Jev off and Gemini Decision on: Gemini is the only review. Each planned clip is checked as planned and
+            # kept or dropped; nothing is repaired or moved (coherence_review.CoherenceReviewer.decide_alone).
+            decision_only = not jev_enabled and reviewer.decision is not None
+            edit_audit['gemini_decision_only'] = decision_only
+            if decision_only:
+                edit_audit['outcome'] = 'reviewing'
             if request.workflow == 'review':
                 if not self.local_mode:
                     raise ValueError('Review projects require local mode')
@@ -646,8 +652,9 @@ class AIClippingPipeline:
                 for segment in pending:
                     i = len(edit_audit['candidates'])
                     self._update_progress(job_id, JobStatus.PLANNING, 35,
-                        f"Reviewing candidate {i + 1} for coherence (discovery {discovery_pass})..." if jev_enabled else f"Selecting planned clip {i + 1}...",
-                        stage_id="reviewing" if jev_enabled else "planning", stage_percent=None)
+                        f"Reviewing candidate {i + 1} for coherence (discovery {discovery_pass})..." if jev_enabled
+                        else f"Gemini Decision is reviewing clip {i + 1}..." if decision_only else f"Selecting planned clip {i + 1}...",
+                        stage_id="reviewing" if jev_enabled or decision_only else "planning", stage_percent=None)
                     # Reaction protection and boundary expansion belong to Jev
                     # review; without it, planned clips render as planned.
                     segment.editorial = (
@@ -662,15 +669,26 @@ class AIClippingPipeline:
                         entry['status'] = 'selection_limit'
                         save_edit_audit()
                         continue
+                    if decision_only and any(overlaps([segment.start_time_ms, segment.end_time_ms], [c.start_time_ms, c.end_time_ms]) for c in accepted):
+                        # Its edges never move without Jev, so overlapping a chosen clip is final: not worth a Gemini request.
+                        entry['status'] = 'overlap_not_selected'
+                        reviewer.trace(segment.editorial).update(status='skipped', reason='overlaps_a_chosen_clip',
+                            original_interval=entry['original_interval'])
+                        save_edit_audit()
+                        continue
                     if jev_enabled:
                         segment.start_time_ms, segment.end_time_ms = repair_context_boundaries(
                             segment.start_time_ms, segment.end_time_ms, segment.editorial, 0, round(video_duration * 1000), round(video_duration * 1000))
-                    else:
+                    elif not decision_only:
                         # Explicit opt-out bypasses review; provider failures never do.
                         reviewer.trace(segment.editorial).update(status='skipped', reason='disabled_by_user',
                             original_interval=entry['original_interval'])
                     planned = (segment.summary, list(segment.skip_ranges_ms))
-                    if not jev_enabled or await reviewer.prepare(segment, segment.editorial):
+                    if decision_only:
+                        passed = await reviewer.decide_alone(segment, segment.editorial)
+                    else:
+                        passed = not jev_enabled or await reviewer.prepare(segment, segment.editorial)
+                    if passed:
                         await select(entry, segment)
                     else:
                         entry['status'] = 'rejected'
@@ -738,6 +756,8 @@ class AIClippingPipeline:
                     """A clip found from chat meets the same review as a planned one; returns why it failed, or None."""
                     if not jev_enabled:
                         segment.editorial = empty_report()
+                        if decision_only:
+                            return None if await reviewer.decide_alone(segment, segment.editorial) else 'review_rejected'
                         reviewer.trace(segment.editorial).update(status='skipped', reason='disabled_by_user',
                             original_interval=[segment.start_time_ms, segment.end_time_ms])
                         return None
@@ -755,7 +775,7 @@ class AIClippingPipeline:
                     return None
 
                 # The stage the selection loop reported, so the timeline gains no row.
-                stage = "reviewing" if jev_enabled else "planning"
+                stage = "reviewing" if jev_enabled or decision_only else "planning"
                 await self._check_chat(job_id, request, accepted, video_duration, effective_end_time, edit_audit, stage,
                                        self._chat_report)
                 # Turned down by the selection loop, or by the planner's score floor or judge.
@@ -767,7 +787,7 @@ class AIClippingPipeline:
                     judged += list(getattr(self.intelligence_planner, 'dropped_intervals', []))
                 found = await self._find_chat_clips(
                     job_id, edit_audit['chat'], accepted, planning_args, clip_plan, download_result.video_path, work_dir,
-                    video_duration, jev_enabled, stage, review_chat_clip, judged, speech_required=jev_enabled)
+                    video_duration, jev_enabled, stage, review_chat_clip, judged, speech_required=jev_enabled or decision_only)
                 for segment in found:
                     # The Edit Inspector and render bookkeeping follow every accepted clip, chat ones included.
                     # The app reads at most MAX_AUDIT_CANDIDATES (src/shared/editorial.ts); more would hide the whole trace.
@@ -961,7 +981,7 @@ class AIClippingPipeline:
             )
             for i, error in failures:
                 logger.error(f"Clip {i + 1} failed to render, skipping it: {error}")
-            # The person's Gemini Decision 1 limits (or key) stop the job rather than leave it quietly short.
+            # The person's Gemini Decision limits (or key) stop the job rather than leave it quietly short.
             for _, error in failures:
                 if type(error).__name__ == "GeminiDecisionError":
                     raise error
@@ -1615,7 +1635,8 @@ class AIClippingPipeline:
                 spike['check'] = {'status': 'no_clip', 'reason': 'needs_a_model_that_sees_images'}
                 continue
             if not speech and speech_required:
-                spike['check'] = {'status': 'no_clip', 'reason': 'jev_needs_speech'}
+                # The review (Jev, or Gemini Decision alone) reads the words: a silent moment can't pass it.
+                spike['check'] = {'status': 'no_clip', 'reason': 'review_needs_speech'}
                 continue
             audit_before = getattr(self.intelligence_planner, 'audit', None)
             first_request = len(audit_before['requests']) if audit_before else 0

@@ -92,12 +92,36 @@ def turned_down_unreachable(report) -> bool:
     return any((judgment or {}).get('status') == 'unavailable' for judgment in (last.get('judgment'), last.get('policy_judgment')))
 
 
+def decision_only_message(reports):
+    """Why nothing was approved when Gemini Decision was the only review (Jev off): its own counts and words."""
+    final = [(((report.get('coherence') or {}).get('attempts') or [{}])[-1] or {}).get('reason') for report in reports]
+    total, unavailable, rejected = len(reports), final.count('decision_unavailable'), final.count('decision_rejected')
+    unread = final.count('missing_transcript') + final.count('request_size_limit')
+    if rejected:
+        # It judged some on their merits; the rest, if any, it couldn't review or read.
+        rest = [f'could not review {unavailable} (it was unavailable or refused the request)'] if unavailable else []
+        rest += [f'could not read {unread} (no speech, or too long to send)'] if unread else []
+        return (f'No clips were approved. Gemini Decision turned down {rejected} of {total} candidates'
+                f'{" and " + " and ".join(rest) if rest else ""}. No clip was forced. '
+                'Inspect transcript & edits in Jobs for its answers, or turn off Review by Gemini Decision in Settings and re-run.')
+    if unavailable:
+        return (f'No clips were approved. Gemini Decision could not review {unavailable} of {total} candidates '
+                '(it was unavailable or refused the request). This does not establish that the video has no suitable clips. '
+                'No clip was forced. Retry later, or turn off Review by Gemini Decision in Settings.')
+    return (f'No clips were approved because Gemini Decision could not read any of the {total} candidates (no speech, or too long '
+            'to send). This does not establish that the video has no suitable clips. No clip was forced. Choose a shorter clip length, '
+            'or turn off Review by Gemini Decision in Settings to clip moments without speech.')
+
+
 def no_approved_clips_message(reports):
     """Do not mistake incomplete review infrastructure for unsuitable content.
 
     Opting into review never falls back to unreviewed clips; the message says
     why nothing was approved and how to proceed.
     """
+    # Gemini Decision was the only review (Jev off): nothing here was judged by Jev, so none of its words apply.
+    if any((report.get('coherence') or {}).get('reviewer') == 'gemini_decision' for report in reports):
+        return decision_only_message(reports)
     incomplete = unavailable = reviewed = credits = too_long = no_speech = 0
     for report in reports:
         trace = report.get('coherence', {})
@@ -137,17 +161,17 @@ def no_approved_clips_message(reports):
         return (f'No clips were approved because Jev review was unavailable for every candidate ({unavailable} of {len(reports)}). '
                 'This does not establish that the video has no suitable clips. No clip was forced. '
                 'Retry later, ' + TURN_OFF_JEV)
-    # Every candidate the AI review passed, the final review (Gemini Decision 1) turned down.
+    # Every candidate the AI review passed, the final review (Gemini Decision) turned down.
     final = [(((report.get('coherence') or {}).get('attempts') or [{}])[-1] or {}).get('reason') for report in reports]
     if reports and all(reason in ('decision_rejected', 'decision_unavailable') for reason in final):
         if 'decision_unavailable' in final:
             missed = final.count('decision_unavailable')
-            return (f'No clips were approved. Your AI review passed {len(reports)} candidates, but Gemini Decision 1 could not review '
+            return (f'No clips were approved. Your AI review passed {len(reports)} candidates, but Gemini Decision could not review '
                     f'{missed} of them (it was unavailable or refused the request). This does not establish that the video has no '
-                    'suitable clips. No clip was forced. Retry later, or turn off Final review by Gemini Decision 1 in Settings.')
-        return (f'No clips were approved. Your AI review passed {len(reports)} of {len(reports)} candidates, and Gemini Decision 1 turned down '
+                    'suitable clips. No clip was forced. Retry later, or turn off Review by Gemini Decision in Settings.')
+        return (f'No clips were approved. Your AI review passed {len(reports)} of {len(reports)} candidates, and Gemini Decision turned down '
                 'each of them in the final review. No clip was forced. Inspect transcript & edits in Jobs for its answers, or turn off '
-                'Final review by Gemini Decision 1 in Settings and re-run.')
+                'Review by Gemini Decision in Settings and re-run.')
     # Only when the review read none of them: a few unreadable candidates among ones judged on their
     # merits are not why the run produced nothing.
     if reports and too_long + no_speech == len(reports):
@@ -232,7 +256,7 @@ class CoherenceReviewer:
         self.source_context = None
         self.repair_requests = 0
         self.repair_cost = 0.0
-        # The final review: a clip this review passes must also pass Gemini Decision 1, when it is on.
+        # The final review: a clip this review passes must also pass Gemini Decision, when it is on.
         from clip_engine.services.gemini_decision import decision_for
         self.decision = decision_for(settings)
 
@@ -293,7 +317,7 @@ class CoherenceReviewer:
         visual_missing = visual_unreviewed and self.visual_observer is not None and not budget_spent
         accepted = bool(not visual_missing and judgment and policy and policy['status'] == 'success'
                         and approved({'status': judgment['status'], 'answers': {**judgment.get('answers', {}), **policy['answers']}}, [k for k in CLIP_QUESTIONS if k != 'evidence'], self.policy['threshold'], self.policy))
-        # The final review: Gemini Decision 1 on the same checks and pass marks, only for a clip passed above.
+        # The final review: Gemini Decision on the same checks and pass marks, only for a clip passed above.
         # Its limits or a refused key raise GeminiDecisionError, which stops the job.
         # Only the candidate check, where a clip is chosen: the re-checks while rendering (after cuts, repairs,
         # fallbacks) stay with the AI review, so a render never stops halfway on Gemini's limits.
@@ -312,6 +336,38 @@ class CoherenceReviewer:
         if visual_unreviewed and not visual_missing:
             attempt['advisory'] = 'visual_context_budget_exhausted' if budget_spent else 'visual_context_not_reviewed'
         self.trace(report)['attempts'].append(attempt)
+        return accepted
+
+    async def decide_alone(self, segment, report):
+        """Gemini Decision as the only review (Jev off): the planned clip as planned, on the same checks and pass marks.
+
+        No repairs, frame checks or boundary changes: those need a model that proposes edits, and Gemini only answers
+        the questions. A clip is never passed unchecked: no speech, too much text or an outage rejects it, and the
+        failures every clip would meet raise GeminiDecisionError, which stops the job.
+        """
+        trace = self.trace(report)
+        keeps = [(segment.start_time_ms, segment.end_time_ms)]
+        trace.update(reviewer='gemini_decision', original_interval=list(keeps[0]))
+        if getattr(segment, 'moment', None):
+            report['moment'] = segment.moment
+        state = self.state(segment.summary, keeps, report)
+        has_speech = any(s.text.strip() and any(s.start_time_ms < b and s.end_time_ms > a for a, b in keeps) for s in self.segments)
+        decision = await self.decision.evaluate(state, CLIP_QUESTIONS) if has_speech else None
+        accepted = bool(decision and decision['status'] == 'success'
+                        and approved(decision, [k for k in CLIP_QUESTIONS if k != 'evidence'], self.policy['threshold'], self.policy))
+        status = decision['status'] if decision else None
+        reason = ('approved' if accepted else 'missing_transcript' if decision is None else 'request_size_limit' if status == 'evidence_limit'
+                  else 'decision_rejected' if status == 'success' else 'decision_unavailable')
+        attempt = {'stage': 'candidate', 'keeps': [list(keeps[0])], 'decision': 'accept' if accepted else 'reject',
+                   'evidence': state if status != 'evidence_limit' else {'title': segment.summary or '', 'retained_dialogue': '[Evidence exceeds review limit]'},
+                   'judgment': None, 'policy_judgment': None, 'reason': reason}
+        if decision is not None:
+            attempt['decision_judgment'] = decision
+        trace['attempts'].append(attempt)
+        if accepted:
+            trace.update(status='accepted', accepted_interval=list(keeps[0]))
+        else:
+            trace.update(status='rejected', reason=reason)
         return accepted
 
     async def prepare(self, segment, report):
