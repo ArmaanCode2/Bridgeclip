@@ -479,6 +479,14 @@ class AdvancedModeWithLocalWhisperTests(unittest.TestCase):
         with patch.dict(os.environ, {"TRANSCRIPTION_SOURCE": "endpoint"}):
             self.assertEqual(bridge.validate_config(self.config())["planner_model"], "vendor/planner")
 
+    def test_gemini_transcription_needs_no_openrouter_transcription_model(self):
+        with patch.dict(os.environ, {"TRANSCRIPTION_SOURCE": "gemini"}):
+            self.assertEqual(bridge.validate_config(self.config())["planner_model"], "vendor/planner")
+        with patch.dict(os.environ, {"TRANSCRIPTION_SOURCE": "gemini"}), self.assertRaises(ValueError):
+            bridge.validate_config(self.config(planner_model=""))
+        with patch.dict(os.environ, {"TRANSCRIPTION_SOURCE": "gemini"}), self.assertRaises(ValueError):
+            bridge.validate_config(self.config(transcription_model="not a model id"))
+
     def test_a_partial_transcript_still_transcribes_so_cloud_needs_its_model(self):
         # BUG-029: Continue from transcript.partial.json transcribes the rest.
         partial = os.path.abspath(os.path.join("run", "transcript.partial.json"))

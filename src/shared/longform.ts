@@ -95,6 +95,7 @@ export interface LongformSettingsView {
   tasks: Record<LongformTaskId, LongformTaskChoice>
   qwen: LongformQwenSettings
   freesoundKeySaved: boolean
+  freesoundKeyUnreadable?: boolean
   accountLabels: LongformAccountLabel[]
 }
 

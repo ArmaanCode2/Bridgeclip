@@ -3,7 +3,7 @@ import { join, relative } from 'path'
 import { randomUUID } from 'crypto'
 import { isWithinDirectory } from '../security'
 import { readJson } from './json-file'
-import { freesoundKey } from './settings'
+import { loadLongformSettings } from './settings'
 
 /**
  * Freesound for the sound task: text search and preview downloads, CC0 only. The API key goes in
@@ -74,9 +74,12 @@ interface RawSound {
 }
 
 function requireKey(): string {
-  const key = freesoundKey()
-  if (!key) throw new FreesoundError('No Freesound API key is saved. Ask the user to enter it in Long-form Settings → Freesound, then try again.')
-  return key
+  const settings = loadLongformSettings()
+  if (settings.freesoundKeyUnreadable) {
+    throw new FreesoundError('Your saved Freesound API key couldn’t be unlocked on this computer. Unlock your keychain, or replace or remove it in Long-form Settings → Freesound.')
+  }
+  if (!settings.freesoundKey) throw new FreesoundError('No Freesound API key is saved. Ask the user to enter it in Long-form Settings → Freesound, then try again.')
+  return settings.freesoundKey
 }
 
 export function isFreesoundHost(host: string): boolean {

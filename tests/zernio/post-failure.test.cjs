@@ -10,7 +10,7 @@ const m = loadMain(`
   export { ZernioApiError, ZernioDuplicatePostError } from './src/main/zernio/client'
   export { ZernioStorageError, ZernioUploadCancelledError } from './src/main/zernio/posts-upload'
 `, { electron: {} })
-const { classifyPostFailure, markNothingPosted, PostBlockedError, ZernioApiError, ZernioStorageError } = m
+const { classifyPostFailure, isNothingPosted, markNothingPosted, PostBlockedError, ZernioApiError, ZernioStorageError } = m
 
 const before = (error) => classifyPostFailure(error, { submissionStarted: false })
 const after = (error) => classifyPostFailure(error, { submissionStarted: true })
@@ -51,4 +51,7 @@ test('once the create request may have been sent, only a refusal Zernio answered
   for (const status of [404, 405, 409, 410, 413]) assert.equal(after(markNothingPosted(api(status))), 'may_exist', String(status))
   assert.equal(before(api(404)), 'clip', 'before the create request, nothing can exist')
   assert.equal(after(new PostBlockedError('Post history is full of active posts.')), 'blocked')
+  assert.equal(isNothingPosted(markNothingPosted(api(400))), true)
+  assert.equal(isNothingPosted(api(429, { scope: 'api' })), false)
+  assert.equal(isNothingPosted(null), false)
 })

@@ -252,6 +252,55 @@ with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         finally:
             sock.close()
 
+    def test_rejects_nat64_and_ipv4_mapped_non_public_addresses(self):
+        self.configured(AI_PROVIDER="openai-compatible", OPENAI_COMPATIBLE_URL="http://127.0.0.1:11434/v1")
+        sock = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+        try:
+            for host in (
+                "64:ff9b::127.0.0.1",
+                "64:ff9b::169.254.169.254",
+                "64:ff9b::10.0.0.1",
+                "64:ff9b::192.168.1.1",
+                "64:ff9b::0.0.0.0",
+                "64:ff9b::224.0.0.1",
+                "64:ff9b::192.88.99.1",
+                "64:ff9b:1::127.0.0.1",
+                "64:ff9b:1:1::10.0.0.1",
+                "::ffff:169.254.169.254",
+                "::ffff:8.8.8.8",
+                "::ffff:224.0.0.1",
+                "::ffff:192.88.99.1",
+                "::127.0.0.1",
+                "::8.8.8.8",
+                "ff02::1",
+                "fe80::1%eth0",
+                "64:ff9b::8.8.8.8%eth0",
+                "::ffff:127.0.0.1%eth0",
+                "127.0.0.1%eth0",
+            ):
+                with self.subTest(literal=host), self.assertRaises(OSError):
+                    _public_address(sock, (host, 11434, 0, 0))
+                answer = [(socket.AF_INET6, socket.SOCK_STREAM, 6, "", (host, 11434, 0, 0))]
+                with self.subTest(dns=host), patch.object(socket, "getaddrinfo", return_value=answer), self.assertRaises(OSError):
+                    _public_address(sock, ("nat64.example", 11434))
+            # Numeric IPv6 scope_id in sockaddr[3] is rejected even when the host string has no %zone.
+            with self.assertRaises(OSError):
+                _public_address(sock, ("2606:4700:4700::1111", 443, 0, 2))
+            with self.assertRaises(OSError):
+                _public_address(sock, ("::ffff:127.0.0.1", 11434, 0, 2))
+            scoped_answer = [(socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("2606:4700:4700::1111", 443, 0, 2))]
+            with patch.object(socket, "getaddrinfo", return_value=scoped_answer), self.assertRaises(OSError):
+                _public_address(sock, ("scoped.example", 443))
+            # Unallowed IPv4-mapped loopback is also rejected.
+            self.configured()
+            with self.assertRaises(OSError):
+                _public_address(sock, ("::ffff:127.0.0.1", 443, 0, 0))
+            for host in ("64:ff9b::8.8.8.8", "2606:4700:4700::1111"):
+                with self.subTest(public=host):
+                    self.assertEqual(_public_address(sock, (host, 443, 0, 0))[0], host)
+        finally:
+            sock.close()
+
 
 if __name__ == "__main__":
     unittest.main()

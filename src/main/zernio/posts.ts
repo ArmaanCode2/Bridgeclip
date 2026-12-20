@@ -12,7 +12,7 @@ import { logger } from '../logger'
 import { getClient, onZernioReset, readCachedOverview } from './service'
 import { throwIfRateLimited, ZernioApiError, ZernioDuplicatePostError, type CreatedPost, type ZernioClient } from './client'
 import { putFile, videoContentType, ZernioUploadCancelledError } from './posts-upload'
-import { markNothingPosted, PostBlockedError } from './post-failure'
+import { isNothingPosted, markNothingPosted, PostBlockedError } from './post-failure'
 import {
   applyZernioPost,
   buildCreatePostBody,
@@ -526,14 +526,23 @@ async function publish(request: PostClipRequest, signal: AbortSignal, notify: (p
     try {
       created = await createWithRetry(client, body, attempt.requestId, attempt.requestStartedAt ?? Date.now(), request.timing.mode === 'now' ? PUBLISH_TIMEOUT_MS : SCHEDULE_TIMEOUT_MS, generation, attempt, replaying)
     } catch (error) {
-      // Zernio answered, so nothing is in doubt: the next try is a new request.
-      // After a timeout or 5xx the id is kept, so a retry replays instead of posting twice.
-      if (error instanceof ZernioApiError && error.status >= 400 && error.status < 500) {
+      if (error instanceof ZernioDuplicatePostError) {
+        // Zernio confirmed this exact post already exists, so nothing is in doubt.
+        const prev = { requestId: attempt.requestId, requestStartedAt: attempt.requestStartedAt, retryAfterAt: attempt.retryAfterAt }
         attempt.requestId = null
         attempt.requestStartedAt = null
-        saveAttempts()
+        attempt.retryAfterAt = null
+        try { saveAttempts() } catch (saveError) { Object.assign(attempt, prev); throw saveError }
+        return await recordDuplicate(client, error, base, generation)
       }
-      if (error instanceof ZernioDuplicatePostError) return await recordDuplicate(client, error, base, generation)
+      // Only errors proven to have left no post drop the id; an unmarked 4xx or local 429 after a
+      // timeout, 5xx, or replay keeps it so the next try replays instead of posting twice.
+      if (isNothingPosted(error)) {
+        const prev = { requestId: attempt.requestId, requestStartedAt: attempt.requestStartedAt }
+        attempt.requestId = null
+        attempt.requestStartedAt = null
+        try { saveAttempts() } catch (saveError) { Object.assign(attempt, prev); throw saveError }
+      }
       throw error
     }
 

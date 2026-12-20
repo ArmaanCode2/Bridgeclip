@@ -27,13 +27,17 @@ export interface LongformSettings {
   tasks: Record<LongformTaskId, LongformTaskChoice>
   qwen: LongformQwenSettings
   freesoundKey: string
+  freesoundKeyUnreadable: boolean
   accountLabels: LongformAccountLabel[]
 }
 
-interface PersistedLongformSettings extends Omit<LongformSettings, 'freesoundKey'> {
+interface PersistedLongformSettings extends Omit<LongformSettings, 'freesoundKey' | 'freesoundKeyUnreadable'> {
   version: number
   freesoundKey: PersistedSecret
 }
+
+/** Raw saved secret kept verbatim when the OS keychain fails to decrypt it, so unrelated saves never drop it. */
+let unreadableFreesoundKey: PersistedSecret | null = null
 
 export function longformDataFolder(): string {
   const folder = join(app.getPath('userData'), 'longform')
@@ -55,7 +59,7 @@ function defaults(): LongformSettings {
     const value = process.env[name]
     return value && isAbsolute(value) ? value : ''
   }
-  return { storageFolder: fromEnv('ARMAAN_LONGFORM_ROOT'), agyLimits: { ...AGY_LIMIT_DEFAULTS }, tasks: defaultTasks(), qwen: { ...DEFAULT_QWEN, dir: fromEnv('QWEN_TTS_DIR') }, freesoundKey: '', accountLabels: [] }
+  return { storageFolder: fromEnv('ARMAAN_LONGFORM_ROOT'), agyLimits: { ...AGY_LIMIT_DEFAULTS }, tasks: defaultTasks(), qwen: { ...DEFAULT_QWEN, dir: fromEnv('QWEN_TTS_DIR') }, freesoundKey: '', freesoundKeyUnreadable: false, accountLabels: [] }
 }
 
 /** One task's choice, or null when it is not one this task allows. Videos use the same rules. */
@@ -88,30 +92,49 @@ function checkedLabels(raw: unknown): LongformAccountLabel[] {
 export function loadLongformSettings(): LongformSettings {
   const base = defaults()
   const path = settingsPath()
-  if (!existsSync(path)) return base
+  if (!existsSync(path)) {
+    unreadableFreesoundKey = null
+    return base
+  }
   let raw: Record<string, unknown>
   try {
     raw = JSON.parse(readFileSync(path, 'utf-8')) as Record<string, unknown>
   } catch (error) {
+    unreadableFreesoundKey = null
     throw new Error('Could not read the Long-form settings. The file was kept for recovery.', { cause: error })
   }
   const tasks = defaultTasks()
   const savedTasks = raw.tasks && typeof raw.tasks === 'object' ? raw.tasks as Record<string, unknown> : {}
   for (const task of LONGFORM_TASKS) tasks[task] = checkedChoice(task, savedTasks[task]) ?? tasks[task]
+  let freesoundKey = ''
+  let freesoundKeyUnreadable = false
+  try {
+    freesoundKey = decodeSecret(raw.freesoundKey).value
+    unreadableFreesoundKey = null
+  } catch {
+    unreadableFreesoundKey = raw.freesoundKey as PersistedSecret
+    freesoundKeyUnreadable = true
+  }
   return {
     storageFolder: typeof raw.storageFolder === 'string' && (raw.storageFolder === '' || isAbsolute(raw.storageFolder)) ? raw.storageFolder : base.storageFolder,
     agyLimits: stricterAgyLimits(raw.agyLimits && typeof raw.agyLimits === 'object' ? raw.agyLimits as Partial<AgyLimits> : {}),
     tasks,
     qwen: checkedQwen(raw.qwen, base.qwen),
-    freesoundKey: decodeSecret(raw.freesoundKey).value,
+    freesoundKey,
+    freesoundKeyUnreadable,
     accountLabels: checkedLabels(raw.accountLabels)
   }
 }
 
-function writeLongformSettings(settings: LongformSettings): void {
+function writeLongformSettings(settings: LongformSettings, { replaceFreesoundKey = false }: { replaceFreesoundKey?: boolean } = {}): void {
   const path = settingsPath()
   const temp = `${path}.${randomUUID()}.tmp`
-  const persisted: PersistedLongformSettings = { version: VERSION, ...settings, freesoundKey: encodeSecret(settings.freesoundKey) }
+  const { freesoundKeyUnreadable: _ignored, ...rest } = settings
+  void _ignored
+  const secret: PersistedSecret = !replaceFreesoundKey && settings.freesoundKeyUnreadable && unreadableFreesoundKey !== null
+    ? unreadableFreesoundKey
+    : encodeSecret(settings.freesoundKey)
+  const persisted: PersistedLongformSettings = { version: VERSION, ...rest, freesoundKey: secret }
   let fd: number | undefined
   try {
     fd = openSync(temp, 'wx', 0o600)
@@ -121,6 +144,10 @@ function writeLongformSettings(settings: LongformSettings): void {
     closeSync(fd)
     fd = undefined
     renameSync(temp, path)
+    if (replaceFreesoundKey) {
+      unreadableFreesoundKey = null
+      settings.freesoundKeyUnreadable = false
+    }
   } finally {
     if (fd !== undefined) closeSync(fd)
     if (existsSync(temp)) unlinkSync(temp)
@@ -134,6 +161,7 @@ export function longformSettingsView(settings: LongformSettings = loadLongformSe
     tasks: settings.tasks,
     qwen: settings.qwen,
     freesoundKeySaved: settings.freesoundKey.length > 0,
+    freesoundKeyUnreadable: settings.freesoundKeyUnreadable,
     accountLabels: settings.accountLabels
   }
 }
@@ -188,7 +216,7 @@ export function setFreesoundKey(value: unknown): LongformSettingsView {
   if (key && !FREESOUND_KEY.test(key)) throw new Error('That doesn’t look like a Freesound API key. Copy it from freesound.org/home/app_new.')
   const settings = loadLongformSettings()
   settings.freesoundKey = key
-  writeLongformSettings(settings)
+  writeLongformSettings(settings, { replaceFreesoundKey: true })
   return longformSettingsView(settings)
 }
 

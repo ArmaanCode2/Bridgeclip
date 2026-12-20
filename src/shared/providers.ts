@@ -521,6 +521,8 @@ export interface ProviderSetupInput {
   localWhisperUrl: string
   transcriptionEndpointUrl: string
   transcriptionEndpointModel: string
+  /** Optional so callers/fixtures that omit it behave as 'off'. */
+  geminiDecisionReview?: string
 }
 
 export type SetupGapId = 'openrouter-key' | 'gemini-key' | 'openai-model' | 'whisper-url' | 'transcription-endpoint'
@@ -593,6 +595,13 @@ export function setupGaps(input: ProviderSetupInput): SetupGap[] {
     }
   } else if (input.localWhisperMode === 'server' && !input.localWhisperUrl.trim()) {
     gaps.push({ id: 'whisper-url', label: 'Whisper server URL', message: 'Enter your Whisper server URL, or use the built-in Whisper.' })
+  }
+  if (input.geminiDecisionReview === 'on' && !input.geminiConfigured && !gaps.some((gap) => gap.id === 'gemini-key')) {
+    gaps.push({
+      id: 'gemini-key',
+      label: 'Gemini key',
+      message: 'Review by Gemini Decision uses your Google Gemini API key. Add it, or turn the review off.'
+    })
   }
   return gaps
 }

@@ -1,6 +1,9 @@
 import { useState } from 'react'
 import { useSettingsStore } from '../store/use-settings-store'
+import type { useApiKeyDrafts } from '../hooks/use-api-key-drafts'
+import { PROVIDER_LINKS } from '../config/brand'
 import { GEMINI_DECISION_CHOICES, type GeminiDecisionChoice } from '../../shared/providers'
+import { ApiKeyInput } from './ApiKeyInput'
 import { GeminiLimitFields, type CommitSettings } from './ProviderSetup'
 import { Panel, PanelHeader } from './ui/Panel'
 import { Segmented } from './ui/Segmented'
@@ -12,12 +15,15 @@ import { Callout } from './ui/Callout'
  * Automatic runs are reviewed by it alone; with Jev on, in Review & edit and in the clip editor, it checks the clips the
  * AI review passed. Decision 1, Decision 2, or both in turn (src/shared/providers.ts GEMINI_DECISION_CHOICES).
  */
-export function GeminiDecisionSettings({ commit }: { commit: CommitSettings }): React.JSX.Element {
+export function GeminiDecisionSettings({ commit, keys }: { commit: CommitSettings; keys: ReturnType<typeof useApiKeyDrafts> }): React.JSX.Element {
   const enabled = useSettingsStore((s) => s.geminiDecisionReview === 'on')
   const model = useSettingsStore((s) => s.geminiDecisionModel) as GeminiDecisionChoice
   const geminiConfigured = useSettingsStore((s) => s.geminiConfigured)
+  const aiProvider = useSettingsStore((s) => s.aiProvider)
+  const transcriptionSource = useSettingsStore((s) => s.transcriptionSource)
   const saving = useSettingsStore((s) => s.saving || !s.loaded)
   const [error, setError] = useState<string | null>(null)
+  const sharesKey = aiProvider === 'gemini' || transcriptionSource === 'gemini'
   return (
     <section id="settings-gemini-decision" className="scroll-mt-14">
       <Panel>
@@ -35,7 +41,23 @@ export function GeminiDecisionSettings({ commit }: { commit: CommitSettings }): 
               onChange={(checked) => { void commit({ geminiDecisionReview: checked ? 'on' : 'off' }).then(setError) }} />
           </div>
           {enabled && !geminiConfigured && (
-            <Callout tone="warning">Add your Google Gemini API key in Settings → AI &amp; transcription. Every run needs it while this review is on.</Callout>
+            <Callout tone="warning">Every run needs a Google Gemini API key while Review by Gemini Decision is on. Add it below or turn the review off.</Callout>
+          )}
+          {enabled && (
+            <div className="glass-tile rounded-2xl px-3 py-2.5">
+              <ApiKeyInput
+                label="Google Gemini API key (Gemini Decision)"
+                value={keys.drafts.geminiApiKey}
+                configured={geminiConfigured}
+                onChange={(v) => keys.setDraft('geminiApiKey', v)}
+                onRemove={() => void keys.remove('geminiApiKey')}
+                onBlur={() => void keys.persist()}
+                problem={keys.problems.geminiApiKey}
+                placeholder="AIzaSy…"
+                description={sharesKey ? 'Same saved Google Gemini API key.' : 'Used by Review by Gemini Decision to check each clip before it is made.'}
+                getKeyUrl={PROVIDER_LINKS.gemini}
+              />
+            </div>
           )}
           {enabled && (
             <div className="space-y-1.5">

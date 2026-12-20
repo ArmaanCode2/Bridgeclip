@@ -233,13 +233,15 @@ export function useSetupState(): SetupState {
   const localWhisperUrl = useSettingsStore((s) => s.localWhisperUrl)
   const transcriptionEndpointUrl = useSettingsStore((s) => s.transcriptionEndpointUrl)
   const transcriptionEndpointModel = useSettingsStore((s) => s.transcriptionEndpointModel)
+  const geminiDecisionReview = useSettingsStore((s) => s.geminiDecisionReview)
   const tools = useSettingsStore((s) => s.toolStatus)
   const toolError = useSettingsStore((s) => s.toolError)
   const checkingTools = useSettingsStore((s) => s.checkingTools)
 
   const gaps = setupGaps({
     aiProvider, openrouterConfigured, geminiConfigured, openaiCompatibleUrl, openaiCompatibleModel,
-    transcriptionSource, localWhisperMode, localWhisperUrl, transcriptionEndpointUrl, transcriptionEndpointModel
+    transcriptionSource, localWhisperMode, localWhisperUrl, transcriptionEndpointUrl, transcriptionEndpointModel,
+    geminiDecisionReview
   })
   const toolsOk = toolError ? false : tools
     ? tools.python && tools.pythonDeps && tools.ffmpeg && tools.ffprobe && tools.ytdlp && tools.engine && tools.bridgeRunner

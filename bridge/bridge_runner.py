@@ -772,8 +772,8 @@ def validate_config(config: object) -> dict:
         or not os.path.isabs(chat) or os.path.basename(chat) not in ("chat.json", "chat.json.gz")
     ):
         raise ValueError("Invalid chat file")
-    # Local Whisper, the person's own endpoint, or a whole saved transcript means no OpenRouter transcription model is used.
-    local_transcription = os.environ.get("TRANSCRIPTION_SOURCE") in ("local", "endpoint") or (resume is not None and not partial)
+    # Local Whisper, the person's own endpoint, Gemini, or a whole saved transcript means no OpenRouter transcription model is used.
+    local_transcription = os.environ.get("TRANSCRIPTION_SOURCE") in ("local", "endpoint", "gemini") or (resume is not None and not partial)
     for field in ("planner_model", "transcription_model"):
         if config.get("clipping_mode") == "advanced":
             value = config.get(field)

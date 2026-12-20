@@ -1,6 +1,7 @@
-import { existsSync, lstatSync, readdirSync, statSync } from 'fs'
-import { copyFile, mkdir, readFile, rm, rmdir } from 'fs/promises'
-import { dirname, join, sep } from 'path'
+import { randomUUID } from 'crypto'
+import { constants as fsConstants, existsSync, lstatSync, readdirSync } from 'fs'
+import { copyFile, mkdir, readFile, rename, rm, rmdir } from 'fs/promises'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'path'
 import { logger, errorSummary } from '../logger'
 import { isWithinDirectory } from '../security'
 import { readJson, writeJsonAtomic } from './json-file'
@@ -63,6 +64,7 @@ export function trackedFiles(folder: string): Map<string, Tracked> {
       else if (entry.isFile() && SAFE_PATH.test(path)) {
         try {
           const info = lstatSync(full)
+          if (!info.isFile()) continue
           files.set(path, { size: info.size, mtimeMs: Math.floor(info.mtimeMs) })
         } catch { /* gone meanwhile */ }
       }
@@ -104,20 +106,46 @@ function manifests(folder: string): Manifest[] {
     .sort((a, b) => a.n - b.n)
 }
 
-/** A file inside the versions folder, or null when the path leads elsewhere. */
+/** A file inside the versions folder, or null when the path leads elsewhere or through a link. */
 function storedFile(folder: string, root: string, path: string): string | null {
   if (!SAFE_PATH.test(path)) return null
   const file = toDisk(root, path)
   try {
-    return lstatSync(file).isFile() && isWithinDirectory(file, versionsFolder(folder)) ? file : null
+    return landsInside(file, folder) && lstatSync(file).isFile() ? file : null
   } catch {
     return null
   }
 }
 
-async function copyInto(source: string, target: string): Promise<void> {
+type RefusedLinkError = NodeJS.ErrnoException & { linkPath: string }
+
+function refusedLink(label: string): RefusedLinkError {
+  const error = new Error(`${label} goes through a link, so nothing was changed there.`) as RefusedLinkError
+  error.code = 'ELOOP'
+  error.linkPath = label
+  return error
+}
+
+async function copyInto(source: string, target: string, root: string): Promise<void> {
+  if (!landsInside(target, root)) throw refusedLink(basename(target))
+  const sourceInfo = lstatSync(source)
+  if (!sourceInfo.isFile()) throw refusedLink(basename(source))
   await mkdir(dirname(target), { recursive: true })
-  await copyFile(source, target)
+  if (!landsInside(target, root)) throw refusedLink(basename(target))
+  const afterMkdirInfo = lstatSync(source)
+  if (!afterMkdirInfo.isFile()) throw refusedLink(basename(source))
+  const temp = join(dirname(target), `.bc-${randomUUID().slice(0, 8)}.tmp`)
+  let tempCreated = false
+  try {
+    await copyFile(source, temp, fsConstants.COPYFILE_EXCL)
+    tempCreated = true
+    if (!landsInside(target, root)) throw refusedLink(basename(target))
+    await rename(temp, target)
+    tempCreated = false
+  } catch (error) {
+    if (tempCreated) await rm(temp, { force: true }).catch(() => {})
+    throw error
+  }
 }
 
 /**
@@ -126,6 +154,8 @@ async function copyInto(source: string, target: string): Promise<void> {
  */
 export async function ensureBaseline(folder: string): Promise<void> {
   if (readIndex(folder)) return
+  if (existsSync(versionsFolder(folder)) && !landsInside(versionsFolder(folder), folder)) throw refusedLink('.versions')
+  if (!landsInside(baselineFolder(folder), folder)) throw refusedLink('.versions/baseline')
   const files = trackedFiles(folder)
   try {
     for (const name of readdirSync(versionsFolder(folder))) {
@@ -133,7 +163,8 @@ export async function ensureBaseline(folder: string): Promise<void> {
     }
   } catch { /* no versions folder yet */ }
   await rm(baselineFolder(folder), { recursive: true, force: true, maxRetries: 3 })
-  for (const path of files.keys()) await copyInto(toDisk(folder, path), toDisk(baselineFolder(folder), path))
+  await mkdir(baselineFolder(folder), { recursive: true })
+  for (const path of files.keys()) await copyInto(toDisk(folder, path), toDisk(baselineFolder(folder), path), folder)
   await mkdir(versionsFolder(folder), { recursive: true })
   writeJsonAtomic(indexPath(folder), { tracked: Object.fromEntries(files), next: 1, baselineAt: new Date().toISOString() } satisfies Index)
 }
@@ -155,12 +186,14 @@ export async function recordVersion(folder: string, message: string, options: { 
   if (!changes.length) return null
   const n = index.next
   const root = join(versionsFolder(folder), String(n))
+  if (!landsInside(versionsFolder(folder), folder)) throw refusedLink('.versions')
+  if (!landsInside(root, folder)) throw refusedLink(`.versions/${n}`)
   // Made here too: a change that only removes files writes no file into it.
   await mkdir(root, { recursive: true })
   let bytes = 0
   for (const change of changes) {
     if (change.change !== 'write') continue
-    await copyInto(toDisk(folder, change.path), toDisk(join(root, 'files'), change.path))
+    await copyInto(toDisk(folder, change.path), toDisk(join(root, 'files'), change.path), folder)
     bytes += now.get(change.path)?.size ?? 0
   }
   writeJsonAtomic(join(root, 'manifest.json'), { n, at: new Date().toISOString(), message: message.replace(/\s+/g, ' ').trim().slice(0, 300), files: changes, bytes } satisfies Manifest)
@@ -171,27 +204,45 @@ export async function recordVersion(folder: string, message: string, options: { 
 
 /** Folds the oldest versions into the starting copy while there are more than 30, or they take over 500 MB. */
 async function prune(folder: string): Promise<void> {
-  // Folding into a starting copy that's gone would make a partial one that looks whole.
-  if (!existsSync(baselineFolder(folder))) return
+  // Folding into a starting copy that's gone or replaced by a link would corrupt it or write outside.
+  if (!landsInside(baselineFolder(folder), folder) || !isFolder(baselineFolder(folder))) return
   let kept = manifests(folder)
   const total = (): number => kept.reduce((sum, manifest) => sum + manifest.bytes, 0)
   while (kept.length > 1 && (kept.length > MAX_VERSIONS || total() > MAX_BYTES)) {
     const oldest = kept[0]
     const root = join(versionsFolder(folder), String(oldest.n))
-    // Removals first: a case-only rename (Hero.png → hero.png) is the same file on Windows.
-    for (const change of oldest.files) if (change.change === 'delete') await rm(toDisk(baselineFolder(folder), change.path), { force: true })
+    const base = baselineFolder(folder)
+    // Validate every removal and write before touching baseline/, so a missing or linked entry never leaves a partial fold.
+    const deletes: string[] = []
+    const writes: { source: string; dest: string }[] = []
     for (const change of oldest.files) {
-      if (change.change !== 'write') continue
-      const source = storedFile(folder, join(root, 'files'), change.path)
-      if (!source) return // A damaged version stays as it is; going back refuses rather than guess.
-      await copyInto(source, toDisk(baselineFolder(folder), change.path))
+      const dest = toDisk(base, change.path)
+      if (!landsInside(dest, folder)) return
+      if (change.change === 'delete') deletes.push(dest)
+      else {
+        const source = storedFile(folder, join(root, 'files'), change.path)
+        if (!source) return // A damaged version stays as it is; going back refuses rather than guess.
+        writes.push({ source, dest })
+      }
+    }
+    // Removals first: a case-only rename (Hero.png → hero.png) is the same file on Windows.
+    for (const dest of deletes) {
+      if (!landsInside(dest, folder)) return
+      await rm(dest, { force: true })
+    }
+    for (const { source, dest } of writes) {
+      if (!landsInside(dest, folder)) return
+      await copyInto(source, dest, folder)
     }
     // The manifest goes first, so a removal cut short leaves a folder that isn't a version, never a version without its files.
+    const manifestFile = join(root, 'manifest.json')
+    if (!landsInside(root, folder) || !landsInside(manifestFile, folder)) return
     try {
-      await rm(join(root, 'manifest.json'), { force: true, maxRetries: 3 })
+      await rm(manifestFile, { force: true, maxRetries: 3 })
     } catch {
       return
     }
+    if (!landsInside(root, folder)) return
     await rm(root, { recursive: true, force: true, maxRetries: 3 }).catch(() => {})
     const index = readIndex(folder)
     if (index) writeJsonAtomic(indexPath(folder), { ...index, baselineAt: oldest.at })
@@ -207,7 +258,7 @@ async function prune(folder: string): Promise<void> {
 function assertIntact(folder: string): void {
   const damaged = (what: string): Error => new Error(`The saved versions are damaged (${what}), so going back would lose files. Nothing was changed. Copy the style folder somewhere safe before anything else.`)
   try {
-    if (!lstatSync(baselineFolder(folder)).isDirectory()) throw damaged('the starting copy is missing')
+    if (!landsInside(baselineFolder(folder), folder) || !lstatSync(baselineFolder(folder)).isDirectory()) throw damaged('the starting copy is missing')
   } catch (error) {
     throw error instanceof Error && error.message.startsWith('The saved versions') ? error : damaged('the starting copy is missing')
   }
@@ -258,17 +309,34 @@ function stateAt(folder: string, n: number): Map<string, string | null> {
   return state
 }
 
-/** True when the file's nearest existing folder really is inside the style: a link inside it never leads a restore elsewhere. */
+/** True when `file` stays inside `folder` and no existing segment (including `file` itself) is a symlink or junction. */
 function landsInside(file: string, folder: string): boolean {
-  if (!file.startsWith(folder + sep)) return false
-  let dir = dirname(file)
-  while (dir.length > folder.length && !existsSync(dir)) dir = dirname(dir)
-  return isWithinDirectory(dir, folder)
+  const root = resolve(folder)
+  const target = resolve(file)
+  const rel = relative(root, target)
+  if (!rel || isAbsolute(rel) || rel === '..' || rel.startsWith(`..${sep}`)) return false
+  const segments = rel.split(sep)
+  let current = root
+  for (let i = 0; i < segments.length; i++) {
+    current = join(current, segments[i])
+    const isLast = i === segments.length - 1
+    try {
+      const info = lstatSync(current)
+      if (info.isSymbolicLink()) return false
+      if (!isLast && !info.isDirectory()) return isWithinDirectory(dirname(current), root)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') return false
+      return isWithinDirectory(dirname(current), root)
+    }
+  }
+  return isWithinDirectory(dirname(target), root)
 }
 
 async function sameContent(a: string, b: string): Promise<boolean> {
   try {
-    if (statSync(a).size !== statSync(b).size) return false
+    const infoA = lstatSync(a)
+    const infoB = lstatSync(b)
+    if (!infoA.isFile() || !infoB.isFile() || infoA.size !== infoB.size) return false
     return (await readFile(a)).equals(await readFile(b))
   } catch {
     return false
@@ -281,7 +349,15 @@ async function sameContent(a: string, b: string): Promise<boolean> {
  * the style already looked like that.
  */
 export async function restoreVersion(folder: string, n: number): Promise<number | null> {
-  if (readIndex(folder)) assertIntact(folder)
+  if (readIndex(folder)) {
+    assertIntact(folder)
+    const preKept = manifests(folder)
+    if (n !== 0 && !preKept.some((manifest) => manifest.n === n)) throw new Error('That version is no longer kept.')
+    // Refuse symlink destinations before recording outside changes, so a rejected restore never writes a bogus version or prunes.
+    for (const [path, source] of stateAt(folder, n)) {
+      if (source !== null && !landsInside(toDisk(folder, path), folder)) throw refusedLink(path)
+    }
+  }
   await recordVersion(folder, 'Changed outside the chat')
   assertIntact(folder)
   const kept = manifests(folder)
@@ -290,30 +366,38 @@ export async function restoreVersion(folder: string, n: number): Promise<number 
   // The style as it is now: the version just recorded. A go-back that can't finish is put back to it.
   const before = stateAt(folder, kept.length ? kept[kept.length - 1].n : 0)
   const current = trackedFiles(folder)
+  const paths = [...new Set([...current.keys(), ...target.keys()])]
+  // Refuse before changing anything if any path this restore touches goes through a link.
+  for (const path of paths) {
+    const source = target.get(path) ?? null
+    if (source === null && !current.has(path)) continue
+    if (!landsInside(toDisk(folder, path), folder)) throw refusedLink(path)
+  }
   const changed: string[] = []
   try {
-    for (const path of new Set([...current.keys(), ...target.keys()])) {
+    for (const path of paths) {
       const source = target.get(path) ?? null
       const file = toDisk(folder, path)
-      if (!landsInside(file, folder)) continue
       if (source === null) {
         if (!current.has(path)) continue
+        if (!landsInside(file, folder)) throw refusedLink(path)
         changed.push(path)
         await rm(file, { force: true })
       } else if (!current.has(path) || !(await sameContent(source, file))) {
+        if (!landsInside(file, folder)) throw refusedLink(path)
         changed.push(path)
         // A path that was a folder and is a file at version n: its files were removed above, so the
         // folder is empty now (rmdir refuses one that isn't).
         if (isFolder(file)) await rmdir(file)
-        await copyInto(source, file)
+        await copyInto(source, file, folder)
       }
     }
   } catch (error) {
     // One file can be open in another program on Windows (BUG-123). Earlier files are already changed.
-    const stopped = changed[changed.length - 1] ?? 'A file'
+    const stopped = (error as Partial<RefusedLinkError>)?.linkPath ?? changed[changed.length - 1] ?? 'A file'
     const code = (error as NodeJS.ErrnoException)?.code ?? 'unknown error'
     const locked = code === 'EBUSY' || code === 'EPERM' || code === 'EACCES'
-    const why = code === 'EBUSY' ? 'is open in another program' : locked ? `is open in another program or can’t be changed (${code})` : `couldn’t be changed (${code})`
+    const why = code === 'ELOOP' ? 'goes through a link' : code === 'EBUSY' ? 'is open in another program' : locked ? `is open in another program or can’t be changed (${code})` : `couldn’t be changed (${code})`
     const then = locked ? 'Close it, then' : 'Then'
     if (await putBack(folder, before, changed)) {
       // Each path put back is as recorded: its new time must not read as a change made outside the chat.
@@ -353,21 +437,26 @@ function isFolder(file: string): boolean {
  * paths for one file, and undoing in the same order would delete it.
  */
 async function putBack(folder: string, state: Map<string, string | null>, paths: string[]): Promise<boolean> {
+  let safe = true
   for (const path of [...paths].reverse()) {
     const source = state.get(path) ?? null
     const file = toDisk(folder, path)
+    if (!landsInside(file, folder)) { safe = false; continue }
     try {
       if (source === null) await rm(file, { force: true })
       else {
         if (isFolder(file)) await rmdir(file)
-        if (!(await sameContent(source, file))) await copyInto(source, file)
+        if (!(await sameContent(source, file))) await copyInto(source, file, folder)
       }
     } catch { /* checked below */ }
   }
+  if (!safe) return false
   const now = trackedFiles(folder)
   for (const path of paths) {
     const source = state.get(path) ?? null
-    if (source === null ? now.has(path) : !now.has(path) || !(await sameContent(source, toDisk(folder, path)))) return false
+    const file = toDisk(folder, path)
+    if (!landsInside(file, folder)) return false
+    if (source === null ? now.has(path) : !now.has(path) || !(await sameContent(source, file))) return false
   }
   return true
 }

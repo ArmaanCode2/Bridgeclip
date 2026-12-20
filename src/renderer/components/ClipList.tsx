@@ -116,7 +116,7 @@ function ClipRun(props: ClipListProps): React.JSX.Element {
   // Choose the landing view once per run, without interrupting active edits.
   }, [hasEditor, props.outputDir])
   if (opening) return <Page width="wide">{props.leading}<p className="mt-4 text-sm text-ink-muted" role="status">Opening clips…</p></Page>
-  if (editing && props.outputDir) return <ClipEditor outputDir={props.outputDir} leading={props.leading} onExports={async () => {
+  if (editing && props.outputDir) return <ClipEditor key={props.outputDir} outputDir={props.outputDir} leading={props.leading} onExports={async () => {
     const [raw, session] = await Promise.all([getApi().history.getJob(props.outputDir!), getApi().editor.open(props.outputDir!)])
     const fresh = parseJobOutput(raw)
     if (!fresh) throw new Error('Could not load the exported clips. Reopen this Library item to retry.')

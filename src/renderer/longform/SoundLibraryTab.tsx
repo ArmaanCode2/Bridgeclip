@@ -73,14 +73,18 @@ export function SoundLibraryTab({ onOpenSettings }: { onOpenSettings: () => void
     )
   }
 
+  const visibleProblems = view.freesoundKeyUnreadable
+    ? view.problems.filter((problem) => !/couldn’t be unlocked|unlock your keychain/i.test(problem))
+    : view.problems
+
   return (
     <div className="space-y-3">
       {loadError && <Callout tone="warning" title="Could not refresh the sound library" action={<Button size="sm" onClick={() => void load()}>Try again</Button>}>{loadError}</Callout>}
       {error && <Callout tone="danger" onDismiss={() => setError(null)}>{error}</Callout>}
       {audio.error && <Callout tone="danger" onDismiss={audio.clearError}>{audio.error}</Callout>}
-      {view.problems.length > 0 && (
-        <Callout tone="warning" title={view.problems.length === 1 ? 'One thing needs a look' : `${view.problems.length} things need a look`}>
-          <ul className="list-disc space-y-0.5 pl-4">{view.problems.map((problem) => <li key={problem}>{problem}</li>)}</ul>
+      {visibleProblems.length > 0 && (
+        <Callout tone="warning" title={visibleProblems.length === 1 ? 'One thing needs a look' : `${visibleProblems.length} things need a look`}>
+          <ul className="list-disc space-y-0.5 pl-4">{visibleProblems.map((problem) => <li key={problem}>{problem}</li>)}</ul>
         </Callout>
       )}
 
@@ -91,7 +95,7 @@ export function SoundLibraryTab({ onOpenSettings }: { onOpenSettings: () => void
       </p>
 
       <SfxPanel sfx={view.sfx} playing={audio.playing} onToggle={audio.toggle} onRemove={(sound) => askRemove('sfx', sound.id, sound.name)} />
-      <FreesoundPanel keySaved={view.freesoundKeySaved} onOpenSettings={onOpenSettings} onLibrary={apply} />
+      <FreesoundPanel keySaved={view.freesoundKeySaved} keyUnreadable={view.freesoundKeyUnreadable} onOpenSettings={onOpenSettings} onLibrary={apply} />
       <MusicPanel
         music={view.music}
         playing={audio.playing}
@@ -224,8 +228,9 @@ function secondsOrNull(text: string): number | null {
   return Number.isFinite(number) && number >= 0 ? number : NaN
 }
 
-function FreesoundPanel({ keySaved, onOpenSettings, onLibrary }: {
+function FreesoundPanel({ keySaved, keyUnreadable = false, onOpenSettings, onLibrary }: {
   keySaved: boolean
+  keyUnreadable?: boolean
   onOpenSettings: () => void
   onLibrary: (view: SoundLibraryView) => void
 }): React.JSX.Element {
@@ -284,10 +289,12 @@ function FreesoundPanel({ keySaved, onOpenSettings, onLibrary }: {
         <Callout
           tone="warning"
           className="mt-3"
-          title="Add your Freesound key first"
+          title={keyUnreadable ? 'Freesound key couldn’t be unlocked' : 'Add your Freesound key first'}
           action={<Button size="sm" icon={<Settings className="h-3.5 w-3.5" />} onClick={onOpenSettings}>Open Long-form Settings</Button>}
         >
-          Searching needs a Freesound API key. Save one in Long-form Settings, under Freesound.
+          {keyUnreadable
+            ? 'Your saved Freesound key couldn’t be unlocked on this computer. Unlock your keychain, or replace or remove it in Long-form Settings, under Freesound.'
+            : 'Searching needs a Freesound API key. Save one in Long-form Settings, under Freesound.'}
         </Callout>
       ) : (
         <>

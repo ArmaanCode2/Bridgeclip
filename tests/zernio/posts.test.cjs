@@ -583,6 +583,7 @@ async function withPosting(fn, { clip = {}, mockOptions = {} } = {}) {
       export * as posts from './src/main/zernio/posts'
       export * as settings from './src/main/settings-store'
       export * as service from './src/main/zernio/service'
+      export * as client from './src/main/zernio/client'
     `, { electron })
     main.settings.replaceApiKey('zernioApiKey', KEY)
     main.settings.savePublicSettings({ outputDirectory: library, pythonPath: 'python3',  })
@@ -939,6 +940,36 @@ test('after a failed post or a 4xx, trying again keeps the upload but sends a ne
   assert.equal(seen.length, 2)
   assert.notEqual(seen[0], seen[1])
   assert.equal(posting.state.uploads.length, 2, 'a new attempt uploads once and reuses it for the retry')
+}))
+
+test('after an uncertain 5xx, a local 429 or a 4xx keeps the persisted x-request-id for replay (BUG-002)', () => withPosting(async ({ mock, main, publish, userData }) => {
+  // Attempt 0 gets 500 while also exhausting the shared API rate-limit window, so retry 1 hits
+  // throwIfRateLimited() inside createWithRetry with uncertain === true (local unmarked 429).
+  const resetAt = String(Math.floor(Date.now() / 1000) + 60)
+  mock.failNext('POST', '/api/v1/posts', 500, { error: 'boom' }, { 'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': resetAt })
+  await assert.rejects(publish({ attemptId: 'attempt-0002-429' }), /request limit/)
+  const journalFile = attemptPath(userData)
+  const first = JSON.parse(fs.readFileSync(journalFile, 'utf8')).attempts.find(([id]) => id === 'attempt-0002-429')[1]
+  assert.ok(first.requestId, 'request id must stay persisted after 500 followed by local 429')
+  assert.ok(first.payloadKey, 'payloadKey must stay persisted after 500 followed by local 429')
+  assert.ok(first.requestStartedAt, 'request start time must stay persisted after 500 followed by local 429')
+
+  // Lift the local rate-limit cooldown without resetting the workspace, then simulate an unmarked 403 during replay.
+  main.client.resetRateLimit()
+  mock.failNext('POST', '/api/v1/posts', 403, { error: 'Forbidden', code: 'insufficient_permissions' })
+  await assert.rejects(publish({ attemptId: 'attempt-0002-429' }), /isn't allowed/)
+  const after403 = JSON.parse(fs.readFileSync(journalFile, 'utf8')).attempts.find(([id]) => id === 'attempt-0002-429')[1]
+  assert.equal(after403.requestId, first.requestId, '4xx during replay must not drop an uncertain request id')
+  assert.equal(after403.payloadKey, first.payloadKey, '4xx during replay must preserve payloadKey')
+  assert.equal(after403.requestStartedAt, first.requestStartedAt)
+
+  // A confirmed 409 duplicate clears the request id so editing the caption can start a new request.
+  mock.failNext('POST', '/api/v1/posts', 409, { error: 'Duplicate post', code: 'duplicate_post' })
+  const dup = await publish({ attemptId: 'attempt-0002-429' })
+  assert.equal(dup.outcome, 'duplicate')
+  const after409 = JSON.parse(fs.readFileSync(journalFile, 'utf8')).attempts.find(([id]) => id === 'attempt-0002-429')[1]
+  assert.equal(after409.requestId, null, 'confirmed 409 duplicate clears the request id')
+  assert.equal(after409.requestStartedAt, null)
 }))
 
 test('schedule, refresh, reschedule and cancel; history follows Zernio', () => withPosting(async ({ mock, posting, main, accounts, publish }) => {

@@ -1,11 +1,15 @@
 import socket
 from unittest.mock import patch
 
-from clip_engine.network_policy import public_source_url
+from clip_engine.network_policy import _public_socket_address, public_source_url, resolve_public_destination
 
 
 def _answer(address):
     return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, 443))]
+
+
+def _answer6(address):
+    return [(socket.AF_INET6, socket.SOCK_STREAM, 6, "", (address, 443, 0, 0))]
 
 
 def test_public_media_url_requires_global_resolved_destination():
@@ -17,6 +21,55 @@ def test_public_media_url_requires_global_resolved_destination():
     with patch("clip_engine.network_policy.socket.getaddrinfo", return_value=_answer("127.0.0.1")):
         assert not public_source_url("https://video.example.com/movie.mp4")
     assert not public_source_url("http://localhost/private")
+
+
+def test_nat64_and_mapped_non_public_ipv6_destinations_are_rejected():
+    import pytest
+
+    blocked = (
+        "64:ff9b::127.0.0.1",
+        "64:ff9b::169.254.169.254",
+        "64:ff9b::10.0.0.1",
+        "64:ff9b::192.168.1.1",
+        "64:ff9b::0.0.0.0",
+        "64:ff9b::224.0.0.1",
+        "64:ff9b::192.88.99.1",
+        "64:ff9b:1::127.0.0.1",
+        "64:ff9b:1:1::10.0.0.1",
+        "::ffff:127.0.0.1",
+        "::ffff:169.254.169.254",
+        "::ffff:8.8.8.8",
+        "::ffff:224.0.0.1",
+        "::ffff:192.88.99.1",
+        "::127.0.0.1",
+        "::8.8.8.8",
+        "ff02::1",
+        "fe80::1%eth0",
+        "64:ff9b::8.8.8.8%eth0",
+    )
+    from types import SimpleNamespace
+    sock = SimpleNamespace(family=socket.AF_INET6, type=socket.SOCK_STREAM, proto=0)
+    for addr in blocked:
+        with patch("clip_engine.network_policy.socket.getaddrinfo", return_value=_answer6(addr)):
+            with pytest.raises(ValueError):
+                resolve_public_destination("https://video.example.com/movie.mp4")
+            with pytest.raises(OSError):
+                _public_socket_address(sock, ("video.example.com", 443))
+        with pytest.raises(OSError):
+            _public_socket_address(sock, (addr, 443, 0, 0))
+    scoped = [(socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("2606:4700:4700::1111", 443, 0, 2))]
+    with patch("clip_engine.network_policy.socket.getaddrinfo", return_value=scoped):
+        with pytest.raises(ValueError):
+            resolve_public_destination("https://video.example.com/movie.mp4")
+        with pytest.raises(OSError):
+            _public_socket_address(sock, ("video.example.com", 443))
+    with pytest.raises(OSError):
+        _public_socket_address(sock, ("2606:4700:4700::1111", 443, 0, 2))
+    for addr in ("64:ff9b::8.8.8.8", "2606:4700:4700::1111"):
+        with patch("clip_engine.network_policy.socket.getaddrinfo", return_value=_answer6(addr)):
+            assert public_source_url("https://video.example.com/movie.mp4")
+            assert _public_socket_address(sock, ("video.example.com", 443))[0] == addr
+        assert _public_socket_address(sock, (addr, 443, 0, 0))[0] == addr
 
 
 def test_youtube_detection_uses_hostname_not_text_in_path():

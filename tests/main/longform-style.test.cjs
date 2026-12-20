@@ -204,9 +204,9 @@ test('a failed go-back after a rename that only changed letter case puts the fil
     fs.rmSync(path.join(folder, 'zz.txt'))
     assert.equal(await app.versions.recordVersion(folder, 'renamed'), 1)
     // Back to the start: writing zz.txt fails, after hero.png has been handled.
-    hooks.copyFile = (source, target) => {
-      if (path.basename(target) === 'zz.txt') throw inUse()
-      return require('node:fs/promises').copyFile(source, target)
+    hooks.copyFile = (source, target, ...rest) => {
+      if (path.basename(source) === 'zz.txt') throw inUse()
+      return require('node:fs/promises').copyFile(source, target, ...rest)
     }
     await assert.rejects(app.versions.restoreVersion(folder, 0), /zz\.txt is open in another program/)
     const names = fs.readdirSync(folder).filter((name) => /\.(png|txt)$/i.test(name))
@@ -608,5 +608,185 @@ test('an unreadable chat file that can’t be moved aside is never written over'
     }
     assert.throws(() => app.chat.setStyleSkills('stuck', []), /can’t be read/)
     assert.equal(fs.readFileSync(file, 'utf8'), '{not json')
+  } finally { await cleanup() }
+})
+
+const dirLinkType = process.platform === 'win32' ? 'junction' : 'dir'
+
+function makeFileSymlinkOrNull(target, link) {
+  try {
+    fs.symlinkSync(target, link, 'file')
+    return true
+  } catch (err) {
+    if (err && (err.code === 'EPERM' || err.code === 'EACCES')) return false
+    throw err
+  }
+}
+
+test('restoring a version refuses a dangling symlink directory pointing outside the style (BUG-004)', async () => {
+  const { app, dir, storage, cleanup } = workspace()
+  try {
+    app.chat.createStyle('dangle', 'Dangle')
+    const folder = path.join(storage, 'styles', 'dangle')
+    const nested = path.join(folder, 'assets', 'sub')
+    fs.mkdirSync(nested, { recursive: true })
+    fs.writeFileSync(path.join(nested, 'theme.json'), '{"ok":true}')
+    await app.versions.ensureBaseline(folder)
+    fs.rmSync(path.join(folder, 'assets'), { recursive: true, force: true })
+    await app.versions.recordVersion(folder, 'removed assets')
+
+    const outside = path.join(dir, 'outside-target')
+    fs.mkdirSync(outside, { recursive: true })
+    fs.symlinkSync(outside, path.join(folder, 'assets'), dirLinkType)
+    fs.rmSync(outside, { recursive: true, force: true })
+
+    await assert.rejects(app.versions.restoreVersion(folder, 0), /link/i)
+    assert.equal(fs.existsSync(path.join(outside, 'sub', 'theme.json')), false)
+  } finally { await cleanup() }
+})
+
+test('restoring a version never follows a symlink file outside the style (BUG-004)', async () => {
+  const realFs = require('node:fs')
+  const { app, dir: workDir, storage: workStorage, cleanup } = workspace(null, null)
+  try {
+    app.chat.createStyle('symfile', 'Symfile')
+    const folder = path.join(workStorage, 'styles', 'symfile')
+    const targetFile = path.join(folder, 'palette.json')
+    fs.writeFileSync(targetFile, '{"v":0}')
+    await app.versions.ensureBaseline(folder)
+    fs.rmSync(targetFile)
+    await app.versions.recordVersion(folder, 'deleted palette')
+
+    const sentinel = path.join(workDir, 'sentinel.txt')
+    fs.writeFileSync(sentinel, 'KEEP-ME')
+    if (makeFileSymlinkOrNull(sentinel, targetFile)) {
+      await assert.rejects(app.versions.restoreVersion(folder, 0), /link/i)
+      assert.equal(realFs.readFileSync(sentinel, 'utf8'), 'KEEP-ME')
+    } else {
+      // Unprivileged Windows without Developer Mode: simulate a symlink entry via lstatSync.
+      const wrappedFs = {
+        ...realFs,
+        lstatSync: (p, opts) => {
+          if (path.resolve(p) === path.resolve(targetFile)) {
+            return { isSymbolicLink: () => true, isFile: () => false, isDirectory: () => false, size: 0, mtimeMs: 0 }
+          }
+          return realFs.lstatSync(p, opts)
+        }
+      }
+      const envBefore = process.env.ARMAAN_LONGFORM_ROOT
+      process.env.ARMAAN_LONGFORM_ROOT = workStorage
+      const { electron } = fakeElectron(workDir)
+      const mocked = loadMain("export * as versions from './src/main/longform/style-versions'", { electron, fs: wrappedFs })
+      try {
+        await assert.rejects(mocked.versions.restoreVersion(folder, 0), /link/i)
+      } finally {
+        if (envBefore === undefined) delete process.env.ARMAAN_LONGFORM_ROOT
+        else process.env.ARMAAN_LONGFORM_ROOT = envBefore
+      }
+    }
+  } finally { await cleanup() }
+})
+
+test('pruning old versions never writes or deletes through a symlink in baseline (BUG-004)', async () => {
+  const { app, dir, storage, cleanup } = workspace()
+  try {
+    app.chat.createStyle('prunesym', 'Prunesym')
+    const folder = path.join(storage, 'styles', 'prunesym')
+    await app.versions.ensureBaseline(folder)
+    const outside = path.join(dir, 'outside-baseline')
+    fs.mkdirSync(outside, { recursive: true })
+    const sentinel = path.join(outside, 'note.txt')
+    fs.writeFileSync(sentinel, 'OUTSIDE')
+
+    // v1 deletes sub/note.txt; v2 writes sub/note.txt; v3..v31 force v1 and v2 to prune.
+    fs.mkdirSync(path.join(folder, 'sub'), { recursive: true })
+    fs.writeFileSync(path.join(folder, 'sub', 'note.txt'), 'v1')
+    const t1 = new Date(Date.now() + 1000)
+    fs.utimesSync(path.join(folder, 'sub', 'note.txt'), t1, t1)
+    await app.versions.recordVersion(folder, 'round 1')
+
+    fs.rmSync(path.join(folder, 'sub'), { recursive: true, force: true })
+    await app.versions.recordVersion(folder, 'round 2')
+
+    const baseSub = path.join(folder, '.versions', 'baseline', 'sub')
+    fs.mkdirSync(path.dirname(baseSub), { recursive: true })
+    fs.symlinkSync(outside, baseSub, dirLinkType)
+
+    for (let n = 3; n <= 32; n++) {
+      fs.writeFileSync(path.join(folder, 'frame.md'), `round ${n}`)
+      const time = new Date(Date.now() + n * 1000)
+      fs.utimesSync(path.join(folder, 'frame.md'), time, time)
+      await app.versions.recordVersion(folder, `round ${n}`)
+    }
+    assert.equal(fs.readFileSync(sentinel, 'utf8'), 'OUTSIDE')
+  } finally { await cleanup() }
+})
+
+test('putBack never follows a symlink placed during rollback (BUG-004)', async () => {
+  const { hooks, wrapped } = hookedPromises()
+  const { app, dir, storage, cleanup } = workspace(null, wrapped)
+  try {
+    app.chat.createStyle('rollsym', 'Rollsym')
+    const folder = path.join(storage, 'styles', 'rollsym')
+    fs.mkdirSync(path.join(folder, 'sub'), { recursive: true })
+    fs.writeFileSync(path.join(folder, 'sub', 'a.txt'), 'v0 a')
+    fs.writeFileSync(path.join(folder, 'z.txt'), 'v0 z')
+    await app.versions.ensureBaseline(folder)
+    // Modify both sub/a.txt and z.txt so sub/a.txt is restored first (and added to `changed`),
+    // then failing on z.txt replaces `sub` with a symlink before putBack runs.
+    fs.writeFileSync(path.join(folder, 'sub', 'a.txt'), 'v1 a')
+    fs.writeFileSync(path.join(folder, 'z.txt'), 'v1 z')
+    const t1 = new Date(Date.now() + 1000)
+    fs.utimesSync(path.join(folder, 'sub', 'a.txt'), t1, t1)
+    fs.utimesSync(path.join(folder, 'z.txt'), t1, t1)
+    await app.versions.recordVersion(folder, 'v1')
+
+    const outside = path.join(dir, 'outside-rollback')
+    fs.mkdirSync(outside, { recursive: true })
+    const sentinel = path.join(outside, 'a.txt')
+    fs.writeFileSync(sentinel, 'SAFE')
+
+    let replaced = false
+    hooks.copyFile = (source, target, ...rest) => {
+      if (path.basename(source) === 'z.txt' && !replaced) {
+        replaced = true
+        fs.rmSync(path.join(folder, 'sub'), { recursive: true, force: true })
+        fs.symlinkSync(outside, path.join(folder, 'sub'), dirLinkType)
+        throw inUse()
+      }
+      return require('node:fs/promises').copyFile(source, target, ...rest)
+    }
+    await assert.rejects(app.versions.restoreVersion(folder, 0), /stopped partway/)
+    assert.equal(replaced, true)
+    assert.equal(fs.readFileSync(sentinel, 'utf8'), 'SAFE')
+  } finally { await cleanup() }
+})
+
+test('ensureBaseline refuses a symlinked .versions folder and restore refuses links before recording a version (BUG-004)', async () => {
+  const { app, dir, storage, cleanup } = workspace()
+  try {
+    app.chat.createStyle('vsym', 'Vsym')
+    const folder = path.join(storage, 'styles', 'vsym')
+    const outside = path.join(dir, 'outside-versions')
+    const outsideBase = path.join(outside, 'baseline')
+    fs.mkdirSync(outsideBase, { recursive: true })
+    fs.writeFileSync(path.join(outsideBase, 'keep.txt'), 'KEEP')
+    fs.symlinkSync(outside, path.join(folder, '.versions'), dirLinkType)
+    await assert.rejects(app.versions.ensureBaseline(folder), /link/i)
+    assert.equal(fs.readFileSync(path.join(outsideBase, 'keep.txt'), 'utf8'), 'KEEP')
+
+    // restoreVersion refuses a symlink destination before recording phantom deletions in a new version.
+    app.chat.createStyle('prerefuse', 'Prerefuse')
+    const preFolder = path.join(storage, 'styles', 'prerefuse')
+    fs.mkdirSync(path.join(preFolder, 'assets'), { recursive: true })
+    fs.writeFileSync(path.join(preFolder, 'assets', 'bg.png'), 'bg')
+    await app.versions.ensureBaseline(preFolder)
+    fs.rmSync(path.join(preFolder, 'assets'), { recursive: true, force: true })
+    const outAssets = path.join(dir, 'outside-assets')
+    fs.mkdirSync(outAssets, { recursive: true })
+    fs.symlinkSync(outAssets, path.join(preFolder, 'assets'), dirLinkType)
+    const before = app.versions.styleVersions(preFolder).versions.length
+    await assert.rejects(app.versions.restoreVersion(preFolder, 0), /link/i)
+    assert.equal(app.versions.styleVersions(preFolder).versions.length, before, 'must not record a version before rejecting')
   } finally { await cleanup() }
 })

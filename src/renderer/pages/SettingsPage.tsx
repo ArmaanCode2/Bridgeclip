@@ -32,7 +32,7 @@ import { Select } from '../components/ui/Select'
 import { WEBCAM_LOCATIONS, WEBCAM_LOCATION_LABELS, type WebcamLocation } from '../../shared/framing'
 import { SettingRow } from '../components/ui/SettingRow'
 
-type SectionId = 'keys' | 'assistant' | 'jev' | 'vocabulary' | 'picking' | 'framing' | 'output' | 'system' | 'about'
+type SectionId = 'keys' | 'assistant' | 'jev' | 'gemini-decision' | 'vocabulary' | 'picking' | 'framing' | 'output' | 'system' | 'about'
 type SectionTone = 'success' | 'warning' | 'danger' | 'idle'
 
 /** `showUpdates` changes each time Help → Check for Updates… asks for the Updates row. */
@@ -41,6 +41,7 @@ export function SettingsPage({ showUpdates = 0 }: { showUpdates?: number }): Rea
     outputDirectory, pythonPath, customVocabulary, openrouterConfigured, zernioConfigured,
     geminiConfigured, aiProvider, openaiCompatibleUrl, openaiCompatibleModel,
     transcriptionSource, localWhisperMode, localWhisperUrl, transcriptionEndpointUrl, transcriptionEndpointModel,
+    geminiDecisionReview,
     webcamPosition, webcamLocation, screenFraming, videoEncoder, clipJudge, chatMomentChecks, listenForReactions,
     saving, save, toolStatus, toolError, checkTools, checkingTools
   } = useSettingsStore()
@@ -87,7 +88,7 @@ export function SettingsPage({ showUpdates = 0 }: { showUpdates?: number }): Rea
   const toolsMissing = tools.filter((row) => !row.optional && row.ok === false).length
   const setupInput = {
     aiProvider, openrouterConfigured, geminiConfigured, openaiCompatibleUrl, openaiCompatibleModel, transcriptionSource, localWhisperMode, localWhisperUrl,
-    transcriptionEndpointUrl, transcriptionEndpointModel
+    transcriptionEndpointUrl, transcriptionEndpointModel, geminiDecisionReview
   }
   const activeAiConfigured = aiReady(setupInput)
   const transcriptionConfigured = transcriptionReady(setupInput)
@@ -99,6 +100,7 @@ export function SettingsPage({ showUpdates = 0 }: { showUpdates?: number }): Rea
     { id: 'keys', label: 'AI & transcription', icon: <KeyRound />, tone: keysMissing ? 'warning' : 'success' },
     { id: 'assistant', label: 'Assistant', icon: <Sparkles />, tone: assistantConnected ? 'success' : 'idle' },
     { id: 'jev', label: 'TypeSafe Jev', icon: <SlidersHorizontal />, tone: 'idle' },
+    { id: 'gemini-decision', label: 'Gemini Decision', icon: <KeyRound />, tone: geminiDecisionReview === 'on' ? (geminiConfigured ? 'success' : 'warning') : 'idle' },
     { id: 'vocabulary', label: 'Vocabulary', icon: <BookA />, tone: 'idle' },
     { id: 'picking', label: 'Clip picking', icon: <Gavel />, tone: 'idle' },
     { id: 'framing', label: 'Framing', icon: <Crop />, tone: 'idle' },
@@ -138,6 +140,9 @@ export function SettingsPage({ showUpdates = 0 }: { showUpdates?: number }): Rea
           : transcriptionSource === 'gemini' ? 'Needs a Gemini key' : 'Needs an OpenRouter key',
       section: 'keys'
     },
+    ...(geminiDecisionReview === 'on'
+      ? [{ label: 'Gemini Decision', ok: geminiConfigured, detail: geminiConfigured ? 'Ready' : 'Needs a Gemini key', section: 'gemini-decision' as SectionId }]
+      : []),
     { label: 'Tools', ok: toolsChecked ? toolsMissing === 0 : null, detail: !toolsChecked ? (checkingTools ? 'Checking…' : 'Not checked') : toolsMissing ? `${toolsMissing} missing` : 'All installed', section: 'system', tone: 'danger' },
     { label: 'Zernio', ok: zernioConfigured, detail: zernioConfigured ? 'Posting on' : 'Optional, for posting', section: 'keys', optional: true }
   ]
@@ -248,7 +253,7 @@ export function SettingsPage({ showUpdates = 0 }: { showUpdates?: number }): Rea
 
           <JevSettings />
 
-          <GeminiDecisionSettings commit={commitProvider} />
+          <GeminiDecisionSettings commit={commitProvider} keys={keys} />
 
           <Section id="vocabulary">
             <PanelHeader

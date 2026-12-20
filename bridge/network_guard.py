@@ -61,9 +61,44 @@ def _internal_socketpair(family=socket.AF_INET, type=socket.SOCK_STREAM, proto=0
 _allowed_local_endpoints: set[tuple[str, int]] = set()
 
 
+_NAT64_WELL_KNOWN = ipaddress.IPv6Network("64:ff9b::/96")
+_NAT64_LOCAL = ipaddress.IPv6Network("64:ff9b:1::/48")
+
+
 def _unmapped(ip):
     mapped = getattr(ip, "ipv4_mapped", None)
     return mapped if mapped is not None else ip
+
+
+def _has_scope(sockaddr) -> bool:
+    return isinstance(sockaddr, tuple) and len(sockaddr) >= 4 and bool(sockaddr[3])
+
+
+def _is_public_ip(ip, numeric_scope=0) -> bool:
+    if numeric_scope or getattr(ip, "scope_id", None):
+        return False
+    if ip.version == 4:
+        a, b, c = ip.packed[0], ip.packed[1], ip.packed[2]
+        return not (
+            a == 0 or a == 10 or a == 127 or a >= 224
+            or (a == 100 and 64 <= b <= 127)
+            or (a == 169 and b == 254)
+            or (a == 172 and 16 <= b <= 31)
+            or (a == 192 and (b == 168 or b == 0 or (b == 88 and c == 99)))
+            or (a == 198 and (b == 18 or b == 19 or (b == 51 and c == 100)))
+            or (a == 203 and b == 0 and c == 113)
+        )
+    if ip in _NAT64_LOCAL:
+        return False
+    if ip in _NAT64_WELL_KNOWN:
+        return _is_public_ip(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+    g0 = int.from_bytes(ip.packed[0:2], "big")
+    g1 = int.from_bytes(ip.packed[2:4], "big")
+    if g0 < 0x2000 or g0 > 0x3FFF or g0 == 0x2002 or (g0 == 0x3FFF and g1 < 0x1000):
+        return False
+    if g0 == 0x2001:
+        return g1 >= 0x0200 and g1 != 0x0DB8
+    return True
 
 
 def _is_allowable_local(ip) -> bool:
@@ -135,8 +170,10 @@ def init_allowed_endpoints_from_env() -> None:
 
 
 def _is_allowed(ip_text: str, port) -> bool:
+    if "%" in ip_text:
+        return False
     try:
-        ip = ipaddress.ip_address(ip_text.split("%")[0])
+        ip = ipaddress.ip_address(ip_text)
     except ValueError:
         return False
     return (str(ip), port) in _allowed_local_endpoints or (str(_unmapped(ip)), port) in _allowed_local_endpoints
@@ -148,13 +185,19 @@ def _public_address(sock: socket.socket, address):
     if not isinstance(address, tuple) or len(address) < 2:
         raise OSError("Network destination is invalid")
     host, port = address[:2]
+    scope = address[3] if len(address) >= 4 else 0
+    if scope or (isinstance(host, str) and "%" in host):
+        raise OSError("Local network destinations are not allowed")
     try:
         ip = ipaddress.ip_address(host)
-        if ip.is_global or _is_allowed(str(ip), port):
+    except ValueError:
+        ip = None
+    if ip is not None:
+        if _is_public_ip(ip, scope):
+            return address
+        if not scope and not getattr(ip, "scope_id", None) and _is_allowed(str(ip), port):
             return address
         raise OSError("Local network destinations are not allowed")
-    except ValueError:
-        pass
 
     results = socket.getaddrinfo(host, port, sock.family, sock.type, sock.proto)
     if not results:
@@ -162,7 +205,16 @@ def _public_address(sock: socket.socket, address):
     # Every address the name resolves to must be public or an allowed endpoint,
     # so a name that also points at the local network cannot be used to reach it.
     for result in results:
-        if not ipaddress.ip_address(result[4][0].split("%")[0]).is_global and not _is_allowed(result[4][0], port):
+        sockaddr = result[4]
+        raw_ip = sockaddr[0]
+        ans_scope = sockaddr[3] if len(sockaddr) >= 4 else 0
+        if "%" in raw_ip or ans_scope:
+            raise OSError("Local network destinations are not allowed")
+        try:
+            ans_ip = ipaddress.ip_address(raw_ip)
+        except ValueError as exc:
+            raise OSError("Network destination is invalid") from exc
+        if not _is_public_ip(ans_ip, ans_scope) and not _is_allowed(raw_ip, port):
             raise OSError("Local network destinations are not allowed")
     return results[0][4]
 

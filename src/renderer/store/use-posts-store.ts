@@ -40,6 +40,8 @@ interface PostsState {
   clearActionError: (id: string) => void
   /** Another Zernio workspace: its posts, and so their messages, are gone. */
   resetActionErrors: () => void
+  /** Drops all cached posts, errors, busy flags and in-flight responses on Zernio workspace reset. */
+  reset: (configured?: boolean) => void
 }
 
 function titleOf(posts: readonly PostRecord[], id: string): string | null {
@@ -56,14 +58,18 @@ function withoutKey<T>(record: Record<string, T>, key: string): Record<string, T
 let refreshRequest: Promise<void> | null = null
 // Older list responses must not replace a post created or changed while they ran.
 let postsRevision = 0
+// Bumped on Zernio workspace reset so in-flight responses from the previous key never apply.
+let workspaceGeneration = 0
 
 export const usePostsStore = create<PostsState>((set, get) => {
   const run = async (id: string, action: PostAction, task: () => Promise<PostRecord[]>, fallback: string): Promise<boolean> => {
     if (get().busy[id]) return false
     set((state) => ({ busy: { ...state.busy, [id]: action }, error: null }))
     const startedAtRevision = postsRevision
+    const startedAtGeneration = workspaceGeneration
     try {
       const posts = await task()
+      if (workspaceGeneration !== startedAtGeneration) return false
       if (postsRevision === startedAtRevision) {
         set({ posts })
       } else {
@@ -78,22 +84,25 @@ export const usePostsStore = create<PostsState>((set, get) => {
       set((state) => ({ actionErrors: withoutKey(state.actionErrors, id) }))
       return true
     } catch (err) {
+      if (workspaceGeneration !== startedAtGeneration) return false
       set((state) => ({ actionErrors: { ...state.actionErrors, [id]: { action, title: titleOf(state.posts, id), message: errorMessage(err, fallback) } } }))
       // The action may have changed the post (e.g. it published meanwhile).
       const failedAtRevision = postsRevision
       getApi().zernio.posts.list().then((posts) => {
-        if (postsRevision === failedAtRevision) {
+        if (workspaceGeneration === startedAtGeneration && postsRevision === failedAtRevision) {
           set({ posts })
           postsRevision += 1
         }
       }).catch(() => {})
       return false
     } finally {
-      set((state) => {
-        const busy = { ...state.busy }
-        delete busy[id]
-        return { busy }
-      })
+      if (workspaceGeneration === startedAtGeneration) {
+        set((state) => {
+          const busy = { ...state.busy }
+          delete busy[id]
+          return { busy }
+        })
+      }
     }
   }
 
@@ -107,13 +116,16 @@ export const usePostsStore = create<PostsState>((set, get) => {
 
     load: async () => {
       const startedAtRevision = postsRevision
+      const startedAtGeneration = workspaceGeneration
       try {
         const posts = await getApi().zernio.posts.list()
+        if (workspaceGeneration !== startedAtGeneration) return
         if (postsRevision === startedAtRevision) {
           set({ posts, loaded: true, error: null })
           postsRevision += 1
         } else set({ loaded: true })
       } catch (err) {
+        if (workspaceGeneration !== startedAtGeneration) return
         if (postsRevision === startedAtRevision) set({ loaded: true, error: errorMessage(err, 'Could not read your post history.') })
         else set({ loaded: true })
       }
@@ -124,17 +136,22 @@ export const usePostsStore = create<PostsState>((set, get) => {
       refreshRequest ??= (async () => {
         set({ refreshing: true })
         const startedAtRevision = postsRevision
+        const startedAtGeneration = workspaceGeneration
         try {
           const result = await getApi().zernio.posts.refresh(force)
+          if (workspaceGeneration !== startedAtGeneration) return
           if (postsRevision === startedAtRevision) {
             set({ posts: result.posts, loaded: true, error: result.error })
             postsRevision += 1
           } else set({ loaded: true })
         } catch (err) {
+          if (workspaceGeneration !== startedAtGeneration) return
           if (postsRevision === startedAtRevision) set({ error: errorMessage(err, 'Could not refresh your posts.') })
         } finally {
-          set({ refreshing: false })
-          refreshRequest = null
+          if (workspaceGeneration === startedAtGeneration) {
+            set({ refreshing: false })
+            refreshRequest = null
+          }
         }
       })()
       return refreshRequest
@@ -156,16 +173,29 @@ export const usePostsStore = create<PostsState>((set, get) => {
     },
 
     open: (id, targetIndex) => {
+      const startedAtGeneration = workspaceGeneration
       getApi().zernio.posts.open(id, targetIndex).then(
-        () => set((state) => ({ actionErrors: withoutKey(state.actionErrors, id) })),
-        (err) => set((state) => ({
-          actionErrors: { ...state.actionErrors, [id]: { action: 'open', title: titleOf(state.posts, id), message: errorMessage(err, 'Could not open the post.') } }
-        }))
+        () => {
+          if (workspaceGeneration === startedAtGeneration) set((state) => ({ actionErrors: withoutKey(state.actionErrors, id) }))
+        },
+        (err) => {
+          if (workspaceGeneration !== startedAtGeneration) return
+          set((state) => ({
+            actionErrors: { ...state.actionErrors, [id]: { action: 'open', title: titleOf(state.posts, id), message: errorMessage(err, 'Could not open the post.') } }
+          }))
+        }
       )
     },
 
     clearError: () => set({ error: null }),
     clearActionError: (id) => set((state) => ({ actionErrors: withoutKey(state.actionErrors, id) })),
-    resetActionErrors: () => set({ actionErrors: {} })
+    resetActionErrors: () => set({ actionErrors: {} }),
+    reset: (configured) => {
+      workspaceGeneration += 1
+      postsRevision += 1
+      refreshRequest = null
+      set({ posts: [], loaded: false, refreshing: false, error: null, actionErrors: {}, busy: {} })
+      if (configured) void get().load()
+    }
   }
 })

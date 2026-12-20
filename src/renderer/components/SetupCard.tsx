@@ -2,7 +2,9 @@ import { useRef, useState } from 'react'
 import { KeyRound, ShieldCheck, Wrench } from 'lucide-react'
 import { useSettingsStore, useSetupState } from '../store/use-settings-store'
 import { useApiKeyDrafts } from '../hooks/use-api-key-drafts'
+import { PROVIDER_LINKS } from '../config/brand'
 import { cn, errorMessage } from '../lib/utils'
+import { ApiKeyInput } from './ApiKeyInput'
 import { ProviderFields, ProviderPicker, TranscriptionSettings, type CommitSettings } from './ProviderSetup'
 import { Button } from './ui/Button'
 import { IconTile } from './ui/IconTile'
@@ -15,6 +17,9 @@ import { IconTile } from './ui/IconTile'
 export function SetupCard({ onOpenSettings, className }: { onOpenSettings: () => void; className?: string }): React.JSX.Element | null {
   const { gaps, toolsOk } = useSetupState()
   const aiProvider = useSettingsStore((s) => s.aiProvider)
+  const transcriptionSource = useSettingsStore((s) => s.transcriptionSource)
+  const geminiDecisionReview = useSettingsStore((s) => s.geminiDecisionReview)
+  const geminiConfigured = useSettingsStore((s) => s.geminiConfigured)
   // The Claude and Google plans need no key, so choosing one can finish setup on the spot. The card stays open
   // until Done, so its model, sign-in and the move to Local Whisper can be seen.
   const shown = useRef(false)
@@ -79,6 +84,25 @@ export function SetupCard({ onOpenSettings, className }: { onOpenSettings: () =>
           <div className="border-t border-white/[0.06] pt-3">
             <TranscriptionSettings commit={commit} keys={keys} compact />
           </div>
+          {geminiDecisionReview === 'on' && aiProvider !== 'gemini' && transcriptionSource !== 'gemini' && (
+            <div className="border-t border-white/[0.06] pt-3">
+              <p className="eyebrow mb-2 px-1">Review by Gemini Decision</p>
+              <div className="glass-tile rounded-2xl px-3 py-2.5">
+                <ApiKeyInput
+                  label="Google Gemini API key (Gemini Decision)"
+                  value={keys.drafts.geminiApiKey}
+                  configured={geminiConfigured}
+                  onChange={(v) => keys.setDraft('geminiApiKey', v)}
+                  onRemove={() => void keys.remove('geminiApiKey')}
+                  onBlur={() => void keys.persist()}
+                  problem={keys.problems.geminiApiKey}
+                  placeholder="AIzaSy…"
+                  description={geminiConfigured ? 'Saved for Review by Gemini Decision.' : 'Required while Review by Gemini Decision is on.'}
+                  getKeyUrl={PROVIDER_LINKS.gemini}
+                />
+              </div>
+            </div>
+          )}
         </div>
 
         <p className="relative flex items-center gap-1.5 px-3.5 pb-3 text-2xs text-ink-subtle">

@@ -175,7 +175,7 @@ export default function App(): React.JSX.Element {
         if (scope === 'settings') void useSettingsStore.getState().load().catch(() => {})
         if (scope === 'posts') void usePostsStore.getState().load().catch(() => {})
       }),
-      api.zernio.onReset(() => usePostsStore.getState().resetActionErrors()),
+      api.zernio.onReset(({ configured }) => usePostsStore.getState().reset(configured)),
       api.app.onNavigate(({ page: destination, runDir }) => {
         // The Assistant opening a run waits out an open dialog too, as the sidebar does (BUG-072).
         if (runDir) { if (!modalOpen()) viewLibraryRun(runDir) }

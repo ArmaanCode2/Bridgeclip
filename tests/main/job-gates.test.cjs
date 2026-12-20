@@ -141,3 +141,29 @@ test('setup gaps, readiness and labels agree for each provider and transcription
   assert.equal(describeGaps(setupGaps(input({ aiProvider: 'gemini' }))), 'Finish setup')
   for (const gap of setupGaps(input({ aiProvider: 'gemini' }))) assert.doesNotMatch(gap.message, /in Settings/, 'messages must suit the setup card as well as the job error')
 })
+
+test('Gemini Decision review adds a single gemini-key setup gap when enabled without a key (BUG-006)', () => {
+  const input = (patch) => ({
+    aiProvider: 'openrouter', openrouterConfigured: true, geminiConfigured: false, openaiCompatibleUrl: '', openaiCompatibleModel: '',
+    transcriptionSource: 'local', localWhisperMode: 'builtin', localWhisperUrl: '',
+    transcriptionEndpointUrl: '', transcriptionEndpointModel: '', ...patch
+  })
+  const gaps = setupGaps(input({ geminiDecisionReview: 'on' }))
+  assert.deepEqual(gaps.map((g) => g.id), ['gemini-key'])
+  assert.doesNotMatch(gaps[0].message, /in Settings/)
+  assert.match(gaps[0].message, /Review by Gemini Decision uses your Google Gemini API key/)
+  assert.equal(describeGaps(gaps), 'Add Gemini key')
+  // Deduplicates when Gemini AI provider or Gemini transcription already asks for the key.
+  assert.deepEqual(setupGaps(input({ aiProvider: 'gemini', geminiDecisionReview: 'on' })).map((g) => g.id), ['gemini-key'])
+  assert.deepEqual(setupGaps(input({ transcriptionSource: 'gemini', geminiDecisionReview: 'on' })).map((g) => g.id), ['gemini-key'])
+  assert.deepEqual(setupGaps(input({ geminiDecisionReview: 'on', geminiConfigured: true })), [])
+  assert.deepEqual(setupGaps(input({ geminiDecisionReview: 'off' })), [])
+  // gateJobStart respects all three Decision model options and transcribes: false.
+  for (const geminiDecisionModel of ['gemini-decision-1', 'gemini-decision-2', 'both']) {
+    assert.equal(gateJobStart(settings({ geminiApiKey: 'AIza', geminiDecisionReview: 'on', geminiDecisionModel }), { workflow: 'automatic' }).ok, true, geminiDecisionModel)
+  }
+  const skipped = gateJobStart(settings({ geminiApiKey: '', geminiDecisionReview: 'on' }), { workflow: 'automatic' }, { transcribes: false })
+  assert.equal(skipped.ok, false)
+  assert.equal(skipped.missing, 'gemini-key')
+  assert.match(skipped.error, /Review by Gemini Decision uses your Google Gemini API key/)
+})

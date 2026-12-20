@@ -183,6 +183,7 @@ export interface SoundLibraryView {
   sfx: LibrarySound[]
   music: MusicTrack[]
   freesoundKeySaved: boolean
+  freesoundKeyUnreadable?: boolean
   problems: string[]
 }
 

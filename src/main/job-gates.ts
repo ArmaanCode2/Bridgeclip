@@ -46,7 +46,8 @@ export function setupInputFromSettings(settings: JobGateSettings): ProviderSetup
     localWhisperMode: settings.localWhisperMode,
     localWhisperUrl: settings.localWhisperUrl,
     transcriptionEndpointUrl: settings.transcriptionEndpointUrl ?? '',
-    transcriptionEndpointModel: settings.transcriptionEndpointModel ?? ''
+    transcriptionEndpointModel: settings.transcriptionEndpointModel ?? '',
+    geminiDecisionReview: settings.geminiDecisionReview
   }
 }
 
@@ -72,14 +73,6 @@ export function gateJobStart(settings: JobGateSettings, request: JobGateRequest,
       ? 'OpenRouter API key is required for AI clip planning. Go to Settings to add it.'
       : `${gap.message} Open Settings to finish setup.`
     return { ok: false, error, missing: gap.id }
-  }
-  // Gemini Decision reviews every run's clips when it is on (after Jev where Jev runs, alone otherwise), with the Gemini key.
-  if (settings.geminiDecisionReview === 'on' && !settings.geminiApiKey) {
-    return {
-      ok: false,
-      missing: 'gemini-key',
-      error: 'Review by Gemini Decision uses your Google Gemini API key. Add it in Settings → AI & transcription, or turn the review off.'
-    }
   }
   const openrouter = settings.aiProvider === 'openrouter'
   const requested: ClippingMode = request.clippingMode === 'economy' || request.clippingMode === 'advanced' ? request.clippingMode : 'quality'

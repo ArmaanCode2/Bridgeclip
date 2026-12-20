@@ -121,6 +121,9 @@ export async function checkSkills(settings: LongformSettings): Promise<LongformS
     if (settings.freesoundKey) {
       lines = lines.filter((line) => !line.text.includes('FREESOUND_API_KEY'))
       lines.push({ level: 'READY', text: 'sound effects: Freesound key saved in BridgeClip.' })
+    } else if (settings.freesoundKeyUnreadable) {
+      lines = lines.filter((line) => !line.text.includes('FREESOUND_API_KEY'))
+      lines.push({ level: 'LIMITED', text: 'sound effects: the saved Freesound key could not be unlocked. Unlock your keychain, or replace or remove it in Long-form Settings → Freesound.' })
     }
     if (!copiesMatch) {
       lines.push({ level: 'LIMITED', text: 'agy tasks: the skill copies in ~/.gemini have a different VERSION. Copy the skill folder there again.' })

@@ -553,6 +553,54 @@ test('a failed post action keeps its message through later refreshes, one messag
     // Another Zernio workspace's posts are gone, and so are their messages.
     usePostsStore.getState().resetActionErrors()
     assert.deepEqual(usePostsStore.getState().actionErrors, {})
+
+    // Switching Zernio workspace clears posts, errors, busy flags and drops stale in-flight results (BUG-007).
+    let staleLoadResolve, staleRefreshResolve, staleRunResolve
+    const listQueue = []
+    api.list = () => new Promise((resolve) => { listQueue.push(resolve) })
+    api.refresh = () => new Promise((resolve) => { staleRefreshResolve = resolve })
+    api.retry = () => new Promise((resolve) => { staleRunResolve = resolve })
+    usePostsStore.setState({
+      posts: [failedPost('old-post', 'Old workspace clip')],
+      loaded: true,
+      error: 'Old error',
+      actionErrors: { 'old-post': { action: 'retry', title: 'Old workspace clip', message: 'Old failure' } },
+      busy: {}
+    })
+    const oldLoad = usePostsStore.getState().load()
+    const oldRefresh = usePostsStore.getState().refresh(true)
+    const oldRun = usePostsStore.getState().retry('old-post')
+    staleLoadResolve = listQueue.shift()
+    // Bump postsRevision via upsert before reset so the stale run would otherwise take its else-splice branch.
+    usePostsStore.getState().upsert(failedPost('other-old', 'Other old'))
+    usePostsStore.getState().reset(true)
+    assert.deepEqual(usePostsStore.getState().posts, [])
+    assert.equal(usePostsStore.getState().error, null)
+    assert.deepEqual(usePostsStore.getState().actionErrors, {})
+    assert.deepEqual(usePostsStore.getState().busy, {})
+    assert.equal(usePostsStore.getState().refreshing, false)
+    assert.equal(listQueue.length, 1, 'reset(true) starts a load for the new workspace')
+
+    const newLoadResolve = listQueue.shift()
+    staleLoadResolve([failedPost('stale-load', 'Stale load')])
+    staleRefreshResolve({ posts: [failedPost('stale-refresh', 'Stale refresh')], error: 'Stale refresh error' })
+    staleRunResolve([failedPost('old-post', 'Stale run splice')])
+    await Promise.all([oldLoad, oldRefresh, oldRun])
+    assert.deepEqual(usePostsStore.getState().posts, [], 'stale responses must not repopulate the new workspace')
+    assert.equal(usePostsStore.getState().loaded, false)
+    assert.equal(usePostsStore.getState().error, null)
+
+    const newPost = failedPost('new-post', 'New workspace clip')
+    newLoadResolve([newPost])
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    assert.deepEqual(usePostsStore.getState().posts.map((p) => p.id), ['new-post'])
+    assert.equal(usePostsStore.getState().loaded, true)
+
+    // reset(false) clears without starting a load.
+    usePostsStore.getState().reset(false)
+    assert.deepEqual(usePostsStore.getState().posts, [])
+    assert.equal(usePostsStore.getState().loaded, false)
+    assert.equal(listQueue.length, 0)
   } finally {
     Object.assign(api, saved)
     delete api.open

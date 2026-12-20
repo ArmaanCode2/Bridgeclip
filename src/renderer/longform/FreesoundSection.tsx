@@ -7,6 +7,7 @@ import { IconTile } from '../components/ui/IconTile'
 import { Badge } from '../components/ui/Badge'
 import { Button } from '../components/ui/Button'
 import { Field, TextInput } from '../components/ui/Field'
+import { Callout } from '../components/ui/Callout'
 import { useLongformStore } from './use-longform-store'
 
 
@@ -16,6 +17,7 @@ import { useLongformStore } from './use-longform-store'
  */
 export function FreesoundSection(): React.JSX.Element {
   const saved = useLongformStore((s) => s.settings?.freesoundKeySaved ?? false)
+  const unreadable = useLongformStore((s) => s.settings?.freesoundKeyUnreadable ?? false)
   const [replacing, setReplacing] = useState(false)
   const [draft, setDraft] = useState('')
   const [saving, setSaving] = useState(false)
@@ -28,6 +30,7 @@ export function FreesoundSection(): React.JSX.Element {
     const key = draft.trim()
     if (!key) return
     setSaving(true)
+    setError(null)
     setDraft('')
     const failure = await useLongformStore.getState().commit(() => getApi().longform.setFreesoundKey(key))
     setSaving(false)
@@ -38,6 +41,7 @@ export function FreesoundSection(): React.JSX.Element {
 
   const remove = async (): Promise<void> => {
     setRemoving(true)
+    setError(null)
     const failure = await useLongformStore.getState().commit(() => getApi().longform.clearFreesoundKey())
     setRemoving(false)
     setError(failure)
@@ -51,7 +55,15 @@ export function FreesoundSection(): React.JSX.Element {
         title="Freesound"
         description="The Sound task searches Freesound for effects."
       />
-      <div className="mt-3">
+      <div className="mt-3 space-y-3">
+        {unreadable && (
+          <Callout tone="warning">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span>Your saved Freesound key couldn’t be unlocked on this computer. Unlock your keychain, paste a new key below, or remove the saved key.</span>
+              <Button size="sm" variant="danger" loading={removing} disabled={saving} onClick={() => void remove()}>Remove saved key</Button>
+            </div>
+          </Callout>
+        )}
         {editing ? (
           <form onSubmit={(event) => { event.preventDefault(); void save() }}>
             <Field
@@ -77,11 +89,12 @@ export function FreesoundSection(): React.JSX.Element {
                   autoComplete="off"
                   placeholder="Paste your key"
                   value={draft}
+                  disabled={saving || removing}
                   onChange={(event) => { setDraft(event.target.value); setError(null) }}
                   className="flex-1"
                 />
-                <Button size="sm" type="submit" variant="primary" loading={saving} disabled={!draft.trim()}>Save</Button>
-                {saved && <Button size="sm" variant="ghost" disabled={saving} onClick={() => { setReplacing(false); setDraft(''); setError(null) }}>Cancel</Button>}
+                <Button size="sm" type="submit" variant="primary" loading={saving} disabled={!draft.trim() || removing}>Save</Button>
+                {saved && <Button size="sm" variant="ghost" disabled={saving || removing} onClick={() => { setReplacing(false); setDraft(''); setError(null) }}>Cancel</Button>}
               </div>
             </Field>
           </form>

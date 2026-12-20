@@ -108,6 +108,10 @@ export function AutomationsPage({ onNavigate, onViewLibrary }: { onNavigate: (pa
   // Do not let an in-flight poll replace the list during a drag or a save.
   const contentInteraction = useRef(false)
   const refreshVersion = useRef(0)
+  // Bumped on Zernio workspace reset so stale async responses from the previous key never apply.
+  const workspaceGen = useRef(0)
+  const pollTimer = useRef<ReturnType<typeof setInterval> | null>(null)
+  const [resetCount, setResetCount] = useState(0)
   const [editing, setEditing] = useState<{ id: string; title: string; caption: string } | null>(null)
   const [enhancing, setEnhancing] = useState<{ automationId: string; contentId: string } | null>(null)
   const [bulkProgress, setBulkProgress] = useState<string | null>(null)
@@ -123,15 +127,49 @@ export function AutomationsPage({ onNavigate, onViewLibrary }: { onNavigate: (pa
   const aiKeysMissing = !writingConfigured
   const automationsVersion = useDataVersion('automations')
 
+  useEffect(() => getApi().zernio.onReset(({ configured: nextConfigured }) => {
+    workspaceGen.current += 1
+    refreshVersion.current += 1
+    contentInteraction.current = false
+    initialSelectionDone.current = false
+    stopBulk.current = true
+    rememberSelection(null)
+    setAutomations([])
+    setLoaded(false)
+    setSelectedId(null)
+    setDraft(null)
+    setDraftBase(null)
+    setCreating(false)
+    setNewProfileOpen(false)
+    setNewProfileName('')
+    setBusy(null)
+    setError(null)
+    setNotice(null)
+    setEditing(null)
+    setEnhancing(null)
+    setBulkProgress(null)
+    setSourceGroups(null)
+    setSourceGroupKey('')
+    setSourceGuidance({})
+    setTiktokReview(null)
+    setConfirm(null)
+    if (!nextConfigured && pollTimer.current) {
+      clearInterval(pollTimer.current)
+      pollTimer.current = null
+    }
+    if (nextConfigured) setResetCount((count) => count + 1)
+  }), [])
+
   useEffect(() => {
     if (!configured) return
     let active = true
+    const gen = workspaceGen.current
     const refresh = async (): Promise<void> => {
-      if (contentInteraction.current) return
+      if (contentInteraction.current || gen !== workspaceGen.current) return
       const version = refreshVersion.current
       try {
         const result = await getApi().automations.list()
-        if (active && !contentInteraction.current && version === refreshVersion.current) {
+        if (active && gen === workspaceGen.current && !contentInteraction.current && version === refreshVersion.current) {
           setAutomations(result); setLoaded(true)
           if (!initialSelectionDone.current) {
             initialSelectionDone.current = true
@@ -143,15 +181,20 @@ export function AutomationsPage({ onNavigate, onViewLibrary }: { onNavigate: (pa
           }
         }
       } catch (cause) {
-        if (active) { setError(errorMessage(cause, 'Could not load automations.')); setLoaded(true) }
+        if (active && gen === workspaceGen.current) { setError(errorMessage(cause, 'Could not load automations.')); setLoaded(true) }
       }
     }
     void refresh()
     void hydrate().then(() => loadAccounts()).catch(() => {})
     const timer = setInterval(() => void refresh(), 5_000)
-    return () => { active = false; clearInterval(timer) }
-    // automationsVersion: the assistant changed automations; reload now instead of at the next poll.
-  }, [configured, hydrate, loadAccounts, automationsVersion])
+    pollTimer.current = timer
+    return () => {
+      active = false
+      clearInterval(timer)
+      if (pollTimer.current === timer) pollTimer.current = null
+    }
+    // automationsVersion: the assistant changed automations; resetCount: a new Zernio key replaced the workspace.
+  }, [configured, hydrate, loadAccounts, automationsVersion, resetCount])
 
   const connected = useMemo(() => accounts.filter((account) => account.profileId === draft?.profileId &&
     AUTOMATION_PLATFORMS.some((platform) => platform === account.platform)
@@ -183,34 +226,46 @@ export function AutomationsPage({ onNavigate, onViewLibrary }: { onNavigate: (pa
   }
 
   const mutate = async (action: string, request: () => Promise<Automation[]>, success?: string): Promise<Automation[] | null> => {
+    const gen = workspaceGen.current
     contentInteraction.current = true; refreshVersion.current++
     setBusy(action); setError(null); setNotice(null)
     try {
       const result = await request()
+      if (gen !== workspaceGen.current) return null
       setAutomations(result)
       if (success) setNotice(success)
       return result
     } catch (cause) {
-      setError(errorMessage(cause, 'Could not update the automation.'))
+      if (gen === workspaceGen.current) setError(errorMessage(cause, 'Could not update the automation.'))
       return null
-    } finally { contentInteraction.current = false; refreshVersion.current++; setBusy(null) }
+    } finally {
+      if (gen === workspaceGen.current) {
+        contentInteraction.current = false; refreshVersion.current++; setBusy(null)
+      }
+    }
   }
 
   const prepareEnhancementGroups = async (): Promise<void> => {
     if (!selected) return
+    const gen = workspaceGen.current
     setBusy('group-sources'); setError(null); setSourceGroups(null)
     try {
       const groups = await getApi().automations.enhancementGroups(selected.id)
+      if (gen !== workspaceGen.current) return
       if (groups.some((group) => !group.sourceType)) throw new Error('Restart BridgeClip to use source enhancement prompts.')
       setSourceGroups(groups); setSourceGroupKey(groups[0]?.key ?? '')
-    } catch (cause) { setError(errorMessage(cause, 'Could not group clips by source.')) }
-    finally { setBusy(null) }
+    } catch (cause) {
+      if (gen === workspaceGen.current) setError(errorMessage(cause, 'Could not group clips by source.'))
+    } finally {
+      if (gen === workspaceGen.current) setBusy(null)
+    }
   }
 
   const enhanceQueued = async (): Promise<void> => {
     if (!selected) return
     const group = sourceGroups?.find((group) => group.key === sourceGroupKey)
     if (!group) return
+    const gen = workspaceGen.current
     const ids = group.contentIds.slice(0, 30)
     const guidance = sourceGuidance[group.key] ?? ''
     setBusy('enhance-bulk'); setError(null); setNotice(null); stopBulk.current = false
@@ -220,25 +275,30 @@ export function AutomationsPage({ onNavigate, onViewLibrary }: { onNavigate: (pa
     const failures: string[] = []
     try {
       for (let offset = 0; offset < ids.length; offset += 5) {
-        if (stopBulk.current) break
+        if (stopBulk.current || gen !== workspaceGen.current) break
         setBulkProgress(`${group.title} · preparing clips ${offset + 1}–${Math.min(offset + 5, ids.length)} of ${ids.length}`)
         try {
           const result = await getApi().automations.enhanceBatch(selected.id, ids.slice(offset, offset + 5), group.key, guidance)
+          if (gen !== workspaceGen.current) return
           setAutomations(result.automations)
           completed += result.completed
           skipped += result.skipped
           attempted += ids.slice(offset, offset + 5).length
           failures.push(...result.errors.map((error) => `${selected.content.find((item) => item.id === error.contentId)?.title ?? 'Clip'}: ${error.message}`))
         } catch (cause) {
+          if (gen !== workspaceGen.current) return
           const message = errorMessage(cause, 'Could not generate this batch.')
           const batchIds = ids.slice(offset, offset + 5)
           attempted += batchIds.length
           failures.push(...batchIds.map((id) => `${selected.content.find((item) => item.id === id)?.title ?? 'Clip'}: ${message}`))
         }
       }
+      if (gen !== workspaceGen.current) return
       setNotice(`${completed} drafts ready to review · ${failures.length} failed · ${skipped} already handled · ${ids.length - attempted} not attempted. ${stopBulk.current ? 'Stopped after the current batch.' : 'All selected clips were attempted.'} Failed clips remain available to retry; research and transcripts are reused.`)
       if (failures.length) setError(`${failures.length} clips need another attempt. ${failures.slice(0, 3).join(' · ')}`)
-    } finally { setBusy(null); setBulkProgress(null); setSourceGroups(null) }
+    } finally {
+      if (gen === workspaceGen.current) { setBusy(null); setBulkProgress(null); setSourceGroups(null) }
+    }
   }
 
   const create = async (name: string): Promise<boolean> => {
@@ -304,11 +364,14 @@ export function AutomationsPage({ onNavigate, onViewLibrary }: { onNavigate: (pa
   const addProfile = async (event: React.FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault()
     if (!selected || !draft || !isValidProfileName(newProfileName)) return
+    const gen = workspaceGen.current
     setBusy('profile'); setError(null); setNotice(null)
     try {
       const profile = await createProfile(newProfileName)
+      if (gen !== workspaceGen.current) return
       const updatedDraft = { ...draft, profileId: profile.id, accounts: [], enabled: false }
       const result = await getApi().automations.update(selected.id, updatedDraft)
+      if (gen !== workspaceGen.current) return
       setAutomations(result)
       const updated = result.find((automation) => automation.id === selected.id)
       setDraft(updatedDraft)
@@ -316,8 +379,10 @@ export function AutomationsPage({ onNavigate, onViewLibrary }: { onNavigate: (pa
       setNewProfileName(''); setNewProfileOpen(false)
       setNotice(`Profile “${profile.name}” created. Connect accounts to it, then select them here.`)
     } catch (cause) {
-      setError(errorMessage(cause, 'Could not create the Zernio profile.'))
-    } finally { setBusy(null) }
+      if (gen === workspaceGen.current) setError(errorMessage(cause, 'Could not create the Zernio profile.'))
+    } finally {
+      if (gen === workspaceGen.current) setBusy(null)
+    }
   }
 
   const connectAccount = async (): Promise<void> => {
@@ -350,20 +415,26 @@ export function AutomationsPage({ onNavigate, onViewLibrary }: { onNavigate: (pa
     const content = reorderQueuedContent(previous, draggableId, beforeId)
     // Commit immediately so the drop settles into its final place while IPC saves.
     setAutomations((items) => items.map((item) => item.id === selected.id ? { ...item, content } : item))
+    const gen = workspaceGen.current
     const result = await mutate('reorder', () => getApi().automations.reorder(selected.id, draggableId, beforeId))
-    if (!result) setAutomations((items) => items.map((item) => item.id === selected.id ? { ...item, content: previous } : item))
+    if (!result && gen === workspaceGen.current) setAutomations((items) => items.map((item) => item.id === selected.id ? { ...item, content: previous } : item))
   }
 
   const reviewContent = async (item: AutomationContent, returnToQueue: boolean): Promise<void> => {
     if (!selected || busy) return
+    const gen = workspaceGen.current
     setBusy('review-content'); setError(null); setNotice(null)
     try {
       const result = await getApi().automations.reviewContent(selected.id, item.id, returnToQueue)
+      if (gen !== workspaceGen.current) return
       setAutomations(result.automations)
       if (returnToQueue && result.outcome === 'held') setError(result.message)
       else setNotice(result.message)
-    } catch (cause) { setError(errorMessage(cause, 'Could not review this clip.')) }
-    finally { setBusy(null) }
+    } catch (cause) {
+      if (gen === workspaceGen.current) setError(errorMessage(cause, 'Could not review this clip.'))
+    } finally {
+      if (gen === workspaceGen.current) setBusy(null)
+    }
   }
 
   const requestReturnToQueue = (item: AutomationContent): void => setConfirm({
@@ -396,21 +467,30 @@ export function AutomationsPage({ onNavigate, onViewLibrary }: { onNavigate: (pa
 
   const viewLibrary = async (item: AutomationContent): Promise<void> => {
     if (!selected || busy) return
+    const gen = workspaceGen.current
     setBusy('library'); setError(null); setNotice(null)
     try {
       const run = await getApi().automations.libraryClip(selected.id, item.id)
+      if (gen !== workspaceGen.current) return
       if (run) onViewLibrary(run.outputDir, run.clipIndex)
       else setError('This clip’s source run is no longer in the Library, or it was added from outside the Library.')
-    } catch (cause) { setError(errorMessage(cause, 'Could not open the source run.')) }
-    finally { setBusy(null) }
+    } catch (cause) {
+      if (gen === workspaceGen.current) setError(errorMessage(cause, 'Could not open the source run.'))
+    } finally {
+      if (gen === workspaceGen.current) setBusy(null)
+    }
   }
 
   const showInFolder = async (item: AutomationContent): Promise<void> => {
     if (!selected || busy) return
+    const gen = workspaceGen.current
     setError(null); setNotice(null)
     try {
-      if (!await getApi().automations.showInFolder(selected.id, item.id)) setError('This clip’s video file is no longer available.')
-    } catch (cause) { setError(errorMessage(cause, 'Could not show this clip in its folder.')) }
+      const ok = await getApi().automations.showInFolder(selected.id, item.id)
+      if (gen === workspaceGen.current && !ok) setError('This clip’s video file is no longer available.')
+    } catch (cause) {
+      if (gen === workspaceGen.current) setError(errorMessage(cause, 'Could not show this clip in its folder.'))
+    }
   }
 
   const addTime = (): void => {
@@ -789,13 +869,30 @@ export function AutomationsPage({ onNavigate, onViewLibrary }: { onNavigate: (pa
       )}
 
       {enhancing && (() => {
+        const dialogGen = workspaceGen.current
         const item = automations.find((automation) => automation.id === enhancing.automationId)?.content.find((content) => content.id === enhancing.contentId)
-        return item ? <AutomationMetadataDialog key={item.id} automationId={enhancing.automationId} item={item} youtubeOnly={!automations.find((automation) => automation.id === enhancing.automationId)?.accounts.length} onUpdated={setAutomations} onClose={() => setEnhancing(null)} onBusy={(value) => setBusy(value ? 'enhance' : null)} /> : null
+        return item ? <AutomationMetadataDialog key={item.id} automationId={enhancing.automationId} item={item} youtubeOnly={!automations.find((automation) => automation.id === enhancing.automationId)?.accounts.length}
+          onUpdated={(items) => { if (dialogGen === workspaceGen.current) setAutomations(items) }}
+          onClose={() => { if (dialogGen === workspaceGen.current) setEnhancing(null) }}
+          onBusy={(value) => { if (dialogGen === workspaceGen.current) setBusy((current) => value ? (current ?? 'enhance') : current === 'enhance' ? null : current) }} /> : null
       })()}
-      {selected && tiktokReview && <AutomationTikTokReviewDialog key={tiktokReview.id} automationId={selected.id} contentId={tiktokReview.id} title={tiktokReview.title}
-        onPrepared={() => setAutomations((current) => current.map((automation) => automation.id === selected.id
-          ? { ...automation, content: automation.content.map((item) => item.id === tiktokReview.id ? { ...item, tiktokApproval: null } : item) } : automation))}
-        onClose={() => { setTiktokReview(null); void mutate('refresh', () => getApi().automations.list()); }} onApproved={(result) => { setAutomations(result); setTiktokReview(null); setNotice('TikTok review saved. This clip is ready for the automation.'); }} />}
+      {selected && tiktokReview && (() => {
+        const dialogGen = workspaceGen.current
+        return <AutomationTikTokReviewDialog key={tiktokReview.id} automationId={selected.id} contentId={tiktokReview.id} title={tiktokReview.title}
+          onPrepared={() => {
+            if (dialogGen !== workspaceGen.current) return
+            setAutomations((current) => current.map((automation) => automation.id === selected.id
+              ? { ...automation, content: automation.content.map((item) => item.id === tiktokReview.id ? { ...item, tiktokApproval: null } : item) } : automation))
+          }}
+          onClose={() => {
+            if (dialogGen !== workspaceGen.current) return
+            setTiktokReview(null); void mutate('refresh', () => getApi().automations.list())
+          }}
+          onApproved={(result) => {
+            if (dialogGen !== workspaceGen.current) return
+            setAutomations(result); setTiktokReview(null); setNotice('TikTok review saved. This clip is ready for the automation.')
+          }} />
+      })()}
       {confirm && <ConfirmDialog request={confirm} onClose={closeConfirm} />}
     </Page>
   )

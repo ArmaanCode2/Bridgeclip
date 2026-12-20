@@ -11,7 +11,8 @@ const bundle = buildSync({
       export { useLongformStore } from './src/renderer/longform/use-longform-store';
       export { parseTimecode } from './src/renderer/lib/utils';
       export { parseJobOutput } from './src/shared/job-output';
-      export { loadThumbnail } from './src/renderer/lib/thumbnails';`,
+      export { loadThumbnail } from './src/renderer/lib/thumbnails';
+      export { createEditorSaveRunner } from './src/renderer/lib/editor-save';`,
     resolveDir: path.resolve(__dirname, '..'),
     loader: 'ts'
   },
@@ -410,4 +411,198 @@ test('a check started while agy Log out was pending is the one the card ends up 
   await check
   assert.equal(useLongformStore.getState().agy.email, 'other@example.com')
   assert.equal(useLongformStore.getState().checkingAgy, false)
+})
+
+test('editor save runner serializes overlapping saves with monotonic revisions and skips state updates after unmount (BUG-005)', async () => {
+  const { createEditorSaveRunner } = load()
+  let session = { project: { revision: 0 } }
+  let edits = [{ title: 'v1' }]
+  let savedKey = JSON.stringify([{ title: 'v0' }])
+  let mounted = true
+  let inFlight = 0
+  let maxInFlight = 0
+  let conflict = false
+  const calls = []
+  const stateUpdates = []
+
+  const save = createEditorSaveRunner({
+    getSession: () => session,
+    getEdits: () => edits,
+    getKey: (items) => JSON.stringify(items),
+    getSavedKey: () => savedKey,
+    setSavedKey: (k) => { savedKey = k },
+    setSessionRef: (s) => { session = s },
+    saveRemote: (revision, snapshot) => {
+      inFlight += 1
+      maxInFlight = Math.max(maxInFlight, inFlight)
+      const d = deferred()
+      calls.push({ revision, snapshot: snapshot[0].title, d })
+      return d.promise.then((next) => { inFlight -= 1; return next }, (err) => { inFlight -= 1; throw err })
+    },
+    onSaving: (v) => stateUpdates.push(`saving:${v}`),
+    onSession: (s) => stateUpdates.push(`session:${s.project.revision}`),
+    isConflict: (err) => String(err).includes('conflict'),
+    onConflict: () => { conflict = true; stateUpdates.push('conflict') },
+    isMounted: () => mounted
+  })
+
+  // Launch 3 overlapping save calls while edits mutate between waves.
+  const p1 = save()
+  const p2 = save()
+  const p3 = save()
+  assert.equal(calls.length, 1, 'only one save IPC starts immediately')
+  assert.equal(calls[0].revision, 0)
+  assert.equal(calls[0].snapshot, 'v1')
+
+  // Mutate edits while save 1 is in flight; save 1 must send v2 with revision 1 next.
+  edits = [{ title: 'v2' }]
+  calls[0].d.resolve({ project: { revision: 1 } })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(calls.length, 2)
+  assert.equal(calls[1].revision, 1)
+  assert.equal(calls[1].snapshot, 'v2')
+
+  // Unmount before save 2 finishes and mutate edits again; save 3 persists v3 without calling React setters.
+  mounted = false
+  edits = [{ title: 'v3' }]
+  const updatesBeforeUnmountFinish = stateUpdates.length
+  calls[1].d.resolve({ project: { revision: 2 } })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(calls.length, 3)
+  assert.equal(calls[2].revision, 2)
+  assert.equal(calls[2].snapshot, 'v3')
+  calls[2].d.resolve({ project: { revision: 3 } })
+  await Promise.all([p1, p2, p3])
+
+  assert.equal(maxInFlight, 1, 'never runs two editor.save IPC calls concurrently')
+  assert.equal(conflict, false)
+  assert.equal(session.project.revision, 3)
+  assert.equal(savedKey, JSON.stringify([{ title: 'v3' }]))
+  assert.equal(stateUpdates.length, updatesBeforeUnmountFinish, 'skips state setters after unmount')
+})
+
+test('editor save runner keeps waiting callers serialized after a rejected save (BUG-005)', async () => {
+  const { createEditorSaveRunner } = load()
+  let session = { project: { revision: 0 } }
+  let edits = [{ title: 'v1' }]
+  let savedKey = JSON.stringify([{ title: 'v0' }])
+  let inFlight = 0
+  let maxInFlight = 0
+  let conflicts = 0
+  const calls = []
+
+  const save = createEditorSaveRunner({
+    getSession: () => session,
+    getEdits: () => edits,
+    getKey: (items) => JSON.stringify(items),
+    getSavedKey: () => savedKey,
+    setSavedKey: (k) => { savedKey = k },
+    setSessionRef: (s) => { session = s },
+    saveRemote: (revision, snapshot) => {
+      inFlight += 1
+      maxInFlight = Math.max(maxInFlight, inFlight)
+      const d = deferred()
+      calls.push({ revision, snapshot: snapshot[0].title, d })
+      return d.promise.then((next) => { inFlight -= 1; return next }, (err) => { inFlight -= 1; throw err })
+    },
+    onSaving: () => {},
+    onSession: () => {},
+    isConflict: (err) => String(err).includes('conflict'),
+    onConflict: () => { conflicts += 1 },
+    isMounted: () => true
+  })
+
+  const p1 = save()
+  const p2 = save()
+  const p3 = save()
+  calls[0].d.reject(new Error('transient'))
+  await assert.rejects(p1, /transient/)
+  // Let p2 acquire the lock while p3 re-checks the while loop and waits on p2.
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(calls.length, 2, 'only one retry runs at a time')
+  calls[1].d.resolve({ project: { revision: 1 } })
+  await Promise.all([p2, p3])
+  assert.equal(maxInFlight, 1)
+  assert.equal(conflicts, 0)
+  assert.equal(session.project.revision, 1)
+})
+
+test('editor save runner does not deadlock after a synchronous throw and stops queued saves on conflict (BUG-005)', async () => {
+  const { createEditorSaveRunner } = load()
+  let throwSync = true
+  let calls = 0
+  let savedKey = 'v0'
+  let session = { project: { revision: 0 } }
+  const edits = [{ title: 'v1' }]
+  const save = createEditorSaveRunner({
+    getSession: () => session,
+    getEdits: () => edits,
+    getKey: (items) => JSON.stringify(items),
+    getSavedKey: () => savedKey,
+    setSavedKey: (k) => { savedKey = k },
+    setSessionRef: (s) => { session = s },
+    saveRemote: () => {
+      calls += 1
+      if (throwSync) { throwSync = false; throw new Error('sync boom') }
+      return Promise.resolve({ project: { revision: 1 } })
+    },
+    onSaving: () => {},
+    onSession: () => {},
+    isConflict: (err) => String(err).includes('conflict'),
+    onConflict: () => {},
+    isMounted: () => true
+  })
+  await assert.rejects(save(), /sync boom/)
+  await save()
+  assert.equal(calls, 2, 'must recover after synchronous throw without hanging')
+  assert.equal(session.project.revision, 1)
+
+  // Conflict rejection stops queued callers instead of firing duplicate doomed saves.
+  let conflictCalls = 0
+  let rejectConflict
+  savedKey = 'v0'
+  const conflictSave = createEditorSaveRunner({
+    getSession: () => session,
+    getEdits: () => edits,
+    getKey: (items) => JSON.stringify(items),
+    getSavedKey: () => savedKey,
+    setSavedKey: (k) => { savedKey = k },
+    setSessionRef: (s) => { session = s },
+    saveRemote: () => {
+      conflictCalls += 1
+      return new Promise((_, reject) => { rejectConflict = reject })
+    },
+    onSaving: () => {},
+    onSession: () => {},
+    isConflict: (err) => String(err).includes('conflict'),
+    onConflict: () => {},
+    isMounted: () => true
+  })
+  const c1 = conflictSave()
+  const c2 = conflictSave()
+  rejectConflict(new Error('revision conflict'))
+  await assert.rejects(c1, /conflict/)
+  await assert.rejects(c2, /conflict/)
+  assert.equal(conflictCalls, 1)
+
+  // Synchronous throw inside onSaving(true) must not deadlock lock.current either.
+  let throwOnSaving = true
+  let savingCalls = 0
+  const savingSave = createEditorSaveRunner({
+    getSession: () => session,
+    getEdits: () => edits,
+    getKey: (items) => JSON.stringify(items),
+    getSavedKey: () => savedKey,
+    setSavedKey: (k) => { savedKey = k },
+    setSessionRef: (s) => { session = s },
+    saveRemote: () => { savingCalls += 1; return Promise.resolve({ project: { revision: 2 } }) },
+    onSaving: (v) => { if (v && throwOnSaving) { throwOnSaving = false; throw new Error('saving boom') } },
+    onSession: () => {},
+    isConflict: (err) => String(err).includes('conflict'),
+    onConflict: () => {},
+    isMounted: () => true
+  })
+  await assert.rejects(savingSave(), /saving boom/)
+  await savingSave()
+  assert.equal(savingCalls, 1)
 })

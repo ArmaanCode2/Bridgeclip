@@ -23,15 +23,34 @@ export function AutomationMetadataDialog({ automationId, item, youtubeOnly, onUp
   const [error, setError] = useState<string | null>(null)
   const draft = item.metadataDraft
   const sourceRequest = useRef<Promise<AutomationSourceContext | null> | null>(null)
+  const mountedRef = useRef(true)
+  const busyNotifiedRef = useRef(false)
+  const setHostBusy = (value: boolean): void => {
+    busyNotifiedRef.current = value
+    onBusy(value)
+  }
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      if (busyNotifiedRef.current) {
+        busyNotifiedRef.current = false
+        onBusy(false)
+      }
+    }
+  }, [])
   useEffect(() => {
     if (item.metadataDraft) return
     let active = true
-    onBusy(true)
+    setHostBusy(true)
     sourceRequest.current ??= getApi().automations.source(automationId, item.id)
     void sourceRequest.current.then((value) => { if (active) setSource(value ?? EMPTY_SOURCE) })
       .catch((cause) => { if (active) setError(errorMessage(cause, 'Could not recover the source context.')) })
-      .finally(() => { if (active) { setLoading(false); onBusy(false) } })
-    return () => { active = false }
+      .finally(() => { if (active) { setLoading(false); setHostBusy(false) } })
+    return () => {
+      active = false
+      if (busyNotifiedRef.current) setHostBusy(false)
+    }
   }, [])
   useEffect(() => {
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null
@@ -39,10 +58,20 @@ export function AutomationMetadataDialog({ automationId, item, youtubeOnly, onUp
     return () => { previous?.focus() }
   }, [])
   const run = async (action: string, request: () => Promise<Automation[]>, close = false): Promise<void> => {
-    setWorking(action); onBusy(true); setError(null)
-    try { onUpdated(await request()); if (close) onClose() }
-    catch (cause) { setError(errorMessage(cause, 'Could not enhance metadata.')) }
-    finally { setWorking(null); onBusy(false) }
+    setWorking(action); setHostBusy(true); setError(null)
+    try {
+      const items = await request()
+      if (!mountedRef.current) return
+      onUpdated(items)
+      if (close) onClose()
+    } catch (cause) {
+      if (mountedRef.current) setError(errorMessage(cause, 'Could not enhance metadata.'))
+    } finally {
+      if (mountedRef.current) {
+        setWorking(null)
+        setHostBusy(false)
+      }
+    }
   }
   const busy = loading || Boolean(working)
   return <Dialog ref={panel} aria-labelledby={titleId} panelClassName="max-w-3xl" onKeyDown={(event) => {

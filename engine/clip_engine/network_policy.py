@@ -11,6 +11,41 @@ from typing import Iterator
 from urllib.parse import urlsplit, urlunsplit
 
 
+_NAT64_WELL_KNOWN = ipaddress.IPv6Network("64:ff9b::/96")
+_NAT64_LOCAL = ipaddress.IPv6Network("64:ff9b:1::/48")
+
+
+def _has_scope(sockaddr) -> bool:
+    return isinstance(sockaddr, tuple) and len(sockaddr) >= 4 and bool(sockaddr[3])
+
+
+def _is_public_ip(ip, numeric_scope=0) -> bool:
+    if numeric_scope or getattr(ip, "scope_id", None):
+        return False
+    if ip.version == 4:
+        a, b, c = ip.packed[0], ip.packed[1], ip.packed[2]
+        return not (
+            a == 0 or a == 10 or a == 127 or a >= 224
+            or (a == 100 and 64 <= b <= 127)
+            or (a == 169 and b == 254)
+            or (a == 172 and 16 <= b <= 31)
+            or (a == 192 and (b == 168 or b == 0 or (b == 88 and c == 99)))
+            or (a == 198 and (b == 18 or b == 19 or (b == 51 and c == 100)))
+            or (a == 203 and b == 0 and c == 113)
+        )
+    if ip in _NAT64_LOCAL:
+        return False
+    if ip in _NAT64_WELL_KNOWN:
+        return _is_public_ip(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+    g0 = int.from_bytes(ip.packed[0:2], "big")
+    g1 = int.from_bytes(ip.packed[2:4], "big")
+    if g0 < 0x2000 or g0 > 0x3FFF or g0 == 0x2002 or (g0 == 0x3FFF and g1 < 0x1000):
+        return False
+    if g0 == 0x2001:
+        return g1 >= 0x0200 and g1 != 0x0DB8
+    return True
+
+
 @dataclass(frozen=True)
 class PinnedDestination:
     """A request URL whose address cannot change between validation and connect."""
@@ -44,8 +79,10 @@ def resolve_public_destination(url: str) -> PinnedDestination:
         )
         if not addresses:
             raise ValueError("Invalid public destination")
+        if any(_has_scope(item[4]) for item in addresses):
+            raise ValueError("Invalid public destination")
         ips = [ipaddress.ip_address(item[4][0]) for item in addresses]
-        if not all(ip.is_global for ip in ips):
+        if not all(_is_public_ip(ip) for ip in ips):
             raise ValueError("Invalid public destination")
         ip = ips[0]
         address = f"[{ip}]" if ip.version == 6 else str(ip)
@@ -84,16 +121,30 @@ def _public_socket_address(sock: socket.socket, address: object) -> object:
     if not isinstance(address, tuple) or len(address) < 2:
         raise OSError("Invalid network destination")
     host, port = address[:2]
+    scope = address[3] if len(address) >= 4 else 0
+    if scope or (isinstance(host, str) and "%" in host):
+        raise OSError("Network destination is not public")
     try:
         ip = ipaddress.ip_address(host)
-        if not ip.is_global:
+    except ValueError:
+        ip = None
+    if ip is not None:
+        if not _is_public_ip(ip, scope):
             raise OSError("Network destination is not public")
         return address
-    except ValueError:
-        pass
     answers = socket.getaddrinfo(host, port, sock.family, sock.type, sock.proto)
-    if not answers or any(not ipaddress.ip_address(answer[4][0]).is_global for answer in answers):
+    if not answers:
         raise OSError("Network destination is not public")
+    for answer in answers:
+        raw_ip = answer[4][0]
+        if "%" in raw_ip or _has_scope(answer[4]):
+            raise OSError("Network destination is not public")
+        try:
+            ans_ip = ipaddress.ip_address(raw_ip)
+        except ValueError as exc:
+            raise OSError("Network destination is not public") from exc
+        if not _is_public_ip(ans_ip):
+            raise OSError("Network destination is not public")
     return answers[0][4]
 
 

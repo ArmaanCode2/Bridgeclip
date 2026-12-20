@@ -16,6 +16,10 @@ export function markNothingPosted<T>(error: T): T {
   return error
 }
 
+export function isNothingPosted(error: unknown): boolean {
+  return error !== null && typeof error === 'object' && nothingPosted.has(error)
+}
+
 /**
  * How an automation treats a post that failed (BUG-063, BUG-064):
  * - 'may_exist': the create request may have reached Zernio. The clip waits in Needs review.
@@ -31,7 +35,7 @@ export type PostFailureKind = 'may_exist' | 'clip' | 'blocked' | 'temporary'
 
 export function classifyPostFailure(error: unknown, { submissionStarted }: { submissionStarted: boolean }): PostFailureKind {
   if (error instanceof PostBlockedError) return 'blocked'
-  if (submissionStarted && !(error !== null && typeof error === 'object' && nothingPosted.has(error))) return 'may_exist'
+  if (submissionStarted && !isNothingPosted(error)) return 'may_exist'
   if (!(error instanceof ZernioApiError)) return 'clip'
   // A failed upload stays with its clip, as before: Run now moves on to a fresh clip and Retry clip
   // tries this one again. Storage's statuses are not Zernio's, so they say nothing about the account.

@@ -3,7 +3,8 @@ import { modalOpen, registerNavigationCommit } from '../lib/navigation'
 import { registerUnsavedWork, reportUnsavedWork } from '../lib/unsaved-work'
 import { nextCaptionRange } from '../lib/caption-ranges'
 import { createEditHistory, createGestures, editorShortcut, splitRanges, startTrimDrag } from '../lib/editor-history'
-import { cloneElement, isValidElement, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { createEditorSaveRunner } from '../lib/editor-save'
+import { cloneElement, isValidElement, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Archive, Check, ChevronLeft, ChevronRight, ChevronDown, Download, Film, Loader2, Pause, Pencil, Play, Redo2, RotateCcw, Scissors, SkipBack, Undo2, X } from 'lucide-react'
 import { getApi } from '../lib/ipc'
 import { useSettingsStore } from '../store/use-settings-store'
@@ -56,6 +57,11 @@ export function ClipEditor({ outputDir, leading, onExports }: { outputDir: strin
   const sessionRef = useRef(session); sessionRef.current = session
   const savedKey = useRef('')
   const savePromise = useRef<Promise<void> | null>(null)
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   // A stale-revision save can never succeed; offer a reload instead of a retry loop.
@@ -112,56 +118,55 @@ export function ClipEditor({ outputDir, leading, onExports }: { outputDir: strin
   const load = useCallback(async () => {
     try {
       const s = await getApi().editor.open(outputDir)
+      if (!mountedRef.current) return
       if (!sessionRef.current) setSelected(editorProgress(s.project.candidates).initialCandidate)
       setSession(s); sessionRef.current = s; setEdits(s.project.candidates); editsRef.current = s.project.candidates
       savedKey.current = JSON.stringify(s.project.candidates.map(candidateEdit))
       keyRef.current = savedKey.current
       setBusy(s.operation ?? null); setBatch(s.batch); setProgress(s.progress); setError(null); setConflict(false)
-    } catch (e) { setError(errorMessage(e)) }
+    } catch (e) { if (mountedRef.current) setError(errorMessage(e)) }
   }, [outputDir])
   useEffect(() => { void load() }, [load])
   // A reopened window can reconnect to an export/review still owned by main.
   // Poll only progress; reload the project once that operation ends.
   useEffect(() => {
     if (!session?.operation) return
+    let active = true
     let pending = false
     const timer = window.setInterval(() => {
       if (pending) return
       pending = true
       void getApi().editor.progress(outputDir).then((p) => {
+        if (!active || !mountedRef.current) return
         if (!p.operation) return load()
         setBatch(p.batch); setProgress(p.progress)
       }).catch(() => {}).finally(() => { pending = false })
     }, 1500)
-    return () => window.clearInterval(timer)
+    return () => { active = false; window.clearInterval(timer) }
   }, [session?.operation, load, outputDir])
 
-  const save = useCallback(async (): Promise<void> => {
-    if (savePromise.current) await savePromise.current
-    if (!sessionRef.current || keyRef.current === savedKey.current) return
-    const task = async (): Promise<void> => {
-      setSaving(true)
-      try {
-        while (keyRef.current !== savedKey.current) {
-          const sentKey = keyRef.current
-          const s = await getApi().editor.save(outputDir, sessionRef.current!.project.revision, editsRef.current)
-          savedKey.current = sentKey; sessionRef.current = s; setSession(s)
-        }
-      } catch (e) {
-        if (errorMessage(e).includes(EDITOR_REVISION_CONFLICT)) setConflict(true)
-        throw e
-      } finally { setSaving(false); savePromise.current = null }
-    }
-    savePromise.current = task()
-    await savePromise.current
-  }, [outputDir])
+  const save = useMemo(() => createEditorSaveRunner<EditorSession, EditorCandidate>({
+    lock: savePromise,
+    getSession: () => sessionRef.current,
+    getEdits: () => editsRef.current,
+    getKey: (items) => JSON.stringify(items.map(candidateEdit)),
+    getSavedKey: () => savedKey.current,
+    setSavedKey: (next) => { savedKey.current = next },
+    setSessionRef: (next) => { sessionRef.current = next },
+    saveRemote: (revision, snapshot) => getApi().editor.save(outputDir, revision, snapshot),
+    onSaving: setSaving,
+    onSession: setSession,
+    isConflict: (e) => errorMessage(e).includes(EDITOR_REVISION_CONFLICT),
+    onConflict: () => setConflict(true),
+    isMounted: () => mountedRef.current
+  }), [outputDir])
   useEffect(() => {
     if (!session || busy || dragWindow || cropDragging || key === savedKey.current) return
-    const timer = window.setTimeout(() => { void save().catch((e) => setError(errorMessage(e))) }, 700)
+    const timer = window.setTimeout(() => { void save().catch((e) => { if (mountedRef.current) setError(errorMessage(e)) }) }, 700)
     return () => window.clearTimeout(timer)
   }, [key, session, busy, dragWindow, cropDragging, save])
   useEffect(() => registerNavigationCommit(async () => {
-    try { await save() } catch (e) { setError(errorMessage(e)); throw e }
+    try { await save() } catch (e) { if (mountedRef.current) setError(errorMessage(e)); throw e }
   }), [save])
   // Flush in-memory edits on page navigation; main owns the durable write.
   useEffect(() => () => { void save().catch(() => {}) }, [save])
@@ -171,7 +176,7 @@ export function ClipEditor({ outputDir, leading, onExports }: { outputDir: strin
     kind: 'editor',
     // Nothing can be edited, or saved, before the project loads.
     dirty: () => sessionRef.current !== null && keyRef.current !== savedKey.current,
-    save: async () => { try { await save() } catch (e) { setError(errorMessage(e)); throw e } }
+    save: async () => { try { await save() } catch (e) { if (mountedRef.current) setError(errorMessage(e)); throw e } }
   }), [save])
   // Main names the unsaved work in its prompt; each edit and each save can change it.
   useEffect(() => { reportUnsavedWork() }, [key, session])
@@ -233,7 +238,7 @@ export function ClipEditor({ outputDir, leading, onExports }: { outputDir: strin
       return
     }
     if (previewCut && !candidate.ranges.some(([a, b]) => a <= v.currentTime * 1000 && b > v.currentTime * 1000)) seek(candidate.ranges[0][0])
-    void v.play().catch(() => setError('The source preview could not play. Try seeking or reopening the editor.'))
+    void v.play().catch(() => { if (mountedRef.current) setError('The source preview could not play. Try seeking or reopening the editor.') })
   }
   const trim = (edge: 'in' | 'out', t: number): void => {
     if (!candidate) return
@@ -358,6 +363,7 @@ export function ClipEditor({ outputDir, leading, onExports }: { outputDir: strin
     const count = edits.filter((c) => c.status === 'ready').length
     try {
       await save()
+      if (!mountedRef.current) return
       saved = true
       if (action === 'export-all') setBatch({ completed: 0, total: count })
       if (action === 'export-all' || action === 'scan-cameras') {
@@ -365,13 +371,14 @@ export function ClipEditor({ outputDir, leading, onExports }: { outputDir: strin
           if (pollPending) return
           pollPending = true
           void getApi().editor.progress(outputDir).then((s) => {
-            if (!active) return
+            if (!active || !mountedRef.current) return
             if (s.batch) setBatch(s.batch)
             if (s.progress) setProgress(s.progress)
           }).catch(() => {}).finally(() => { pollPending = false })
         }, 1000)
       }
       const s = await getApi().editor.run(outputDir, sessionRef.current!.project.revision, candidate.id, action)
+      if (!mountedRef.current) return
       setSession(s); sessionRef.current = s; setEdits(s.project.candidates); setUndo([]); setRedo([])
       editsRef.current = s.project.candidates
       savedKey.current = JSON.stringify(s.project.candidates.map(candidateEdit))
@@ -380,48 +387,61 @@ export function ClipEditor({ outputDir, leading, onExports }: { outputDir: strin
       if (action === 'export-all') setNotice(`Baked ${count} ready clip${count === 1 ? '' : 's'}. Your exports are ready.`)
     } catch (e) {
       // Earlier exports in a batch are durable even if a later one fails.
-      if (saved) { await load(); setUndo([]); setRedo([]) }
+      if (saved && mountedRef.current) { await load(); if (mountedRef.current) { setUndo([]); setRedo([]) } }
+      if (!mountedRef.current) return
       const message = errorMessage(e)
       setError(action === 'scan-cameras' && message.includes('Invalid editor operation')
         ? 'Restart BridgeClip to load camera scanning. Your edits are saved.'
         : message)
       if (message.includes(EDITOR_REVISION_CONFLICT)) setConflict(true)
-    } finally { active = false; window.clearInterval(polling); setBusy(null); setBatch(undefined); setProgress(undefined) }
+    } finally {
+      active = false
+      window.clearInterval(polling)
+      if (mountedRef.current) { setBusy(null); setBatch(undefined); setProgress(undefined) }
+    }
   }
   const chooseReplacement = async (): Promise<void> => {
     video.current?.pause(); setEditingCaption(null)
     try {
       if (typeof getApi().editor.replaceSource !== 'function') throw new Error('Restart BridgeClip to enable source replacement. Your edits will be saved when you leave the editor.')
-      setReplacement(await getApi().dialog.selectVideo())
-    } catch (e) { setError(errorMessage(e)) }
+      const picked = await getApi().dialog.selectVideo()
+      if (mountedRef.current) setReplacement(picked)
+    } catch (e) { if (mountedRef.current) setError(errorMessage(e)) }
   }
   const replaceSource = async (path: string): Promise<void> => {
     setBusy('replace-source'); setError(null); setNotice(null)
     let saved = false
     try {
-      await save(); saved = true
+      await save()
+      if (!mountedRef.current) return
+      saved = true
       await getApi().editor.replaceSource(outputDir, sessionRef.current!.project.revision, path)
-      await load(); setUndo([]); setRedo([])
+      if (!mountedRef.current) return
+      await load()
+      if (!mountedRef.current) return
+      setUndo([]); setRedo([])
       setNotice('Source replaced. Your edits are preserved. Previously baked clips are ready to bake again; existing exports are unchanged.')
     } catch (e) {
-      if (saved) await load()
-      setError(errorMessage(e))
-    } finally { setBusy(null) }
+      if (saved && mountedRef.current) await load()
+      if (mountedRef.current) setError(errorMessage(e))
+    } finally { if (mountedRef.current) setBusy(null) }
   }
   const freeMedia = async (): Promise<void> => {
     setBusy('save'); setError(null); setNotice(null)
     try {
       await save()
+      if (!mountedRef.current) return
       const s = await getApi().editor.freeMedia(outputDir, sessionRef.current!.project.revision)
+      if (!mountedRef.current) return
       setSession(s); sessionRef.current = s; setUndo([]); setRedo([])
-    } catch (e) { setError(errorMessage(e)) } finally { setBusy(null) }
+    } catch (e) { if (mountedRef.current) setError(errorMessage(e)) } finally { if (mountedRef.current) setBusy(null) }
   }
   if (session?.project.media_freed) return <div className="p-8 space-y-4">{leading}
     <p role="status" className="text-sm">Editor media for this project was freed to save disk space. Your exported clips are unchanged; the project is now read-only.</p>
-    <Button onClick={() => { void onExports().catch((e) => setError(errorMessage(e))) }}>View exports</Button>{error && <p role="alert" className="text-danger">{error}</p>}</div>
+    <Button onClick={() => { void onExports().catch((e) => { if (mountedRef.current) setError(errorMessage(e)) }) }}>View exports</Button>{error && <p role="alert" className="text-danger">{error}</p>}</div>
   if (!session || !candidate || !currentScene) return <div className="p-8 space-y-4">{leading}<p role={error ? 'alert' : 'status'}>{error ?? 'Opening editor…'}</p><Button onClick={() => { void load() }}>Retry</Button></div>
   const safeLeading = isValidElement<{ onClick?: () => void }>(leading) && leading.props.onClick
-    ? cloneElement(leading, { onClick: () => { void save().then(() => leading.props.onClick?.()).catch((e) => setError(errorMessage(e))) } }) : leading
+    ? cloneElement(leading, { onClick: () => { void save().then(() => { if (mountedRef.current) leading.props.onClick?.() }).catch((e) => { if (mountedRef.current) setError(errorMessage(e)) }) } }) : leading
   const project = session.project, aspect = project.aspect_ratio === '9:16' ? 9 / 16 : 16 / 9
   // Renderer hot reload can precede a main-process restart in development.
   // Older editor sessions omit this field; treat them like legacy projects.

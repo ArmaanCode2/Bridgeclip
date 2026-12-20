@@ -10,7 +10,7 @@ import type { FreesoundResult, LibrarySound, MusicEdit, MusicTrack, SoundLibrary
 import { downloadSound, safeKindFolder, searchSounds, withIndexLock } from './freesound'
 import { readJson, writeJsonAtomic } from './json-file'
 import { runnerSnapshot } from './runner'
-import { freesoundKey, loadLongformSettings } from './settings'
+import { loadLongformSettings } from './settings'
 
 /**
  * The shared sound library (`<storage>/library`): sound effects from Freesound (CC0 only) and the
@@ -32,6 +32,7 @@ const RESERVED_NAME = /^(con|prn|aux|nul|com\d|lpt\d)$/i
 const MUSIC_EXTENSIONS = ['mp3', 'wav', 'm4a', 'ogg', 'flac']
 const NO_STORAGE = 'Choose the Long-form storage folder in Long-form Settings first.'
 const NO_KEY = 'Enter your Freesound key in Long-form Settings → Freesound.'
+const UNREADABLE_KEY = 'Your saved Freesound key couldn’t be unlocked on this computer. Unlock your keychain, or replace or remove it in Long-form Settings → Freesound.'
 const MUSIC_EDIT_FIELDS = ['title', 'author', 'source', 'license', 'mood', 'bpm']
 
 type Kind = 'sfx' | 'music'
@@ -227,24 +228,27 @@ function untrackedMusic(folder: string, listed: Set<string>): string[] {
   }
 }
 
-function emptyView(problems: string[], freesoundKeySaved: boolean, folder = ''): SoundLibraryView {
-  return { folder, sfx: [], music: [], freesoundKeySaved, problems }
+function emptyView(problems: string[], freesoundKeySaved: boolean, folder = '', freesoundKeyUnreadable = false): SoundLibraryView {
+  return { folder, sfx: [], music: [], freesoundKeySaved, freesoundKeyUnreadable, problems }
 }
 
 export function soundLibraryView(): SoundLibraryView {
   let storage: string
   let keySaved: boolean
+  let keyUnreadable: boolean
   try {
     const settings = loadLongformSettings()
     storage = settings.storageFolder
     keySaved = settings.freesoundKey.length > 0
+    keyUnreadable = settings.freesoundKeyUnreadable
   } catch (error) {
     return emptyView([error instanceof Error ? error.message : 'Could not read the Long-form settings.'], false)
   }
-  if (!storage) return emptyView([NO_STORAGE], keySaved)
+  const problems: string[] = []
+  if (keyUnreadable) addProblem(problems, UNREADABLE_KEY)
+  if (!storage) return emptyView([...problems, NO_STORAGE], keySaved, '', keyUnreadable)
 
   const library = libraryFolder(storage)
-  const problems: string[] = []
   const sfx: LibrarySound[] = []
   const seenSfx = new Set<string>()
   for (const raw of readIndexForView(storage, 'sfx', problems)) {
@@ -275,7 +279,7 @@ export function soundLibraryView(): SoundLibraryView {
       license: 'unknown', mood: [], bpm: null, duration: null
     })
   }
-  return { folder: library, sfx, music, freesoundKeySaved: keySaved, problems }
+  return { folder: library, sfx, music, freesoundKeySaved: keySaved, freesoundKeyUnreadable: keyUnreadable, problems }
 }
 
 /** For a video's sound view: library names by file stem, without authorizing any file. */
@@ -331,6 +335,7 @@ export async function searchLibraryFreesound(query: unknown, minDuration: unknow
   const max = seconds(maxDuration, 'The longest length')
   if (min !== undefined && max !== undefined && max < min) throw new Error('The longest length can’t be shorter than the shortest.')
   const settings = loadLongformSettings()
+  if (settings.freesoundKeyUnreadable) throw new Error(UNREADABLE_KEY)
   if (!settings.freesoundKey) throw new Error(NO_KEY)
 
   const found = await searchSounds({ query: text, minDuration: min, maxDuration: max, limit: 15 })
@@ -356,7 +361,9 @@ export async function addFreesound(id: unknown, kind: unknown): Promise<SoundLib
   if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1) throw new Error('That is not a Freesound sound number.')
   const checked = checkedKind(kind)
   const storage = storageFolder()
-  if (!freesoundKey()) throw new Error(NO_KEY)
+  const settings = loadLongformSettings()
+  if (settings.freesoundKeyUnreadable) throw new Error(UNREADABLE_KEY)
+  if (!settings.freesoundKey) throw new Error(NO_KEY)
   await downloadSound({ id, kind: checked, storageFolder: storage })
   return soundLibraryView()
 }
