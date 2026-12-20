@@ -127,12 +127,44 @@ const sameRanges = (a: EditorRange[], b: EditorRange[]): boolean => a.length ===
  * editor's pushUndo, which notes a baked clip's render (BUG-059).
  */
 export function startTrimDrag<T extends CandidateEdit>(e: TrimPointer, index: number, edge: 0 | 1, viewStart: number, viewEnd: number, duration: number,
-  c: T, selected: number, setEdits: (update: (items: T[]) => T[]) => void, pushUndo: () => void, onDone: () => void): void {
-  e.preventDefault(); e.stopPropagation(); e.currentTarget.setPointerCapture(e.pointerId)
-  const target = e.currentTarget, bounds = target.parentElement!.parentElement!.getBoundingClientRect(), pointerStart = e.clientX
-  let changed = false
-  const move = (event: PointerEvent): void => {
-    const t = c.ranges[index][edge] + (event.clientX - pointerStart) / bounds.width * (viewEnd - viewStart)
+  c: T, selected: number, setEdits: (update: (items: T[]) => T[]) => void, pushUndo: () => void, onDone: () => void): () => void {
+  e.preventDefault(); e.stopPropagation()
+  let target: HTMLElement
+  let bounds: DOMRect
+  try {
+    target = e.currentTarget
+    bounds = target.parentElement!.parentElement!.getBoundingClientRect()
+    if (!Number.isFinite(bounds.width) || bounds.width <= 0) { onDone(); return () => {} }
+  } catch {
+    onDone()
+    return () => {}
+  }
+  const pointerStart = e.clientX
+  const pointerId = e.pointerId
+  target.focus({ preventScroll: true })
+  let captured = false
+  try {
+    target.setPointerCapture(pointerId)
+    captured = true
+  } catch { /* pointer may have already ended */ }
+  if (!captured && target.isConnected === false) { onDone(); return () => {} }
+  const moveRoot: EventTarget = !captured && typeof window !== 'undefined' ? window : target
+  let changed = false, ended = false
+  const done = (event?: Event): void => {
+    if (ended) return
+    if (event && (event as PointerEvent).pointerId !== undefined && (event as PointerEvent).pointerId !== pointerId) return
+    ended = true
+    moveRoot.removeEventListener('pointermove', move)
+    moveRoot.removeEventListener('pointerup', done)
+    moveRoot.removeEventListener('pointercancel', done)
+    target.removeEventListener('lostpointercapture', done)
+    onDone()
+  }
+  const move = (event: Event): void => {
+    const pointer = event as PointerEvent
+    if (pointer.pointerId !== undefined && pointer.pointerId !== pointerId) return
+    if (!captured && pointer.pointerType === 'mouse' && (pointer.buttons & 1) === 0) { done(); return }
+    const t = c.ranges[index][edge] + (pointer.clientX - pointerStart) / bounds.width * (viewEnd - viewStart)
     const ranges = trimRange(c.ranges, index, edge, t, duration)
     if (!changed) {
       if (sameRanges(ranges, c.ranges)) return
@@ -141,6 +173,9 @@ export function startTrimDrag<T extends CandidateEdit>(e: TrimPointer, index: nu
     }
     setEdits((items) => items.map((item, i) => i === selected ? refineEdit(item, { ranges }) : item))
   }
-  const done = (): void => { target.removeEventListener('pointermove', move); target.removeEventListener('lostpointercapture', done); onDone() }
-  target.addEventListener('pointermove', move); target.addEventListener('lostpointercapture', done)
+  moveRoot.addEventListener('pointermove', move)
+  moveRoot.addEventListener('pointerup', done)
+  moveRoot.addEventListener('pointercancel', done)
+  target.addEventListener('lostpointercapture', done)
+  return () => done()
 }

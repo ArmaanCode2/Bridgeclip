@@ -32,7 +32,8 @@ function workspace(fsMock = null, promisesMock = null) {
     export * as skills from './src/main/longform/style-skills'
     export * as busy from './src/main/longform/style-busy'
     export * as styles from './src/main/longform/styles'
-    export { styleCopyFilter } from './src/main/longform/videos'
+    export { styleCopyFilter, createVideoFiles } from './src/main/longform/videos'
+    export { loadLongformSettings } from './src/main/longform/settings'
     export { stopTaskTools } from './src/main/longform/mcp-tools'
   `, { electron, ...(fsMock ? { fs: fsMock } : {}), ...(promisesMock ? { 'fs/promises': promisesMock } : {}) })
   return {
@@ -493,7 +494,57 @@ test('a video’s copy of a style leaves the workspace’s own folders out', asy
       assert.equal(app.styleCopyFilter(root, path.join(root, own)), false)
       assert.equal(app.styleCopyFilter(root, path.join(root, own, 'conversation.json')), false)
     }
+    for (const mixed of ['.Chat', '.Versions', '.Work', 'Runner']) {
+      assert.equal(app.styleCopyFilter(root, path.join(root, mixed)), false)
+      assert.equal(app.styleCopyFilter(root, path.join(root, mixed, 'conversation.json')), false)
+    }
+    assert.equal(app.styleCopyFilter(root, path.join(root, 'Refs', 'Inputs', 'board.json')), false)
+    assert.equal(app.styleCopyFilter(root, path.join(root, '.chat.', 'a.json')), false)
+    assert.equal(app.styleCopyFilter(root, path.join(root, 'runner ', 'a.json')), false)
     assert.equal(app.styleCopyFilter(root, path.join(root, 'characters', '.chat')), true)
+  } finally {
+    await cleanup()
+  }
+})
+
+test('createVideoFiles refuses a link inside a style or a linked style folder without copying outside files', async () => {
+  const { directoryLinkType } = require('../support/symlinks.cjs')
+  if (!directoryLinkType) return
+  const { app, dir, storage, cleanup } = workspace()
+  try {
+    const outside = path.join(dir, 'outside-secret')
+    fs.mkdirSync(outside, { recursive: true })
+    fs.writeFileSync(path.join(outside, 'secret.txt'), 'TOP-SECRET')
+
+    const style = path.join(storage, 'styles', 'linked-create')
+    fs.mkdirSync(style, { recursive: true })
+    fs.writeFileSync(path.join(style, 'style.json'), JSON.stringify({ name: 'linked-create', title: 'Linked' }))
+    fs.symlinkSync(outside, path.join(style, 'refs-link'), directoryLinkType)
+
+    const request = {
+      topic: 'Linked style test',
+      style: 'linked-create',
+      newStyle: false,
+      format: 'landscape',
+      targetMinutes: 6,
+      audience: '',
+      angle: '',
+      notes: '',
+      researchMode: 'auto',
+      youtube: false,
+      runMode: 'one-go',
+      autonomous: false,
+      voice: null,
+      models: app.loadLongformSettings().tasks
+    }
+    await assert.rejects(() => app.createVideoFiles(request), /link to another folder/)
+    const projects = path.join(storage, 'projects')
+    assert.deepEqual(fs.existsSync(projects) ? fs.readdirSync(projects) : [], [])
+
+    const linkedRoot = path.join(storage, 'styles', 'linked-root')
+    fs.symlinkSync(style, linkedRoot, directoryLinkType)
+    await assert.rejects(() => app.createVideoFiles({ ...request, style: 'linked-root' }), /link to another folder/)
+    assert.deepEqual(fs.existsSync(projects) ? fs.readdirSync(projects) : [], [])
   } finally {
     await cleanup()
   }

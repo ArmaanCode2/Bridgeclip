@@ -1,6 +1,6 @@
 import { app } from 'electron'
-import { existsSync } from 'fs'
-import { isAbsolute, resolve } from 'path'
+import { existsSync, realpathSync } from 'fs'
+import { dirname, isAbsolute, join, relative, resolve } from 'path'
 import { isWithinDirectory } from '../security'
 import { AssistantToolError } from '../assistant/tool-types'
 import { validateToolInput } from '../assistant/tool-input'
@@ -242,6 +242,34 @@ interface StyleCalls {
   idle: (() => void)[]
 }
 
+/** Resolves the deepest existing prefix with realpathSync.native (expanding Windows 8.3 names like VERSIO~1). */
+function nativeResolve(target: string): string {
+  const missing: string[] = []
+  let current = resolve(target)
+  while (!existsSync(current)) {
+    const parent = dirname(current)
+    if (parent === current) break
+    missing.unshift(current.slice(parent.length).replace(/^[\\/]+/, ''))
+    current = parent
+  }
+  let base = current
+  try { base = realpathSync.native(current) } catch { /* keep lexical fallback when missing/unreadable */ }
+  return missing.length ? join(base, ...missing) : base
+}
+
+function canonicalStyleRelative(styleFolder: string, outFile: string): string {
+  const parts: string[] = []
+  for (const raw of relative(nativeResolve(styleFolder), nativeResolve(outFile)).replace(/\\/g, '/').split('/')) {
+    const trimmed = raw.replace(/[. ]+$/, '')
+    if (!trimmed) {
+      if (raw.startsWith('..')) parts.pop()
+      continue
+    }
+    parts.push(trimmed)
+  }
+  return parts.join('/')
+}
+
 function styleHandler(context: StyleToolsContext, calls: StyleCalls): McpSessionHandler {
   const tools = Object.values(styleToolDefinitions)
   return {
@@ -256,7 +284,7 @@ function styleHandler(context: StyleToolsContext, calls: StyleCalls): McpSession
         const input = validateToolInput(args, definition.inputSchema)
         if (name === 'make_images') {
           const requests = parseImageRequests(context.styleFolder, input.images)
-          const own = requests.find((request) => STYLE_OWN.test(request.out.replace(/^\.\//, '')))
+          const own = requests.find((request) => STYLE_OWN.test(canonicalStyleRelative(context.styleFolder, request.outFile)))
           if (own) throw new AssistantToolError(`${own.out} is one of BridgeClip's own folders. Save images elsewhere in the style, like refs/ or characters/.`)
           // The wait for agy's turn (or its pacing) can be long: the chat shows it.
           context.onNote(`Asked agy for ${requests.length} image${requests.length === 1 ? '' : 's'}; they wait their turn`)

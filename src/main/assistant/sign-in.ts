@@ -1,3 +1,5 @@
+import { homedir } from 'os'
+import { StringDecoder } from 'string_decoder'
 import { shell } from 'electron'
 import type { AssistantCliProviderId, AssistantSignInState } from '../../shared/assistant'
 import { cliEnvironment, resolveCli, spawnCli, type CliRun } from './cli-process'
@@ -14,21 +16,31 @@ const SIGN_IN_HOSTS: Record<AssistantCliProviderId, readonly string[]> = {
   codex: ['auth.openai.com', 'chatgpt.com']
 }
 
-/** The first https link on an allowed sign-in host, so a stray URL in CLI output is never opened. */
-export function signInUrl(provider: AssistantCliProviderId, output: string): string | null {
-  for (const match of output.matchAll(/https:\/\/[^\s"'<>]+/g)) {
+function findSignInUrl(provider: AssistantCliProviderId, output: string): { url: string; complete: boolean } | null {
+  for (const match of output.matchAll(/https:\/\/[^\s"'<>]+(?=([\s"'<>]|$))/g)) {
     try {
       const url = new URL(match[0])
-      if (url.protocol === 'https:' && !url.username && !url.password && SIGN_IN_HOSTS[provider].includes(url.hostname)) return url.toString()
+      if (url.protocol === 'https:' && !url.username && !url.password && SIGN_IN_HOSTS[provider].includes(url.hostname)) {
+        return { url: url.toString(), complete: Boolean(match[1]) }
+      }
     } catch { /* not a URL */ }
   }
   return null
 }
 
+/** The first https link on an allowed sign-in host, so a stray URL in CLI output is never opened. */
+export function signInUrl(provider: AssistantCliProviderId, output: string): string | null {
+  return findSignInUrl(provider, output)?.url ?? null
+}
+
 interface ActiveSignIn {
-  run: CliRun
+  run: CliRun | null
   state: AssistantSignInState
-  timer: NodeJS.Timeout
+  timer: NodeJS.Timeout | null
+  cancelled: boolean
+  capturedUrl: string | null
+  capturedUrlComplete: boolean
+  acceptsCode: boolean
 }
 
 export class SignInManager {
@@ -51,32 +63,69 @@ export class SignInManager {
 
   async start(provider: AssistantCliProviderId): Promise<AssistantSignInState> {
     if (this.active.has(provider)) return this.state(provider)
-    const cli = await resolveCli(provider)
+    const entry: ActiveSignIn = { run: null, state: this.state(provider), timer: null, cancelled: false, capturedUrl: null, capturedUrlComplete: false, acceptsCode: false }
+    this.active.set(provider, entry)
+    this.update(provider, { status: 'waiting', url: null, acceptsCode: false, message: 'Starting sign-in…' })
+    let cli
+    try {
+      cli = await resolveCli(provider)
+    } catch (error) {
+      if (this.active.get(provider) === entry) {
+        this.active.delete(provider)
+        this.update(provider, { status: 'failed', url: null, acceptsCode: false, message: error instanceof Error ? error.message : 'Sign-in couldn’t start.' })
+      }
+      return this.state(provider)
+    }
+    if (entry.cancelled || this.active.get(provider) !== entry) return this.state(provider)
     if (!cli) {
+      this.active.delete(provider)
       this.update(provider, { status: 'failed', url: null, acceptsCode: false, message: `${provider === 'claude' ? 'Claude Code' : 'Codex'} isn’t installed.` })
       return this.state(provider)
     }
     const args = provider === 'claude' ? ['auth', 'login', '--claudeai'] : ['login']
-    const run = spawnCli(cli, args, { cwd: process.env.HOME || process.cwd(), env: cliEnvironment(cli.pathValue) })
+    let run: CliRun
+    try {
+      run = spawnCli(cli, args, { cwd: homedir(), env: cliEnvironment(cli.pathValue) })
+    } catch (error) {
+      if (this.active.get(provider) === entry) {
+        this.active.delete(provider)
+        this.update(provider, { status: 'failed', url: null, acceptsCode: false, message: error instanceof Error ? error.message : 'Sign-in couldn’t start.' })
+      }
+      return this.state(provider)
+    }
     let output = ''
+    const outDecoder = new StringDecoder('utf8')
+    const errDecoder = new StringDecoder('utf8')
     const timer = setTimeout(() => {
+      if (this.active.get(provider) !== entry) return
       this.update(provider, { status: 'failed', message: 'Sign-in timed out. Try again.' })
       run.stop()
     }, SIGN_IN_TIMEOUT_MS)
-    this.active.set(provider, { run, state: this.state(provider), timer })
+    entry.run = run
+    entry.timer = timer
     this.update(provider, { status: 'waiting', url: null, acceptsCode: false, message: 'Finish signing in in your browser.' })
-    const onData = (chunk: Buffer): void => {
-      output = (output + chunk.toString('utf8')).slice(-OUTPUT_LIMIT)
-      const url = signInUrl(provider, output)
-      const acceptsCode = provider === 'claude' && /paste code/i.test(output)
+    const onData = (decoder: StringDecoder) => (chunk: Buffer): void => {
+      if (this.active.get(provider) !== entry) return
+      output = (output + decoder.write(chunk)).slice(-OUTPUT_LIMIT)
+      if (!entry.capturedUrlComplete) {
+        const found = findSignInUrl(provider, output)
+        if (found) {
+          entry.capturedUrl = found.url
+          entry.capturedUrlComplete = found.complete
+        }
+      }
+      if (provider === 'claude' && /paste code/i.test(output)) entry.acceptsCode = true
       const current = this.state(provider)
-      if (current.status === 'waiting' && (url !== current.url || acceptsCode !== current.acceptsCode)) this.update(provider, { url, acceptsCode })
+      if (current.status === 'waiting' && (entry.capturedUrl !== current.url || entry.acceptsCode !== current.acceptsCode)) {
+        this.update(provider, { url: entry.capturedUrl, acceptsCode: entry.acceptsCode })
+      }
     }
-    run.child.stdout?.on('data', onData)
-    run.child.stderr?.on('data', onData)
+    run.child.stdout?.on('data', onData(outDecoder))
+    run.child.stderr?.on('data', onData(errDecoder))
     run.child.stdin?.on('error', () => {})
     void run.exited.then(({ code }) => {
       clearTimeout(timer)
+      if (this.active.get(provider) !== entry) return
       this.active.delete(provider)
       if (this.state(provider).status !== 'waiting') return
       if (code === 0) {
@@ -92,7 +141,7 @@ export class SignInManager {
 
   submitCode(provider: AssistantCliProviderId, code: unknown): void {
     const active = this.active.get(provider)
-    if (!active || provider !== 'claude') throw new Error('No sign-in is waiting for a code.')
+    if (!active?.run || provider !== 'claude') throw new Error('No sign-in is waiting for a code.')
     if (typeof code !== 'string' || !/^[A-Za-z0-9#_\-.~]{8,1024}$/.test(code.trim())) throw new Error('Paste the code exactly as the browser shows it.')
     active.run.child.stdin?.write(`${code.trim()}\n`)
     this.update(provider, { message: 'Checking the code…' })
@@ -101,9 +150,11 @@ export class SignInManager {
   cancel(provider: AssistantCliProviderId): void {
     const active = this.active.get(provider)
     if (!active) return
+    active.cancelled = true
+    this.active.delete(provider)
+    if (active.timer) clearTimeout(active.timer)
     this.update(provider, { status: 'idle', url: null, acceptsCode: false, message: null })
-    clearTimeout(active.timer)
-    active.run.stop()
+    active.run?.stop()
   }
 
   async openUrl(provider: AssistantCliProviderId): Promise<boolean> {

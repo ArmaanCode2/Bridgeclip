@@ -557,13 +557,25 @@ function projectFor(request: NewVideoRequest, slug: string, skillVersion: string
 /** Folders at a style's top that a video's copy of the style leaves out (Next plan, Phase 3). */
 const STYLE_APP_FOLDERS = new Set(['.chat', '.versions', '.work', 'runner'])
 
+export const LINK_REFUSED = 'The style folder holds a link to another folder (a shortcut or junction). BridgeClip doesn’t copy links into a video: remove it, then apply the style.'
+
 /** True for what a video's style copy takes: everything but the Style workspace's own folders at the style's top. */
 export function styleCopyFilter(styleRoot: string, source: string): boolean {
   const rel = relative(styleRoot, source)
   if (!rel) return true
   const parts = rel.split(sep)
+  const first = parts[0].replace(/[. ]+$/, '').toLowerCase()
+  const second = parts[1]?.replace(/[. ]+$/, '').toLowerCase()
   // The reference board (refs/inputs) is the workspace's: no video task reads it, and it can be 900 MB.
-  return !STYLE_APP_FOLDERS.has(parts[0]) && !(parts[0] === 'refs' && parts[1] === 'inputs')
+  return !STYLE_APP_FOLDERS.has(first) && !(first === 'refs' && second === 'inputs')
+}
+
+function assertNotLink(path: string): void {
+  try {
+    if (lstatSync(path).isSymbolicLink()) throw new Error(LINK_REFUSED)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error
+  }
 }
 
 /** Makes the video's folder, project.json and brief.md, and adds it to the registry. Starts nothing. */
@@ -576,6 +588,7 @@ export async function createVideoFiles(raw: unknown): Promise<VideoEntry> {
   const shortsProblem = request.format === 'vertical' ? shortsSkillProblem(request.captions !== false) : null
   if (shortsProblem) throw new Error(shortsProblem)
   const styleFolder = join(storage, 'styles', request.style)
+  if (!request.newStyle) assertNotLink(styleFolder)
   const styleExists = existsSync(join(styleFolder, 'style.json'))
   if (!request.newStyle && !styleExists) throw new Error('That style doesn’t exist yet. Tick New style to make it.')
   if (request.newStyle && styleExists) throw new Error('A style with that name already exists. Pick it from the list, or give the new style another name.')
@@ -593,7 +606,16 @@ export async function createVideoFiles(raw: unknown): Promise<VideoEntry> {
     // A real copy, never a link: changing the style later never changes this video. The Style
     // workspace's chat and versions (and any scratch space) stay behind: a video needs only the look.
     if (!request.newStyle) {
-      cpSync(styleFolder, join(claimed.folder, 'style'), { recursive: true, dereference: true, force: true, filter: (source) => styleCopyFilter(styleFolder, source) })
+      cpSync(styleFolder, join(claimed.folder, 'style'), {
+        recursive: true,
+        dereference: false,
+        force: true,
+        filter: (source) => {
+          if (!styleCopyFilter(styleFolder, source)) return false
+          assertNotLink(source)
+          return true
+        }
+      })
       // Which motion kit the copy starts from, so pieces the chapters add can later go back into the style
       // safely. Without the record a later copy only waits for the person, so a failure here isn't fatal.
       try { recordKitBase(claimed.folder) } catch (error) { logger.warn('longform.style_kit.base_not_recorded', errorSummary(error)) }
@@ -604,7 +626,7 @@ export async function createVideoFiles(raw: unknown): Promise<VideoEntry> {
     writeFileSync(join(claimed.folder, 'brief.md'), briefText(request, voiceTitle), 'utf8')
   } catch (error) {
     // The folder was made a moment ago by this call, so nothing else is in it.
-    rmSync(claimed.folder, { recursive: true, force: true })
+    rmSync(claimed.folder, { recursive: true, force: true, maxRetries: 3 })
     throw error
   }
   const entry: VideoEntry = { id: randomUUID(), folder: claimed.folder, title: request.topic, createdAt: new Date().toISOString() }

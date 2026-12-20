@@ -45,6 +45,7 @@ const clip = (patch = {}) => ({ ...structuredClone(fixture.candidates[0]), statu
 const handle = () => {
   const listeners = {}
   const target = {
+    focus() {},
     setPointerCapture() {},
     addEventListener: (name, listener) => { listeners[name] = listener },
     removeEventListener: (name) => { delete listeners[name] },
@@ -173,4 +174,48 @@ test('Split does nothing, and adds no undo step, when the playhead is not inside
   assert.equal(splitRanges(ranges, 9950), null, 'too close to the end')
   const many = Array.from({ length: 24 }, (_, i) => [i * 1000, i * 1000 + 900])
   assert.equal(splitRanges(many, 500), null, 'a clip has at most 24 cuts')
+})
+
+test('BUG-036: startTrimDrag focuses handle, tolerates setPointerCapture errors, filters pointerId on window fallback, and cleans up', () => {
+  let focused = null
+  let finished = 0
+  let moves = 0
+  const targetListeners = {}
+  const winListeners = {}
+  const prevWindow = globalThis.window
+  globalThis.window = {
+    addEventListener: (name, fn) => { winListeners[name] = fn },
+    removeEventListener: (name) => { delete winListeners[name] }
+  }
+  try {
+    const target = {
+      isConnected: true,
+      focus: (opts) => { focused = opts },
+      setPointerCapture() { throw new Error('InvalidPointerId') },
+      addEventListener: (name, fn) => { targetListeners[name] = fn },
+      removeEventListener: (name) => { delete targetListeners[name] },
+      parentElement: { parentElement: { getBoundingClientRect: () => ({ width: 1000 }) } }
+    }
+    const press = { preventDefault() {}, stopPropagation() {}, clientX: 100, pointerId: 7, currentTarget: target }
+    const c = clip()
+    startTrimDrag(press, 0, 0, 0, 10000, 12000, c, 0, () => { moves += 1 }, () => {}, () => { finished += 1 })
+    assert.deepEqual(focused, { preventScroll: true })
+    assert.equal(typeof winListeners.pointercancel, 'function', 'must register pointercancel fallback on window')
+    assert.equal(typeof winListeners.pointerup, 'function', 'must register pointerup fallback on window')
+    // Another pointer's events must be ignored completely.
+    winListeners.pointermove({ pointerId: 99, pointerType: 'mouse', buttons: 1, clientX: 250 })
+    winListeners.pointercancel({ pointerId: 99 })
+    assert.equal(moves, 0)
+    assert.equal(finished, 0)
+    // Matching pointer moves then cancels cleanly.
+    winListeners.pointermove({ pointerId: 7, pointerType: 'mouse', buttons: 1, clientX: 150 })
+    assert.equal(moves, 1)
+    winListeners.pointercancel({ pointerId: 7 })
+    assert.equal(finished, 1)
+    assert.equal(Object.keys(winListeners).length, 0, 'all window listeners removed after cancel')
+    assert.equal(Object.keys(targetListeners).length, 0, 'all target listeners removed after cancel')
+  } finally {
+    if (prevWindow === undefined) delete globalThis.window
+    else globalThis.window = prevWindow
+  }
 })

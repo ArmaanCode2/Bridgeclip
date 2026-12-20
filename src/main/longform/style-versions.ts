@@ -119,7 +119,7 @@ function storedFile(folder: string, root: string, path: string): string | null {
 
 type RefusedLinkError = NodeJS.ErrnoException & { linkPath: string }
 
-function refusedLink(label: string): RefusedLinkError {
+export function refusedLink(label: string): RefusedLinkError {
   const error = new Error(`${label} goes through a link, so nothing was changed there.`) as RefusedLinkError
   error.code = 'ELOOP'
   error.linkPath = label
@@ -310,7 +310,7 @@ function stateAt(folder: string, n: number): Map<string, string | null> {
 }
 
 /** True when `file` stays inside `folder` and no existing segment (including `file` itself) is a symlink or junction. */
-function landsInside(file: string, folder: string): boolean {
+export function landsInside(file: string, folder: string): boolean {
   const root = resolve(folder)
   const target = resolve(file)
   const rel = relative(root, target)

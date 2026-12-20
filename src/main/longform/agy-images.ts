@@ -13,6 +13,7 @@ import { agyConversationFolder, agySubConversations, findAgyLimit, parseAgyOutpu
 import type { AgyRunReport } from './task-common'
 import { checkAgy, parseAgyEmail } from './agy'
 import { skillFolder } from './skill'
+import { landsInside } from './style-versions'
 
 /**
  * The `make_images` run (docs/LONGFORM_PHASE2.md, "make_images run"). BridgeClip runs `agy` under the
@@ -96,17 +97,6 @@ function insideVideo(videoFolder: string, given: string, what: string): string {
   return full
 }
 
-/** The deepest folder that exists on the way to a path that may not exist yet. */
-function nearestExisting(path: string): string {
-  let current = path
-  while (!existsSync(current)) {
-    const parent = dirname(current)
-    if (parent === current) break
-    current = parent
-  }
-  return current
-}
-
 /** Checks the `images` argument of make_images, after the schema check, and resolves every path. */
 export function parseImageRequests(videoFolder: string, value: unknown): ImageRequest[] {
   if (!Array.isArray(value) || value.length < 1 || value.length > MAX_IMAGES) {
@@ -141,8 +131,7 @@ export function parseImageRequests(videoFolder: string, value: unknown): ImageRe
     const out = item.out.trim().replace(/\\/g, '/')
     const outFile = insideVideo(videoFolder, out, `${label}.out`)
     if (extname(outFile).toLowerCase() !== '.png') throw new AssistantToolError(`${label}.out (${out}) must end in .png.`)
-    if (!isWithinDirectory(nearestExisting(outFile), videoFolder)) throw new AssistantToolError(`${label}.out (${out}) points outside the video folder.`)
-    if (existsSync(outFile) && lstatSync(outFile).isSymbolicLink()) throw new AssistantToolError(`${label}.out (${out}) is a link. Use a normal file path.`)
+    if (!landsInside(outFile, videoFolder)) throw new AssistantToolError(`${label}.out (${out}) goes through a link or outside the video folder. Use a normal path inside it.`)
     const outKey = outFile.toLowerCase()
     if (outs.has(outKey)) throw new AssistantToolError(`${label}.out (${out}) is used twice in this call.`)
     outs.add(outKey)
@@ -301,28 +290,35 @@ function reportedModel(conversationId: string | null, stdout: string): string {
   return 'not reported'
 }
 
-function writePngAtomic(file: string, png: Buffer): void {
+function writePngAtomic(file: string, png: Buffer, root: string): void {
   mkdirSync(dirname(file), { recursive: true })
+  if (!landsInside(file, root)) throw new Error('the image path goes through a link or outside the folder')
   const temp = `${file}.${randomUUID()}.tmp`
+  let created = false
   try {
-    writeFileSync(temp, png)
+    writeFileSync(temp, png, { flag: 'wx' })
+    created = true
+    if (!landsInside(file, root)) throw new Error('the image path goes through a link or outside the folder')
     renameSync(temp, file)
+    created = false
   } catch (error) {
-    rmSync(temp, { force: true })
+    if (created) rmSync(temp, { force: true })
     throw error
   }
 }
 
 /** A real PNG from whatever agy saved (often a JPEG named .png), or why it could not be made. */
-function convertToPng(source: string, outFile: string): { width: number; height: number } | string {
+function convertToPng(source: string, outFile: string, root: string): { width: number; height: number } | string {
   try {
-    if (statSync(source).size < MIN_IMAGE_BYTES) return 'agy saved a file that is only a few bytes, not an image'
+    if (!landsInside(outFile, root)) return 'the image path goes through a link or outside the folder'
+    const sourceInfo = lstatSync(source)
+    if (!sourceInfo.isFile() || sourceInfo.size < MIN_IMAGE_BYTES) return 'agy saved a file that is only a few bytes, not an image'
     let image = nativeImage.createFromPath(source)
     if (image.isEmpty()) image = nativeImage.createFromBuffer(readFileSync(source))
     if (image.isEmpty()) return 'agy saved a file that could not be opened as an image'
     const png = image.toPNG()
     const size = image.getSize()
-    writePngAtomic(outFile, png)
+    writePngAtomic(outFile, png, root)
     return { width: size.width, height: size.height }
   } catch {
     return 'the image could not be saved at the path given'
@@ -422,7 +418,7 @@ export async function makeImages(context: ImagesContext, requests: ImageRequest[
     const images: ImageOutcome[] = requests.map((request) => {
       const match = matches.get(request.id)
       if (!match) return { id: request.id, status: 'missing', path: null, width: null, height: null, note: 'agy did not save an image with this id' }
-      const converted = convertToPng(match.file, request.outFile)
+      const converted = convertToPng(match.file, request.outFile, videoFolder)
       if (typeof converted === 'string') return { id: request.id, status: 'missing', path: null, width: null, height: null, note: converted }
       return { id: request.id, status: 'done', path: request.out, width: converted.width, height: converted.height }
     })

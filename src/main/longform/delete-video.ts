@@ -8,6 +8,8 @@ import { logger } from '../logger'
 import { agyDataFolder, agySubConversations, CONVERSATION_ID } from './agy-transcript'
 import { agyRunActive } from './agy-gate'
 import { readJson } from './json-file'
+import { voiceChanging } from './qwen-turn'
+import { landsInside } from './style-versions'
 import { loadLongformSettings } from './settings'
 import { forgetVideo, isVideoBusy } from './runner'
 import { UUID, findVideo, loadRegistry, removeFromRegistry, tryReadProject, type VideoEntry } from './videos'
@@ -93,10 +95,12 @@ function agyConversationIds(folder: string, project: ProjectFile | null): string
   for (const task of Object.values(project?.tasks ?? {})) {
     for (const id of Array.isArray(task.agyConversations) ? task.agyConversations : []) add(id)
   }
+  try { if (lstatSync(folder).isSymbolicLink()) return [...ids] } catch { return [...ids] }
   const logs = join(folder, 'logs')
+  if (!landsInside(logs, folder)) return [...ids]
   for (const name of listFolder(logs)) {
     if (!name.endsWith('.json')) continue
-    const log = readJson(join(logs, name))
+    const log = readJson(join(logs, name), 4 * 1024 * 1024, folder)
     const runs = log && typeof log === 'object' ? (log as { agyRuns?: unknown }).agyRuns : null
     if (Array.isArray(runs)) for (const run of runs) add(run && typeof run === 'object' ? (run as { conversationId?: unknown }).conversationId : null)
   }
@@ -125,6 +129,7 @@ function sessionRanIn(file: string, folders: string[]): boolean {
   let text = ''
   let fd: number | undefined
   try {
+    if (!lstatSync(file).isFile()) return false
     fd = openSync(file, 'r')
     const buffer = Buffer.alloc(HEAD_BYTES)
     text = buffer.subarray(0, readSync(fd, buffer, 0, HEAD_BYTES, 0)).toString('utf8')
@@ -238,7 +243,7 @@ function deletableFolder(video: VideoEntry, info: Stats): boolean {
  * .deleting-<uuid> directly inside a folder named projects that holds videos (the storage folder's,
  * and each registered video's). Runs in the background and never throws.
  */
-export async function sweepDeletingVideos(parents?: string[]): Promise<void> {
+export async function sweepDeletingVideos(parents?: string[], exclude?: Set<string>): Promise<void> {
   try {
     const storage = loadLongformSettings().storageFolder
     const folders = new Set(parents ?? [...(storage ? [join(storage, 'projects')] : []), ...loadRegistry().map((video) => dirname(video.folder))])
@@ -247,7 +252,7 @@ export async function sweepDeletingVideos(parents?: string[]): Promise<void> {
       let entries: Dirent[]
       try { entries = await readdir(parent, { withFileTypes: true }) } catch { continue }
       for (const entry of entries) {
-        if (!DELETING.test(entry.name) || !entry.isDirectory()) continue
+        if (!DELETING.test(entry.name) || exclude?.has(entry.name) || !entry.isDirectory()) continue
         const path = join(parent, entry.name)
         try {
           const info = lstatSync(path)
@@ -283,6 +288,7 @@ export function deletePreview(id: unknown): DeletePreview {
 export function deleteVideo(id: unknown): DeleteResult {
   const video = findVideo(id)
   if (isVideoBusy(video.id)) throw new Error('A phase of this video is running, queued or waiting to continue after a limit. Stop it first, then delete the video.')
+  if (voiceChanging(`video:${video.id}`)) throw new Error('This video’s voice or style is being changed. Try again in a moment.')
   // An image run started by a stopped task can still be going, writing into this folder and agy's.
   if (agyRunActive()) throw new Error('An agy run is going. Delete the video when it finishes.')
   const project = tryReadProject(video.folder)
@@ -301,9 +307,9 @@ export function deleteVideo(id: unknown): DeleteResult {
       logger.info('longform.video.deleted', { claudeSessions: 0, agyConversations: 0, failures: failures.length })
       return { removedFolder: false, claudeSessions: 0, agyConversations: 0, failures, notes }
     }
-    // Leftovers of an earlier delete beside it go now, in the background.
-    void sweepDeletingVideos([dirname(video.folder)])
+    // Leftovers of an earlier delete beside it go now, in the background (never the folder we are moving).
     trash = join(dirname(video.folder), `.deleting-${randomUUID()}`)
+    void sweepDeletingVideos([dirname(video.folder)], new Set([basename(trash)]))
     try {
       renameSync(video.folder, trash)
     } catch (error) {
@@ -317,10 +323,8 @@ export function deleteVideo(id: unknown): DeleteResult {
   }
   // Without a readable project.json the recorded sessions are unknown: say so instead of skipping quietly.
   if (!project && info) notes.push('Its project.json was missing or unreadable, so its Claude and agy sessions weren’t found.')
-  // Sessions go while their ids are known; then the list. A list that can't be saved puts the folder
-  // back, so the video stays complete and listed instead of half-deleted.
-  const claudeSessions = removeClaudeSessions(videoFolders, recorded, failures)
-  const agyConversations = removeAgyConversations(agyIds, failures)
+  // Remove from the registry BEFORE deleting external sessions: if saving videos.json fails,
+  // restoring the folder leaves the video and all of its Claude/agy sessions intact.
   try {
     removeFromRegistry(video.id)
   } catch (error) {
@@ -329,6 +333,8 @@ export function deleteVideo(id: unknown): DeleteResult {
     }
     throw error
   }
+  const claudeSessions = removeClaudeSessions(videoFolders, recorded, failures)
+  const agyConversations = removeAgyConversations(agyIds, failures)
   forgetVideo(video.id)
   let cleanupLater = false
   if (trash) {

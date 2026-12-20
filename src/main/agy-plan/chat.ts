@@ -1,6 +1,8 @@
+import { StringDecoder } from 'string_decoder'
 import { cliEnvironment, resolveCli, spawnCli, type ResolvedCli } from '../assistant/cli-process'
+import { acquireAgyLock, isAgyHeldForQuit, setAgyPlanRunning, setAgyPlanStop } from '../agy-lock'
 import { agyPlanWorkspace } from './workspace'
-import { deleteAgyConversations, rememberMainConversation, type AgyCleanupDeps } from './sessions'
+import { agyConversationExists, deleteAgyConversations, forgetMainConversation, rememberMainConversation, type AgyCleanupDeps } from './sessions'
 
 /**
  * One question to the person's Google plan from the main process, for metadata writing and Test
@@ -128,36 +130,94 @@ export function readAgyRun(stdout: string, stderr: string): AgyPlanAnswer {
 }
 
 export async function askAgyPlan(question: AgyPlanQuestion, deps: { cli?: ResolvedCli | null; cwd?: string; cleanup?: AgyCleanupDeps } = {}): Promise<AgyPlanAnswer> {
+  if (isAgyHeldForQuit()) return { ok: false, message: NO_ANSWER }
   const cli = deps.cli === undefined ? await resolveCli('agy') : deps.cli
   if (!cli) return { ok: false, message: NOT_INSTALLED }
-  const run = spawnCli(cli, agyPlanArgs(question), { cwd: deps.cwd ?? agyPlanWorkspace(), env: cliEnvironment(cli.pathValue) })
-  const collect = (stream: NodeJS.ReadableStream | null): (() => string) => {
-    const chunks: Buffer[] = []
-    let size = 0
-    stream?.on('data', (chunk: Buffer) => {
-      size += chunk.byteLength
-      if (size <= MAX_OUTPUT_BYTES) chunks.push(chunk)
+  const deadline = Date.now() + question.timeoutMs
+  const waitAbort = new AbortController()
+  const waitTimer = setTimeout(() => waitAbort.abort(), question.timeoutMs)
+  const release = await acquireAgyLock(waitAbort.signal)
+  clearTimeout(waitTimer)
+  if (!release) return { ok: false, message: TOO_LONG }
+  if (isAgyHeldForQuit()) {
+    release()
+    return { ok: false, message: NO_ANSWER }
+  }
+  const remainingMs = Math.max(100, deadline - Date.now())
+  setAgyPlanRunning(1)
+  try {
+    const run = spawnCli(cli, agyPlanArgs(question), { cwd: deps.cwd ?? agyPlanWorkspace(), env: cliEnvironment(cli.pathValue) })
+    let stoppedByUser = false
+    setAgyPlanStop(() => { stoppedByUser = true; run.stop() })
+    const initDecoder = new StringDecoder('utf8')
+    let lineBuf = ''
+    let skipUntilNewline = false
+    let seenConversation: string | null = null
+    const collect = (stream: NodeJS.ReadableStream | null, watchInit: boolean): (() => string) => {
+      const chunks: Buffer[] = []
+      let size = 0
+      stream?.on('data', (chunk: Buffer) => {
+        size += chunk.byteLength
+        if (size <= MAX_OUTPUT_BYTES) chunks.push(chunk)
+        if (watchInit && !seenConversation) {
+          const text = initDecoder.write(chunk)
+          for (const piece of text.split(/(?<=\n)/)) {
+            if (skipUntilNewline) {
+              if (piece.endsWith('\n')) skipUntilNewline = false
+              continue
+            }
+            if (piece.endsWith('\n')) {
+              const id = agyConversationId(lineBuf + piece)
+              lineBuf = ''
+              if (id) {
+                seenConversation = id
+                rememberMainConversation(id)
+                break
+              }
+            } else if (lineBuf.length + piece.length <= 256 * 1024) {
+              lineBuf += piece
+            } else {
+              lineBuf = ''
+              skipUntilNewline = true
+            }
+          }
+        }
+      })
+      return () => Buffer.concat(chunks).toString('utf-8')
+    }
+    const stdout = collect(run.child.stdout, true)
+    const stderr = collect(run.child.stderr, false)
+    // Writing to a program that failed to start reports the same failure again.
+    run.child.stdin?.on('error', () => {})
+    run.child.stdin?.end(agyPlanMessage(question))
+    let timedOut = false
+    let graceTimer: NodeJS.Timeout | undefined
+    const exitOrGrace = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => {
+      const timer = setTimeout(() => {
+        timedOut = true
+        run.stop()
+        graceTimer = setTimeout(() => resolve({ code: null, signal: 'SIGKILL' }), 30_000)
+      }, remainingMs)
+      void run.exited.then((res) => { clearTimeout(timer); clearTimeout(graceTimer); resolve(res) })
     })
-    return () => Buffer.concat(chunks).toString('utf-8')
+    const { code, signal } = await exitOrGrace
+    clearTimeout(graceTimer)
+    setAgyPlanStop(null)
+    // No exit code and no signal: the program never started.
+    if (code === null && signal === null) return { ok: false, message: NOT_INSTALLED }
+    // Answered, failed or stopped: the conversation agy saved for this question goes now. Until it is
+    // gone it stays out of Long-form's count of agy runs outside its pacing.
+    const conversation = seenConversation ?? agyConversationId(stdout())
+    if (conversation) {
+      rememberMainConversation(conversation)
+      await deleteAgyConversations([conversation], { cli, ...deps.cleanup }).catch(() => null)
+      if (!agyConversationExists(conversation, deps.cleanup?.data)) forgetMainConversation(conversation)
+    }
+    if (timedOut || stoppedByUser) return { ok: false, message: TOO_LONG }
+    return readAgyRun(stdout(), stderr())
+  } finally {
+    setAgyPlanStop(null)
+    setAgyPlanRunning(-1)
+    release()
   }
-  const stdout = collect(run.child.stdout)
-  const stderr = collect(run.child.stderr)
-  // Writing to a program that failed to start reports the same failure again.
-  run.child.stdin?.on('error', () => {})
-  run.child.stdin?.end(agyPlanMessage(question))
-  let timedOut = false
-  const timer = setTimeout(() => { timedOut = true; run.stop() }, question.timeoutMs)
-  const { code, signal } = await run.exited
-  clearTimeout(timer)
-  // No exit code and no signal: the program never started.
-  if (code === null && signal === null) return { ok: false, message: NOT_INSTALLED }
-  // Answered, failed or stopped: the conversation agy saved for this question goes now. Until it is
-  // gone it stays out of Long-form's count of agy runs outside its pacing.
-  const conversation = agyConversationId(stdout())
-  if (conversation) {
-    rememberMainConversation(conversation)
-    await deleteAgyConversations([conversation], { cli, ...deps.cleanup }).catch(() => undefined)
-  }
-  if (timedOut) return { ok: false, message: TOO_LONG }
-  return readAgyRun(stdout(), stderr())
 }

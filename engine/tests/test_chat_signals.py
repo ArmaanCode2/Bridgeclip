@@ -329,3 +329,54 @@ def test_the_engine_looks_at_chat_moments_by_default_and_reads_the_switch(monkey
     assert Settings(_env_file=None).chat_moment_checks is True
     monkeypatch.setenv('CHAT_MOMENT_CHECKS', 'false')
     assert Settings(_env_file=None).chat_moment_checks is False
+
+
+def test_chat_signals_handles_overflow_deep_nesting_huge_ids_and_user_cap(tmp_path, monkeypatch):
+    # Overflow integer (10**400) in header length must become skipped/unreadable, not OverflowError.
+    overflow = tmp_path / 'overflow.json'
+    overflow.write_text('{"video":{"id":"1","length":' + ('9' * 400) + '},"comments":[]}', encoding='utf-8')
+    assert chat.analyze_chat(str(overflow), 'https://www.twitch.tv/videos/1', 100.0, [])['reason'] == 'unreadable'
+
+    # Huge / non-finite video_duration must fail fast without OOM.
+    valid = tmp_path / 'valid.json'
+    valid.write_text('{"video":{"id":"1","length":100},"comments":[]}', encoding='utf-8')
+    for bad_dur in (1e308, float('inf'), float('nan'), -5.0):
+        assert chat.analyze_chat(str(valid), 'https://www.twitch.tv/videos/1', bad_dur, [])['reason'] == 'unreadable'
+
+    # _safe_str on a 5000-digit int must return '' instead of raising ValueError.
+    assert chat._safe_str(10 ** 5000) == ''
+    assert chat._user_digest('\ud800') != chat._user_digest('\ud801')
+
+    # Deeply nested brackets succeed safely on Python 3.14 (non-dict skipped); also verify RecursionError fallback.
+    deep = tmp_path / 'deep.json'
+    deep.write_text('{"video":{"id":"1","length":100},"comments":[' + ('[' * 2000) + (']' * 2000) + ']}', encoding='utf-8')
+    assert chat.analyze_chat(str(deep), 'https://www.twitch.tv/videos/1', 100.0, [])['reason'] in ('unreadable', 'no_messages')
+    monkeypatch.setattr(chat.json.JSONDecoder, 'raw_decode', lambda *a, **k: (_ for _ in ()).throw(RecursionError('deep')))
+    one = tmp_path / 'one.json'
+    one.write_text('{"video":{"id":"1","length":100},"comments":[{"content_offset_seconds":5}]}', encoding='utf-8')
+    assert chat.analyze_chat(str(one), 'https://www.twitch.tv/videos/1', 100.0, [])['reason'] == 'unreadable'
+
+    # 200 KB _id strings are hashed to fixed 8-byte digests and capped per bin.
+    big_id = 'u' * (200 * 1024)
+    comments = (
+        {'content_offset_seconds': 5, 'commenter': {'_id': f'{i}-{big_id}', 'name': 'x'}, 'message': {'body': 'pog'}}
+        for i in range(5)
+    )
+    bins = chat._collect(comments, 60.0, set())
+    assert len(bins.users[1]) == 5
+    assert all(isinstance(entry, bytes) and len(entry) == 8 for entry in bins.users[1])
+    # Non-string/bool IDs ignored unless name is usable.
+    weird = [
+        {'content_offset_seconds': 5, 'commenter': {'_id': True, 'name': {'bad': 1}}, 'message': {'body': 'yo'}},
+        {'content_offset_seconds': 5, 'commenter': {'_id': ['x'], 'name': 'valid'}, 'message': {'body': 'yo'}},
+    ]
+    weird_bins = chat._collect(iter(weird), 60.0, set())
+    assert len(weird_bins.users[1]) == 1
+
+    # Per-bin user cardinality cap stops unbounded growth.
+    many = (
+        {'content_offset_seconds': 5, 'commenter': {'_id': f'user-{i}', 'name': f'u{i}'}, 'message': {'body': 'w'}}
+        for i in range(chat.MAX_BIN_USERS + 50)
+    )
+    capped = chat._collect(many, 60.0, set())
+    assert len(capped.users[1]) <= chat.MAX_BIN_USERS

@@ -1045,3 +1045,14 @@ test('the emptied Maximum clips box shows empty, and blur or a +/- click shows t
   emptied.more.onClick()
   assert.deepEqual(emptied.sets, [false, false], 'the buttons show the number again')
 })
+
+test('BUG-030: JobForm guards geminiPreflight with loading state, sequence/unmount checks, startOnce, and modal-aware keydown', () => {
+  const src = fs.readFileSync(path.join(__dirname, '../src/renderer/components/JobForm.tsx'), 'utf8')
+  assert.match(src, /checkingBudget/, 'loading state must drive submit buttons during geminiPreflight')
+  assert.match(src, /preflightSeq/, 'stale preflight responses must be discarded via sequence guard')
+  assert.match(src, /mountedRef/, 'unmounted preflight responses must not update state or submit')
+  assert.match(src, /if \(transcriptionSource !== 'gemini' && !decisionReview\)\s*\{\s*startOnce\(request\)/, 'direct submit must use startOnce')
+  assert.match(src, /onConfirm:\s*\(\)\s*=>\s*\{\s*if \(canSubmit\) startOnce\(budget\.request\)/, 'budget confirm must check canSubmit and use startOnce')
+  assert.match(src, /modalOpen\(\)/, 'global Ctrl+Enter keydown must ignore open modals')
+  assert.doesNotMatch(src, /window\.removeEventListener\('keydown', onKeyDown\)\s*\}\s*\)/, 'keydown effect must have a dependency array')
+})

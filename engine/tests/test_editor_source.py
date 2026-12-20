@@ -103,6 +103,16 @@ def test_failed_commit_and_stale_revision_preserve_project(project, monkeypatch)
     assert editor.read_json(run, 'editor-project.json') == data
 
 
+def test_replace_source_forwards_probed_duration_ms(project, monkeypatch):
+    run, data, video = project
+    video(editor.media_name('source', 'a' * 32), size='640x360')
+    preview = AsyncMock()
+    monkeypatch.setattr(editor.RenderingService, 'capture_framing_source', preview)
+    replace(run)
+    assert preview.await_count == 1
+    assert preview.await_args.kwargs.get('duration_ms', 0) > 0
+
+
 def test_invalid_media_and_generation_are_rejected(project):
     run, data, _ = project
     (run / editor.media_name('source', 'a' * 32)).write_text('not a video')

@@ -1,9 +1,9 @@
 import { createHash, randomUUID } from 'crypto'
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'fs'
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, rmdirSync, writeFileSync } from 'fs'
 import { rename, rm } from 'fs/promises'
 import { dirname, join } from 'path'
 import { shell } from 'electron'
-import { readJson, writeJsonAtomic } from './json-file'
+import { readJson, writeJsonAtomic, writeJsonAtomicAsync } from './json-file'
 import { loadLongformSettings } from './settings'
 import { wavSeconds } from './voice/audio'
 import { authorizeAudio, isWithinDirectory } from '../security'
@@ -303,31 +303,104 @@ export function videoVoice(videoFolder: string): VideoVoice | null {
  */
 export async function setVideoVoiceFiles(videoFolder: string, name: string | null): Promise<VoiceUse | null> {
   const folder = videoVoiceFolder(videoFolder)
-  if (name === null) {
-    // The clip first: once it is gone the Voice phase no longer sees a saved voice, whatever is left.
-    for (const file of ['ref.wav', 'ref.txt', 'voice.json']) await retry(() => rm(join(folder, file), { force: true }))
-    try { await retry(() => rm(folder, { recursive: true, force: true })) } catch { /* an empty leftover folder means nothing */ }
-    return null
+  const workFolder = join(videoFolder, '.work')
+  for (const dir of [folder, workFolder]) {
+    let stat
+    try { stat = lstatSync(dir) } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue
+      throw error
+    }
+    if (!stat.isDirectory() || stat.isSymbolicLink() || !isWithinDirectory(dir, videoFolder)) {
+      throw new Error('This video’s voice folder goes through a link, so BridgeClip won’t change it.')
+    }
   }
-  const voice = usableVoice(name)
-  mkdirSync(folder, { recursive: true })
-  const source = join(voice.folder, 'ref.wav')
-  const meta = {
-    ...record(readJson(join(voice.folder, 'voice.json'), MAX_META_BYTES, voice.folder)),
-    name: voice.use.name,
-    title: voice.use.title,
-    ...fingerprint(source, voice.text)
+  const names = ['ref.wav', 'ref.txt', 'voice.json'] as const
+  const folderExisted = existsSync(folder)
+  let backupDir: string | null = null
+  let started = false
+  const backedUp = new Set<string>()
+  const touched = new Set<string>()
+  const snapshotExisting = (): void => {
+    if (!folderExisted) return
+    const dir = join(workFolder, `voice-backup-${randomUUID()}`)
+    for (const file of names) {
+      const target = join(folder, file)
+      let isFile = false
+      try { isFile = lstatSync(target).isFile() } catch { continue }
+      if (!isFile) continue
+      if (!backupDir) {
+        mkdirSync(dir, { recursive: true })
+        backupDir = dir
+      }
+      copyFileSync(target, join(dir, file))
+      backedUp.add(file)
+    }
   }
-  await replaceFile(source, join(folder, 'ref.wav'))
-  const words = join(folder, `ref.txt.${randomUUID()}.new`)
+  const restoreBackup = async (): Promise<void> => {
+    for (const file of names) {
+      if (!touched.has(file)) continue
+      const target = join(folder, file)
+      if (backupDir && backedUp.has(file)) {
+        const temp = `${target}.${randomUUID()}.restore`
+        try {
+          mkdirSync(folder, { recursive: true })
+          copyFileSync(join(backupDir, file), temp)
+          await retry(() => rename(temp, target))
+        } catch { /* best effort */ } finally {
+          try { rmSync(temp, { force: true }) } catch { /* best effort */ }
+        }
+      } else {
+        await retry(() => rm(target, { force: true })).catch(() => {})
+      }
+    }
+    if (!folderExisted) {
+      try { rmdirSync(folder) } catch { /* non-empty or already removed */ }
+    }
+  }
   try {
-    writeFileSync(words, `${voice.text}\n`, 'utf8')
-    await retry(() => rename(words, join(folder, 'ref.txt')))
+    if (name === null) {
+      snapshotExisting()
+      started = true
+      // The clip first: once it is gone the Voice phase no longer sees a saved voice, whatever is left.
+      for (const file of names) {
+        touched.add(file)
+        await retry(() => rm(join(folder, file), { force: true }))
+      }
+      try { await retry(() => rm(folder, { recursive: true, force: true })) } catch { /* an empty leftover folder means nothing */ }
+      return null
+    }
+    const voice = usableVoice(name)
+    const source = join(voice.folder, 'ref.wav')
+    const meta = {
+      ...record(readJson(join(voice.folder, 'voice.json'), MAX_META_BYTES, voice.folder)),
+      name: voice.use.name,
+      title: voice.use.title,
+      ...fingerprint(source, voice.text)
+    }
+    snapshotExisting()
+    mkdirSync(folder, { recursive: true })
+    started = true
+    touched.add('ref.wav')
+    await replaceFile(source, join(folder, 'ref.wav'))
+    touched.add('ref.txt')
+    const words = join(folder, `ref.txt.${randomUUID()}.new`)
+    try {
+      writeFileSync(words, `${voice.text}\n`, 'utf8')
+      await retry(() => rename(words, join(folder, 'ref.txt')))
+    } finally {
+      try { rmSync(words, { force: true }) } catch { /* best effort */ }
+    }
+    touched.add('voice.json')
+    await writeJsonAtomicAsync(join(folder, 'voice.json'), meta)
+    return voice.use
+  } catch (error) {
+    if (started) await restoreBackup()
+    throw error
   } finally {
-    rmSync(words, { force: true })
+    if (backupDir) {
+      try { rmSync(backupDir, { recursive: true, force: true }) } catch { /* best effort */ }
+    }
   }
-  writeJsonAtomic(join(folder, 'voice.json'), meta)
-  return voice.use
 }
 
 /** Removes what a lab run, a save or a delete left behind: `.draft`, `.saving-*` and `.trash-*`. */

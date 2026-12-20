@@ -650,6 +650,9 @@ async def run(config: dict) -> bool:
     if os.path.isfile(video_source):
         video_source = os.path.abspath(video_source)
 
+    banner_channel_url = config.get("banner_channel_url")
+    if banner_channel_url is not None and (not isinstance(banner_channel_url, str) or len(banner_channel_url) > 8192 or "\x00" in banner_channel_url):
+        raise ValueError("Invalid banner URL")
     request = ClippingJobRequest(
         video_url=video_source,
         workflow=config.get('workflow', 'automatic'),
@@ -669,7 +672,7 @@ async def run(config: dict) -> bool:
         start_time_seconds=config.get("start_time_seconds"),
         end_time_seconds=config.get("end_time_seconds"),
         banner_platform=config.get("banner_platform"),
-        banner_channel_url=config.get("banner_channel_url"),
+        banner_channel_url=banner_channel_url,
         keyterms=config.get("keyterms") or None,
         clip_request=config.get("clip_request"),
         resume_transcript_path=config.get("resume_transcript"),

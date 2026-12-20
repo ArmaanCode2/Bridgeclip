@@ -21,7 +21,7 @@ FFmpeg.
 from bisect import bisect_left
 from dataclasses import dataclass
 from fractions import Fraction
-from math import ceil
+from math import ceil, isfinite
 from typing import Optional
 
 from clip_engine.services.layout_analyzer import Box, ClipLayoutPlan, LayoutType, ShotLayout, fills_screen_layout
@@ -273,6 +273,10 @@ def screen_fill_view(shot: ShotLayout, src_w: int, src_h: int, out_w: int, out_h
     neither padding nor the area around a known screen shows.
     """
     bounds = shot.screen_box or shot.content_box
+    if bounds is not None and not all(isfinite(v) for v in (bounds.x, bounds.y, bounds.w, bounds.h)):
+        bounds = None
+    if bounds is not None:
+        bounds = bounds.clamp()
     w, h, x, y = screen_crop(bounds, shot.screen_focus, src_w, src_h, out_w, out_h)
     if bounds is not None:
         # Edges rounded inward: a padding pixel at a fractional edge would be
@@ -280,10 +284,11 @@ def screen_fill_view(shot: ShotLayout, src_w: int, src_h: int, out_w: int, out_h
         x0, y0 = ceil(bounds.x * src_w / 2 - 1e-6) * 2, ceil(bounds.y * src_h / 2 - 1e-6) * 2
         x1 = int(min(src_w, (bounds.x + bounds.w) * src_w) + 1e-6) // 2 * 2
         y1 = int(min(src_h, (bounds.y + bounds.h) * src_h) + 1e-6) // 2 * 2
-        if w > x1 - x0 or h > y1 - y0:
-            shrink = min((x1 - x0) / w, (y1 - y0) / h)
-            w, h = even(w * shrink), even(h * shrink)
-        x, y = min(max(x, x0), x1 - w), min(max(y, y0), y1 - h)
+        if x1 - x0 >= 2 and y1 - y0 >= 2:
+            if w > x1 - x0 or h > y1 - y0:
+                shrink = min((x1 - x0) / w, (y1 - y0) / h)
+                w, h = even(w * shrink), even(h * shrink)
+            x, y = min(max(x, x0), x1 - w), min(max(y, y0), y1 - h)
     return (w, h, x, y), (0, 0, out_w, out_h)
 
 
@@ -302,9 +307,15 @@ def screen_crop(
     screen has room, so the webcam doesn't show twice.
     """
     aspect = panel_w / panel_h
-    screen = screen or Box(0, 0, 1, 1)
+    if screen is None or not all(isfinite(v) for v in (screen.x, screen.y, screen.w, screen.h)):
+        screen = Box(0, 0, 1, 1)
+    else:
+        screen = screen.clamp()
     bounds = (screen.x * src_w, screen.y * src_h, screen.w * src_w, screen.h * src_h)
     bw, bh = bounds[2], bounds[3]
+    if bw < 2 or bh < 2:
+        bounds = (0.0, 0.0, float(src_w), float(src_h))
+        bw, bh = bounds[2], bounds[3]
 
     # Largest panel-aspect crop that fits the screen...
     if bw / bh > aspect:

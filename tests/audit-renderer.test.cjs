@@ -1050,3 +1050,17 @@ test('the sound library tab and the narration player use the fixed calls (BUG-10
   assert.match(narration, /playFile\(audio, localFileUrl\(paragraph\.file\)/)
   assert.doesNotMatch(narration, /\.play\(\)/, 'no play() of its own without the interrupted-play check')
 })
+
+test('BUG-036: ClipEditor uses titleDraft, guards trim pointers, optional-chains caption_edits, and binds keydown once', () => {
+  const editor = fs.readFileSync(path.join(__dirname, '../src/renderer/components/ClipEditor.tsx'), 'utf8')
+  assert.match(editor, /titleDraft/, 'title input must support clearing while typing and restore on blur')
+  assert.match(editor, /candidate\.caption_edits\?\.length/, 'canEditCaption must handle missing caption_edits')
+  const trimHandles = editor.match(/className="editor-trim-handle"[\s\S]*?startTrimDrag\(/g) ?? []
+  assert.equal(trimHandles.length, 2, 'both trim handles checked')
+  for (const handle of trimHandles) {
+    assert.match(handle, /onPointerDown=\{\(e\) => \{\s*if \(editingDisabled \|\| e\.button !== 0\) return/, 'trim handle must ignore disabled or non-primary clicks before pausing')
+  }
+  assert.match(editor, /target instanceof HTMLElement/, 'keydown handlers must check HTMLElement before matches/closest')
+  assert.match(editor, /window\.removeEventListener\('keydown', handler\)\s*\}\s*\}\s*,\s*\[\s*\]\s*\)/, 'global keydown effect must bind once with [] deps')
+  assert.match(editor, /try\s*\{\s*target\.setPointerCapture\((?:e\.)?pointerId\)/, 'scene and crop drags must tolerate setPointerCapture failure')
+})

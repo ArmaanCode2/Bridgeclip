@@ -205,10 +205,14 @@ class Box:
         return self.w * self.h
 
     def clamp(self) -> "Box":
-        w = min(max(self.w, 0.0), 1.0)
-        h = min(max(self.h, 0.0), 1.0)
-        x = min(max(self.x, 0.0), 1.0 - w)
-        y = min(max(self.y, 0.0), 1.0 - h)
+        rw = self.w if math.isfinite(self.w) else 0.0
+        rh = self.h if math.isfinite(self.h) else 0.0
+        rx = self.x if math.isfinite(self.x) else 0.0
+        ry = self.y if math.isfinite(self.y) else 0.0
+        w = min(max(rw, 0.0), 1.0)
+        h = min(max(rh, 0.0), 1.0)
+        x = min(max(rx, 0.0), 1.0 - w)
+        y = min(max(ry, 0.0), 1.0 - h)
         return Box(x, y, w, h)
 
     def contains(self, px: float, py: float) -> bool:
@@ -1350,12 +1354,17 @@ def split_overlay_segments(
 
 def screen_box_excluding_cam(cam: Box) -> Box:
     """Screen region: the full frame, trimmed away from a side-mounted webcam."""
+    if not all(math.isfinite(v) for v in (cam.x, cam.y, cam.w, cam.h)):
+        return Box(0.0, 0.0, 1.0, 1.0)
+    cam = cam.clamp()
     # Only trim when the cam spans most of a side; corner cams overlap the
     # screen, which is normal for streams.
-    if cam.h > 0.8 and cam.x < 0.05:
-        return Box(cam.x + cam.w, 0.0, 1.0 - cam.w, 1.0)
-    if cam.h > 0.8 and cam.x + cam.w > 0.95:
-        return Box(0.0, 0.0, cam.x, 1.0)
+    if cam.w > 0.0 and cam.h > 0.8 and cam.x < 0.05:
+        box = Box(cam.x + cam.w, 0.0, max(0.0, 1.0 - cam.x - cam.w), 1.0).clamp()
+        return box if box.w >= 0.05 else Box(0.0, 0.0, 1.0, 1.0)
+    if cam.w > 0.0 and cam.h > 0.8 and cam.x + cam.w > 0.95:
+        box = Box(0.0, 0.0, max(0.0, cam.x), 1.0).clamp()
+        return box if box.w >= 0.05 else Box(0.0, 0.0, 1.0, 1.0)
     return Box(0.0, 0.0, 1.0, 1.0)
 
 

@@ -358,17 +358,18 @@ export function stopBoardVideosForQuit(): void {
 
 export async function starBoardRef(name: unknown, id: unknown, starred: unknown): Promise<StyleBoardView> {
   const folder = workspaceStyleFolder(name)
-  assertStyleWritable(name as string)
-  const { refs, problem } = loadBoard(folder)
-  if (problem) throw new Error(problem)
-  const ref = refs.find((entry) => entry.id === id)
-  if (!ref) throw new Error('That reference is no longer on the board.')
-  if (starred === true && !ref.starred && refs.filter((entry) => entry.starred).length >= STYLE_STARRED_MAX) {
-    throw new Error(`Star at most ${STYLE_STARRED_MAX} references: they go to the image maker, which takes 3.`)
-  }
-  ref.starred = starred === true
-  await saveBoard(folder, refs)
-  return viewOf(folder, refs, null)
+  return holdStyle(name as string, 'board', async () => {
+    const { refs, problem } = loadBoard(folder)
+    if (problem) throw new Error(problem)
+    const ref = refs.find((entry) => entry.id === id)
+    if (!ref) throw new Error('That reference is no longer on the board.')
+    if (starred === true && !ref.starred && refs.filter((entry) => entry.starred).length >= STYLE_STARRED_MAX) {
+      throw new Error(`Star at most ${STYLE_STARRED_MAX} references: they go to the image maker, which takes 3.`)
+    }
+    ref.starred = starred === true
+    await saveBoard(folder, refs)
+    return viewOf(folder, refs, null)
+  })
 }
 
 export async function removeBoardRef(name: unknown, id: unknown): Promise<StyleBoardView> {

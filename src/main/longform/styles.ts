@@ -1,12 +1,13 @@
 import { randomUUID } from 'crypto'
 import { existsSync, lstatSync, readdirSync, realpathSync, renameSync, rmSync, statSync, type Dirent } from 'fs'
 import { readdir, rm } from 'fs/promises'
-import { dirname, join } from 'path'
+import { basename, dirname, join } from 'path'
 import { shell } from 'electron'
 import { readJson } from './json-file'
 import { logger } from '../logger'
 import { readTextFile } from './research'
 import { styleChatBusy, videoLinkRunning } from './style-busy'
+import { voiceChanging } from './qwen-turn'
 import { isVideoBusy, runnerSnapshot } from './runner'
 import { loadLongformSettings, longformDataFolder } from './settings'
 import { STYLE_NAME, loadRegistry, styles, tryReadProject } from './videos'
@@ -331,11 +332,12 @@ const DELETING_STYLE = /^\.deleting-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
  */
 export function deleteStyle(name: unknown): StyleSummary[] {
   const folder = workspaceStyleFolder(name)
+  if (voiceChanging(`style:${name as string}`)) throw new Error('This style’s voice is being changed. Try again in a moment.')
   if (styleChatBusy(name as string)) throw new Error('The Style workspace is changing this style right now. Wait for its reply to finish, or stop it.')
   if (videoLinkRunning(name as string)) throw new Error('A video link is being read for this style’s reference board. Stop it first, then delete the style.')
   assertStyleIdle(name as string)
-  void sweepDeletingStyles()
   const trash = join(dirname(folder), `.deleting-${randomUUID()}`)
+  void sweepDeletingStyles(new Set([basename(trash)]))
   try {
     renameSync(folder, trash)
   } catch (error) {
@@ -361,7 +363,7 @@ export function deleteStyle(name: unknown): StyleSummary[] {
  * Finishes style deletes a locked file or a crash left part-way (BUG-098): only real folders named
  * .deleting-<uuid> directly inside the styles folder. Runs in the background and never throws.
  */
-export async function sweepDeletingStyles(): Promise<void> {
+export async function sweepDeletingStyles(exclude?: Set<string>): Promise<void> {
   try {
     const storage = loadLongformSettings().storageFolder
     if (!storage) return
@@ -369,7 +371,7 @@ export async function sweepDeletingStyles(): Promise<void> {
     let entries: Dirent[]
     try { entries = await readdir(root, { withFileTypes: true }) } catch { return }
     for (const entry of entries) {
-      if (!DELETING_STYLE.test(entry.name) || !entry.isDirectory()) continue
+      if (!DELETING_STYLE.test(entry.name) || exclude?.has(entry.name) || !entry.isDirectory()) continue
       const path = join(root, entry.name)
       try {
         const info = lstatSync(path)

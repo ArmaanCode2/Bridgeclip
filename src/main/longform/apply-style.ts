@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, renameSync, rmSync, type Dirent } from 'fs'
 import { cp, readFile, readdir, rm } from 'fs/promises'
-import { createHash } from 'crypto'
+import { createHash, randomUUID } from 'crypto'
 import { join, relative, sep } from 'path'
 import { logger, errorSummary } from '../logger'
 import { readJson, writeJsonAtomic } from './json-file'
@@ -10,7 +10,8 @@ import { isVideoBusy, runnerSnapshot } from './runner'
 import { holdStyleToCopy } from './style-busy'
 import { kitWaiting, recordKitBase } from './style-kit'
 import { styleFolder } from './styles'
-import { findVideo, loadRegistry, readProject, styleCopyFilter, tryReadProject, updateProject, videoPhases, type VideoEntry } from './videos'
+import { landsInside } from './style-versions'
+import { LINK_REFUSED, findVideo, loadRegistry, readProject, styleCopyFilter, tryReadProject, updateProject, videoPhases, type VideoEntry } from './videos'
 import { videoVoice } from './voices'
 import type { ApplyStyleChoice, ApplyStylePreview } from '../../shared/longform-style-chat'
 
@@ -35,7 +36,6 @@ const STYLE_BEING_MADE = 'This style is still being made by a video’s Style ph
 const KEEP_PREVIOUS = 3
 const JOURNAL = 'apply-style.json'
 const LOCKED = new Set(['EPERM', 'EBUSY', 'EACCES'])
-const LINK_REFUSED = 'The style folder holds a link to another folder (a shortcut or junction). BridgeClip doesn’t copy links into a video: remove it, then apply the style.'
 
 /** Every video in BridgeClip's list whose project.json reads, newest first. */
 export function applyStyleChoices(name: unknown): ApplyStyleChoice[] {
@@ -260,21 +260,37 @@ async function removeQuietly(path: string): Promise<void> {
 /** The newest `style-<stamp>` copies stay; older ones go. */
 function prunePrevious(folder: string): void {
   let names: string[] = []
-  try { names = readdirSync(folder).filter((entry) => /^style-[\dT-]+Z$/.test(entry)).sort() } catch { return }
+  try { names = readdirSync(folder).filter((entry) => entry.startsWith('style-') && STAMP_PATTERN.test(entry.slice('style-'.length))).sort() } catch { return }
   for (const old of names.slice(0, Math.max(0, names.length - KEEP_PREVIOUS))) {
     try { rmSync(join(folder, old), { recursive: true, force: true }) } catch (error) { logger.warn('longform.apply_style.previous_not_removed', errorSummary(error)) }
   }
 }
 
-interface Journal { stamp: string; style: string }
+/** True when `path` exists as anything (including a dangling symlink). False only on ENOENT. */
+function entryExists(path: string): boolean {
+  try { lstatSync(path); return true } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== 'ENOENT'
+  }
+}
 
-/** Puts the video's old style copy back after a swap whose project.json write didn't happen. */
+interface Journal { stamp: string; style: string; hadPrevious?: boolean }
+
+const STAMP_PATTERN = /^[\dT-]+Z(?:-[0-9a-f]{8})?$/
+
+/** Puts the video's old style copy back (or moves the new copy aside when none existed before). */
 async function rollBack(videoFolder: string, journal: Journal): Promise<void> {
   const target = join(videoFolder, 'style')
   const previous = join(videoFolder, '.work', 'previous', `style-${journal.stamp}`)
-  if (!existsSync(previous)) return
-  if (existsSync(target)) await rename(target, join(videoFolder, '.work', `style-incoming-${journal.stamp}`))
-  await rename(previous, target)
+  const hasTarget = entryExists(target)
+  const hasPrevious = entryExists(previous)
+  if (!hasTarget && !hasPrevious) return
+  if (hasTarget && !landsInside(target, videoFolder)) throw new Error('The video style path goes through a link.')
+  if (hasPrevious && !landsInside(previous, videoFolder)) throw new Error('The saved previous style path goes through a link.')
+  const movedAside = join(videoFolder, '.work', `style-incoming-${journal.stamp}-${randomUUID().slice(0, 6)}`)
+  if (hasTarget && !landsInside(movedAside, videoFolder)) throw new Error('The video style backup path goes through a link.')
+  if (hasTarget) await rename(target, movedAside)
+  if (hasPrevious) await rename(previous, target)
+  else if (journal.hadPrevious === false) await removeQuietly(movedAside)
 }
 
 /**
@@ -300,7 +316,7 @@ export async function applyStyleToVideo(name: unknown, videoId: unknown): Promis
 
     const target = join(video.folder, 'style')
     const work = join(video.folder, '.work')
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+    const stamp = `${new Date().toISOString().replace(/[:.]/g, '-')}-${randomUUID().slice(0, 8)}`
     const incoming = join(work, `style-incoming-${stamp}`)
     const previousFolder = join(work, 'previous')
     const previous = join(previousFolder, `style-${stamp}`)
@@ -313,12 +329,19 @@ export async function applyStyleToVideo(name: unknown, videoId: unknown): Promis
         dereference: false,
         force: true,
         filter: (path) => {
+          if (!styleCopyFilter(source, path)) return false
           if (lstatSync(path).isSymbolicLink()) throw new Error(LINK_REFUSED)
-          return styleCopyFilter(source, path)
+          return true
         }
       })
-      writeJsonAtomic(journalPath, { stamp, style } satisfies Journal)
-      if (existsSync(target)) await rename(target, previous)
+      const hadPrevious = entryExists(target)
+      writeJsonAtomic(journalPath, { stamp, style, hadPrevious } satisfies Journal)
+      try {
+        if (hadPrevious) await rename(target, previous)
+      } catch (error) {
+        rmSync(journalPath, { force: true })
+        throw error
+      }
       try {
         await rename(incoming, target)
       } catch (error) {
@@ -343,7 +366,7 @@ export async function applyStyleToVideo(name: unknown, videoId: unknown): Promis
       } catch (error) {
         // project.json still names the old style: the old copy goes back with it.
         try {
-          await rollBack(video.folder, { stamp, style })
+          await rollBack(video.folder, { stamp, style, hadPrevious })
           rmSync(journalPath, { force: true })
         } catch (undo) {
           logger.warn('longform.apply_style.undo_failed', errorSummary(undo))
@@ -378,14 +401,22 @@ export function recoverStyleApplies(): void {
       const journalPath = join(work, JOURNAL)
       if (existsSync(journalPath)) {
         const journal = readJson(journalPath, 4096, video.folder) as Partial<Journal> | null
-        if (journal && typeof journal.stamp === 'string' && /^[\dT-]+Z$/.test(journal.stamp)) {
+        if (journal && typeof journal.stamp === 'string' && STAMP_PATTERN.test(journal.stamp)) {
           const project = tryReadProject(video.folder)
-          if (project?.styleApplied !== journal.stamp || !existsSync(join(video.folder, 'style'))) {
+          if (!project && entryExists(join(video.folder, 'project.json'))) {
+            logger.warn('longform.apply_style.recover_skipped_corrupt_project', { stamp: journal.stamp })
+            continue
+          }
+          if (project?.styleApplied !== journal.stamp || !entryExists(join(video.folder, 'style'))) {
             const previous = join(work, 'previous', `style-${journal.stamp}`)
             const target = join(video.folder, 'style')
-            if (existsSync(previous)) {
-              if (existsSync(target)) renameSync(target, join(work, `style-incoming-${journal.stamp}`))
+            if (entryExists(previous)) {
+              if (!landsInside(previous, video.folder) || (entryExists(target) && !landsInside(target, video.folder))) continue
+              if (entryExists(target)) renameSync(target, join(work, `style-incoming-${journal.stamp}-${randomUUID().slice(0, 6)}`))
               renameSync(previous, target)
+            } else if (journal.hadPrevious === false && entryExists(target)) {
+              if (!landsInside(target, video.folder)) continue
+              renameSync(target, join(work, `style-incoming-${journal.stamp}-${randomUUID().slice(0, 6)}`))
             }
             logger.warn('longform.apply_style.recovered', { stamp: journal.stamp })
           }
@@ -393,7 +424,7 @@ export function recoverStyleApplies(): void {
         rmSync(journalPath, { force: true })
       }
       for (const entry of readdirSync(work)) {
-        if (/^style-incoming-[\dT-]+Z$/.test(entry)) void removeQuietly(join(work, entry))
+        if (/^style-incoming-[\dT-]+Z(?:-[0-9a-f]{8})?(?:-[0-9a-f]{6})?$/.test(entry)) void removeQuietly(join(work, entry))
       }
     } catch (error) {
       logger.warn('longform.apply_style.recover_failed', errorSummary(error))

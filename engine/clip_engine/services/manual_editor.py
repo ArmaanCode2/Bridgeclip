@@ -109,7 +109,7 @@ async def replace_source(run, project, source_id):
     if preview.exists() or preview.is_symlink():
         raise ValueError('Replacement preview already exists')
     with failure_code('render_failed'):
-        await RenderingService().capture_framing_source(str(source), str(preview))
+        await RenderingService().capture_framing_source(str(source), str(preview), duration_ms=new['duration'] or project.get('duration_ms'))
     # Recheck immediately before committing. Failed/cancelled generation never touches the project.
     if read_json(run, 'editor-project.json')['revision'] != project['revision']:
         raise EditorError('project_changed', 'Editor project changed')

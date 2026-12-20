@@ -117,11 +117,18 @@ async function unpack(zip: string, out: string): Promise<Record<string, unknown>
   // -I: the script reads untrusted data, so nothing from the folders around it is imported.
   const run = spawnCli({ command: python, prefixArgs: [], pathValue: env.PATH ?? '' }, ['-I', script, zip, out], { cwd: getEnginePath(), env })
   run.child.stdin?.end()
-  let stdout = ''
-  run.child.stdout?.on('data', (chunk: Buffer) => { if (stdout.length < 2 * 1024 * 1024) stdout += chunk.toString('utf8') })
+  const chunks: Buffer[] = []
+  let stdoutBytes = 0
+  run.child.stdout?.on('data', (chunk: Buffer) => {
+    if (stdoutBytes < 2 * 1024 * 1024) {
+      chunks.push(chunk)
+      stdoutBytes += chunk.length
+    }
+  })
   const timer = setTimeout(() => run.stop(), UNPACK_TIMEOUT_MS)
   await run.exited
   clearTimeout(timer)
+  const stdout = Buffer.concat(chunks).toString('utf8')
   try {
     const parsed = JSON.parse(stdout.trim().split(/\r?\n/).pop() ?? '') as unknown
     return parsed && typeof parsed === 'object' ? parsed as Record<string, unknown> : null

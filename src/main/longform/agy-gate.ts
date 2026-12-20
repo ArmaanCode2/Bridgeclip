@@ -2,6 +2,7 @@ import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import { randomUUID } from 'crypto'
 import { logger } from '../logger'
+import { acquireAgyLock, agyPlanActive, endAgyPlanRun, holdAgyPlanForQuit, onAgyPlanChange } from '../agy-lock'
 import { agyConversationsSince } from './agy-transcript'
 import { clipsAgyConversationIds } from '../agy-plan/sessions'
 import { loadLongformSettings, longformDataFolder } from './settings'
@@ -116,12 +117,18 @@ function startOfToday(now: number): number {
   return day.getTime()
 }
 
+export function startOfTomorrow(now: number): number {
+  const day = new Date(now)
+  day.setHours(24, 0, 0, 0)
+  return day.getTime()
+}
+
 function limits(): AgyLimits {
   return loadLongformSettings().agyLimits
 }
 
 /** The earliest time a run asking for `images` images may start, and why, given the record. */
-function nextAllowed(file: GateFile, images: number, now: number, rules: AgyLimits): { at: number; reason: string | null } {
+export function nextAllowed(file: GateFile, images: number, now: number, rules: AgyLimits): { at: number; reason: string | null } {
   let at = now
   let reason: string | null = null
   const later = (time: number, why: string): void => {
@@ -133,7 +140,7 @@ function nextAllowed(file: GateFile, images: number, now: number, rules: AgyLimi
   const lastHour = file.runs.filter((run) => now - Date.parse(run.startedAt) < HOUR_MS).map((run) => Date.parse(run.startedAt)).sort((a, b) => a - b)
   if (lastHour.length >= rules.runsPerHour) later(lastHour[lastHour.length - rules.runsPerHour] + HOUR_MS, `at most ${rules.runsPerHour} agy runs an hour`)
   const today = file.runs.filter((run) => Date.parse(run.startedAt) >= startOfToday(now))
-  const tomorrow = startOfToday(now) + 24 * HOUR_MS
+  const tomorrow = startOfTomorrow(now)
   if (today.length >= rules.runsPerDay) later(tomorrow, `at most ${rules.runsPerDay} agy runs a day`)
   const imagesToday = today.reduce((sum, run) => sum + (run.images || 0), 0)
   if (images > 0 && imagesToday + images > rules.imagesPerDay) later(tomorrow, `at most ${rules.imagesPerDay} images a day`)
@@ -160,6 +167,8 @@ function changed(): void {
   }
 }
 
+onAgyPlanChange(changed)
+
 /**
  * Called when a quit goes ahead. New runs are refused for a short while, so none starts between
  * the quit decision and the app closing (and gets killed then). If the quit was cancelled, for
@@ -167,6 +176,7 @@ function changed(): void {
  */
 export function holdAgyGateForQuit(ms = 20_000): void {
   closedUntil = Date.now() + ms
+  holdAgyPlanForQuit(closedUntil)
 }
 
 /** Before a run's recorded start and after its end, a conversation still counts as that run's (clock and folder timing). */
@@ -216,9 +226,9 @@ export function countUntrackedAgyRuns(sinceMs: number, videoId: string | null): 
   }
 }
 
-/** True while an agy run started through the gate has not finished. */
+/** True while an agy run started through the gate or Clips Google plan has not finished. */
 export function agyRunActive(): boolean {
-  return active !== null
+  return active !== null || agyPlanActive()
 }
 
 /**
@@ -234,10 +244,12 @@ let runningAgy: { stop: () => void; endedByUser: boolean } | null = null
 
 /** Ends the agy run going now (the quit dialog's choice). False when none is going. */
 export function endAgyRun(): boolean {
-  if (!runningAgy) return false
-  runningAgy.endedByUser = true
-  runningAgy.stop()
-  return true
+  if (runningAgy) {
+    runningAgy.endedByUser = true
+    runningAgy.stop()
+    return true
+  }
+  return endAgyPlanRun()
 }
 
 /**
@@ -281,13 +293,13 @@ export function agyPacingState(now = Date.now()): AgyPacingState {
     rules = limits()
   } catch {
     // Shown only: an unreadable record must not break the page. Runs still refuse to start.
-    return { busy: active !== null, runsLastHour: 0, runsToday: 0, imagesToday: 0, blockedUntil: null, nextAllowedAt: null }
+    return { busy: agyRunActive(), runsLastHour: 0, runsToday: 0, imagesToday: 0, blockedUntil: null, nextAllowedAt: null }
   }
   const today = file.runs.filter((run) => Date.parse(run.startedAt) >= startOfToday(now))
   const next = nextAllowed(file, 0, now, rules)
   const blocked = file.blockedUntil && Date.parse(file.blockedUntil) > now ? file.blockedUntil : null
   return {
-    busy: active !== null,
+    busy: agyRunActive(),
     runsLastHour: file.runs.filter((run) => now - Date.parse(run.startedAt) < HOUR_MS).length,
     runsToday: today.length,
     imagesToday: today.reduce((sum, run) => sum + (run.images || 0), 0),
@@ -334,9 +346,25 @@ export function acquireAgyRun(request: { videoId: string | null; images: number;
       const file = readGate()
       const next = nextAllowed(file, request.images, now, limits())
       if (next.at <= now) {
+        const releaseLock = await acquireAgyLock(request.signal)
+        if (!releaseLock) return { ok: false, reason: 'Stopped before the agy run started.', resumeAfter: null }
+        if (Date.now() < closedUntil) { releaseLock(); return { ok: false, reason: 'BridgeClip is quitting.', resumeAfter: null } }
+        // Re-read after waiting on the shared lock so concurrent gate updates/blocks are never clobbered.
+        const freshNow = Date.now()
+        const freshFile = readGate()
+        const freshNext = nextAllowed(freshFile, request.images, freshNow, limits())
+        if (freshNext.at > freshNow) {
+          releaseLock()
+          continue
+        }
         const id = randomUUID()
-        file.runs.push({ id, startedAt: new Date(now).toISOString(), endedAt: null, images: request.images, videoId: request.videoId, conversationId: null, result: 'running' })
-        writeGate(file)
+        freshFile.runs.push({ id, startedAt: new Date(freshNow).toISOString(), endedAt: null, images: request.images, videoId: request.videoId, conversationId: null, result: 'running' })
+        try {
+          writeGate(freshFile)
+        } catch (error) {
+          releaseLock()
+          throw error
+        }
         active = id
         changed()
         // The queue stays held until finish(), so no other run can start in between.
@@ -367,6 +395,7 @@ export function acquireAgyRun(request: { videoId: string | null; images: number;
                 // Whatever happened to the record, the next run must not wait forever.
                 active = null
                 changed()
+                releaseLock()
                 release()
               }
             },
@@ -382,6 +411,7 @@ export function acquireAgyRun(request: { videoId: string | null; images: number;
               } finally {
                 active = null
                 changed()
+                releaseLock()
                 release()
               }
             }

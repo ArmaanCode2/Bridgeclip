@@ -1,4 +1,5 @@
 import { normalizeVideoSource, twitchSourceError, twitchVodId } from '../../shared/video-source'
+import { modalOpen } from '../lib/navigation'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ArrowLeft, ArrowRight, Check, CheckCircle2, Clock3, ListVideo, Minus, Plus, Sparkles } from 'lucide-react'
 import { cn, MOD_KEY, parseTimecode, sourceLabel } from '../lib/utils'
@@ -141,38 +142,110 @@ export function JobForm({ onSubmit, onViewJob, blockedReason, submitting, classN
   // started only after the person agrees; it then stops when they run out and continues from its transcript.
   const [budget, setBudget] = useState<{ request: ClipJobRequest; model: 'transcribe' | 'decision' | 'decision-both'; needed: number; remaining: number; limit: number; resetTime: string } | null>(null)
   const decisionReview = useSettingsStore((s) => s.geminiDecisionReview === 'on')
+  const geminiDecisionRpd = useSettingsStore((s) => s.geminiDecisionRpd)
+  const geminiDecisionModel = useSettingsStore((s) => s.geminiDecisionModel)
+  const geminiTranscriptionRpd = useSettingsStore((s) => s.geminiTranscriptionRpd)
+  const jevEnabled = useSettingsStore((s) => s.jevEnabled)
   const closeBudget = useCallback(() => setBudget(null), [])
   // While the check runs (ffprobe can take seconds), a second click or Ctrl+Enter starts nothing.
-  const checking = useRef(false)
+  const [checkingBudget, setCheckingBudget] = useState(false)
+  const checkingRef = useRef(false)
+  const mountedRef = useRef(true)
+  const preflightSeq = useRef(0)
+  const canSubmitRef = useRef(canSubmit)
+  canSubmitRef.current = canSubmit
+  const hasBlockedReason = Boolean(blockedReason)
   // A check that ends just after another one started a job must not start a second (one start per 3 s).
   const submittedAt = useRef(0)
+  const prevSubmitting = useRef(Boolean(submitting))
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      preflightSeq.current += 1
+    }
+  }, [])
+  useEffect(() => {
+    preflightSeq.current += 1
+    checkingRef.current = false
+    submittedAt.current = 0
+    setCheckingBudget(false)
+    setBudget(null)
+  }, [
+    draft.source, draft.trimOpen, draft.trimStart, draft.trimEnd, draft.workflow, draft.chatPath,
+    draft.clippingMode, draft.plannerModel, draft.transcriptionModel, draft.aspectRatio,
+    draft.layoutStyle, draft.layoutVision, draft.pacing, draft.videoSpeed, draft.durations,
+    draft.autoClipCount, draft.maxClips, draft.includeCaptions, draft.captionPreset, draft.includeTitle,
+    draft.clipRequest, aiProvider, transcriptionSource, decisionReview, hasBlockedReason,
+    geminiDecisionRpd, geminiDecisionModel, geminiTranscriptionRpd, jevEnabled
+  ])
+  useEffect(() => {
+    if (!canSubmit) {
+      preflightSeq.current += 1
+      checkingRef.current = false
+      setCheckingBudget(false)
+      setBudget(null)
+    }
+  }, [canSubmit])
+  useEffect(() => {
+    if (prevSubmitting.current && !submitting && !draft.started) submittedAt.current = 0
+    prevSubmitting.current = Boolean(submitting)
+  }, [submitting, draft.started])
   const startOnce = (request: ClipJobRequest): void => {
     if (Date.now() - submittedAt.current < 3000) return
     submittedAt.current = Date.now()
     onSubmit(request)
   }
   const submit = (): void => {
-    if (!canSubmit || checking.current || budget) return
+    if (!canSubmit || checkingRef.current || budget) return
     const request = buildJobRequest(draft, trim, aiProvider, transcriptionSource)
-    if (transcriptionSource !== 'gemini' && !decisionReview) { onSubmit(request); return }
-    checking.current = true
-    void getApi().job.geminiPreflight(request).then(
-      (check) => { if (check) setBudget({ request, ...check }); else startOnce(request) },
-      () => startOnce(request)
-    ).finally(() => { checking.current = false })
+    if (transcriptionSource !== 'gemini' && !decisionReview) { startOnce(request); return }
+    const seq = ++preflightSeq.current
+    checkingRef.current = true
+    setCheckingBudget(true)
+    let call: ReturnType<ReturnType<typeof getApi>['job']['geminiPreflight']>
+    try {
+      call = getApi().job.geminiPreflight(request)
+    } catch {
+      if (seq === preflightSeq.current) {
+        checkingRef.current = false
+        if (mountedRef.current) setCheckingBudget(false)
+      }
+      if (mountedRef.current && seq === preflightSeq.current && canSubmitRef.current) startOnce(request)
+      return
+    }
+    void Promise.resolve(call).then(
+      (check) => {
+        if (!mountedRef.current || seq !== preflightSeq.current || !canSubmitRef.current) return
+        if (check) setBudget({ request, ...check })
+        else startOnce(request)
+      },
+      () => {
+        if (!mountedRef.current || seq !== preflightSeq.current || !canSubmitRef.current) return
+        startOnce(request)
+      }
+    ).finally(() => {
+      if (seq === preflightSeq.current) {
+        checkingRef.current = false
+        if (mountedRef.current) setCheckingBudget(false)
+      }
+    })
   }
+  const submitRef = useRef(submit)
+  submitRef.current = submit
 
   // ⌘↵ / Ctrl+↵ generates only once a video and workflow are chosen.
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent): void => {
       if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+        if (e.isComposing || modalOpen()) return
         e.preventDefault()
-        submit()
+        submitRef.current()
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  })
+  }, [])
 
   if (draft.started) {
     return <StartedPanel className={className} onViewJob={onViewJob} />
@@ -211,7 +284,7 @@ export function JobForm({ onSubmit, onViewJob, blockedReason, submitting, classN
             ),
             confirmLabel: 'Start anyway',
             tone: 'primary',
-            onConfirm: () => onSubmit(budget.request)
+            onConfirm: () => { if (canSubmit) startOnce(budget.request) }
           }}
         />
       )}
@@ -253,7 +326,7 @@ export function JobForm({ onSubmit, onViewJob, blockedReason, submitting, classN
         {next && step !== 'review' ? (
           <div className="flex items-center gap-2">
             {step !== 'video' && (
-              <Button variant="ghost" onClick={submit} disabled={!canSubmit} loading={submitting} className="max-sm:hidden">
+              <Button variant="ghost" onClick={submit} disabled={!canSubmit || checkingBudget || !!budget} loading={submitting || checkingBudget} className="max-sm:hidden">
                 {draft.workflow === 'review' ? 'Find candidates' : 'Generate now'}
               </Button>
             )}
@@ -262,7 +335,7 @@ export function JobForm({ onSubmit, onViewJob, blockedReason, submitting, classN
             </Button>
           </div>
         ) : (
-          <Button variant="primary" size="lg" icon={<Sparkles className="h-4 w-4" />} onClick={submit} disabled={!canSubmit} loading={submitting}>
+          <Button variant="primary" size="lg" icon={<Sparkles className="h-4 w-4" />} onClick={submit} disabled={!canSubmit || checkingBudget || !!budget} loading={submitting || checkingBudget}>
             {draft.workflow === 'review' ? 'Find candidates' : 'Generate clips'}
           </Button>
         )}

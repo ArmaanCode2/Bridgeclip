@@ -6,7 +6,7 @@ in the zip runs, here or later, unless the person allows its scripts.
 
 Prints one JSON line. When the zip passes every check, its files are unpacked into <out folder> (the
 skill's own folder: the folder of its shallowest SKILL.md, without anything outside it):
-    {"ok": true, "name", "originalName", "description", "files": [{"path", "size"}], "skillMd", "licence", "scripts",
+    {"ok": true, "name", "originalName", "description", "files": [{"path", "size"}], "licence", "scripts",
      "generatedSkillMd", "fixes": [...]}
 Otherwise nothing is unpacked and every reason is listed:
     {"ok": false, "problems": [...]}
@@ -56,7 +56,8 @@ DEVICE = re.compile(r"^(con|prn|aux|nul|com[0-9]|lpt[0-9]|conin\$|conout\$)(\..*
 
 
 def done(result):
-    print(json.dumps(result))
+    # ensure_ascii=False keeps non-ASCII/emoji filenames compact (4 bytes vs 12 ASCII escapes).
+    print(json.dumps(result, ensure_ascii=False))
     sys.exit(0)
 
 
@@ -90,15 +91,36 @@ def written_skill_md(name, description, body):
     return '---\nname: %s\ndescription: "%s"\n---\n# %s\n\n%s\n' % (name, quoted, name, CONTROL.sub(" ", body).replace(" \n", "\n"))
 
 
+def norm_parts(path):
+    """Path parts without empty segments or '.', keeping '..' intact so the traversal check still sees it."""
+    return [part for part in path.split("/") if part not in ("", ".")]
+
+
+def read_member_capped(archive, entry, limit):
+    """Reads up to limit + 1 bytes in 64 KB chunks so a forged zip header cannot inflate gigabytes at once."""
+    with archive.open(entry) as handle:
+        chunks = []
+        total = 0
+        while total <= limit:
+            chunk = handle.read(min(65536, limit + 1 - total))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+    return b"".join(chunks), total > limit
+
+
 def macos_extra(name):
-    parts = name.split("/")
+    parts = norm_parts(name)
+    if not parts:
+        return False
     # "Icon\r" is a folder's custom icon in Finder.
     return parts[0] == "__MACOSX" or parts[-1] in (".DS_Store", "Icon\r") or parts[-1].startswith("._")
 
 
 def windows_key(path):
-    """The path as Windows sees it: case-insensitive, trailing dots and spaces dropped from each part."""
-    return "/".join(part.rstrip(". ").casefold() for part in path.split("/"))
+    """The path as Windows sees it: case-insensitive, trailing dots and spaces dropped, '.' and '//' normalized."""
+    return "/".join(part.rstrip(". ").casefold() for part in norm_parts(path))
 
 
 def front_matter(text):
@@ -168,8 +190,14 @@ def main():
             problems.append("%s is a link." % shown)
         if entry.flag_bits & 0x1:
             problems.append("%s is encrypted." % shown)
+        if len(name) > 300:
+            problems.append("%s has a path longer than 300 characters." % shown)
         if not entry.is_dir():
-            if os.path.splitext(name)[1].lower() in PROGRAMS:
+            parts_norm = norm_parts(name)
+            if not parts_norm or name.split("/")[-1] == ".":
+                problems.append("%s isn't a valid file name." % shown)
+                continue
+            if os.path.splitext(parts_norm[-1])[1].lower() in PROGRAMS:
                 problems.append("%s is a program." % shown)
             key = windows_key(name)
             if key in seen:
@@ -181,45 +209,50 @@ def main():
 
     # Where the skill is: the shallowest SKILL.md, in any letter case, and its folder. Several side by side, or
     # none at all, and BridgeClip writes the SKILL.md (docs/LONGFORM_SHORTS_PLAN.md Phase 1).
-    marked = [entry for entry in files if windows_key(entry.filename.split("/")[-1]) == "skill.md"]
-    depth = min((entry.filename.count("/") for entry in marked), default=0)
-    shallowest = [entry for entry in marked if entry.filename.count("/") == depth]
+    entry_parts = {id(entry): norm_parts(entry.filename) for entry in files}
+    marked = [entry for entry in files if entry_parts[id(entry)] and windows_key(entry_parts[id(entry)][-1]) == "skill.md"]
+    depth = min((len(entry_parts[id(entry)]) - 1 for entry in marked), default=0)
+    shallowest = [entry for entry in marked if len(entry_parts[id(entry)]) - 1 == depth]
     chosen, inner, root = None, [], ""
     if len(shallowest) == 1:
         chosen = shallowest[0]
-        root = chosen.filename.rsplit("/", 1)[0] + "/" if "/" in chosen.filename else ""
+        parts = entry_parts[id(chosen)][:-1]
+        root = "/".join(parts) + "/" if parts else ""
     elif shallowest:
-        inner = sorted(shallowest, key=lambda entry: entry.filename)
+        inner = sorted(shallowest, key=lambda entry: entry_parts[id(entry)])
         common = []
-        for parts in zip(*[entry.filename.split("/")[:-1] for entry in inner]):
-            if len(set(parts)) != 1:
+        for parts in zip(*[entry_parts[id(entry)][:-1] for entry in inner]):
+            if len({windows_key(part) for part in parts}) != 1:
                 break
             common.append(parts[0])
         root = "/".join(common) + "/" if common else ""
-    elif files and all("/" in entry.filename for entry in files) and len({entry.filename.split("/")[0] for entry in files}) == 1:
-        root = files[0].filename.split("/")[0] + "/"
+    elif files and all(len(entry_parts[id(entry)]) > 1 for entry in files) and len({windows_key(entry_parts[id(entry)][0]) for entry in files}) == 1:
+        root = entry_parts[id(files[0])][0] + "/"
 
     skill_md, original, description, fixes = "", "", "", []
     if chosen is not None and chosen.file_size > MAX_SKILL_MD:
         problems.append("SKILL.md is over 256 KB.")
     elif chosen is not None:
+        limit = min(MAX_SKILL_MD, chosen.file_size)
         try:
-            raw = archive.read(chosen)[:MAX_SKILL_MD]
+            raw, too_large = read_member_capped(archive, chosen, limit)
         # An unknown method (NotImplementedError), damaged data (BadZipFile, zlib.error, LZMAError, OSError
         # from bz2, EOFError): whatever reading raises, the reason is told by name (BUG-125).
         except Exception:
-            raw = None
+            raw, too_large = None, False
             problems.append(UNREADABLE_TEXT % "SKILL.md")
-        if raw is not None:
+        if too_large:
+            problems.append("SKILL.md unpacks larger than it says.")
+        elif raw is not None:
             skill_md = raw.decode("utf-8-sig", errors="replace")
             original, description = front_matter(skill_md)
     # Inside the skill's folder is compared as Windows compares names ("Pkg/" and "pkg/" are one folder).
-    root_parts = root.rstrip("/").split("/") if root else []
+    root_parts = norm_parts(root) if root else []
     root_keys = [windows_key(part) for part in root_parts]
 
     def relative_to_root(path):
         """The path inside the skill's folder, or None when it is outside it."""
-        parts = path.split("/")
+        parts = norm_parts(path)
         if len(parts) <= len(root_parts) or [windows_key(part) for part in parts[:len(root_parts)]] != root_keys:
             return None
         return "/".join(parts[len(root_parts):])
@@ -231,9 +264,14 @@ def main():
             fixes.append("%s is over 256 KB, so it is listed without its name." % entry.filename[:120])
         else:
             try:
-                title, about = front_matter(text_of(archive.read(entry)[:MAX_SKILL_MD]))
+                data, too_large = read_member_capped(archive, entry, min(MAX_SKILL_MD, entry.file_size))
             except Exception:
                 problems.append(UNREADABLE_TEXT % entry.filename[:120])
+                continue
+            if too_large:
+                problems.append("%s unpacks larger than it says." % entry.filename[:120])
+                continue
+            title, about = front_matter(text_of(data))
         skills.append((relative_to_root(entry.filename) or entry.filename, one_line(title, 64), one_line(about, 200)))
 
     if problems:
@@ -269,8 +307,14 @@ def main():
         fixes.append("\"%s\" is a name Windows keeps for devices; the skill is installed as \"%s-skill\"." % (name, name))
         name = name + "-skill"
     if chosen is None and inner:
-        description = "Several skills: " + ", ".join(title or path.rsplit("/", 2)[-2] for path, title, _ in skills[:MAX_LISTED])
-        lines = ["- `%s`: %s" % (path, ". ".join(part for part in (title, about) if part) or "no name") for path, title, about in skills[:MAX_LISTED]]
+        def skill_label(path, title):
+            if title:
+                return title
+            parts = norm_parts(path)
+            return parts[-2] if len(parts) >= 2 else (folder or "skill")
+
+        description = "Several skills: " + ", ".join(skill_label(path, title) for path, title, _ in skills[:MAX_LISTED])
+        lines = ["- `%s`: %s" % (path[:200], ". ".join(part for part in (title, about) if part) or "no name") for path, title, about in skills[:MAX_LISTED]]
         skill_md = written_skill_md(name, description, "BridgeClip wrote this file: the zip held several skills side by side, installed together as one. "
                                     "Read the SKILL.md of the one the task needs; its paths are relative to its own folder. "
                                     "The names and descriptions below are copied from the zip as written there.\n\n" + "\n".join(lines) + more(len(skills)))
@@ -292,7 +336,7 @@ def main():
                     "first line, copied from the zip as written there." % readme)
             fixes.append("The zip has no SKILL.md, so BridgeClip wrote one that points to %s." % readme)
         else:
-            body = "BridgeClip wrote this file: the zip had no SKILL.md. Its files:\n\n" + "\n".join("- `%s`" % relative for relative in inside[:MAX_LISTED]) + more(len(inside))
+            body = "BridgeClip wrote this file: the zip had no SKILL.md. Its files:\n\n" + "\n".join("- `%s`" % relative[:200] for relative in inside[:MAX_LISTED]) + more(len(inside))
             fixes.append("The zip has no SKILL.md, so BridgeClip wrote one that lists its files.")
         skill_md = written_skill_md(name, description, body)
     if outside:
@@ -304,8 +348,8 @@ def main():
         for depth_up in range(len(root_parts) - 1, -1, -1):
             keys = root_keys[:depth_up]
             outer_licence = next((entry.filename for entry in files
-                                  if entry.filename.count("/") == depth_up and [windows_key(part) for part in entry.filename.split("/")[:depth_up]] == keys
-                                  and LICENCE.match(entry.filename.split("/")[-1])), None)
+                                  if len(entry_parts[id(entry)]) - 1 == depth_up and [windows_key(part) for part in entry_parts[id(entry)][:depth_up]] == keys
+                                  and LICENCE.match(entry_parts[id(entry)][-1])), None)
             if outer_licence:
                 break
 
@@ -368,6 +412,8 @@ def main():
         if os.path.exists(target):
             done({"ok": False, "problems": ["SKILL.md would land on another file."]})
         data = skill_md.encode("utf-8")
+        if len(data) > MAX_SKILL_MD:
+            done({"ok": False, "problems": ["The generated SKILL.md is over 256 KB."]})
         try:
             with open(target, "wb") as sink:
                 sink.write(data)
@@ -379,7 +425,7 @@ def main():
         licence = "%s (outside the skill's folder, left out)" % outer_licence[:150]
 
     done({"ok": True, "name": name, "nameSource": name_source, "originalName": one_line(original, 200), "description": description[:400], "files": listed,
-          "skillMd": skill_md, "licence": licence, "scripts": scripts, "generatedSkillMd": generated, "fixes": fixes[:20], "leftOut": outside[:500]})
+          "licence": licence, "scripts": scripts, "generatedSkillMd": generated, "fixes": fixes[:20], "leftOut": [item[:160] for item in outside[:500]]})
 
 
 if __name__ == "__main__":

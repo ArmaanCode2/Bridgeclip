@@ -5,6 +5,7 @@ import { logger, errorSummary } from '../logger'
 import { authorizeVideo } from '../security'
 import { readJson, writeJsonAtomic } from './json-file'
 import { addActivity } from './activity'
+import { cancelAgySignIn } from './agy'
 import { agyPacingState, agyResumeGuessed, agyRunActive, endAgyRun, onAgyGateChange, recoverAgyGate } from './agy-gate'
 import { runAgyTask } from './agy-task'
 import { runClaudeTask } from './claude-task'
@@ -138,14 +139,18 @@ function liveFor(videoId: string): Map<string, LivePhase> {
  * Running, queued, or waiting for a limit's reset (which continues by itself). Edits to the video's
  * files are refused meanwhile, so a resumed task can't overwrite them.
  */
-export function isVideoBusy(videoId: string): boolean {
+function isVideoBusyExceptKeep(videoId: string, skipKeepKey: string | null): boolean {
   return queue.some((entry) => entry.videoId === videoId)
     || [...active.values()].some((run) => run.videoId === videoId)
     || [...timers.keys()].some((key) => key.startsWith(`${videoId}:`))
     // A frame scan started by hand (Scan again, Keep this render) is work on the video too, and so is a quick render.
     || rescanInFlight(videoId)
-    || [...keeping].some((key) => key.startsWith(`${videoId}:`))
+    || [...keeping].some((key) => key !== skipKeepKey && key.startsWith(`${videoId}:`))
     || [...drafts.keys()].some((key) => key.startsWith(`${videoId}:`))
+}
+
+export function isVideoBusy(videoId: string): boolean {
+  return isVideoBusyExceptKeep(videoId, null)
 }
 
 /** The phase is queued, running or stopping: its files belong to the run until it ends. */
@@ -305,7 +310,37 @@ function pump(): void {
     if (entry.slot === 'voice' && voiceLabBusy()) continue
     // A video whose voice files are being swapped starts nothing until the swap is done.
     if (voiceChanging(`video:${entry.videoId}`)) continue
+    // Wait when an upstream dependency on another slot is still live; drop loudly when it ended unsatisfied.
+    let waitForNeed = false
+    let blockedReason: string | null = null
+    let blockedVideo: VideoEntry | null = null
+    let blockedProvider: ReturnType<typeof providerOf> | null = null
+    try {
+      const video = findVideo(entry.videoId)
+      const project = readProject(video.folder)
+      const { defs, views, inputs } = videoPhases(video, project, liveFor(entry.videoId))
+      const def = defs.find((phase) => phase.id === entry.phaseId)
+      if (def && !def.placeholder) {
+        const missing = missingNeeds(project, def, defs, inputs)
+        if (missing.length) {
+          const upstreamLive = missing.some((label) => views.some((view) => view.label === label
+            && (LIVE_STATUSES.includes(view.status) || (view.status === 'paused' && timers.has(keyOf(entry.videoId, view.id))))))
+          if (upstreamLive) waitForNeed = true
+          else {
+            blockedVideo = video
+            blockedReason = `Needs ${missing.join(', ')}.`
+            blockedProvider = providerOf(project, def, null)
+          }
+        }
+      }
+    } catch { /* fall through to execute(), which logs/blocks unreadable videos normally */ }
+    if (waitForNeed) continue
     queue = queue.filter((other) => other !== entry)
+    if (blockedReason && blockedVideo && blockedProvider !== null) {
+      logActivity(blockedVideo, entry.phaseId, 'blocked', { provider: blockedProvider, detail: blockedReason })
+      startedAny = true
+      continue
+    }
     const run: ActiveRun = { videoId: entry.videoId, phaseId: entry.phaseId, slot: entry.slot, task: null, startedAt: new Date().toISOString(), abort: new AbortController(), stopping: false }
     active.set(key, run)
     startedAny = true
@@ -925,23 +960,35 @@ async function endPhase(video: VideoEntry, defs: PhaseDef[], def: PhaseDef, task
   if (status === 'paused' && resumeAfter) armTimer(video.id, def.id, resumeAfter)
 }
 
-async function finishPhase(video: VideoEntry, def: PhaseDef, startedAt: number, detail?: string): Promise<void> {
+async function finishPhase(
+  video: VideoEntry,
+  def: PhaseDef,
+  startedAt: number,
+  detail?: string,
+  options?: { onlyIfBlocked?: boolean; beforeFinish?: (file: ProjectFile, phase: ReturnType<typeof phaseState>) => boolean }
+): Promise<boolean> {
   setProgress(video.id, def.id, null)
   const now = new Date().toISOString()
+  let applied = false
   const project = await updateProject(video, (file) => {
-    Object.assign(phaseState(file, def.id), { status: 'done', finishedAt: now, outOfDate: false, reason: null, resumeAfter: null, task: null, session: null })
+    const phase = phaseState(file, def.id)
+    if (options?.onlyIfBlocked && phase.status !== 'blocked') return
+    if (options?.beforeFinish && !options.beforeFinish(file, phase)) return
+    applied = true
+    Object.assign(phase, { status: 'done', finishedAt: now, outOfDate: false, reason: null, resumeAfter: null, task: null, session: null })
     // A finished chapter (a new render, or one the person kept) starts the wasted-run count again.
-    delete phaseState(file, def.id).noRenderRuns
-    delete phaseState(file, def.id).earlyPauses
-    delete phaseState(file, def.id).blindRetries
+    delete phase.noRenderRuns
+    delete phase.earlyPauses
+    delete phase.blindRetries
     // Made again from the current inputs, and no redo is waiting any more.
-    delete phaseState(file, def.id).inputsChanged
-    delete phaseState(file, def.id).redoPending
-    delete phaseState(file, def.id).restoredRender
+    delete phase.inputsChanged
+    delete phase.redoPending
+    delete phase.restoredRender
     // Made again for the style the video now has.
-    delete phaseState(file, def.id).styleRedo
+    delete phase.styleRedo
     if (def.approval && file.autonomous && !file.approvals[def.approval]) file.approvals[def.approval] = { at: now, by: 'autonomous', note: '' }
   })
+  if (!applied) return false
   logActivity(video, def.id, 'finished', {
     task: def.tasks[def.tasks.length - 1] ?? null,
     provider: providerOf(project, def, null),
@@ -959,6 +1006,7 @@ async function finishPhase(video: VideoEntry, def: PhaseDef, startedAt: number, 
     // The phase is done either way; a failure here only stops the chain.
     try { queueReady(video, 'chain') } catch (error) { logger.warn('longform.runner.chain_failed', errorSummary(error)) }
   }
+  return true
 }
 
 // ---- Waiting for a limit's reset -------------------------------------------------------------------
@@ -979,11 +1027,17 @@ function armTimer(videoId: string, phaseId: string, resumeAfter: string): void {
 }
 
 function continueAfterWait(videoId: string, phaseId: string): void {
+  let enqueued = false
   try {
     const { video, project, def, status } = loadPhase(videoId, phaseId)
-    if (status.status === 'paused') enqueue(video, project, def, 'continue', 'timer')
+    if (status.status === 'paused') {
+      enqueue(video, project, def, 'continue', 'timer')
+      enqueued = true
+    }
   } catch (error) {
     logger.warn('longform.runner.resume_failed', errorSummary(error))
+  } finally {
+    if (!enqueued) pump()
   }
 }
 
@@ -1027,6 +1081,7 @@ function laterPhasesBusy(video: VideoEntry, defs: PhaseDef[], views: PhaseView[]
 
 export function startPhase(id: unknown, phaseId: unknown): VideoDetail {
   const { video, project, def, status } = loadPhase(id, phaseId)
+  if (voiceChanging(`video:${video.id}`)) throw new Error('This video’s voice or style is being changed. Try again in a moment.')
   const problem = runProblem(project, def)
   if (problem) throw new Error(problem)
   switch (status.status) {
@@ -1058,6 +1113,7 @@ export function startPhase(id: unknown, phaseId: unknown): VideoDetail {
  */
 export async function recheckScript(id: unknown): Promise<VideoDetail> {
   const { video, project, def, status } = loadPhase(id, 'script')
+  if (voiceChanging(`video:${video.id}`)) throw new Error('This video’s voice or style is being changed. Try again in a moment.')
   if (!['done', 'waiting-approval', 'interrupted', 'paused', 'blocked'].includes(status.status)) {
     throw new Error(status.status === 'queued' || status.status === 'running' || status.status === 'stopping'
       ? 'The Script phase is already running.'
@@ -1065,22 +1121,42 @@ export async function recheckScript(id: unknown): Promise<VideoDetail> {
   }
   const problem = runProblem(project, def)
   if (problem) throw new Error(problem)
+  if (phaseState(project, 'script').redoPending === 'run') {
+    throw new Error('A full Script redo is pending. Finish or start that redo first so your edited script isn’t rewritten.')
+  }
   // The writer must have finished: a fact-check of a half-written script checks nothing useful.
   if (!existsSync(join(video.folder, 'script', 'claims.json'))) throw new Error('The script isn’t finished yet. Continue the Script phase first.')
-  // As with a redo: a later phase running now would finish on the script being checked.
-  const { defs, views } = videoPhases(video, project, liveFor(video.id))
-  const busy = downstreamOf(defs, def.id)
-    .map((later) => views.find((view) => view.id === later))
-    .filter((view) => view && (view.status === 'queued' || view.status === 'running' || view.status === 'stopping'))
-  if (busy.length) throw new Error(`Stop ${busy.map((view) => view!.label).join(', ')} first, then run the fact-check again.`)
+  // As with a redo: a later phase running or waiting on a reset timer would finish on the script being checked.
+  const { defs, views, inputs } = videoPhases(video, project, liveFor(video.id))
+  const missing = missingNeeds(project, def, defs, inputs)
+  if (missing.length) throw new Error(`Script needs ${missing.join(', ')} finished first.`)
+  const busy = laterPhasesBusy(video, defs, views, def)
+  if (busy.length) throw new Error(`Stop ${busy.join(', ')} first, then run the fact-check again.`)
+  let restarted: string[] = []
+  let freshDefs: PhaseDef[] = []
   const updated = await updateProject(video, (file) => {
     // Checked again inside the write, which waits its turn behind other writes.
+    if (voiceChanging(`video:${video.id}`)) throw new Error('This video’s voice or style is being changed. Try again in a moment.')
     if (active.has(keyOf(video.id, def.id)) || queue.some((entry) => entry.videoId === video.id && entry.phaseId === def.id)) {
       throw new Error('The Script phase is already running.')
     }
+    const freshProblem = runProblem(file, def)
+    if (freshProblem) throw new Error(freshProblem)
+    if (phaseState(file, 'script').redoPending === 'run') {
+      throw new Error('A full Script redo is pending. Finish or start that redo first so your edited script isn’t rewritten.')
+    }
+    const fresh = videoPhases(video, file, liveFor(video.id))
+    const freshMissing = missingNeeds(file, def, fresh.defs, fresh.inputs)
+    if (freshMissing.length) throw new Error(`Script needs ${freshMissing.join(', ')} finished first.`)
+    const freshBusy = laterPhasesBusy(video, fresh.defs, fresh.views, def)
+    if (freshBusy.length) throw new Error(`Stop ${freshBusy.join(', ')} first, then run the fact-check again.`)
+    freshDefs = fresh.defs
+    restarted = redoMarks(file, fresh.defs, 'script')
     Object.assign(phaseState(file, 'script'), { task: 'factcheck', session: null, rounds: MAX_REWRITE_ROUNDS })
     file.approvals.script = null
   })
+  afterRedo(video, freshDefs, def, restarted)
+  try { findVideo(video.id) } catch { throw new Error('This video was deleted.') }
   enqueue(video, updated, def, 'continue', 'user')
   return getVideo(video.id)
 }
@@ -1314,6 +1390,7 @@ export async function keepChapterRender(id: unknown, phaseId: unknown): Promise<
   }
   const key = keyOf(video.id, def.id)
   if (keeping.has(key)) throw new Error('This render is already being scanned to keep it.')
+  if (voiceChanging(`video:${video.id}`)) throw new Error('This video’s voice or style is being changed. Try again in a moment.')
   if (isVideoBusy(video.id)) throw new Error('A phase of this video is running, queued or scanning. Wait for it to finish, then keep the render.')
   keeping.add(key)
   try {
@@ -1334,19 +1411,17 @@ export async function keepChapterRender(id: unknown, phaseId: unknown): Promise<
       }).catch(warnWrite)
       throw new Error(`${reason} A render of the wrong length can’t be kept.`)
     }
-    let kept = false
-    await updateProject(video, (file) => {
-      // Checked again inside the write, without this request counting as busy: a run started during the scan wins.
-      keeping.delete(key)
-      const phase = phaseState(file, def.id)
-      if (phase.status !== 'blocked' || isVideoBusy(video.id)) return
-      phase.scan = scan.glitch ? { ...scan, kept: true } : scan
-      kept = true
-    })
-    if (!kept) throw new Error('This chapter changed while its render was scanned. Look at it again, then keep the render.')
-    await finishPhase(video, def, startedAt, scan.glitch
+    const finishedKeep = await finishPhase(video, def, startedAt, scan.glitch
       ? `Render kept by you. The frame scan flagged ${glitchWhere(scan)}.`
-      : 'Render kept by you. The frame scan came back clean.')
+      : 'Render kept by you. The frame scan came back clean.', {
+      onlyIfBlocked: true,
+      beforeFinish: (_file, phase) => {
+        if (isVideoBusyExceptKeep(video.id, key) || voiceChanging(`video:${video.id}`)) return false
+        phase.scan = scan.glitch ? { ...scan, kept: true } : scan
+        return true
+      }
+    })
+    if (!finishedKeep) throw new Error('This chapter changed while its render was kept. Look at it again, then keep the render.')
   } finally {
     keeping.delete(key)
   }
@@ -1407,6 +1482,7 @@ export async function stopPhase(id: unknown, phaseId: unknown): Promise<VideoDet
     }
     logActivity(video, def.id, 'stopped', { provider: providerOf(project, def, null), detail: 'Taken out of the queue.' })
     changed()
+    pump()
     if (notSaved) throw new Error(`Taken out of the queue, but BridgeClip couldn’t save that it’s stopped: ${notSaved instanceof Error ? notSaved.message : 'unknown error'}. It may start again by itself; stop it again if it does.`)
   } else if (run) {
     if (!run.stopping) {
@@ -1427,6 +1503,7 @@ export async function stopPhase(id: unknown, phaseId: unknown): Promise<VideoDet
       Object.assign(phaseState(file, def.id), { status: 'interrupted', reason: 'Stopped waiting for the reset. Continue when you’re ready.', resumeAfter: null })
     })
     logActivity(video, def.id, 'stopped', { provider: providerOf(project, def, null), detail: 'Stopped waiting for the reset.' })
+    pump()
   } else {
     throw new Error('This phase isn’t running.')
   }
@@ -1489,7 +1566,10 @@ export async function setRunMode(id: unknown, mode: unknown): Promise<VideoDetai
   } else {
     const before = queue.length
     queue = queue.filter((entry) => !(entry.videoId === video.id && entry.by === 'chain'))
-    if (queue.length !== before) changed()
+    if (queue.length !== before) {
+      changed()
+      pump()
+    }
   }
   return getVideo(video.id)
 }
@@ -1710,6 +1790,7 @@ export function stopLongformForQuit(): void {
   timers.clear()
   for (const run of active.values()) run.abort.abort()
   for (const abort of drafts.values()) abort.abort()
+  cancelAgySignIn()
   stopReviewForQuit()
   stopStyleChatsForQuit()
   stopRescans()

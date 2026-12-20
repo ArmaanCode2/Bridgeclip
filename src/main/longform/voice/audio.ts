@@ -1,5 +1,6 @@
+import { randomUUID } from 'crypto'
 import { spawn } from 'child_process'
-import { closeSync, openSync, readSync, statSync, writeFileSync } from 'fs'
+import { closeSync, openSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'fs'
 import { resolveBinary } from '../../tools'
 
 /**
@@ -118,11 +119,12 @@ export async function measureFile(file: string, signal?: AbortSignal): Promise<A
   return measureSamples(await decode(file, 24000, signal), 24000)
 }
 
-/** A 16-bit mono PCM WAV. */
+/** A 16-bit mono PCM WAV, written atomically with non-finite samples coerced to 0. */
 export function writeWav(file: string, samples: Float32Array, rate: number): void {
   const data = Buffer.alloc(samples.length * 2)
   for (let i = 0; i < samples.length; i++) {
-    const value = Math.max(-1, Math.min(1, samples[i]))
+    const raw = samples[i]
+    const value = Number.isFinite(raw) ? Math.max(-1, Math.min(1, raw)) : 0
     data.writeInt16LE(Math.round(value < 0 ? value * 32768 : value * 32767), i * 2)
   }
   const header = Buffer.alloc(44)
@@ -139,7 +141,14 @@ export function writeWav(file: string, samples: Float32Array, rate: number): voi
   header.writeUInt16LE(16, 34)
   header.write('data', 36, 'ascii')
   header.writeUInt32LE(data.length, 40)
-  writeFileSync(file, Buffer.concat([header, data]))
+  const temp = `${file}.${randomUUID()}.tmp`
+  try {
+    writeFileSync(temp, Buffer.concat([header, data]))
+    renameSync(temp, file)
+  } catch (error) {
+    try { rmSync(temp, { force: true }) } catch { /* best effort */ }
+    throw error
+  }
 }
 
 /** Speech only, with `lead` seconds kept before and `tail` after, and short fades at both ends. */
@@ -177,29 +186,86 @@ export interface Loudness {
   truePeak: number
 }
 
-function loudnormJson(stderr: string): Record<string, string> {
+function loudnormJson(stderr: string): Record<string, unknown> {
   const start = stderr.lastIndexOf('{')
   const end = stderr.lastIndexOf('}')
   if (start < 0 || end < start) throw new Error('ffmpeg did not report the loudness.')
-  return JSON.parse(stderr.slice(start, end + 1)) as Record<string, string>
+  const parsed: unknown = JSON.parse(stderr.slice(start, end + 1))
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('ffmpeg returned invalid loudness data.')
+  return parsed as Record<string, unknown>
+}
+
+function finiteLoudnormField(json: Record<string, unknown>, key: string): number {
+  const value = json[key]
+  if (typeof value === 'number') return value
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (trimmed === '') return NaN
+    if (/^-inf(?:inity)?$/i.test(trimmed)) return -Infinity
+    if (/^\+?inf(?:inity)?$/i.test(trimmed)) return Infinity
+    return Number(trimmed)
+  }
+  return NaN
 }
 
 export async function measureLoudness(file: string, signal?: AbortSignal): Promise<Loudness> {
   const { stderr } = await runFfmpeg(['-hide_banner', '-nostdin', '-i', file, '-af', 'loudnorm=I=-16:TP=-1.5:LRA=11:print_format=json', '-f', 'null', '-'], signal)
   const json = loudnormJson(stderr)
-  return { lufs: Number(json.input_i), truePeak: Number(json.input_tp) }
+  const lufsValue = finiteLoudnormField(json, 'input_i')
+  const peakValue = finiteLoudnormField(json, 'input_tp')
+  if (!Number.isFinite(lufsValue) || !Number.isFinite(peakValue)) {
+    const infinite = lufsValue === Infinity || lufsValue === -Infinity || peakValue === Infinity || peakValue === -Infinity
+    throw new Error(infinite
+      ? 'The audio is silent, so BridgeClip couldn’t measure its loudness.'
+      : 'ffmpeg returned invalid loudness data.')
+  }
+  return { lufs: lufsValue, truePeak: peakValue }
 }
 
-/** Two-pass loudnorm to `lufs` with a `truePeak` ceiling, written as 48 kHz 16-bit mono. */
+const RENAME_RETRY = new Set(['EBUSY', 'EPERM', 'EACCES'])
+
+async function renameWithRetry(from: string, to: string): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      renameSync(from, to)
+      return
+    } catch (error) {
+      if (attempt >= 8 || !RENAME_RETRY.has((error as NodeJS.ErrnoException).code ?? '')) throw error
+      await new Promise((resolve) => setTimeout(resolve, attempt * 100))
+    }
+  }
+}
+
+/** Two-pass loudnorm to `lufs` with a `truePeak` ceiling, written atomically as 48 kHz 16-bit mono. */
 export async function level(input: string, output: string, lufs: number, truePeak: number, signal?: AbortSignal): Promise<Loudness> {
   const target = `I=${lufs}:TP=${truePeak}:LRA=11`
   const first = loudnormJson((await runFfmpeg(['-hide_banner', '-nostdin', '-i', input, '-af', `loudnorm=${target}:print_format=json`, '-f', 'null', '-'], signal)).stderr)
+  const i = finiteLoudnormField(first, 'input_i')
+  const tp = finiteLoudnormField(first, 'input_tp')
+  const lra = finiteLoudnormField(first, 'input_lra')
+  const thresh = finiteLoudnormField(first, 'input_thresh')
+  const offset = finiteLoudnormField(first, 'target_offset')
+  const fields = [i, tp, lra, thresh, offset]
+  if (!fields.every(Number.isFinite)) {
+    const infinite = fields.some((value) => value === Infinity || value === -Infinity)
+    throw new Error(infinite
+      ? 'The audio is silent, so BridgeClip couldn’t level it. Check the voice clip and try again.'
+      : 'ffmpeg returned invalid loudness data.')
+  }
   const measured = [
-    `measured_I=${first.input_i}`, `measured_TP=${first.input_tp}`, `measured_LRA=${first.input_lra}`,
-    `measured_thresh=${first.input_thresh}`, `offset=${first.target_offset}`, 'linear=true'
+    `measured_I=${i}`, `measured_TP=${tp}`, `measured_LRA=${lra}`,
+    `measured_thresh=${thresh}`, `offset=${offset}`, 'linear=true'
   ].join(':')
-  await runFfmpeg(['-hide_banner', '-nostdin', '-y', '-i', input, '-af', `loudnorm=${target}:${measured}`, '-ar', '48000', '-ac', '1', '-c:a', 'pcm_s16le', output], signal)
-  return measureLoudness(output, signal)
+  const temp = `${output}.${randomUUID().slice(0, 8)}.tmp.wav`
+  try {
+    await runFfmpeg(['-hide_banner', '-nostdin', '-y', '-i', input, '-af', `loudnorm=${target}:${measured}`, '-ar', '48000', '-ac', '1', '-c:a', 'pcm_s16le', temp], signal)
+    const result = await measureLoudness(temp, signal)
+    await renameWithRetry(temp, output)
+    return result
+  } catch (error) {
+    try { rmSync(temp, { force: true }) } catch { /* best effort */ }
+    throw error
+  }
 }
 
 /** Length of a PCM WAV from its header, without reading the samples. */

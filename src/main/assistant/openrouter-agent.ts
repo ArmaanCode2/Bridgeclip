@@ -9,7 +9,10 @@ export const OPENROUTER_CHAT_URL = 'https://openrouter.ai/api/v1/chat/completion
 const MAX_STEPS = 24
 const MAX_TOOL_CALLS_PER_STEP = 16
 const MAX_ARGUMENT_CHARS = 100_000
+const MAX_TOOL_NAME_CHARS = 256
 const MAX_REPLY_CHARS = 200_000
+const MAX_TOKENS = 8192
+const MAX_TURN_MS = 15 * 60 * 1000
 const ERROR_BODY_BYTES = 16 * 1024
 
 export interface OpenRouterTool {
@@ -38,7 +41,7 @@ export interface OpenRouterTurnOptions {
   onText: (text: string, newParagraph: boolean) => void
   /** Anything arrived from OpenRouter (keeps the stall watchdog quiet). */
   onActivity: () => void
-  callTool: (name: string, args: Record<string, unknown>) => Promise<{ text: string; isError?: boolean }>
+  callTool: (name: string, args: Record<string, unknown>, signal: AbortSignal) => Promise<{ text: string; isError?: boolean }>
 }
 
 /** A failure to show the user as is. */
@@ -86,6 +89,7 @@ async function errorBody(response: Response): Promise<string | null> {
       if (done) break
       text += decoder.decode(value, { stream: true })
     }
+    text += decoder.decode()
     await reader.cancel().catch(() => {})
     return providerMessage(JSON.parse(text))
   } catch {
@@ -94,7 +98,7 @@ async function errorBody(response: Response): Promise<string | null> {
 }
 
 /** One streamed completion: its text and the tool calls it asked for. */
-async function complete(options: OpenRouterTurnOptions, messages: OpenRouterMessage[], newParagraph: boolean): Promise<{ text: string; calls: PendingCall[] }> {
+async function complete(options: OpenRouterTurnOptions, messages: OpenRouterMessage[], newParagraph: boolean): Promise<{ text: string; calls: PendingCall[]; lengthStop: boolean }> {
   let response: Response
   try {
     response = await (options.fetch ?? fetch)(options.url ?? OPENROUTER_CHAT_URL, {
@@ -113,6 +117,7 @@ async function complete(options: OpenRouterTurnOptions, messages: OpenRouterMess
         messages,
         tools: options.tools.map((tool) => ({ type: 'function', function: tool })),
         tool_choice: 'auto',
+        max_tokens: MAX_TOKENS,
         stream: true,
         // Only route to providers that support tool calling for this model.
         provider: { require_parameters: true }
@@ -122,13 +127,13 @@ async function complete(options: OpenRouterTurnOptions, messages: OpenRouterMess
     if (options.signal.aborted) throw error
     throw new OpenRouterError('OpenRouter couldn’t be reached. Check your connection, then try again.')
   }
-  options.onActivity()
   if (!response.ok) throw new OpenRouterError(describeOpenRouterFailure(response.status, await errorBody(response), options.model))
   if (!response.body) throw new OpenRouterError('OpenRouter returned an empty reply. Try again.')
 
   let text = ''
   const calls: PendingCall[] = []
   let first = true
+  let lengthStop = false
   const handle = (payload: string): boolean => {
     if (payload === '[DONE]') return true
     let chunk: Record<string, unknown>
@@ -136,9 +141,15 @@ async function complete(options: OpenRouterTurnOptions, messages: OpenRouterMess
     const failure = providerMessage(chunk)
     if (failure) throw new OpenRouterError(describeOpenRouterFailure(null, failure, options.model))
     const choice = Array.isArray(chunk.choices) ? chunk.choices[0] as Record<string, unknown> | undefined : undefined
+    if (choice?.finish_reason === 'error') throw new OpenRouterError('OpenRouter stopped the reply due to an error.')
+    if (choice?.finish_reason === 'length') lengthStop = true
     const delta = choice?.delta as Record<string, unknown> | undefined
     if (!delta) return false
+    if ((typeof delta.reasoning === 'string' && delta.reasoning) || (typeof delta.reasoning_content === 'string' && delta.reasoning_content)) {
+      options.onActivity()
+    }
     if (typeof delta.content === 'string' && delta.content) {
+      options.onActivity()
       if (text.length + delta.content.length > MAX_REPLY_CHARS) throw new OpenRouterError('The reply was too long and was stopped.')
       text += delta.content
       options.onText(delta.content, newParagraph && first)
@@ -146,16 +157,27 @@ async function complete(options: OpenRouterTurnOptions, messages: OpenRouterMess
     }
     if (Array.isArray(delta.tool_calls)) {
       for (const raw of delta.tool_calls as Record<string, unknown>[]) {
-        const index = typeof raw.index === 'number' ? raw.index : calls.length
-        if (index < 0 || index >= MAX_TOOL_CALLS_PER_STEP) throw new OpenRouterError('The model asked for too many actions at once.')
+        const index = raw.index === undefined
+          ? (calls.length > 0 && !raw.id ? calls.length - 1 : calls.length)
+          : raw.index
+        if (typeof index !== 'number' || !Number.isInteger(index) || index < 0 || index >= MAX_TOOL_CALLS_PER_STEP) {
+          throw new OpenRouterError('The model sent an invalid tool call.')
+        }
         const call = calls[index] ??= { id: '', name: '', arguments: '' }
         const fn = raw.function as Record<string, unknown> | undefined
-        if (typeof raw.id === 'string' && raw.id) call.id = raw.id
-        if (typeof fn?.name === 'string') call.name += fn.name
+        let meaningful = false
+        if (typeof raw.id === 'string' && raw.id) { call.id = raw.id; meaningful = true }
+        if (typeof fn?.name === 'string' && fn.name) {
+          call.name += fn.name
+          if (call.name.length > MAX_TOOL_NAME_CHARS) throw new OpenRouterError('The model sent an invalid tool name.')
+          meaningful = true
+        }
         if (typeof fn?.arguments === 'string') {
+          if (fn.arguments) meaningful = true
           call.arguments += fn.arguments
           if (call.arguments.length > MAX_ARGUMENT_CHARS) throw new OpenRouterError('The model sent tool input that was too large.')
         }
+        if (meaningful) options.onActivity()
       }
     }
     return false
@@ -168,20 +190,26 @@ async function complete(options: OpenRouterTurnOptions, messages: OpenRouterMess
     for (;;) {
       const { done, value } = await reader.read()
       if (done) break
-      options.onActivity()
       buffer += decoder.decode(value, { stream: true })
       let newline: number
       while ((newline = buffer.indexOf('\n')) >= 0) {
         const line = buffer.slice(0, newline).trim()
         buffer = buffer.slice(newline + 1)
         // Blank lines end events; ':' lines are keep-alive comments.
-        if (line.startsWith('data:') && handle(line.slice(5).trim())) return { text, calls: calls.filter(Boolean) }
+        if (line.startsWith('data:') && handle(line.slice(5).trim())) return { text, calls: calls.filter(Boolean), lengthStop }
       }
       if (buffer.length > MAX_ARGUMENT_CHARS * 2) throw new OpenRouterError('OpenRouter sent an unreadable reply. Try again.')
     }
+    buffer += decoder.decode()
+    let newline: number
+    while ((newline = buffer.indexOf('\n')) >= 0) {
+      const line = buffer.slice(0, newline).trim()
+      buffer = buffer.slice(newline + 1)
+      if (line.startsWith('data:') && handle(line.slice(5).trim())) return { text, calls: calls.filter(Boolean), lengthStop }
+    }
     const rest = buffer.trim()
     if (rest.startsWith('data:')) handle(rest.slice(5).trim())
-    return { text, calls: calls.filter(Boolean) }
+    return { text, calls: calls.filter(Boolean), lengthStop }
   } finally {
     await reader.cancel().catch(() => {})
   }
@@ -189,6 +217,9 @@ async function complete(options: OpenRouterTurnOptions, messages: OpenRouterMess
 
 /** Run one user message to completion. Resolves with an error message, or null when the model finished. */
 export async function runOpenRouterTurn(options: OpenRouterTurnOptions): Promise<string | null> {
+  const deadline = new AbortController()
+  const deadlineTimer = setTimeout(() => deadline.abort(), MAX_TURN_MS)
+  const scoped: OpenRouterTurnOptions = { ...options, signal: AbortSignal.any([options.signal, deadline.signal]) }
   const messages: OpenRouterMessage[] = [
     { role: 'system', content: options.systemPrompt },
     ...options.history,
@@ -197,10 +228,13 @@ export async function runOpenRouterTurn(options: OpenRouterTurnOptions): Promise
   let wroteText = false
   try {
     for (let step = 0; step < MAX_STEPS; step++) {
-      const { text, calls } = await complete(options, messages, wroteText)
+      const { text, calls, lengthStop } = await complete(scoped, messages, wroteText)
       if (text) wroteText = true
       if (calls.length === 0) {
-        return wroteText ? null : 'The model ended without replying. Try again or choose another model.'
+        if (wroteText) return null
+        return lengthStop
+          ? 'The reply hit the output limit before producing an answer. Try again or choose another model.'
+          : 'The model ended without replying. Try again or choose another model.'
       }
       const toolCalls = calls.map((call, index) => ({
         id: call.id || `call_${step}_${index}`,
@@ -210,11 +244,11 @@ export async function runOpenRouterTurn(options: OpenRouterTurnOptions): Promise
       messages.push({ role: 'assistant', content: text || null, tool_calls: toolCalls })
       for (const call of toolCalls) {
         // Stop ends the step: the calls after it neither run nor ask (BUG-015).
-        if (options.signal.aborted) return null
+        if (scoped.signal.aborted) return deadline.signal.aborted && !options.signal.aborted ? 'The reply took too long and was stopped.' : null
         let args: unknown
         try { args = JSON.parse(call.function.arguments) } catch { args = null }
         const result = args && typeof args === 'object' && !Array.isArray(args)
-          ? await options.callTool(call.function.name, args as Record<string, unknown>)
+          ? await options.callTool(call.function.name, args as Record<string, unknown>, scoped.signal)
           : { text: 'The tool input was not a JSON object. Send the arguments again as a JSON object.', isError: true }
         messages.push({ role: 'tool', tool_call_id: call.id, content: result.isError ? `Error: ${result.text}` : result.text })
       }
@@ -222,7 +256,10 @@ export async function runOpenRouterTurn(options: OpenRouterTurnOptions): Promise
     return `The model took more than ${MAX_STEPS} steps without finishing, so it was stopped. Ask again with a narrower request.`
   } catch (error) {
     if (options.signal.aborted) return null
+    if (deadline.signal.aborted) return 'The reply took too long and was stopped.'
     if (error instanceof OpenRouterError) return error.message
     return 'The OpenRouter reply failed. Try again.'
+  } finally {
+    clearTimeout(deadlineTimer)
   }
 }

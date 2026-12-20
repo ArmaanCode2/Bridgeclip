@@ -1,9 +1,10 @@
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, unlinkSync } from 'fs'
+import { closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, renameSync, rmSync, statSync, unlinkSync } from 'fs'
 import { basename, extname, join } from 'path'
 import { randomUUID } from 'crypto'
 import { execFile } from 'child_process'
 import { promisify } from 'util'
 import { dialog, shell, type BrowserWindow, type OpenDialogOptions } from 'electron'
+import { errorSummary, logger } from '../logger'
 import { authorizeAudio, isAudioPath } from '../security'
 import { resolveBinary } from '../tools'
 import type { FreesoundResult, LibrarySound, MusicEdit, MusicTrack, SoundLibraryView } from '../../shared/longform-look'
@@ -220,7 +221,15 @@ function isPlainFile(path: string): boolean {
 function untrackedMusic(folder: string, listed: Set<string>): string[] {
   try {
     return readdirSync(folder, { withFileTypes: true })
-      .filter((item) => item.isFile() && isAudioPath(item.name) && !listed.has(item.name.toLowerCase()))
+      .filter((item) => {
+        if (!item.isFile() || !isAudioPath(item.name) || listed.has(item.name.toLowerCase())) return false
+        try {
+          const info = lstatSync(join(folder, item.name))
+          return info.isFile() && !info.isSymbolicLink() && info.size > 0
+        } catch {
+          return false
+        }
+      })
       .map((item) => item.name)
       .sort((a, b) => a.localeCompare(b))
   } catch {
@@ -432,25 +441,54 @@ export async function addMusic(window: BrowserWindow | null): Promise<SoundLibra
   const sources = picked.filePaths.map(checkedSource)
 
   const folder = safeKindFolder(storage, 'music')
-  // Read now only to fail early on a damaged index and to avoid names it lists. The index is read again, fresh, when the tracks are added.
-  const taken = new Set<string>()
-  for (const raw of readIndexForWrite(storage, 'music')) {
-    const file = record(raw)?.file
-    if (typeof file === 'string') taken.add(file.toLowerCase())
-  }
+  const indexPath = indexFileForWrite(storage, 'music')
   const added: Raw[] = []
+  let primaryError: unknown = null
   try {
     for (const source of sources) {
       const base = basename(source.path)
-      const name = uniqueName(folder, cleanFileName(base), taken)
-      taken.add(name.toLowerCase())
+      const wanted = cleanFileName(base)
+      // Atomically claim a unique filename placeholder under the index lock so concurrent imports never collide.
+      const name = await withIndexLock(indexPath, () => {
+        const taken = new Set<string>()
+        for (const raw of readIndexForWrite(storage, 'music')) {
+          const file = record(raw)?.file
+          if (typeof file === 'string') taken.add(file.toLowerCase())
+        }
+        for (;;) {
+          const candidate = uniqueName(folder, wanted, taken)
+          taken.add(candidate.toLowerCase())
+          const target = join(folder, candidate)
+          try {
+            const fd = openSync(target, 'wx')
+            try { closeSync(fd) } catch (closeError) {
+              try { rmSync(target, { force: true }) } catch { /* best effort */ }
+              throw closeError
+            }
+            return candidate
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException)?.code === 'EEXIST') continue
+            throw error
+          }
+        }
+      })
       const target = join(folder, name)
       const temp = `${target}.${randomUUID()}.tmp`
       try {
         copyFileSync(source.path, temp)
-        renameSync(temp, target)
+        for (let attempt = 1; ; attempt++) {
+          try {
+            renameSync(temp, target)
+            break
+          } catch (renameError) {
+            const code = (renameError as NodeJS.ErrnoException)?.code ?? ''
+            if (attempt >= 5 || !['EBUSY', 'EPERM', 'EACCES'].includes(code)) throw renameError
+            await new Promise((resolve) => setTimeout(resolve, attempt * 100))
+          }
+        }
       } catch (error) {
-        rmSync(temp, { force: true })
+        try { rmSync(temp, { force: true }) } catch { /* best effort */ }
+        try { rmSync(target, { force: true }) } catch { /* best effort */ }
         throw new Error(`“${base}” could not be copied into the library (${(error as NodeJS.ErrnoException).code ?? 'unknown error'}).`, { cause: error })
       }
       added.push({
@@ -458,10 +496,28 @@ export async function addMusic(window: BrowserWindow | null): Promise<SoundLibra
         mood: [], bpm: null, duration: await probeDuration(target)
       })
     }
+  } catch (error) {
+    primaryError = error
+    throw error
   } finally {
     // Probing is slow, so the index is read and written in one step here, after it: nothing another change wrote meanwhile is lost.
     if (added.length > 0) {
-      await withIndexLock(indexFileForWrite(storage, 'music'), () => writeIndex(storage, 'music', [...readIndexForWrite(storage, 'music'), ...added]))
+      const commit = withIndexLock(indexPath, () => {
+        const existing = readIndexForWrite(storage, 'music')
+        const existingNames = new Set(existing.map((raw) => String(record(raw)?.file ?? '').toLowerCase()))
+        const valid = added.filter((entry) => {
+          const file = String(entry.file)
+          const path = join(folder, file)
+          try {
+            return !existingNames.has(file.toLowerCase()) && lstatSync(path).isFile()
+          } catch {
+            return false
+          }
+        })
+        if (valid.length > 0) writeIndex(storage, 'music', [...existing, ...valid])
+      })
+      if (primaryError !== null) await commit.catch((err) => logger.warn('longform.sound.commit_failed', errorSummary(err)))
+      else await commit
     }
   }
   return soundLibraryView()

@@ -454,7 +454,7 @@ export class AssistantService {
           turn.lastActivity = Date.now()
           turn.sawOutput = true
         },
-        callTool: (name, args) => this.callTool(turn, name, args, controller.signal)
+        callTool: (name, args, signal) => this.callTool(turn, name, args, signal)
       })
       return turn.stopReason ?? error
     } finally {

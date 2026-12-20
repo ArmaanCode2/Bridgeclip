@@ -4,6 +4,7 @@ import { join } from 'path'
 import { formatOf, redoMarks, type PhaseState } from './phases'
 import { logRestarted } from './activity'
 import { assertIdle, writeTextAtomic } from './research'
+import { voiceChanging } from './qwen-turn'
 import { findVideo, phaseState, readFactcheck, readProject, revertWhereUnchanged, updateProject, videoPhases, type VideoEntry } from './videos'
 import { readJson } from './json-file'
 import { wordsPerMinute } from '../../shared/longform-videos'
@@ -302,6 +303,18 @@ function rewriteBlock(lines: Line[], block: Block, edit: CheckedParagraph, fileE
   lines.splice(block.marker + 1, contentEnd - (block.marker + 1), ...fresh)
 }
 
+const scriptLocks = new Map<string, Promise<void>>()
+
+function withScriptLock<T>(videoId: string, task: () => Promise<T>): Promise<T> {
+  const run = (scriptLocks.get(videoId) ?? Promise.resolve()).then(task)
+  const tail = run.then(() => undefined, () => undefined)
+  scriptLocks.set(videoId, tail)
+  void tail.then(() => {
+    if (scriptLocks.get(videoId) === tail) scriptLocks.delete(videoId)
+  })
+  return run
+}
+
 /**
  * Saves the edited paragraphs into script.md. Only their lines change. project.json records the edit
  * first (when the script was approved, the approval is cleared and phases after it are marked), then
@@ -311,54 +324,62 @@ function rewriteBlock(lines: Line[], block: Block, edit: CheckedParagraph, fileE
 export async function saveScript(id: unknown, rawEdit: unknown): Promise<ScriptView> {
   const video = findVideo(id)
   const edit = checkedEdit(rawEdit)
-  assertIdle(video)
-  const file = readScript(video)
-  if (file.revision !== edit.revision) throw new Error('The script changed since you opened it. Reload it.')
+  return withScriptLock(video.id, async () => {
+    if (voiceChanging(`video:${video.id}`)) throw new Error('This video’s voice or style is being changed. Try again in a moment.')
+    assertIdle(video)
+    const file = readScript(video)
+    if (file.revision !== edit.revision) throw new Error('The script changed since you opened it. Reload it.')
 
-  const parsed = parseScript(file.text)
-  const blocks = parsed.chapters.flatMap((chapter) => chapter.blocks)
-  const targets = edit.paragraphs.map((paragraph) => {
-    const found = blocks.filter((block) => block.id === paragraph.id)
-    if (!found.length) throw new Error(`The script has no paragraph ${paragraph.id}. Reload it.`)
-    if (found.length > 1) throw new Error(`${paragraph.id} appears more than once in script.md. Fix the script file first.`)
-    return { block: found[0], paragraph }
-  })
-  const fileEol = parsed.lines.find((line) => line.eol)?.eol ?? '\n'
-  // Bottom to top, so a rewrite never moves the lines of a paragraph still to do.
-  for (const { block, paragraph } of targets.sort((a, b) => b.block.marker - a.block.marker)) rewriteBlock(parsed.lines, block, paragraph, fileEol)
-  const text = parsed.lines.map((line) => line.text + line.eol).join('')
-  if (text === file.text) return scriptView(video.id)
-
-  let restarted: string[] = []
-  let labels = new Map<string, string>()
-  let before: Record<string, unknown> | null = null
-  let after: Record<string, unknown> | null = null
-  try {
-    await updateProject(video, (project) => {
-      before = structuredClone({ phases: project.phases, approvals: project.approvals, tasks: project.tasks })
-      restarted = []
-      ;(phaseState(project, 'script') as PhaseState & { editedAt?: string }).editedAt = new Date().toISOString()
-      // Later phases are marked, and part-way ones start again, as after a redo (BUG-085).
-      if (project.approvals.script) {
-        const defs = videoPhases(video, project, new Map()).defs
-        restarted = redoMarks(project, defs, 'script')
-        labels = new Map(defs.map((def) => [def.id, def.label]))
-      }
-      after = structuredClone({ phases: project.phases, approvals: project.approvals, tasks: project.tasks })
+    const parsed = parseScript(file.text)
+    const blocks = parsed.chapters.flatMap((chapter) => chapter.blocks)
+    const targets = edit.paragraphs.map((paragraph) => {
+      const found = blocks.filter((block) => block.id === paragraph.id)
+      if (!found.length) throw new Error(`The script has no paragraph ${paragraph.id}. Reload it.`)
+      if (found.length > 1) throw new Error(`${paragraph.id} appears more than once in script.md. Fix the script file first.`)
+      return { block: found[0], paragraph }
     })
-  } catch (error) {
-    throw new Error(`Nothing was saved: BridgeClip couldn’t update the video’s project.json (${error instanceof Error ? error.message : 'unknown error'}). Your edits are still here; save again.`)
-  }
-  try {
-    writeTextAtomic(join(video.folder, 'script', 'script.md'), (file.bom ? '\uFEFF' : '') + text)
-  } catch (error) {
-    // Put back what this save changed (and nothing changed since), so the approval matches the unchanged script.
-    const was = before as Record<string, unknown> | null
-    const set = after as Record<string, unknown> | null
-    if (was && set) await updateProject(video, (project) => { revertWhereUnchanged(project as unknown as Record<string, unknown>, was, set) }).catch(() => {})
-    throw new Error(`The script wasn’t saved: ${error instanceof Error ? error.message : 'unknown error'}. Your edits are still here; save again.`)
-  }
-  logRestarted(video, restarted, labels, 'The script was edited')
-  return scriptView(video.id)
+    const fileEol = parsed.lines.find((line) => line.eol)?.eol ?? '\n'
+    // Bottom to top, so a rewrite never moves the lines of a paragraph still to do.
+    for (const { block, paragraph } of targets.sort((a, b) => b.block.marker - a.block.marker)) rewriteBlock(parsed.lines, block, paragraph, fileEol)
+    const text = parsed.lines.map((line) => line.text + line.eol).join('')
+    if (text === file.text) return scriptView(video.id)
+
+    let restarted: string[] = []
+    let labels = new Map<string, string>()
+    let before: Record<string, unknown> | null = null
+    let after: Record<string, unknown> | null = null
+    try {
+      await updateProject(video, (project) => {
+        if (voiceChanging(`video:${video.id}`)) throw new Error('This video’s voice or style is being changed. Try again in a moment.')
+        assertIdle(video)
+        before = structuredClone({ phases: project.phases, approvals: project.approvals, tasks: project.tasks })
+        restarted = []
+        ;(phaseState(project, 'script') as PhaseState & { editedAt?: string }).editedAt = new Date().toISOString()
+        // Later phases are marked, and part-way ones start again, as after a redo (BUG-085).
+        if (project.approvals.script) {
+          const defs = videoPhases(video, project, new Map()).defs
+          restarted = redoMarks(project, defs, 'script')
+          labels = new Map(defs.map((def) => [def.id, def.label]))
+        }
+        after = structuredClone({ phases: project.phases, approvals: project.approvals, tasks: project.tasks })
+      })
+    } catch (error) {
+      throw new Error(`Nothing was saved: BridgeClip couldn’t update the video’s project.json (${error instanceof Error ? error.message : 'unknown error'}). Your edits are still here; save again.`)
+    }
+    try {
+      if (readScript(video).revision !== edit.revision) {
+        throw new Error('The script changed while saving.')
+      }
+      writeTextAtomic(join(video.folder, 'script', 'script.md'), (file.bom ? '\uFEFF' : '') + text)
+    } catch (error) {
+      // Put back what this save changed (and nothing changed since), so the approval matches the unchanged script.
+      const was = before as Record<string, unknown> | null
+      const set = after as Record<string, unknown> | null
+      if (was && set) await updateProject(video, (project) => { revertWhereUnchanged(project as unknown as Record<string, unknown>, was, set) }).catch(() => {})
+      throw new Error(`The script wasn’t saved: ${error instanceof Error ? error.message : 'unknown error'}. Your edits are still here; save again.`)
+    }
+    logRestarted(video, restarted, labels, 'The script was edited')
+    return scriptView(video.id)
+  })
 }
 

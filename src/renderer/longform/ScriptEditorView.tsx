@@ -134,6 +134,14 @@ export function ScriptEditorView({ videoId }: { videoId: string }): React.JSX.El
   const seq = useRef(0)
   const scriptRef = useRef<ScriptView | null>(null)
   const dirtyRef = useRef(false)
+  const savingRef = useRef(false)
+  const videoIdRef = useRef(videoId)
+  videoIdRef.current = videoId
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
 
   const paragraphs = useMemo(() => (script ? script.chapters.flatMap((chapter) => chapter.paragraphs) : []), [script])
   const changedIds = useMemo(() => paragraphs.filter((paragraph) => isChanged(paragraph, drafts[paragraph.id])).map((paragraph) => paragraph.id), [paragraphs, drafts])
@@ -155,10 +163,12 @@ export function ScriptEditorView({ videoId }: { videoId: string }): React.JSX.El
 
   /** Reads the script again. With unsaved edits it keeps them, unless the file itself changed. */
   const load = useCallback(async (discard = false): Promise<void> => {
+    if (savingRef.current) return
+    const targetVideoId = videoId
     const mine = ++seq.current
     try {
-      const next = await getApi().longform.script(videoId)
-      if (mine !== seq.current) return
+      const next = await getApi().longform.script(targetVideoId)
+      if (!mountedRef.current || videoIdRef.current !== targetVideoId || savingRef.current || mine !== seq.current) return
       setLoadError(null)
       if (discard) {
         setDrafts({})
@@ -172,7 +182,7 @@ export function ScriptEditorView({ videoId }: { videoId: string }): React.JSX.El
         setStale(true)
       }
     } catch (err) {
-      if (mine === seq.current) setLoadError(errorMessage(err, 'Could not read the script.'))
+      if (mountedRef.current && mine === seq.current) setLoadError(errorMessage(err, 'Could not read the script.'))
     }
   }, [videoId])
 
@@ -202,27 +212,38 @@ export function ScriptEditorView({ videoId }: { videoId: string }): React.JSX.El
   }, [])
 
   const save = async (): Promise<void> => {
-    if (!script || !dirty) return
+    if (!script || !dirty || savingRef.current) return
+    savingRef.current = true
     setSaving(true)
     setSaveError(null)
     try {
+      const submitted = new Map(changedIds.map((id) => [id, drafts[id]]))
       const edit = {
         revision: script.revision,
         paragraphs: changedIds.map((id) => {
-          const draft = drafts[id]
+          const draft = submitted.get(id)!
           return { id, text: draft.text, visuals: visualList(draft.visuals) }
         })
       }
-      seq.current++
       const next = await getApi().longform.saveScript(videoId, edit)
+      seq.current++
+      if (!mountedRef.current || videoIdRef.current !== videoId) return
       setScript(next)
-      setDrafts({})
+      setDrafts((current) => {
+        const remaining: Record<string, Draft> = {}
+        for (const [id, draft] of Object.entries(current)) {
+          const sent = submitted.get(id)
+          if (!sent || draft.text !== sent.text || draft.visuals !== sent.visuals) remaining[id] = draft
+        }
+        return remaining
+      })
       setStale(false)
       void useVideosStore.getState().loadDetail(videoId)
     } catch (err) {
-      setSaveError(errorMessage(err, 'Could not save the script.'))
+      if (mountedRef.current) setSaveError(errorMessage(err, 'Could not save the script.'))
     } finally {
-      setSaving(false)
+      savingRef.current = false
+      if (mountedRef.current) setSaving(false)
     }
   }
 
@@ -230,11 +251,13 @@ export function ScriptEditorView({ videoId }: { videoId: string }): React.JSX.El
     setRechecking(true)
     setRecheckError(null)
     try {
-      useVideosStore.getState().applyDetail(await getApi().longform.recheckScript(videoId))
+      const detail = await getApi().longform.recheckScript(videoId)
+      if (!mountedRef.current) return
+      useVideosStore.getState().applyDetail(detail)
     } catch (err) {
-      setRecheckError(errorMessage(err, 'Could not start the fact-check.'))
+      if (mountedRef.current) setRecheckError(errorMessage(err, 'Could not start the fact-check.'))
     } finally {
-      setRechecking(false)
+      if (mountedRef.current) setRechecking(false)
     }
   }
 
@@ -242,11 +265,13 @@ export function ScriptEditorView({ videoId }: { videoId: string }): React.JSX.El
     setApproving(true)
     setApproveError(null)
     try {
-      useVideosStore.getState().applyDetail(await getApi().longform.approve(videoId, 'script'))
+      const detail = await getApi().longform.approve(videoId, 'script')
+      if (!mountedRef.current) return
+      useVideosStore.getState().applyDetail(detail)
     } catch (err) {
-      setApproveError(errorMessage(err, 'Could not approve the script.'))
+      if (mountedRef.current) setApproveError(errorMessage(err, 'Could not approve the script.'))
     } finally {
-      setApproving(false)
+      if (mountedRef.current) setApproving(false)
     }
   }
 
@@ -299,7 +324,7 @@ export function ScriptEditorView({ videoId }: { videoId: string }): React.JSX.El
       <div className="mt-4 space-y-3">
         {loadError && <Callout tone="warning" title="Could not refresh the script" action={<Button size="sm" onClick={() => void load()}>Try again</Button>}>{loadError}</Callout>}
         {stale && (
-          <Callout tone="warning" title="The script changed on disk" action={<Button size="sm" icon={<RefreshCw className="h-3 w-3" />} onClick={() => void load(true)}>Reload</Button>}>
+          <Callout tone="warning" title="The script changed on disk" action={<Button size="sm" icon={<RefreshCw className="h-3 w-3" />} disabled={saving} onClick={() => void load(true)}>Reload</Button>}>
             Saving is refused until you reload. Reloading throws away your unsaved edits.
           </Callout>
         )}

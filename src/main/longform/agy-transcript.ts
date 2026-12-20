@@ -26,25 +26,97 @@ export interface AgyLimitFound {
   message: string | null
 }
 
-/** "4h53m24.4s", "53m", "90s" → milliseconds. */
+/** "1d2h", "4h53m24.4s", "53m", "90s" → milliseconds. */
 export function parseDuration(text: string): number | null {
-  const match = text.match(/^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+(?:\.\d+)?)s)?$/)
+  const match = text.match(/^(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?(?:(\d+(?:\.\d+)?)s)?$/)
   if (!match || !match[0]) return null
-  const [, h, m, s] = match
-  return ((Number(h ?? 0) * 60 + Number(m ?? 0)) * 60 + Number(s ?? 0)) * 1000
+  const [, d, h, m, s] = match
+  return (((Number(d ?? 0) * 24 + Number(h ?? 0)) * 60 + Number(m ?? 0)) * 60 + Number(s ?? 0)) * 1000
 }
 
-/** Looks for a quota or rate limit in transcript text and works out when it resets. */
-export function findAgyLimit(text: string, now = Date.now()): AgyLimitFound {
-  if (!/RESOURCE_EXHAUSTED|"code":\s*429|\\"code\\":\s*429|quota will reset|exhausted your capacity/i.test(text)) {
-    return { limited: false, resetAt: null, message: null }
-  }
-  const message = text.match(/(You have exhausted your capacity[^"\\]{0,200})/)?.[1] ?? 'agy reported a quota or rate limit.'
-  const stamp = text.match(/quotaResetTimeStamp\\?"\s*:\s*\\?"(\d{4}-\d{2}-\d{2}T[\d:.]+Z)/)?.[1]
+const LIMIT_SIGNAL = /RESOURCE_EXHAUSTED|"code":\s*429|\\"code\\":\s*429|quota will reset|exhausted your capacity/i
+const STAMP_PATTERN = /quotaResetTimeStamp\\?"\s*:\s*\\?"(\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d{2}:\d{2}))/g
+const DELAY_PATTERN = /quotaResetDelay\\?"\s*:\s*\\?"([\ddhms.]+)/g
+const RESET_AFTER_PATTERN = /reset after ([\ddhms.]+)/gi
+const MESSAGE_PATTERN = /(You have exhausted your capacity[^"\\]{0,200})/g
+
+function lastMatch(text: string, pattern: RegExp): string | undefined {
+  let found: string | undefined
+  for (const match of text.matchAll(pattern)) found = match[1]
+  return found
+}
+
+function parseLimitFromText(text: string, now: number): AgyLimitFound {
+  if (!LIMIT_SIGNAL.test(text)) return { limited: false, resetAt: null, message: null }
+  const message = lastMatch(text, MESSAGE_PATTERN) ?? 'agy reported a quota or rate limit.'
+  const stamp = lastMatch(text, STAMP_PATTERN)
   if (stamp && Number.isFinite(Date.parse(stamp))) return { limited: true, resetAt: new Date(stamp).toISOString(), message }
-  const delay = text.match(/quotaResetDelay\\?"\s*:\s*\\?"([\dhms.]+)/)?.[1] ?? text.match(/reset after ([\dhms.]+)/i)?.[1]
+  const delay = lastMatch(text, DELAY_PATTERN) ?? lastMatch(text, RESET_AFTER_PATTERN)
   const ms = delay ? parseDuration(delay.replace(/\.$/, '')) : null
   return { limited: true, resetAt: ms !== null ? new Date(now + ms).toISOString() : null, message }
+}
+
+function isNonLimitErrorObject(payload: unknown): boolean {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return false
+  const obj = payload as Record<string, unknown>
+  const hasCode = typeof obj.code === 'number'
+  const hasStatus = typeof obj.status === 'string' && obj.status.length > 0
+  if (!hasCode && !hasStatus) return false
+  return obj.code !== 429 && obj.status !== 'RESOURCE_EXHAUSTED'
+}
+
+function structuredErrorPayload(record: Record<string, unknown>): unknown[] {
+  const kind = typeof record.type === 'string' ? record.type.toUpperCase() : ''
+  if (kind === 'USER_INPUT' || kind === 'TOOL_RESULT' || kind === 'FUNCTION_RESPONSE') return []
+  const payloads: unknown[] = []
+  if (record.error !== undefined && !isNonLimitErrorObject(record.error)) payloads.push(record.error)
+  if (Array.isArray(record.errors)) {
+    for (const entry of record.errors) {
+      if (!isNonLimitErrorObject(entry)) payloads.push(entry)
+    }
+  }
+  if (record.event === 'error' || record.code === 429 || record.status === 'RESOURCE_EXHAUSTED') {
+    const top = { status: record.status, code: record.code, message: record.message, details: record.details }
+    if (!isNonLimitErrorObject(top)) payloads.push(top)
+  }
+  return payloads
+}
+
+/** Parses transcript JSONL line-by-line, ignoring prompts/tool outputs and returning the latest structured limit. */
+export function findAgyLimitInTranscript(text: string, now = Date.now()): AgyLimitFound {
+  let latest: AgyLimitFound = { limited: false, resetAt: null, message: null }
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line || !line.startsWith('{')) continue
+    let parsed: unknown
+    try { parsed = JSON.parse(line) } catch { continue }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue
+    const payloads = structuredErrorPayload(parsed as Record<string, unknown>)
+    if (!payloads.length) continue
+    for (const payload of payloads) {
+      const candidate = parseLimitFromText(JSON.stringify(payload), now)
+      if (candidate.limited) {
+        latest = { limited: true, resetAt: candidate.resetAt ?? latest.resetAt, message: candidate.message }
+      }
+    }
+  }
+  return latest
+}
+
+/** Looks for a quota or rate limit in transcript JSONL (or plain stderr/stdout text), returning the latest match. */
+export function findAgyLimit(text: string, now = Date.now()): AgyLimitFound {
+  const hasJsonObjectLine = text.split(/\r?\n/).some((rawLine) => {
+    const line = rawLine.trim()
+    if (!line.startsWith('{')) return false
+    try {
+      const parsed = JSON.parse(line) as unknown
+      return !!parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+    } catch {
+      return false
+    }
+  })
+  if (hasJsonObjectLine) return findAgyLimitInTranscript(text, now)
+  return parseLimitFromText(text, now)
 }
 
 export interface AgyOutput {
@@ -100,7 +172,12 @@ function readTail(file: string, maxBytes: number): string {
     const length = Math.min(size, maxBytes)
     const buffer = Buffer.alloc(length)
     readSync(fd, buffer, 0, length, size - length)
-    return buffer.toString('utf8')
+    const text = buffer.toString('utf8')
+    if (size > maxBytes) {
+      const nl = text.indexOf('\n')
+      return nl >= 0 ? text.slice(nl + 1) : ''
+    }
+    return text
   } finally {
     closeSync(fd)
   }
@@ -115,7 +192,7 @@ export function readAgyLimit(conversationId: string): AgyLimitFound {
     const file = join(folder, '.system_generated', 'logs', 'transcript.jsonl')
     try {
       if (!existsSync(file)) continue
-      const limit = findAgyLimit(readTail(file, MAX_TRANSCRIPT_BYTES))
+      const limit = findAgyLimitInTranscript(readTail(file, MAX_TRANSCRIPT_BYTES))
       if (limit.limited) {
         found.limited = true
         found.message = found.message ?? limit.message

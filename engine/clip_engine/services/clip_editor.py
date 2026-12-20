@@ -410,14 +410,11 @@ def remap_segments(
             # Protected reactions and short gaps can leave it audible.
             relative_start = w.start_time_ms - window_start_ms
             relative_end = w.end_time_ms - window_start_ms
-            if not time_map.pieces_within(relative_start, relative_end):
+            pieces = time_map.pieces_within(relative_start, relative_end)
+            if not pieces:
                 continue
-            start = time_map.to_output(relative_start)
-            end = time_map.to_output(relative_end)
-            if start is None and end is None:
-                continue
-            start = start if start is not None else time_map.to_output_clamped(w.start_time_ms - window_start_ms)
-            end = end if end is not None else start + 1
+            start = time_map.to_output_clamped(pieces[0][0])
+            end = time_map.to_output_clamped(pieces[-1][1])
             words.append(TranscriptWord(
                 word=w.word,
                 start_time_ms=window_start_ms + start,

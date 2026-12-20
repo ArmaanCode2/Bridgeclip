@@ -50,7 +50,19 @@ interface Review {
   closed: boolean
 }
 
+interface PendingOpen {
+  gen: number
+  videoId: string
+  controller: AbortController
+  server: CliRun | null
+  stopped: boolean
+}
+
 let current: Review | null = null
+let pending: PendingOpen | null = null
+let openGen = 0
+let closeGen = 0
+let quitting = false
 let chain: Promise<unknown> = Promise.resolve()
 
 /** Opening and closing one after another, so two quick clicks never start two players. */
@@ -80,19 +92,30 @@ function freePort(): Promise<number> {
   })
 }
 
+function waitOrAbort(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve()
+  return new Promise((resolve) => {
+    const onAbort = (): void => { clearTimeout(timer); resolve() }
+    const timer = setTimeout(() => { signal.removeEventListener('abort', onAbort); resolve() }, ms)
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
 /** Waits until the player answers, or fails with what HyperFrames printed. */
-async function waitForPlayer(origin: string, server: CliRun, output: () => string): Promise<void> {
+async function waitForPlayer(origin: string, server: CliRun, output: () => string, signal: AbortSignal): Promise<void> {
   let exited = false
   void server.exited.then(() => { exited = true })
   const end = Date.now() + START_TIMEOUT_MS
   while (Date.now() < end) {
+    if (signal.aborted) throw new Error('The review was closed while the player started.')
     if (exited) throw new Error(`HyperFrames’ player stopped before it was ready: ${outputTail(output()) || 'it printed nothing.'}`)
     try {
-      const response = await fetch(`${origin}/`, { signal: AbortSignal.timeout(2000) })
+      const response = await fetch(`${origin}/`, { signal: AbortSignal.any([signal, AbortSignal.timeout(2000)]) })
       await response.body?.cancel().catch(() => {})
       if (response.ok) return
     } catch { /* not listening yet */ }
-    await new Promise((resolve) => setTimeout(resolve, 500))
+    if (signal.aborted) throw new Error('The review was closed while the player started.')
+    await waitOrAbort(500, signal)
   }
   throw new Error(`HyperFrames’ player didn’t start within 2 minutes. ${outputTail(output())}`.trim())
 }
@@ -189,61 +212,107 @@ function scheduleReload(): void {
   }, RELOAD_QUIET_MS)
 }
 
+function abortPending(entry: PendingOpen | null): void {
+  if (!entry) return
+  if (!entry.controller.signal.aborted) entry.controller.abort()
+  if (entry.server && !entry.stopped) {
+    entry.stopped = true
+    entry.server.stop()
+  }
+}
+
 /** Starts HyperFrames' player for the chapter and the view that shows it; a review open for another chapter closes first. */
 export function openReview(id: unknown, rawChapter: unknown): Promise<ReviewSession> {
+  if (quitting) return Promise.reject(new Error('BridgeClip is quitting.'))
   const video = findVideo(id)
   const chapter = checkedChapter(rawChapter)
+  const queuedAt = closeGen
   return serial(async () => {
+    if (quitting) throw new Error('BridgeClip is quitting.')
+    if (closeGen !== queuedAt) throw new Error('The review was closed while the player started.')
+    const freshVideo = findVideo(video.id)
     const window = longformWindow()
-    if (!window) throw new Error('BridgeClip’s window is not open.')
-    if (current && current.videoId === video.id && current.chapter === chapter && !current.closed && current.window === window) return sessionView(current)
+    if (!window || window.isDestroyed()) throw new Error('BridgeClip’s window is not open.')
+    if (current && current.videoId === freshVideo.id && current.chapter === chapter && !current.closed && current.window === window) return sessionView(current)
     stopReview()
-    const folder = chapterSource(video.folder, chapter)
+    const folder = chapterSource(freshVideo.folder, chapter)
     if (!folder) throw new Error(`This chapter has no HyperFrames project yet (video/${chapter}/index.html). Run the chapter first.`)
-    const port = await freePort()
-    let output = ''
-    const server = startHyperframes({ videoFolder: video.folder, storageFolder: storageOf(video), chapter, args: ['play', '--no-open', '--port', String(port)] })
-    const collect = (chunk: Buffer): void => { output = (output + chunk.toString('utf8')).slice(-OUTPUT_LIMIT) }
-    server.child.stdout?.on('data', collect)
-    server.child.stderr?.on('data', collect)
-    const origin = `http://localhost:${port}`
-    try {
-      await waitForPlayer(origin, server, () => output)
-    } catch (error) {
-      server.stop()
-      throw error
+    const entry: PendingOpen = { gen: ++openGen, videoId: freshVideo.id, controller: new AbortController(), server: null, stopped: false }
+    pending = entry
+    const cancelIfWindowGone = (): void => abortPending(entry)
+    const onStartNav = (details: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>): void => {
+      if (details.isMainFrame && !details.isSameDocument) cancelIfWindowGone()
     }
-    if (window.isDestroyed()) {
-      server.stop()
-      throw new Error('BridgeClip’s window closed while the player started.')
-    }
-    let view: WebContentsView
-    try {
-      view = createView(window, origin)
-    } catch (error) {
-      server.stop()
-      throw error
-    }
-    let review: Review | null = null
-    const detach = watchWindow(window, () => review)
-    review = { videoId: video.id, chapter, videoFolder: video.folder, folder, origin, server, view, window, detach, watcher: null, reloadTimer: null, mode: null, closed: false }
-    const opened = review
-    current = opened
-    opened.watcher = startWatcher(opened)
-    void server.exited.then(() => {
-      if (current === opened && !opened.closed) {
-        stopReview()
-        sendToWindow('longform:reviewEvent', { type: 'closed', reason: `HyperFrames’ player stopped. ${outputTail(output, 3)}`.trim() })
+    window.once('closed', cancelIfWindowGone)
+    window.webContents.on('did-start-navigation', onStartNav)
+    window.webContents.on('render-process-gone', cancelIfWindowGone)
+    const detachPending = (): void => {
+      window.removeListener('closed', cancelIfWindowGone)
+      if (!window.isDestroyed()) {
+        window.webContents.removeListener('did-start-navigation', onStartNav)
+        window.webContents.removeListener('render-process-gone', cancelIfWindowGone)
       }
-    })
-    try {
-      await view.webContents.loadURL(`${origin}/`)
-    } catch (error) {
-      // Never left half-open: the next open starts clean.
-      if (current === opened) stopReview()
-      throw new Error(`The player page didn’t load: ${error instanceof Error ? error.message : 'unknown error'}`)
     }
-    return sessionView(opened)
+    const checkActive = (): void => {
+      if (quitting) throw new Error('BridgeClip is quitting.')
+      if (entry.controller.signal.aborted || openGen !== entry.gen || closeGen !== queuedAt) {
+        throw new Error('The review was closed while the player started.')
+      }
+      if (window.isDestroyed()) throw new Error('BridgeClip’s window closed while the player started.')
+    }
+    let server: CliRun | null = null
+    let view: WebContentsView | null = null
+    let detachView: (() => void) | null = null
+    let committed = false
+    try {
+      const port = await freePort()
+      checkActive()
+      findVideo(freshVideo.id)
+      let output = ''
+      server = startHyperframes({ videoFolder: freshVideo.folder, storageFolder: storageOf(freshVideo), chapter, args: ['play', '--no-open', '--port', String(port)] })
+      entry.server = server
+      const collect = (chunk: Buffer): void => { output = (output + chunk.toString('utf8')).slice(-OUTPUT_LIMIT) }
+      server.child.stdout?.on('data', collect)
+      server.child.stderr?.on('data', collect)
+      const origin = `http://localhost:${port}`
+      await waitForPlayer(origin, server, () => output, entry.controller.signal)
+      checkActive()
+      view = createView(window, origin)
+      await view.webContents.loadURL(`${origin}/`)
+      checkActive()
+      let review: Review | null = null
+      detachView = watchWindow(window, () => review)
+      review = { videoId: freshVideo.id, chapter, videoFolder: freshVideo.folder, folder, origin, server, view, window, detach: detachView, watcher: null, reloadTimer: null, mode: null, closed: false }
+      const target = review
+      current = target
+      committed = true
+      target.watcher = startWatcher(target)
+      void server.exited.then(() => {
+        if (current === target && !target.closed) {
+          stopReview()
+          sendToWindow('longform:reviewEvent', { type: 'closed', reason: `HyperFrames’ player stopped. ${outputTail(output, 3)}`.trim() })
+        }
+      })
+      return sessionView(target)
+    } catch (error) {
+      if (!committed) {
+        detachView?.()
+        if (view) {
+          try { if (!window.isDestroyed()) window.contentView.removeChildView(view) } catch { /* closing */ }
+          try { view.webContents.close() } catch { /* closed */ }
+        }
+        if (server && !entry.stopped) {
+          entry.stopped = true
+          server.stop()
+        }
+      }
+      const cancelled = quitting || entry.controller.signal.aborted || closeGen !== queuedAt || window.isDestroyed()
+      if (view && !cancelled && error instanceof Error) throw new Error(`The player page didn’t load: ${error.message}`)
+      throw error
+    } finally {
+      detachPending()
+      if (pending === entry) pending = null
+    }
   })
 }
 
@@ -263,15 +332,22 @@ function stopReview(): void {
 }
 
 export function closeReview(): Promise<void> {
-  return serial(async () => stopReview())
+  const myClose = ++closeGen
+  abortPending(pending)
+  return serial(async () => {
+    if (closeGen === myClose) stopReview()
+  })
 }
 
 /** After a delete: a review of that video stops. */
 export function forgetReviewVideo(videoId: string): void {
+  if (pending?.videoId === videoId) abortPending(pending)
   if (current?.videoId === videoId) stopReview()
 }
 
 export function stopReviewForQuit(): void {
+  quitting = true
+  abortPending(pending)
   stopReview()
 }
 

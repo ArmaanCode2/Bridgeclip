@@ -58,9 +58,14 @@ export function ClipEditor({ outputDir, leading, onExports }: { outputDir: strin
   const savedKey = useRef('')
   const savePromise = useRef<Promise<void> | null>(null)
   const mountedRef = useRef(true)
+  const activeDragCleanup = useRef<(() => void) | null>(null)
   useEffect(() => {
     mountedRef.current = true
-    return () => { mountedRef.current = false }
+    return () => {
+      mountedRef.current = false
+      activeDragCleanup.current?.()
+      activeDragCleanup.current = null
+    }
   }, [])
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -102,6 +107,7 @@ export function ClipEditor({ outputDir, leading, onExports }: { outputDir: strin
   const [undo, setUndo] = useState<EditorCandidate[][]>([])
   const [redo, setRedo] = useState<EditorCandidate[][]>([])
   const [editingCaption, setEditingCaption] = useState<number | null>(null)
+  const [titleDraft, setTitleDraft] = useState<string | null>(null)
   const firstCaptionChange = useRef(true)
   const captionInput = useRef<HTMLTextAreaElement>(null)
   const video = useRef<HTMLVideoElement>(null)
@@ -206,6 +212,7 @@ export function ClipEditor({ outputDir, leading, onExports }: { outputDir: strin
     // the exact render a clip left (main checks the same identity on save).
     const next = book.restore(from[from.length - 1], edits)
     setEditingCaption(null)
+    setTitleDraft(null)
     if (direction === 'undo') { setUndo(from.slice(0, -1)); setRedo((r) => [...r, edits]) }
     else { setRedo(from.slice(0, -1)); setUndo((u) => [...u, edits]) }
     setEdits(next)
@@ -250,17 +257,21 @@ export function ClipEditor({ outputDir, leading, onExports }: { outputDir: strin
     const ranges = splitRanges(candidate.ranges, time)
     if (ranges) change({ ranges })
   }
+  const keydownRef = useRef({ showAudit, replacement, busy, time, scrub, setReviewSpeed, toggle, save, history, trim, split })
+  keydownRef.current = { showAudit, replacement, busy, time, scrub, setReviewSpeed, toggle, save, history, trim, split }
   useEffect(() => {
     const playbackKey = (e: KeyboardEvent): void => {
-      const target = e.target as HTMLElement
+      const target = e.target
+      if (!(target instanceof HTMLElement)) return
+      const { showAudit, replacement, busy, scrub, setReviewSpeed, toggle } = keydownRef.current
       const speedKey = !e.shiftKey && /^[123]$/.test(e.key)
       const timelineArrow = (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && target.matches('.editor-source-scrub,.editor-fine-scrub')
       // Range inputs otherwise use a browser-defined percentage of their span,
       // making arrow jumps depend on focus and timeline zoom.
       if (timelineArrow) e.preventDefault()
       if ((e.code !== 'Space' && !speedKey && !timelineArrow) || e.metaKey || e.ctrlKey || e.altKey || e.isComposing || showAudit || replacement || busy || modalOpen()) return
-      if ((!editorRoot.current?.contains(target) && target !== document.body) ||
-          target.closest('[role="dialog"],[role="combobox"],[role="listbox"],[role="menu"],[aria-haspopup="menu"],[aria-haspopup="dialog"],input:not([type="range"]),textarea,select,[contenteditable]:not([contenteditable="false"])')) return
+      if (!editorRoot.current || (!editorRoot.current.contains(target) && target !== document.body) ||
+          target.closest('[role="dialog"],[role="combobox"],[role="listbox"],[role="menu"],[aria-haspopup="menu"],input:not([type="range"]),textarea,select,[contenteditable]:not([contenteditable="false"])')) return
       // Own Space before focused buttons/markers can activate or seek on it.
       // A held key must not repeatedly pause and restart playback.
       e.preventDefault(); e.stopPropagation()
@@ -272,13 +283,17 @@ export function ClipEditor({ outputDir, leading, onExports }: { outputDir: strin
       }
     }
     const handler = (e: KeyboardEvent): void => {
-      if ((e.target as HTMLElement).closest('[role="dialog"],[role="combobox"],[role="listbox"],[role="menu"],[aria-haspopup="menu"],input,textarea,select,[contenteditable]') || showAudit || replacement || dragging.current || modalOpen()) return
+      const target = e.target
+      if (!(target instanceof HTMLElement)) return
+      const { showAudit, replacement, busy, time, scrub, save, history, trim, split } = keydownRef.current
+      if (e.isComposing || !editorRoot.current || (!editorRoot.current.contains(target) && target !== document.body) ||
+          target.closest('[role="dialog"],[role="combobox"],[role="listbox"],[role="menu"],[aria-haspopup="menu"],input,textarea,select,[contenteditable]:not([contenteditable="false"])') || showAudit || replacement || dragging.current || modalOpen()) return
       const shortcut = editorShortcut(e)
       if (shortcut) { e.preventDefault(); if (shortcut === 'save') void save(); else history(shortcut); return }
       if (e.metaKey || e.ctrlKey || e.altKey || busy) return
-      if (e.key.toLowerCase() === 'i') trim('in', time)
-      if (e.key.toLowerCase() === 'o') trim('out', time)
-      if (e.key.toLowerCase() === 's') split()
+      if (!e.repeat && e.key.toLowerCase() === 'i') trim('in', time)
+      if (!e.repeat && e.key.toLowerCase() === 'o') trim('out', time)
+      if (!e.repeat && e.key.toLowerCase() === 's') split()
       if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); scrub(e.key === 'ArrowLeft' ? -1 : 1, e.shiftKey) }
     }
     window.addEventListener('keydown', playbackKey, true)
@@ -287,7 +302,8 @@ export function ClipEditor({ outputDir, leading, onExports }: { outputDir: strin
       window.removeEventListener('keydown', playbackKey, true)
       window.removeEventListener('keydown', handler)
     }
-  })
+  }, [])
+  useEffect(() => { setTitleDraft(null) }, [selected, candidate?.id])
   useEffect(() => {
     if (candidate && video.current) { video.current.pause(); seek(candidate.ranges[0][0]); setPanel(0); setEditingCaption(null); setSelectedCamera(null); setTimelineZoom((zoom) => zoom === 'source' ? 'source' : 'clip') }
   // Only candidate selection resets the playhead, never an edit.
@@ -453,7 +469,7 @@ export function ClipEditor({ outputDir, leading, onExports }: { outputDir: strin
   const finished = editorProgress(edits).remaining === 0
   const editingDisabled = !!busy || status === 'discarded'
   const captionText = (index: number): string => candidate.caption_edits?.find((e) => e.segment === index)?.text ?? project.transcript[index].text
-  const canEditCaption = (index: number): boolean => !editingDisabled && (candidate.caption_edits.length < 2000 || candidate.caption_edits.some((e) => e.segment === index))
+  const canEditCaption = (index: number): boolean => !editingDisabled && ((candidate.caption_edits?.length ?? 0) < 2000 || (candidate.caption_edits?.some((e) => e.segment === index) ?? false))
   const editCaption = (index: number): void => {
     if (!canEditCaption(index)) return
     video.current?.pause(); firstCaptionChange.current = true; setTab('transcript'); setEditingCaption(index)
@@ -505,14 +521,34 @@ export function ClipEditor({ outputDir, leading, onExports }: { outputDir: strin
   const startSceneDrag = (e: React.PointerEvent<HTMLButtonElement>, index: number): void => {
     if (editingDisabled || e.button !== 0) return
     e.preventDefault(); e.stopPropagation(); video.current?.pause()
-    const target = e.currentTarget, bounds = target.parentElement!.getBoundingClientRect(), x = e.clientX
+    const target = e.currentTarget, bounds = target.parentElement!.getBoundingClientRect(), x = e.clientX, pointerId = e.pointerId
+    if (!Number.isFinite(bounds.width) || bounds.width <= 0) return
     const original = candidate.scenes[index].at_ms
     let previous = original, changed = false
     seek(original); setTab('framing'); setDragWindow([viewStart, viewEnd])
-    dragging.current = true; target.focus({ preventScroll: true }); target.setPointerCapture(e.pointerId)
-    const move = (event: PointerEvent): void => {
-      if (!changed && Math.abs(event.clientX - x) < 3) return
-      const t = original + (event.clientX - x) / bounds.width * (viewEnd - viewStart)
+    dragging.current = true; target.focus({ preventScroll: true })
+    let captured = false
+    try { target.setPointerCapture(pointerId); captured = true } catch { /* pointer may have already ended */ }
+    if (!captured && target.isConnected === false) { dragging.current = false; setDragWindow(null); return }
+    const moveRoot: EventTarget = !captured ? window : target
+    let ended = false
+    const done = (event?: Event): void => {
+      if (ended) return
+      if (event && (event as PointerEvent).pointerId !== undefined && (event as PointerEvent).pointerId !== pointerId) return
+      ended = true
+      moveRoot.removeEventListener('pointermove', move); moveRoot.removeEventListener('pointerup', done); moveRoot.removeEventListener('pointercancel', done); target.removeEventListener('lostpointercapture', done)
+      if (activeDragCleanup.current === cleanup) activeDragCleanup.current = null
+      dragging.current = false; setDragWindow(null)
+    }
+    const cleanup = (): void => done()
+    activeDragCleanup.current = cleanup
+    const move = (event: Event): void => {
+      const pointer = event as PointerEvent
+      if (pointer.pointerId !== undefined && pointer.pointerId !== pointerId) return
+      if (!captured && pointer.pointerType === 'mouse' && (pointer.buttons & 1) === 0) { done(); return }
+      const clientX = pointer.clientX
+      if (!changed && Math.abs(clientX - x) < 3) return
+      const t = original + (clientX - x) / bounds.width * (viewEnd - viewStart)
       const marker = cameraMarkers(candidate, cameraThreshold).reduce<number | null>((best, m) => Math.abs(m.at_ms - t) <= (viewEnd - viewStart) * 8 / bounds.width && (best === null || Math.abs(m.at_ms - t) < Math.abs(best - t)) ? m.at_ms : best, null)
       const scenes = retimeScene(candidate.scenes, index, Math.max(viewStart, Math.min(viewEnd, marker ?? t)), project.duration_ms, frames)
       const next = scenes[index].at_ms
@@ -522,21 +558,37 @@ export function ClipEditor({ outputDir, leading, onExports }: { outputDir: strin
       setEdits((items) => items.map((c, i) => i === selected ? refineEdit(c, { scenes }) : c))
       seek(next)
     }
-    const done = (): void => {
-      target.removeEventListener('pointermove', move); target.removeEventListener('lostpointercapture', done)
-      dragging.current = false; setDragWindow(null)
-    }
-    target.addEventListener('pointermove', move); target.addEventListener('lostpointercapture', done)
+    moveRoot.addEventListener('pointermove', move); moveRoot.addEventListener('pointerup', done); moveRoot.addEventListener('pointercancel', done); target.addEventListener('lostpointercapture', done)
   }
   const startCropDrag = (e: React.PointerEvent<HTMLButtonElement>, index: number, corner?: CropCorner): void => {
     if (editingDisabled || e.button !== 0) return
     e.preventDefault(); e.stopPropagation(); setPanel(index); video.current?.pause()
     const target = e.currentTarget, bounds = target.closest('.editor-source-frame')!.getBoundingClientRect()
-    const x = e.clientX, y = e.clientY, original = [...currentScene.crops[index]] as Crop
+    if (!Number.isFinite(bounds.width) || bounds.width <= 0 || !Number.isFinite(bounds.height) || bounds.height <= 0) return
+    const x = e.clientX, y = e.clientY, pointerId = e.pointerId, original = [...currentScene.crops[index]] as Crop
     let previous = original, changed = false
-    dragging.current = true; target.focus({ preventScroll: true }); target.setPointerCapture(e.pointerId); setCropDragging(true)
-    const move = (event: PointerEvent): void => {
-      const dx = event.clientX - x, dy = event.clientY - y
+    dragging.current = true; target.focus({ preventScroll: true })
+    let captured = false
+    try { target.setPointerCapture(pointerId); captured = true } catch { /* pointer may have already ended */ }
+    if (!captured && target.isConnected === false) { dragging.current = false; return }
+    setCropDragging(true)
+    const moveRoot: EventTarget = !captured ? window : target
+    let ended = false
+    const done = (event?: Event): void => {
+      if (ended) return
+      if (event && (event as PointerEvent).pointerId !== undefined && (event as PointerEvent).pointerId !== pointerId) return
+      ended = true
+      moveRoot.removeEventListener('pointermove', move); moveRoot.removeEventListener('pointerup', done); moveRoot.removeEventListener('pointercancel', done); target.removeEventListener('lostpointercapture', done)
+      if (activeDragCleanup.current === cleanup) activeDragCleanup.current = null
+      dragging.current = false; setCropDragging(false)
+    }
+    const cleanup = (): void => done()
+    activeDragCleanup.current = cleanup
+    const move = (event: Event): void => {
+      const pointer = event as PointerEvent
+      if (pointer.pointerId !== undefined && pointer.pointerId !== pointerId) return
+      if (!captured && pointer.pointerType === 'mouse' && (pointer.buttons & 1) === 0) { done(); return }
+      const dx = pointer.clientX - x, dy = pointer.clientY - y
       const next: Crop = corner ? resizeCrop(original, corner, dx, dy, bounds.width, bounds.height)
         : [Math.max(0, Math.min(1 - original[2], original[0] + dx / bounds.width)), Math.max(0, Math.min(1 - original[3], original[1] + dy / bounds.height)), original[2], original[3]]
       if (next.every((n, i) => Math.abs(n - previous[i]) < 1e-10)) return
@@ -546,11 +598,7 @@ export function ClipEditor({ outputDir, leading, onExports }: { outputDir: strin
         scenes: c.scenes.map((s, si) => si !== sceneIndex ? s : { ...s, crops: s.crops.map((crop, i) => i === index ? next : crop) })
       })))
     }
-    const done = (): void => {
-      target.removeEventListener('pointermove', move); target.removeEventListener('lostpointercapture', done)
-      dragging.current = false; setCropDragging(false)
-    }
-    target.addEventListener('pointermove', move); target.addEventListener('lostpointercapture', done)
+    moveRoot.addEventListener('pointermove', move); moveRoot.addEventListener('pointerup', done); moveRoot.addEventListener('pointercancel', done); target.addEventListener('lostpointercapture', done)
   }
   return <section ref={editorRoot} className="clip-editor" aria-label="Clip editor">
     <header className="editor-header"><div className="min-w-0 flex-1"><div className="flex items-center gap-3">{safeLeading}<span className="truncate text-sm font-medium">{project.title}</span></div><span className="text-2xs text-ink-subtle">{saving ? 'Saving…' : key !== savedKey.current ? 'Unsaved changes' : 'All changes saved'}</span></div>
@@ -670,13 +718,13 @@ export function ClipEditor({ outputDir, leading, onExports }: { outputDir: strin
             disabled={editingDisabled} viewStart={viewStart} viewEnd={viewEnd} clock={clock} />
           <div className="editor-overview" aria-label="All candidate moments">{edits.map((c, i) => <button key={c.id} title={c.title} aria-label={`Jump to candidate ${i + 1}: ${c.title}`} className={cn(i === selected && 'selected')} style={{ left: `${c.ranges[0][0] / project.duration_ms * 100}%`, width: `${(c.ranges.at(-1)![1] - c.ranges[0][0]) / project.duration_ms * 100}%`, top: (i % 3) * 4 }} onClick={() => { setSelected(i); seek(c.ranges[0][0]) }} />)}</div>
           <div className="editor-track" onPointerDown={(e) => { if (e.target === e.currentTarget) seek(viewStart + (e.clientX - e.currentTarget.getBoundingClientRect().left) / e.currentTarget.clientWidth * (viewEnd - viewStart)) }}>
-            {candidate.ranges.map(([a, b], i) => <div key={i} className="editor-timeline-piece" style={{ left: `${(a - viewStart) / (viewEnd - viewStart) * 100}%`, width: `${(b - a) / (viewEnd - viewStart) * 100}%` }}><button className="editor-trim-handle" aria-label={`Trim start of cut ${i + 1}`} disabled={editingDisabled} title="Drag to trim or extend; arrow keys adjust by 0.1s (Shift: 1s)" onKeyDown={(e) => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); e.stopPropagation(); change({ ranges: trimRange(candidate.ranges, i, 0, a + (e.key === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? 1000 : 100), project.duration_ms) }) } }} onPointerDown={(e) => { video.current?.pause(); dragging.current = true; setDragWindow([viewStart, viewEnd]); startTrimDrag(e, i, 0, viewStart, viewEnd, project.duration_ms, candidate, selected, setEdits, pushUndo, () => { dragging.current = false; setDragWindow(null) }) }} /><button className="editor-piece-body" aria-label={`Seek within cut ${i + 1}`} onClick={(e) => {
+            {candidate.ranges.map(([a, b], i) => <div key={i} className="editor-timeline-piece" style={{ left: `${(a - viewStart) / (viewEnd - viewStart) * 100}%`, width: `${(b - a) / (viewEnd - viewStart) * 100}%` }}><button className="editor-trim-handle" aria-label={`Trim start of cut ${i + 1}`} disabled={editingDisabled} title="Drag to trim or extend; arrow keys adjust by 0.1s (Shift: 1s)" onKeyDown={(e) => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); e.stopPropagation(); change({ ranges: trimRange(candidate.ranges, i, 0, a + (e.key === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? 1000 : 100), project.duration_ms) }) } }} onPointerDown={(e) => { if (editingDisabled || e.button !== 0) return; video.current?.pause(); dragging.current = true; setDragWindow([viewStart, viewEnd]); const end = startTrimDrag(e, i, 0, viewStart, viewEnd, project.duration_ms, candidate, selected, setEdits, pushUndo, () => { activeDragCleanup.current = null; dragging.current = false; setDragWindow(null) }); activeDragCleanup.current = end }} /><button className="editor-piece-body" aria-label={`Seek within cut ${i + 1}`} onClick={(e) => {
               // Measure the whole cut, including its handles, so the click lines
               // up with the playhead even when the timeline is zoomed or clipped.
               const rect = e.currentTarget.parentElement!.getBoundingClientRect()
               const target = e.detail === 0 ? a : a + Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)) * (b - a)
               seek(Math.max(a, Math.min(b - .001, snapFrame(frames, target))))
-            }}><Film size={12} /><span>{i + 1}</span></button><button className="editor-trim-handle" aria-label={`Trim end of cut ${i + 1}`} disabled={editingDisabled} title="Drag to trim or extend; arrow keys adjust by 0.1s (Shift: 1s)" onKeyDown={(e) => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); e.stopPropagation(); change({ ranges: trimRange(candidate.ranges, i, 1, b + (e.key === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? 1000 : 100), project.duration_ms) }) } }} onPointerDown={(e) => { video.current?.pause(); dragging.current = true; setDragWindow([viewStart, viewEnd]); startTrimDrag(e, i, 1, viewStart, viewEnd, project.duration_ms, candidate, selected, setEdits, pushUndo, () => { dragging.current = false; setDragWindow(null) }) }} /></div>)}
+            }}><Film size={12} /><span>{i + 1}</span></button><button className="editor-trim-handle" aria-label={`Trim end of cut ${i + 1}`} disabled={editingDisabled} title="Drag to trim or extend; arrow keys adjust by 0.1s (Shift: 1s)" onKeyDown={(e) => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); e.stopPropagation(); change({ ranges: trimRange(candidate.ranges, i, 1, b + (e.key === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? 1000 : 100), project.duration_ms) }) } }} onPointerDown={(e) => { if (editingDisabled || e.button !== 0) return; video.current?.pause(); dragging.current = true; setDragWindow([viewStart, viewEnd]); const end = startTrimDrag(e, i, 1, viewStart, viewEnd, project.duration_ms, candidate, selected, setEdits, pushUndo, () => { activeDragCleanup.current = null; dragging.current = false; setDragWindow(null) }); activeDragCleanup.current = end }} /></div>)}
             {candidate.scenes.map((s, i) => i > 0 && s.at_ms >= viewStart && s.at_ms <= viewEnd && <button key={i}
               title={`Layout change at ${clock(s.at_ms)}${editingDisabled ? '' : ` · Drag to move · Arrow keys: ${frames.length ? 'one frame' : '0.1s (scan for frame stepping)'} · Shift: 1s`}`}
               aria-label={`Layout change at ${clock(s.at_ms)}`} className={cn('editor-scene-marker', i === sceneIndex && 'selected', editingDisabled && 'read-only')}
@@ -711,7 +759,7 @@ export function ClipEditor({ outputDir, leading, onExports }: { outputDir: strin
         </div>
       </div>
       <aside className="editor-inspector"><div className="editor-tabs">{(['review', 'framing', 'captions', 'transcript'] as const).map((t) => <button key={t} aria-pressed={tab === t} onClick={() => setTab(t)} className={cn(tab === t && 'selected')}>{t === 'review' ? (jev ? 'Jev' : 'Review') : t[0].toUpperCase() + t.slice(1)}</button>)}</div>
-        <div ref={transcriptPanel} className="editor-inspector-body"><label className="editor-label" htmlFor="editor-title">Title</label><textarea id="editor-title" value={candidate.title} maxLength={200} disabled={editingDisabled} rows={2} onFocus={() => gestures.focus('title')} onBlur={() => gestures.end('title')} onChange={(e) => { if (e.target.value.trim()) change({ title: e.target.value }, gestures.step('title')) }} />
+        <div ref={transcriptPanel} className="editor-inspector-body"><label className="editor-label" htmlFor="editor-title">Title</label><textarea id="editor-title" value={titleDraft ?? candidate.title} maxLength={200} disabled={editingDisabled} rows={2} onFocus={() => gestures.focus('title')} onBlur={() => { setTitleDraft(null); gestures.end('title') }} onChange={(e) => { setTitleDraft(e.target.value); if (e.target.value.trim()) change({ title: e.target.value }, gestures.step('title')) }} />
           {tab === 'review' && <div className="space-y-3 mt-4"><div className="flex items-center justify-between"><span className={cn('text-xs', current ? candidate.review?.decision === 'passes' ? 'text-success' : 'text-warning' : 'text-ink-muted')}>{!current ? 'Review out of date' : candidate.review?.decision === 'passes' ? 'Checks passed' : 'Consider before baking'}</span><Button size="sm" disabled={editingDisabled} onClick={() => { void run('review') }}>Review again</Button></div><p className="text-2xs text-ink-subtle">{current ? 'Review the questions, then adjust the cut and framing. You decide when the clip is ready.' : `These results describe an earlier edit. Run ${jev ? 'Jev' : 'the review'} again to check your changes.`}</p>{candidate.review?.questions.map((q) => <Question key={q.id} q={q} />)}{!candidate.review && <p>No review is available yet. Run {jev ? 'Jev' : 'the review'} to evaluate this candidate.</p>}{candidate.review?.cuts.map((cut, i) => <div key={i}><p className="editor-label">Removed {clock(cut.interval[0])} – {clock(cut.interval[1])}</p>{cut.questions.map((q) => <Question key={q.id} q={q} />)}</div>)}</div>}
           {tab === 'framing' && <fieldset disabled={editingDisabled} className="space-y-4 mt-4"><div className="editor-layouts">{(['fill', 'split', 'fit'] as const).map((l) => <button key={l} className={cn(currentScene.layout === l && 'selected')} onClick={() => setLayout(l)}>{l === 'fill' ? 'Full frame' : l === 'split' ? 'Split' : 'Fit'}</button>)}</div>{currentScene.layout === 'split' && <div className="flex flex-wrap gap-2">{['Top', 'Bottom'].map((name, i) => <Button key={i} size="sm" variant={panel === i ? 'primary' : 'secondary'} onClick={() => setPanel(i)}>{name}</Button>)}{currentScene.kind !== 'two_shot' && <Button size="sm" variant="ghost" tooltip={`Use this ${panel === 0 ? 'top' : 'bottom'} crop in every Split section of every clip not yet baked. Fix the webcam once when it was found in the wrong place.`} onClick={applyCropEverywhere}>Use in all clips</Button>}</div>}{currentScene.layout !== 'fit' && <><label className="editor-label">Zoom<input aria-label="Crop zoom" type="range" min={1} max={4} step={.02} value={Math.min(4, defaultCrop(project.width, project.height, aspect * currentScene.crops.length)[2] / crop[2])} {...sliderGesture('crop-zoom')} onChange={(e) => cropChange(defaultCrop(project.width, project.height, aspect * currentScene.crops.length, crop[0] + crop[2] / 2, crop[1] + crop[3] / 2, Number(e.target.value)), gestures.step('crop-zoom'))} /></label>{([0, 1] as const).map((axis) => <label key={axis} className="editor-label">{axis === 0 ? 'Horizontal' : 'Vertical'}<input type="range" aria-label={axis === 0 ? 'Horizontal crop position' : 'Vertical crop position'} min={0} max={Math.max(0, 1 - crop[axis + 2])} step={.001} value={crop[axis]} {...sliderGesture(`crop-${axis}`)} onChange={(e) => { const c = [...crop] as Crop; c[axis] = Number(e.target.value); cropChange(c, gestures.step(`crop-${axis}`)) }} /></label>)}</>}{sceneIndex > 0 && <div className="editor-motion"><label className="flex items-center justify-between gap-2 text-xs"><span>Smooth movement</span><input type="checkbox" aria-label="Smooth movement" checked={!!currentScene.transition_ms} disabled={!canAnimate || editingDisabled} onChange={(e) => sceneChange({ transition_ms: e.target.checked ? 600 : undefined })} /></label>{canAnimate && currentScene.transition_ms ? <label className="editor-label mt-3">Duration <span className="float-right">{(currentScene.transition_ms / 1000).toFixed(1)}s</span><input aria-label="Movement duration" type="range" min={100} max={5000} step={100} value={currentScene.transition_ms} {...sliderGesture('transition')} onChange={(e) => sceneChange({ transition_ms: Number(e.target.value) }, gestures.step('transition'))} /></label> : !canAnimate ? <p className="text-2xs text-ink-subtle mt-2">Use the same layout as the previous section to animate its crops.</p> : null}{!!currentScene.transition_ms && <Button size="sm" variant="ghost" onClick={() => { seek(Math.max(start, currentScene.at_ms)); void video.current?.play() }}>Preview movement</Button>}</div>}<div className="space-y-2 border-t border-white/10 pt-3"><div className="editor-layout-time">
             {sceneIndex > 0 ? <label className="flex items-center justify-between gap-3 text-xs"><span>Layout starts</span><TimeInput key={sceneIndex} label="Layout start" value={currentScene.at_ms} disabled={editingDisabled} onChange={(t) => moveScene(sceneIndex, t)} /></label>

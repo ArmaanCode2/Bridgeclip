@@ -114,6 +114,7 @@ export async function setVideoVoice(id: unknown, voiceName: unknown): Promise<Vi
   // An unfinished change is never "the same voice": picking it again finishes the copy.
   if (voiceName === null ? !current : current?.name === voiceName && !current.broken) return getVideo(video.id)
   await whileVoiceChanges(`video:${video.id}`, async () => {
+    if (isVideoBusy(video.id)) throw new Error(VIDEO_BUSY)
     // project.json first, then the files (BUG-093): if project.json can't be updated nothing changes, and
     // if the files can't be copied it goes back. A copy that fails part-way reads as unfinished, and
     // choosing the voice again finishes it.

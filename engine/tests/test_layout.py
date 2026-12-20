@@ -26,6 +26,7 @@ from clip_engine.services.layout_analyzer import (
     classify_shot,
     estimate_cam_box,
     merge_vision_result,
+    screen_box_excluding_cam,
     segment_shots,
     smooth_focus_path,
     split_overlay_segments,
@@ -376,6 +377,44 @@ class TestGeometry:
         assert caption_anchor(ShotLayout(0, 1, LayoutType.TALKING_HEAD), SRC_W, SRC_H, 1080, 1920)[1] > 1200
         align, y = caption_anchor(ShotLayout(0, 1, LayoutType.SCREEN), SRC_W, SRC_H, 1080, 1920)
         assert align == 2 and y > 1920 - 656
+
+    def test_screen_box_excluding_cam_clamps_left_inset_and_degenerate_boxes(self):
+        left = screen_box_excluding_cam(Box(0.04, 0.0, 0.30, 0.90))
+        assert left.x == pytest.approx(0.34)
+        assert left.w == pytest.approx(0.66)
+        assert left.x + left.w <= 1.0 + 1e-9
+
+        right = screen_box_excluding_cam(Box(0.70, 0.0, 0.28, 0.90))
+        assert right.x == pytest.approx(0.0)
+        assert right.w == pytest.approx(0.70)
+
+        neg = screen_box_excluding_cam(Box(-0.10, 0.0, 0.30, 0.95))
+        assert 0.0 <= neg.x and neg.x + neg.w <= 1.0 + 1e-9
+
+        # Full-width tall cam, epsilon sliver, zero/negative cam width, and NaN/Inf must fall back safely.
+        for bad in (
+            Box(0.0, 0.0, 1.0, 0.95),
+            Box(0.0, 0.0, 0.9999999, 0.90),
+            Box(0.04, 0.0, -0.5, 0.90),
+            Box(float('nan'), 0.0, 0.3, 0.9),
+            Box(float('inf'), 0.0, 0.9, 0.9),
+        ):
+            res = screen_box_excluding_cam(bad)
+            assert res == Box(0.0, 0.0, 1.0, 1.0)
+
+    def test_screen_crop_clamps_out_of_bounds_and_zero_size_screen_box(self):
+        from clip_engine.services.layout_renderer import screen_fill_view
+        w, h, x, y = screen_crop(Box(0.5, 0.0, 0.8, 1.0), None, SRC_W, SRC_H, 1080, 960)
+        assert x >= 0 and y >= 0 and x + w <= SRC_W and y + h <= SRC_H
+
+        for bad in (Box(0.5, 0.5, 0.0, 0.0), Box(0.0, 0.0, 1e-7, 1.0), Box(float('nan'), 0.0, 0.5, 1.0)):
+            w0, h0, x0, y0 = screen_crop(bad, None, SRC_W, SRC_H, 1080, 960)
+            assert w0 > 0 and h0 > 0 and x0 >= 0 and y0 >= 0 and x0 + w0 <= SRC_W and y0 + h0 <= SRC_H
+
+        (fw, fh, fx, fy), _ = screen_fill_view(
+            ShotLayout(0, 1000, LayoutType.SCREEN, screen_box=Box(0.0, 0.0, 0.0, 1.0)), SRC_W, SRC_H, 1080, 1920
+        )
+        assert fw > 0 and fh > 0 and fx >= 0 and fy >= 0 and fx + fw <= SRC_W and fy + fh <= SRC_H
 
 
 def mixed_plan() -> ClipLayoutPlan:

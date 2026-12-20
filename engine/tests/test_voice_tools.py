@@ -65,3 +65,103 @@ def test_a_word_in_another_script_is_something_to_hear():
     # Symbols, and Latin words the tokens drop on both sides alike, are skipped as before.
     for word in ("—", "…", "...", "“”", "", "à", "é", "À"):
         assert voice_tools.nothing_to_hear(word) is True, word
+
+
+def test_read_wav_rejects_bad_headers_tiny_resample_and_resamples_in_blocks(tmp_path):
+    import io
+    import json
+    import struct
+    import wave
+    import numpy as np
+    import pytest
+
+    def make_wav_bytes(channels=1, width=2, rate=48000, frames=b""):
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as wf:
+            wf.setnchannels(channels)
+            wf.setsampwidth(width)
+            wf.setframerate(rate)
+            wf.writeframes(frames)
+        return buf.getvalue()
+
+    def expect_fail(path):
+        captured = io.StringIO()
+        import sys
+        old = sys.stdout
+        sys.stdout = captured
+        try:
+            with pytest.raises(SystemExit) as exc:
+                voice_tools.read_wav(str(path), rate=16000)
+            assert exc.value.code == 2
+        finally:
+            sys.stdout = old
+        assert json.loads(captured.getvalue())["error"]
+
+    # Sample rate 0 in raw WAV header.
+    bad_rate = bytearray(make_wav_bytes(rate=48000, frames=b"\x00\x00" * 10))
+    struct.pack_into("<I", bad_rate, 24, 0)
+    struct.pack_into("<I", bad_rate, 28, 0)
+    p_rate = tmp_path / "rate0.wav"
+    p_rate.write_bytes(bytes(bad_rate))
+    expect_fail(p_rate)
+
+    # 1-sample 48 kHz WAV -> target 0 when downsampling to 16 kHz.
+    p_one = tmp_path / "one.wav"
+    p_one.write_bytes(make_wav_bytes(rate=48000, frames=b"\x00\x10"))
+    expect_fail(p_one)
+
+    # Truncated 3-byte PCM payload (not divisible by 3).
+    bad_trunc = tmp_path / "trunc.wav"
+    raw = bytearray(make_wav_bytes(width=3, rate=16000, frames=b"\x00\x00\x00\x00\x00\x00"))
+    bad_trunc.write_bytes(bytes(raw[:-1]))
+    expect_fail(bad_trunc)
+
+    # Crafted absurd sample rate rejected before allocating huge FFT/buffers.
+    bad_hi_rate = bytearray(make_wav_bytes(rate=48000, frames=b"\x00\x00" * 10))
+    struct.pack_into("<I", bad_hi_rate, 24, 300_000_000)
+    struct.pack_into("<I", bad_hi_rate, 28, 600_000_000)
+    p_hi = tmp_path / "hi_rate.wav"
+    p_hi.write_bytes(bytes(bad_hi_rate))
+    expect_fail(p_hi)
+
+    # Oversized frame count header rejected before readframes allocates.
+    huge_hdr = bytearray(make_wav_bytes(rate=48000, frames=b"\x00\x00" * 10))
+    struct.pack_into("<I", huge_hdr, 40, 0x70000000)
+    struct.pack_into("<I", huge_hdr, 4, 0x70000024)
+    p_huge = tmp_path / "huge.wav"
+    p_huge.write_bytes(bytes(huge_hdr))
+    expect_fail(p_huge)
+
+    # Multi-block resample (12s 440Hz sine at 48 kHz -> 16 kHz) preserves length and frequency.
+    sr = 48000
+    t = np.arange(sr * 12, dtype=np.float32) / sr
+    sig = (0.5 * np.sin(2 * np.pi * 440.0 * t) * 32767.0).astype("<i2").tobytes()
+    p_sine = tmp_path / "sine12.wav"
+    p_sine.write_bytes(make_wav_bytes(rate=sr, frames=sig))
+    out = voice_tools.read_wav(str(p_sine), rate=16000)
+    assert abs(len(out) - 16000 * 12) <= 2
+    spec = np.abs(np.fft.rfft(out[16000:32000]))
+    peak_hz = np.argmax(spec)
+    assert abs(peak_hz - 440) <= 2
+
+    # Non-integer tail ratio (44100 -> 16000 with +1 sample) keeps phase continuous across blocks.
+    sr2 = 44100
+    t2 = np.arange(sr2 * 2 + 1, dtype=np.float64) / sr2
+    sig2 = (0.5 * np.sin(2 * np.pi * 1000.0 * t2) * 32767.0).astype("<i2").tobytes()
+    p_sine2 = tmp_path / "sine44100.wav"
+    p_sine2.write_bytes(make_wav_bytes(rate=sr2, frames=sig2))
+    out2 = voice_tools.read_wav(str(p_sine2), rate=16000)
+    t_out2 = np.arange(len(out2), dtype=np.float64) / 16000.0
+    expected2 = 0.5 * np.sin(2 * np.pi * 1000.0 * t_out2)
+    assert np.max(np.abs(out2[1000:-1000] - expected2[1000:-1000])) < 0.01
+
+    # Coprime sample rate (48001 -> 16000) stays phase-continuous across block boundaries.
+    sr3 = 48001
+    t3 = np.arange(sr3 * 2 + 1, dtype=np.float64) / sr3
+    sig3 = (0.5 * np.sin(2 * np.pi * 1000.0 * t3) * 32767.0).astype("<i2").tobytes()
+    p_sine3 = tmp_path / "sine48001.wav"
+    p_sine3.write_bytes(make_wav_bytes(rate=sr3, frames=sig3))
+    out3 = voice_tools.read_wav(str(p_sine3), rate=16000)
+    t_out3 = np.arange(len(out3), dtype=np.float64) / 16000.0
+    expected3 = 0.5 * np.sin(2 * np.pi * 1000.0 * t_out3)
+    assert np.max(np.abs(out3[1000:-1000] - expected3[1000:-1000])) < 0.01

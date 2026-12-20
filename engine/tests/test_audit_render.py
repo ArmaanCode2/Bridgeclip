@@ -292,6 +292,30 @@ def test_title_card_is_bounded(tmp_path):
     assert service._build_title_card("  \n\t ", 1080, 0, str(tmp_path / "empty.png")) is None
 
 
+def test_banner_overlay_is_bounded_and_normalized(tmp_path):
+    service = RenderingService.__new__(RenderingService)
+    service._font_path = service._resolve_font()
+    out = str(tmp_path / "clip.mp4")
+
+    def banner(url):
+        req = RenderRequest(str(tmp_path / "source.mp4"), out, 0, 4000, 1920, 1080,
+                            banner_platform="youtube", banner_channel_url=url)
+        return service._banner_overlay_image(req, 40)
+
+    long_res = banner("https://example.com/" + "a" * 8000)
+    assert long_res is not None
+    _, long_w, long_h = long_res
+    assert long_w <= 120 * 40  # bounded to <= MAX_BANNER_CHARS glyphs
+
+    assert banner("  \n\t  ") is None
+    assert banner("\x00\u200b\t\n") is None
+
+    single = banner("https://example.com/channel")
+    multi = banner("https://example.com/\n   channel")
+    assert single is not None and multi is not None
+    assert multi[2] <= single[2] + 4
+
+
 def test_one_word_title_is_drawn_once(tmp_path):
     # BUG-110: a one-word title was padded to two words by repeating it.
     service = RenderingService.__new__(RenderingService)

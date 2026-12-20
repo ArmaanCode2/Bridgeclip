@@ -2,6 +2,7 @@ import { execFile } from 'child_process'
 import { readFileSync, rmSync } from 'fs'
 import { homedir } from 'os'
 import { join } from 'path'
+import { StringDecoder } from 'string_decoder'
 import { shell } from 'electron'
 import { cliEnvironment, resolveCli, runCliCommand, spawnCli, type CliRun } from '../assistant/cli-process'
 import { logger } from '../logger'
@@ -103,8 +104,9 @@ export function checkAgy(): Promise<AgyStatus> {
 
 // ---- Log out and Sign in, only on a click ---------------------------------------------
 
-let signIn: { run: CliRun; timer: NodeJS.Timeout } | null = null
+let signIn: { run: CliRun | null; timer: NodeJS.Timeout | null; cancelled: boolean } | null = null
 let signInUrl: string | null = null
+let signInUrlComplete = false
 let action: AgyAccountAction = { status: 'idle', message: null }
 let emitAction: (state: AgyAccountAction) => void = () => {}
 
@@ -163,37 +165,81 @@ export function logOutAgy(): Promise<AgyAccountAction> {
 export async function signInAgy(): Promise<AgyAccountAction> {
   if (signIn) return action
   if (agyRunActive()) return setAction({ status: 'failed', message: 'An agy run is going. Sign in when it finishes.' })
-  const cli = await resolveCli('agy')
-  if (!cli) return setAction({ status: 'failed', message: 'The Antigravity CLI (agy) is not installed.' })
-  const run = spawnCli(cli, ['acp', '--login'], { cwd: homedir(), env: cliEnvironment(cli.pathValue) })
-  let output = ''
+  const entry: { run: CliRun | null; timer: NodeJS.Timeout | null; cancelled: boolean } = { run: null, timer: null, cancelled: false }
+  signIn = entry
   signInUrl = null
+  signInUrlComplete = false
+  setAction({ status: 'waiting', message: 'Starting sign-in…' })
+  let cli
+  try {
+    cli = await resolveCli('agy')
+  } catch (error) {
+    if (signIn === entry) {
+      signIn = null
+      return setAction({ status: 'failed', message: error instanceof Error ? error.message : 'Sign-in couldn’t start.' })
+    }
+    return action
+  }
+  if (entry.cancelled || signIn !== entry) return action
+  if (agyRunActive()) {
+    signIn = null
+    return setAction({ status: 'failed', message: 'An agy run is going. Sign in when it finishes.' })
+  }
+  if (!cli) {
+    signIn = null
+    return setAction({ status: 'failed', message: 'The Antigravity CLI (agy) is not installed.' })
+  }
+  let run: CliRun
+  try {
+    run = spawnCli(cli, ['acp', '--login'], { cwd: homedir(), env: cliEnvironment(cli.pathValue) })
+  } catch (error) {
+    if (signIn === entry) {
+      signIn = null
+      return setAction({ status: 'failed', message: error instanceof Error ? error.message : 'Sign-in couldn’t start.' })
+    }
+    return action
+  }
+  let output = ''
+  const outDecoder = new StringDecoder('utf8')
+  const errDecoder = new StringDecoder('utf8')
   const timer = setTimeout(() => {
+    if (signIn !== entry) return
     setAction({ status: 'failed', message: 'Sign-in timed out. Try again.' })
     run.stop()
   }, SIGN_IN_TIMEOUT_MS)
-  signIn = { run, timer }
-  const onData = (chunk: Buffer): void => {
-    output = (output + chunk.toString('utf8')).slice(-OUTPUT_LIMIT)
-    for (const match of output.matchAll(/https:\/\/[^\s"'<>]+/g)) {
+  entry.run = run
+  entry.timer = timer
+  const onData = (decoder: StringDecoder) => (chunk: Buffer): void => {
+    if (signIn !== entry) return
+    output = (output + decoder.write(chunk)).slice(-OUTPUT_LIMIT)
+    if (signInUrlComplete) return
+    for (const match of output.matchAll(/https:\/\/[^\s"'<>]+(?=([\s"'<>]|$))/g)) {
       try {
         const url = new URL(match[0])
-        if (url.protocol === 'https:' && url.hostname === 'accounts.google.com') signInUrl = url.toString()
+        if (url.protocol === 'https:' && !url.username && !url.password && url.hostname === 'accounts.google.com') {
+          signInUrl = url.toString()
+          if (match[1]) signInUrlComplete = true
+          return
+        }
       } catch { /* not a URL */ }
     }
   }
-  run.child.stdout?.on('data', onData)
-  run.child.stderr?.on('data', onData)
+  run.child.stdout?.on('data', onData(outDecoder))
+  run.child.stderr?.on('data', onData(errDecoder))
   run.child.stdin?.on('error', () => {})
   void run.exited.then(async ({ code }) => {
     clearTimeout(timer)
+    if (signIn !== entry) return
     signIn = null
+    signInUrl = null
+    signInUrlComplete = false
     if (action.status !== 'waiting') return
     if (code !== 0) {
       setAction({ status: 'failed', message: 'Sign-in didn’t finish. Try again.' })
       return
     }
     const checked = await checkAgy()
+    if (signIn !== null || action.status !== 'waiting') return
     setAction(checked.email
       ? { status: 'succeeded', message: `Signed in as ${checked.label ?? checked.email}.` }
       : { status: 'failed', message: 'agy finished, but the signed-in account could not be read. Click Check again.' })
@@ -202,10 +248,14 @@ export async function signInAgy(): Promise<AgyAccountAction> {
 }
 
 export function cancelAgySignIn(): void {
-  if (!signIn) return
-  clearTimeout(signIn.timer)
-  signIn.run.stop()
+  const entry = signIn
+  if (!entry) return
+  entry.cancelled = true
   signIn = null
+  signInUrl = null
+  signInUrlComplete = false
+  if (entry.timer) clearTimeout(entry.timer)
+  entry.run?.stop()
   setAction({ status: 'idle', message: null })
 }
 

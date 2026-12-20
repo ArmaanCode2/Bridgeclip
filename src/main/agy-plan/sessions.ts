@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync, readdirSync, realpathSync, rmSync } from 'fs'
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, rmSync } from 'fs'
 import { homedir } from 'os'
 import { join } from 'path'
 import { cliEnvironment, resolveCli, runCliCommand, type ResolvedCli } from '../assistant/cli-process'
@@ -131,9 +131,27 @@ export function trackAgyRunFolder(runFolder: string): void {
 
 /** Conversations of questions asked from main (Test connection, titles and captions), deleted right after. */
 const mainConversations = new Set<string>()
+const MAX_MAIN_CONVERSATIONS = 200
 
 export function rememberMainConversation(id: string): void {
-  if (CONVERSATION_ID.test(id)) mainConversations.add(id)
+  if (!CONVERSATION_ID.test(id)) return
+  mainConversations.delete(id)
+  mainConversations.add(id)
+  while (mainConversations.size > MAX_MAIN_CONVERSATIONS) {
+    const oldest = mainConversations.values().next().value
+    if (oldest === undefined) break
+    mainConversations.delete(oldest)
+  }
+}
+
+export function forgetMainConversation(id: string): void {
+  mainConversations.delete(id)
+}
+
+export function agyConversationExists(id: string, data?: string): boolean {
+  if (!CONVERSATION_ID.test(id)) return false
+  const root = data ?? dataFolder()
+  return existsSync(join(root, 'brain', id))
 }
 
 /** Every agy conversation Clips started this session (Long-form leaves these out of its untracked count). */

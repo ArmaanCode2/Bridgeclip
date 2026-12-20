@@ -146,7 +146,7 @@ async function oneRun(cli: ResolvedCli, context: TaskContext, prompt: string, se
     const finished = readTaskLog(context, started.getTime())?.status === 'done'
     const verdict = agyRunVerdict({ failed, finished, limit })
     if (verdict.kind === 'limit') {
-      ticket.finish({ result: 'limit', conversationId, blockedUntil: verdict.resumeAfter })
+      ticket.finish({ result: 'limit', conversationId, blockedUntil: verdict.guessed ? undefined : verdict.resumeAfter })
       report('limit', limit.message)
       return verdict
     }

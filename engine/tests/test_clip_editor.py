@@ -174,6 +174,37 @@ class TestTimeMap:
         out = remap_segments(segs, 10_000, TimeMap([(0, 2000)]))
         assert [w.word for w in out[0].words] == ["um"]
 
+    def test_remap_segments_clips_boundary_and_spanning_words(self):
+        # Trailing cut: word 800..1200 over keep (0, 1000) -> 800..1000 (not 800..801).
+        segs_trail = [TranscriptSegment(800, 1200, "hello", words=[TranscriptWord("hello", 800, 1200)])]
+        out_trail = remap_segments(segs_trail, 0, TimeMap([(0, 1000)]))
+        assert (out_trail[0].words[0].start_time_ms, out_trail[0].words[0].end_time_ms) == (800, 1000)
+
+        # Spanning word: word 800..1400 enclosing keep (1000, 1200) -> 0..200 (not dropped).
+        segs_span = [TranscriptSegment(800, 1400, "world", words=[TranscriptWord("world", 800, 1400)])]
+        out_span = remap_segments(segs_span, 0, TimeMap([(1000, 1200)]))
+        assert (out_span[0].words[0].start_time_ms, out_span[0].words[0].end_time_ms) == (0, 200)
+
+        # Word spanning two keeps separated by a cut: keeps (0, 500) & (1000, 1500), word 300..1200 -> 300..700.
+        segs_two = [TranscriptSegment(300, 1200, "bridge", words=[TranscriptWord("bridge", 300, 1200)])]
+        out_two = remap_segments(segs_two, 0, TimeMap([(0, 500), (1000, 1500)]))
+        assert (out_two[0].words[0].start_time_ms, out_two[0].words[0].end_time_ms) == (300, 700)
+
+        # Non-zero window_start_ms with boundary words and dropped outside/zero-length words.
+        tm = TimeMap([(500, 1000), (1500, 2000)])
+        segs_off = [TranscriptSegment(10_000, 12_500, "x", words=[
+            TranscriptWord("before", 10_000, 10_400),
+            TranscriptWord("zero", 10_700, 10_700),
+            TranscriptWord("lead", 10_300, 10_700),
+            TranscriptWord("span", 10_900, 11_700),
+            TranscriptWord("after", 12_100, 12_500),
+        ])]
+        out_off = remap_segments(segs_off, 10_000, tm)
+        assert [(w.word, w.start_time_ms, w.end_time_ms) for w in out_off[0].words] == [
+            ("lead", 10_000, 10_200),
+            ("span", 10_400, 10_700),
+        ]
+
     def test_reaction_intervals_follow_event_sentences(self):
         segs = [
             TranscriptSegment(0, 1000, "Joke.", audio_events=["(laughter)"]),

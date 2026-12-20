@@ -43,7 +43,7 @@ from clip_engine.services.editorial_context import window_protection, record_pre
 from clip_engine.services.editorial_review import review_retained_clip
 from clip_engine.services.jev_service import JevService
 from clip_engine.services.coherence_review import CoherenceReviewer, CoherenceRejected
-from clip_engine.services.media_process import (MEDIA_INPUT_OPTIONS, PROBE_TIMEOUT_SECONDS, MediaProcessError, MediaTimeoutError,
+from clip_engine.services.media_process import (MEDIA_INPUT_OPTIONS, MEDIA_TIMEOUT_SECONDS, PROBE_TIMEOUT_SECONDS, MediaProcessError, MediaTimeoutError,
                                                  display_dimensions, media_process, run_media, validate_video_dimensions)
 from clip_engine.services.layout_renderer import (
     AUDIO_FORMAT,
@@ -90,6 +90,15 @@ NVENC_FAILURE = re.compile(
 MAX_MEASURED_PIECES = 200
 # Bound raster allocation even when a model ignores the requested title length.
 MAX_TITLE_CHARS = 120
+MAX_BANNER_CHARS = 120
+_BANNER_STRIP = re.compile(r"[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
+
+
+def preview_timeout_seconds(duration_ms) -> float:
+    """Scale long-source encode timeouts while staying below main's 30m + 3x worker limit."""
+    if isinstance(duration_ms, (int, float)) and not isinstance(duration_ms, bool) and math.isfinite(duration_ms) and duration_ms > 0:
+        return max(float(MEDIA_TIMEOUT_SECONDS), 1800.0 + 2.0 * (duration_ms / 1000.0))
+    return float(MEDIA_TIMEOUT_SECONDS)
 # Landscape H.264 bitrates (Mbps) by output height at 30 fps, after
 # YouTube's upload recommendations; 60 fps sources get 1.5x.
 LANDSCAPE_BITRATE_MBPS = {1080: 12, 1440: 20, 2160: 45}
@@ -321,10 +330,12 @@ class RenderingService:
                 if os.path.isfile(temporary):
                     os.remove(temporary)
 
-            if progress is None:
-                await self._run_encode(build, cleanup=discard_partial)
-            else:
-                await self._run_encode(build, cleanup=discard_partial, progress=progress, duration_ms=duration_ms)
+            encode_args = {}
+            if progress is not None:
+                encode_args["progress"] = progress
+            if duration_ms is not None:
+                encode_args["duration_ms"] = duration_ms
+            await self._run_encode(build, cleanup=discard_partial, **encode_args)
             os.chmod(temporary, 0o600)
             os.replace(temporary, output_path)
         finally:
@@ -334,13 +345,13 @@ class RenderingService:
     @staticmethod
     def _capture_preview_progress(cmd, duration_ms, progress, check=True):
         """Read FFmpeg's machine progress without exposing paths or stderr."""
-        if not isinstance(duration_ms, (int, float)) or not math.isfinite(duration_ms) or duration_ms <= 0:
+        if not isinstance(duration_ms, (int, float)) or isinstance(duration_ms, bool) or not math.isfinite(duration_ms) or duration_ms <= 0:
             raise ValueError('Invalid preview duration')
         reported = 0
         progress(0)
         cmd = [cmd[0], '-progress', 'pipe:1', '-stats_period', '0.5', *cmd[1:]]
         # An encode keeps the end of its log rather than being stopped for its length (BUG-047).
-        with media_process(cmd, keep_tail=True) as (process, stderr):
+        with media_process(cmd, timeout=preview_timeout_seconds(duration_ms), keep_tail=True) as (process, stderr):
             while raw := process.stdout.readline(1025):
                 if len(raw) > 1024:
                     raise RenderingError('Invalid preview progress')
@@ -1117,7 +1128,12 @@ class RenderingService:
         """
         if not (request.banner_platform and request.banner_channel_url):
             return None
-        text = request.banner_channel_url.upper().strip()
+        cleaned = _BANNER_STRIP.sub(" ", request.banner_channel_url)
+        text = " ".join(cleaned.split()).upper().strip()
+        if not text:
+            return None
+        if len(text) > MAX_BANNER_CHARS:
+            text = text[: MAX_BANNER_CHARS - 1].rstrip() + "…"
         path = os.path.join(
             os.path.dirname(request.output_path),
             f"banner-{request.start_time_ms}-{request.end_time_ms}.png",
@@ -1431,7 +1447,7 @@ class RenderingService:
 
         def execute(command):
             return (self._capture_preview_progress(command, duration_ms, report_progress, check=False) if progress
-                    else run_media(command, keep_tail=True))
+                    else run_media(command, timeout=preview_timeout_seconds(duration_ms), keep_tail=True))
 
         def invoke():
             # Keep the script inside the worker: cancelling the await does not

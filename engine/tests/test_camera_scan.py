@@ -183,6 +183,42 @@ def test_failed_scan_does_not_report_complete(tmp_path, monkeypatch):
     assert 100 not in updates
 
 
+def test_capture_framing_source_scales_timeout_for_long_videos(tmp_path, monkeypatch):
+    import io
+    from contextlib import contextmanager
+    from clip_engine.services import rendering_service as rs
+
+    seen_timeouts = []
+
+    class FakeProc:
+        returncode = 0
+        stdout = io.BytesIO(b'out_time_us=1000\n')
+
+    @contextmanager
+    def fake_media_process(cmd, **kwargs):
+        seen_timeouts.append(kwargs.get('timeout'))
+        yield FakeProc(), bytearray()
+
+    def fake_run_media(cmd, **kwargs):
+        seen_timeouts.append(kwargs.get('timeout'))
+        import subprocess
+        return subprocess.CompletedProcess(cmd, 0, b'', b'')
+
+    monkeypatch.setattr(rs, 'media_process', fake_media_process)
+    monkeypatch.setattr(rs, 'run_media', fake_run_media)
+    svc = RenderingService()
+    monkeypatch.setattr(svc, '_get_video_dimensions', lambda _p: asyncio.sleep(0, result=(1280, 720)))
+    monkeypatch.setattr(svc, '_probe_fps', lambda _p: asyncio.sleep(0, result='30/1'))
+    monkeypatch.setattr(svc, '_hdr_conversion', lambda _p: asyncio.sleep(0, result=''))
+    monkeypatch.setattr(rs.os, 'replace', lambda a, b: None)
+    monkeypatch.setattr(rs.os, 'chmod', lambda a, b: None)
+    out = tmp_path / 'preview.mp4'
+    ten_hours_ms = 10 * 3600 * 1000
+    asyncio.run(svc.capture_framing_source('in.mp4', str(out), progress=lambda _p: None, duration_ms=ten_hours_ms))
+    asyncio.run(svc.capture_framing_source('in.mp4', str(out), duration_ms=ten_hours_ms))
+    assert seen_timeouts == [73800.0, 73800.0]
+
+
 def test_scan_window_is_half_open_like_the_analysis_decode(tmp_path):
     """A frame exactly at the window end belongs to the next window."""
     source = source_video(tmp_path, fps='30')

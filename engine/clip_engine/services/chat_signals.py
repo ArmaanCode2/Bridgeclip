@@ -7,12 +7,14 @@ removes, rescores or reorders a clip.
 """
 
 import gzip
+import hashlib
 import json
 import logging
 import math
 import os
 import re
 import statistics
+import time
 import zlib
 from collections import Counter
 from dataclasses import dataclass, field
@@ -32,6 +34,11 @@ BIN_SECONDS = 5
 WINDOW_BINS = 3
 # Enough messages per bin to label a reaction, without keeping a huge chat in memory.
 MAX_BIN_MESSAGES = 60
+MAX_BIN_USERS = 10_000
+MAX_TOTAL_USERS = 500_000
+MAX_VIDEO_SECONDS = 24 * 60 * 60
+MAX_PARSE_SECONDS = 120.0
+WS_COMMA = re.compile(r'[ \t\r\n,]+')
 # The "normal" chat level is the median of the previous five minutes.
 BASELINE_BINS = 60
 MIN_BASELINE_BINS = 12
@@ -149,7 +156,7 @@ class ChatInfo:
 class ChatBins:
     """Chat in 5-second bins: who typed, how many messages, and a capped sample of them."""
 
-    users: list[set[str]]
+    users: list[set[bytes]]
     counts: list[int]
     samples: list[list[str]]
     messages: int = 0
@@ -157,9 +164,28 @@ class ChatBins:
 
 
 def _number(value: Any) -> Optional[float]:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    return float(value)
+    try:
+        finite = math.isfinite(value)
+        return float(value) if finite else None
+    except (OverflowError, ValueError):
+        return None
+
+
+def _safe_str(value: Any, limit: int = 256) -> str:
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        return ''
+    if isinstance(value, int):
+        try:
+            return str(value)[:limit]
+        except ValueError:
+            return ''
+    return value[:limit]
+
+
+def _user_digest(raw: str) -> bytes:
+    return hashlib.blake2b(raw.encode('utf-8', 'surrogatepass'), digest_size=8).digest()
 
 
 def _open_text(path: str):
@@ -178,14 +204,17 @@ class _Reader:
         self.buffer = ''
         self.pos = 0
         self.read_chars = 0
+        self.deadline = time.monotonic() + MAX_PARSE_SECONDS
 
     def more(self) -> bool:
+        if time.monotonic() > self.deadline:
+            raise ChatFileError('unreadable')
         chunk = self.stream.read(READ_CHARS)
         if not chunk:
             return False
         self.read_chars += len(chunk)
         if self.read_chars > MAX_TEXT_CHARS:
-            raise ChatFileError()
+            raise ChatFileError('too_large')
         self.buffer = self.buffer[self.pos:] + chunk
         self.pos = 0
         return True
@@ -214,11 +243,11 @@ def _header_and_comments(reader: _Reader) -> tuple[ChatInfo, Iterator[dict]]:
         raise ChatFileError()
     streamer = header.get('streamer') if isinstance(header.get('streamer'), dict) else {}
     info = ChatInfo(
-        video_id=str(video.get('id') or ''),
+        video_id=_safe_str(video.get('id')),
         start=_number(video.get('start')) or 0.0,
         end=_number(video.get('end')),
         length=length,
-        streamer={str(streamer.get(name) or '').lower() for name in ('name', 'login')} - {''},
+        streamer={_safe_str(streamer.get(name)).lower() for name in ('name', 'login')} - {''},
     )
     reader.pos = match.end()
 
@@ -226,12 +255,15 @@ def _header_and_comments(reader: _Reader) -> tuple[ChatInfo, Iterator[dict]]:
         decoder = json.JSONDecoder()
         while True:
             while True:
-                while reader.pos < len(reader.buffer) and reader.buffer[reader.pos] in ' \t\r\n,':
-                    reader.pos += 1
+                ws = WS_COMMA.match(reader.buffer, reader.pos)
+                if ws:
+                    reader.pos = ws.end()
                 if reader.pos < len(reader.buffer):
                     break
                 if not reader.more():
                     raise ChatFileError()
+            if time.monotonic() > reader.deadline:
+                raise ChatFileError('unreadable')
             if reader.buffer[reader.pos] == ']':
                 return
             try:
@@ -314,8 +346,11 @@ def chat_alignment(info: ChatInfo, video_url: str, video_duration: float) -> Cha
 def _collect(comments: Iterator[dict], seconds: float, streamer: set[str], shift: float = 0.0) -> ChatBins:
     """People's messages per bin on the video's timeline (message time - `shift`), without bots, commands
     or sub and raid notices."""
+    if not math.isfinite(seconds) or seconds <= 0 or seconds > MAX_VIDEO_SECONDS:
+        raise ChatFileError('unreadable')
     count = int(seconds // BIN_SECONDS) + 1
     bins = ChatBins([set() for _ in range(count)], [0] * count, [[] for _ in range(count)], streamer=streamer)
+    total_users = 0
     for number, comment in enumerate(comments, 1):
         if number > MAX_COMMENTS:
             raise ChatFileError('too_large')
@@ -324,9 +359,9 @@ def _collect(comments: Iterator[dict], seconds: float, streamer: set[str], shift
         commenter = comment.get('commenter') if isinstance(comment.get('commenter'), dict) else {}
         message = comment.get('message') if isinstance(comment.get('message'), dict) else {}
         body = message.get('body')
-        name = str(commenter.get('name') or '').lower()
-        user = str(commenter.get('_id') or name)
-        if offset is None or not 0 <= offset < count * BIN_SECONDS or not isinstance(body, str) or not user:
+        name = _safe_str(commenter.get('name')).lower()
+        user_raw = _safe_str(commenter.get('_id'), MAX_COMMENT_CHARS) or name
+        if offset is None or not 0 <= offset < count * BIN_SECONDS or not isinstance(body, str) or not user_raw:
             continue
         badges = message.get('user_badges') if isinstance(message.get('user_badges'), list) else []
         if name in KNOWN_BOTS or any(isinstance(b, dict) and b.get('_id') == 'bot-badge' for b in badges):
@@ -335,7 +370,11 @@ def _collect(comments: Iterator[dict], seconds: float, streamer: set[str], shift
         if not body or body.startswith('!') or NOTICE.search(body):
             continue
         index = int(offset // BIN_SECONDS)
-        bins.users[index].add(user)
+        if len(bins.users[index]) < MAX_BIN_USERS and total_users < MAX_TOTAL_USERS:
+            digest = _user_digest(user_raw)
+            if digest not in bins.users[index]:
+                bins.users[index].add(digest)
+                total_users += 1
         bins.counts[index] += 1
         if len(bins.samples[index]) < MAX_BIN_MESSAGES:
             bins.samples[index].append(body[:200])
@@ -482,6 +521,8 @@ def analyze_chat(path: str, video_url: str, video_duration: float, clips: list[t
 
     The stream facts are checked before any message is read, so a wrong file is turned away quickly.
     """
+    if not math.isfinite(video_duration) or video_duration <= 0 or video_duration > MAX_VIDEO_SECONDS:
+        return {'status': 'skipped', 'reason': 'unreadable'}
     try:
         with _open_text(path) as stream:
             info, comments = _header_and_comments(_Reader(stream))
@@ -501,7 +542,7 @@ def analyze_chat(path: str, video_url: str, video_duration: float, clips: list[t
     except ChatFileError as error:
         logger.warning('Chat file skipped: %s', error.reason)
         return {'status': 'skipped', 'reason': error.reason}
-    except (OSError, EOFError, UnicodeError, zlib.error) as error:
+    except (OSError, EOFError, UnicodeError, zlib.error, OverflowError, ValueError, RecursionError) as error:
         logger.warning('Chat file skipped: %s', type(error).__name__)
         return {'status': 'skipped', 'reason': 'unreadable'}
     if not bins.messages:
