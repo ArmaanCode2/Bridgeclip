@@ -142,6 +142,21 @@ export function ScriptEditorView({ videoId }: { videoId: string }): React.JSX.El
     mountedRef.current = true
     return () => { mountedRef.current = false }
   }, [])
+  useEffect(() => {
+    seq.current += 1
+    setScript(null)
+    setLoadError(null)
+    setDrafts({})
+    setSaveError(null)
+    setStale(false)
+    setRecheckError(null)
+    setApproveError(null)
+    setOpenClaimId(null)
+    setSaving(false)
+    setRechecking(false)
+    setApproving(false)
+    savingRef.current = false
+  }, [videoId])
 
   const paragraphs = useMemo(() => (script ? script.chapters.flatMap((chapter) => chapter.paragraphs) : []), [script])
   const changedIds = useMemo(() => paragraphs.filter((paragraph) => isChanged(paragraph, drafts[paragraph.id])).map((paragraph) => paragraph.id), [paragraphs, drafts])
@@ -182,7 +197,7 @@ export function ScriptEditorView({ videoId }: { videoId: string }): React.JSX.El
         setStale(true)
       }
     } catch (err) {
-      if (mountedRef.current && mine === seq.current) setLoadError(errorMessage(err, 'Could not read the script.'))
+      if (mountedRef.current && videoIdRef.current === targetVideoId && mine === seq.current) setLoadError(errorMessage(err, 'Could not read the script.'))
     }
   }, [videoId])
 
@@ -213,6 +228,7 @@ export function ScriptEditorView({ videoId }: { videoId: string }): React.JSX.El
 
   const save = async (): Promise<void> => {
     if (!script || !dirty || savingRef.current) return
+    const targetVideoId = videoId
     savingRef.current = true
     setSaving(true)
     setSaveError(null)
@@ -225,9 +241,9 @@ export function ScriptEditorView({ videoId }: { videoId: string }): React.JSX.El
           return { id, text: draft.text, visuals: visualList(draft.visuals) }
         })
       }
-      const next = await getApi().longform.saveScript(videoId, edit)
+      const next = await getApi().longform.saveScript(targetVideoId, edit)
+      if (!mountedRef.current || videoIdRef.current !== targetVideoId) return
       seq.current++
-      if (!mountedRef.current || videoIdRef.current !== videoId) return
       setScript(next)
       setDrafts((current) => {
         const remaining: Record<string, Draft> = {}
@@ -238,40 +254,44 @@ export function ScriptEditorView({ videoId }: { videoId: string }): React.JSX.El
         return remaining
       })
       setStale(false)
-      void useVideosStore.getState().loadDetail(videoId)
+      void useVideosStore.getState().loadDetail(targetVideoId)
     } catch (err) {
-      if (mountedRef.current) setSaveError(errorMessage(err, 'Could not save the script.'))
+      if (mountedRef.current && videoIdRef.current === targetVideoId) setSaveError(errorMessage(err, 'Could not save the script.'))
     } finally {
-      savingRef.current = false
-      if (mountedRef.current) setSaving(false)
+      if (videoIdRef.current === targetVideoId) {
+        savingRef.current = false
+        if (mountedRef.current) setSaving(false)
+      }
     }
   }
 
   const recheck = async (): Promise<void> => {
+    const targetVideoId = videoId
     setRechecking(true)
     setRecheckError(null)
     try {
-      const detail = await getApi().longform.recheckScript(videoId)
-      if (!mountedRef.current) return
+      const detail = await getApi().longform.recheckScript(targetVideoId)
+      if (!mountedRef.current || videoIdRef.current !== targetVideoId) return
       useVideosStore.getState().applyDetail(detail)
     } catch (err) {
-      if (mountedRef.current) setRecheckError(errorMessage(err, 'Could not start the fact-check.'))
+      if (mountedRef.current && videoIdRef.current === targetVideoId) setRecheckError(errorMessage(err, 'Could not start the fact-check.'))
     } finally {
-      if (mountedRef.current) setRechecking(false)
+      if (mountedRef.current && videoIdRef.current === targetVideoId) setRechecking(false)
     }
   }
 
   const approve = async (): Promise<void> => {
+    const targetVideoId = videoId
     setApproving(true)
     setApproveError(null)
     try {
-      const detail = await getApi().longform.approve(videoId, 'script')
-      if (!mountedRef.current) return
+      const detail = await getApi().longform.approve(targetVideoId, 'script')
+      if (!mountedRef.current || videoIdRef.current !== targetVideoId) return
       useVideosStore.getState().applyDetail(detail)
     } catch (err) {
-      if (mountedRef.current) setApproveError(errorMessage(err, 'Could not approve the script.'))
+      if (mountedRef.current && videoIdRef.current === targetVideoId) setApproveError(errorMessage(err, 'Could not approve the script.'))
     } finally {
-      if (mountedRef.current) setApproving(false)
+      if (mountedRef.current && videoIdRef.current === targetVideoId) setApproving(false)
     }
   }
 

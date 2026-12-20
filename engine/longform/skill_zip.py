@@ -111,7 +111,12 @@ def read_member_capped(archive, entry, limit):
 
 
 def macos_extra(name):
-    parts = norm_parts(name)
+    if name.startswith("/") or "\\" in name:
+        return False
+    raw_parts = name.split("/")
+    if ".." in raw_parts:
+        return False
+    parts = [part for part in raw_parts if part and part != "."]
     if not parts:
         return False
     # "Icon\r" is a folder's custom icon in Finder.
@@ -259,6 +264,8 @@ def main():
 
     skills = []
     for entry in inner:
+        if len(problems) >= 40:
+            break
         title, about = "", ""
         if entry.file_size > MAX_SKILL_MD:
             fixes.append("%s is over 256 KB, so it is listed without its name." % entry.filename[:120])

@@ -251,7 +251,7 @@ export async function replaceFile(from: string, to: string): Promise<void> {
     copyFileSync(from, temp)
     await retry(() => rename(temp, to))
   } finally {
-    rmSync(temp, { force: true })
+    try { rmSync(temp, { force: true }) } catch { /* best effort */ }
   }
 }
 
@@ -318,6 +318,7 @@ export async function setVideoVoiceFiles(videoFolder: string, name: string | nul
   const folderExisted = existsSync(folder)
   let backupDir: string | null = null
   let started = false
+  let restoreFailed = false
   const backedUp = new Set<string>()
   const touched = new Set<string>()
   const snapshotExisting = (): void => {
@@ -346,7 +347,9 @@ export async function setVideoVoiceFiles(videoFolder: string, name: string | nul
           mkdirSync(folder, { recursive: true })
           copyFileSync(join(backupDir, file), temp)
           await retry(() => rename(temp, target))
-        } catch { /* best effort */ } finally {
+        } catch {
+          restoreFailed = true
+        } finally {
           try { rmSync(temp, { force: true }) } catch { /* best effort */ }
         }
       } else {
@@ -397,7 +400,7 @@ export async function setVideoVoiceFiles(videoFolder: string, name: string | nul
     if (started) await restoreBackup()
     throw error
   } finally {
-    if (backupDir) {
+    if (backupDir && !restoreFailed) {
       try { rmSync(backupDir, { recursive: true, force: true }) } catch { /* best effort */ }
     }
   }

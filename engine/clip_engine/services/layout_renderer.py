@@ -276,7 +276,7 @@ def screen_fill_view(shot: ShotLayout, src_w: int, src_h: int, out_w: int, out_h
     if bounds is not None and not all(isfinite(v) for v in (bounds.x, bounds.y, bounds.w, bounds.h)):
         bounds = None
     if bounds is not None:
-        bounds = bounds.clamp()
+        bounds = bounds.clip()
     w, h, x, y = screen_crop(bounds, shot.screen_focus, src_w, src_h, out_w, out_h)
     if bounds is not None:
         # Edges rounded inward: a padding pixel at a fractional edge would be
@@ -310,7 +310,7 @@ def screen_crop(
     if screen is None or not all(isfinite(v) for v in (screen.x, screen.y, screen.w, screen.h)):
         screen = Box(0, 0, 1, 1)
     else:
-        screen = screen.clamp()
+        screen = screen.clip()
     bounds = (screen.x * src_w, screen.y * src_h, screen.w * src_w, screen.h * src_h)
     bw, bh = bounds[2], bounds[3]
     if bw < 2 or bh < 2:

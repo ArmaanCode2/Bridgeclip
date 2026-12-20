@@ -148,7 +148,14 @@ export async function askAgyPlan(question: AgyPlanQuestion, deps: { cli?: Resolv
   try {
     const run = spawnCli(cli, agyPlanArgs(question), { cwd: deps.cwd ?? agyPlanWorkspace(), env: cliEnvironment(cli.pathValue) })
     let stoppedByUser = false
-    setAgyPlanStop(() => { stoppedByUser = true; run.stop() })
+    let timedOut = false
+    let graceTimer: NodeJS.Timeout | undefined
+    let resolveGrace: (() => void) | null = null
+    const stop = (): void => {
+      run.stop()
+      if (!graceTimer) graceTimer = setTimeout(() => resolveGrace?.(), 30_000)
+    }
+    setAgyPlanStop(() => { stoppedByUser = true; stop() })
     const initDecoder = new StringDecoder('utf8')
     let lineBuf = ''
     let skipUntilNewline = false
@@ -190,13 +197,11 @@ export async function askAgyPlan(question: AgyPlanQuestion, deps: { cli?: Resolv
     // Writing to a program that failed to start reports the same failure again.
     run.child.stdin?.on('error', () => {})
     run.child.stdin?.end(agyPlanMessage(question))
-    let timedOut = false
-    let graceTimer: NodeJS.Timeout | undefined
     const exitOrGrace = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve) => {
+      resolveGrace = () => resolve({ code: null, signal: 'SIGKILL' })
       const timer = setTimeout(() => {
         timedOut = true
-        run.stop()
-        graceTimer = setTimeout(() => resolve({ code: null, signal: 'SIGKILL' }), 30_000)
+        stop()
       }, remainingMs)
       void run.exited.then((res) => { clearTimeout(timer); clearTimeout(graceTimer); resolve(res) })
     })

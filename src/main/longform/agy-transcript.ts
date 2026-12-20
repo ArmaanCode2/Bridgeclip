@@ -60,9 +60,11 @@ function isNonLimitErrorObject(payload: unknown): boolean {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return false
   const obj = payload as Record<string, unknown>
   const hasCode = typeof obj.code === 'number'
-  const hasStatus = typeof obj.status === 'string' && obj.status.length > 0
-  if (!hasCode && !hasStatus) return false
-  return obj.code !== 429 && obj.status !== 'RESOURCE_EXHAUSTED'
+  const rawStatus = typeof obj.status === 'string' ? obj.status.trim() : ''
+  const upperStatus = rawStatus.toUpperCase()
+  const hasSpecificStatus = rawStatus.length > 0 && upperStatus !== 'ERROR' && upperStatus !== 'FAILED'
+  if (!hasCode && !hasSpecificStatus) return false
+  return obj.code !== 429 && upperStatus !== 'RESOURCE_EXHAUSTED'
 }
 
 function structuredErrorPayload(record: Record<string, unknown>): unknown[] {
@@ -96,7 +98,8 @@ export function findAgyLimitInTranscript(text: string, now = Date.now()): AgyLim
     for (const payload of payloads) {
       const candidate = parseLimitFromText(JSON.stringify(payload), now)
       if (candidate.limited) {
-        latest = { limited: true, resetAt: candidate.resetAt ?? latest.resetAt, message: candidate.message }
+        const carryReset = latest.resetAt !== null && Date.parse(latest.resetAt) > now ? latest.resetAt : null
+        latest = { limited: true, resetAt: candidate.resetAt ?? carryReset, message: candidate.message }
       }
     }
   }
@@ -105,18 +108,39 @@ export function findAgyLimitInTranscript(text: string, now = Date.now()): AgyLim
 
 /** Looks for a quota or rate limit in transcript JSONL (or plain stderr/stdout text), returning the latest match. */
 export function findAgyLimit(text: string, now = Date.now()): AgyLimitFound {
-  const hasJsonObjectLine = text.split(/\r?\n/).some((rawLine) => {
+  let latest: AgyLimitFound = { limited: false, resetAt: null, message: null }
+  const plainLines: string[] = []
+  let hasJsonObjectLine = false
+  for (const rawLine of text.split(/\r?\n/)) {
     const line = rawLine.trim()
-    if (!line.startsWith('{')) return false
-    try {
-      const parsed = JSON.parse(line) as unknown
-      return !!parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-    } catch {
-      return false
+    if (!line) continue
+    if (line.startsWith('{')) {
+      let parsed: unknown = null
+      try { parsed = JSON.parse(line) } catch { parsed = null }
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        hasJsonObjectLine = true
+        const payloads = structuredErrorPayload(parsed as Record<string, unknown>)
+        for (const payload of payloads) {
+          const candidate = parseLimitFromText(JSON.stringify(payload), now)
+          if (candidate.limited) {
+            const carryReset = latest.resetAt !== null && Date.parse(latest.resetAt) > now ? latest.resetAt : null
+            latest = { limited: true, resetAt: candidate.resetAt ?? carryReset, message: candidate.message }
+          }
+        }
+        continue
+      }
     }
-  })
-  if (hasJsonObjectLine) return findAgyLimitInTranscript(text, now)
-  return parseLimitFromText(text, now)
+    plainLines.push(line.replace(/^AGY_ERROR:\s*/i, ''))
+  }
+  if (!hasJsonObjectLine) return parseLimitFromText(text, now)
+  if (plainLines.length > 0) {
+    const plain = parseLimitFromText(plainLines.join('\n'), now)
+    if (plain.limited) {
+      const carryReset = latest.resetAt !== null && Date.parse(latest.resetAt) > now ? latest.resetAt : null
+      latest = { limited: true, resetAt: plain.resetAt ?? carryReset, message: plain.message }
+    }
+  }
+  return latest
 }
 
 export interface AgyOutput {

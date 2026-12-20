@@ -389,6 +389,8 @@ class TestGeometry:
         assert right.w == pytest.approx(0.70)
 
         neg = screen_box_excluding_cam(Box(-0.10, 0.0, 0.30, 0.95))
+        assert neg.x == pytest.approx(0.20)
+        assert neg.w == pytest.approx(0.80)
         assert 0.0 <= neg.x and neg.x + neg.w <= 1.0 + 1e-9
 
         # Full-width tall cam, epsilon sliver, zero/negative cam width, and NaN/Inf must fall back safely.
@@ -405,7 +407,7 @@ class TestGeometry:
     def test_screen_crop_clamps_out_of_bounds_and_zero_size_screen_box(self):
         from clip_engine.services.layout_renderer import screen_fill_view
         w, h, x, y = screen_crop(Box(0.5, 0.0, 0.8, 1.0), None, SRC_W, SRC_H, 1080, 960)
-        assert x >= 0 and y >= 0 and x + w <= SRC_W and y + h <= SRC_H
+        assert x >= int(0.5 * SRC_W) and y >= 0 and x + w <= SRC_W and y + h <= SRC_H
 
         for bad in (Box(0.5, 0.5, 0.0, 0.0), Box(0.0, 0.0, 1e-7, 1.0), Box(float('nan'), 0.0, 0.5, 1.0)):
             w0, h0, x0, y0 = screen_crop(bad, None, SRC_W, SRC_H, 1080, 960)

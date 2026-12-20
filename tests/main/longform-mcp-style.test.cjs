@@ -91,7 +91,7 @@ test('style chat make_images rejects unnormalized and Windows-aliased STYLE_OWN 
       })
       assert.equal(result.isError, true, `expected ${out} to be rejected`)
       const text = result.content.map((c) => c.text).join(' ')
-      assert.match(text, /BridgeClip's own folders/, `unexpected message for ${out}: ${text}`)
+      assert.match(text, /BridgeClip's own folders|outside the video folder/, `unexpected message for ${out}: ${text}`)
     }
     assert.equal(agyCalled, false)
     session.close()
@@ -123,6 +123,39 @@ test('parseImageRequests rejects dangling directory link and intra-style link in
         { id: 'b', prompt: 'p', aspect: '16:9', out: 'refs/ok.png' }
       ]), /outside|link/i)
     }
+
+    // Windows '.. ' alias with a non-existent prefix must be rejected before mkdirSync.
+    assert.throws(() => app.parseImageRequests(styleFolder, [
+      { id: 'a', prompt: 'p', aspect: '16:9', out: 'newdir/.. /.. /evil_dir/x.png' },
+      { id: 'b', prompt: 'p', aspect: '16:9', out: 'refs/ok.png' }
+    ]), /outside/i)
+  } finally {
+    await cleanup()
+  }
+})
+
+test('make_images rejects ... and .. . traversal inside STYLE_OWN folders', async () => {
+  const { app, styleFolder, workFolder, cleanup } = styleToolsWorkspace()
+  try {
+    const session = await app.openStyleTools({
+      styleName: 'warm',
+      styleFolder,
+      workFolder,
+      onNote: () => {},
+      onAgyRun: () => {}
+    })
+    for (const bad of ['.chat/.../a.png', '.chat/... /a.png', '.chat/.. ./a.png', 'refs/inputs/.../a.png', '.versions/..../a.png']) {
+      const result = await callMcpTool(session, 'make_images', {
+        images: [
+          { id: 'a', prompt: 'p', aspect: '16:9', out: bad },
+          { id: 'b', prompt: 'p', aspect: '16:9', out: 'refs/ok.png' }
+        ]
+      })
+      assert.equal(result.isError, true, `expected ${bad} to be rejected`)
+      const text = result.content.map((c) => c.text).join(' ')
+      assert.match(text, /BridgeClip's own folders|outside the video folder/, `unexpected message for ${bad}: ${text}`)
+    }
+    session.close()
   } finally {
     await cleanup()
   }

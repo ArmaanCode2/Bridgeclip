@@ -147,11 +147,16 @@ MAX_WAV_BYTES = 600 * 1024 * 1024
 MAX_WAV_SECONDS = 2 * 60 * 60
 RESAMPLE_BLOCK_OUT = 16384
 RESAMPLE_HALF_TAPS = 24
+RESAMPLE_MAX_PHASES = 1024
+RESAMPLE_TABLE_BYTES = 8 * 1024 * 1024
 
 
 def _resample_sinc(samples, source_rate, rate):
-    """Pure-numpy windowed-sinc resampling in bounded output blocks with exact phase continuity."""
+    """Pure-numpy polyphase Blackman windowed-sinc resampling in bounded blocks."""
+    import math
+
     import numpy as np
+    from numpy.lib.stride_tricks import sliding_window_view
 
     total_in = len(samples)
     total_out = int(round(total_in * rate / source_rate))
@@ -159,36 +164,76 @@ def _resample_sinc(samples, source_rate, rate):
         return None
     ratio = rate / source_rate
     cutoff = min(1.0, ratio) * 0.92
-    half = RESAMPLE_HALF_TAPS
-    # Support spans [-support, +support] in input samples so anti-aliasing widens when downsampling.
-    inv_cutoff = 1.0 / cutoff
-    support = int(np.ceil(half * inv_cutoff))
+    support = int(math.ceil(RESAMPLE_HALF_TAPS / cutoff))
     taps = np.arange(-support, support + 1, dtype=np.float64)
-    block_out = max(256, min(RESAMPLE_BLOCK_OUT, 1_500_000 // len(taps)))
-    out = np.empty(total_out, dtype=np.float32)
+    taps_i = taps.astype(np.int64)
+    n_taps = len(taps)
 
+    g = math.gcd(rate, source_rate)
+    exact_up = rate // g
+    max_phases = max(1, min(RESAMPLE_MAX_PHASES, RESAMPLE_TABLE_BYTES // (n_taps * 4)))
+    if exact_up <= max_phases:
+        n_phases = exact_up
+        exact = True
+    else:
+        n_phases = max_phases
+        exact = False
+
+    fracs = np.arange(n_phases, dtype=np.float64)[:, None] / n_phases
+    delta = taps[None, :] - fracs
+    u = delta / (support + 1.0)
+    window = np.where(np.abs(u) < 1.0, 0.42 + 0.5 * np.cos(np.pi * u) + 0.08 * np.cos(2.0 * np.pi * u), 0.0)
+    table = np.sinc(delta * cutoff) * window
+    norm = table.sum(axis=1, keepdims=True)
+    table = np.where(np.abs(norm) > 1e-12, table / np.where(np.abs(norm) > 1e-12, norm, 1.0), 0.0).astype(np.float32)
+
+    out = np.empty(total_out, dtype=np.float32)
+    if exact and exact_up == 1:
+        down = source_rate // rate
+        kernel = table[0]
+        block_out = max(1, min(32768, 2_000_000 // n_taps))
+        for out_start in range(0, total_out, block_out):
+            out_end = min(total_out, out_start + block_out)
+            c0 = out_start * down
+            c1 = (out_end - 1) * down
+            if c0 - support >= 0 and c1 + support < total_in:
+                seg = samples[c0 - support : c1 + support + 1]
+                out[out_start:out_end] = sliding_window_view(seg, n_taps)[::down] @ kernel
+            else:
+                idx = np.arange(out_start, out_end, dtype=np.int64)[:, None] * down + taps_i[None, :]
+                in_bounds = (idx >= 0) & (idx < total_in)
+                w = kernel[None, :] * in_bounds
+                wn = w.sum(axis=1, keepdims=True)
+                w = np.where(np.abs(wn) > 1e-12, w / np.where(np.abs(wn) > 1e-12, wn, 1.0), 0.0)
+                out[out_start:out_end] = np.einsum("ij,ij->i", samples[np.clip(idx, 0, total_in - 1)], w)
+        return out
+
+    step = source_rate / rate
+    block_out = max(1, min(RESAMPLE_BLOCK_OUT, 1_500_000 // n_taps))
     for out_start in range(0, total_out, block_out):
         out_end = min(total_out, out_start + block_out)
-        positions = np.arange(out_start, out_end, dtype=np.float64) * (source_rate / rate)
-        center = np.floor(positions).astype(np.int64)
-        frac = (positions - center)[:, None]
-        delta = taps[None, :] - frac  # shape (block, 2*support+1)
-        scaled = delta * cutoff
-        # Blackman window normalized to [-1, 1] across the support radius.
-        u = delta / (support + 1.0)
-        window = np.where(np.abs(u) < 1.0, 0.42 + 0.5 * np.cos(np.pi * u) + 0.08 * np.cos(2.0 * np.pi * u), 0.0)
-        weights = np.sinc(scaled) * window
-        norm = weights.sum(axis=1, keepdims=True)
-        weights = np.where(np.abs(norm) > 1e-12, weights / np.where(np.abs(norm) > 1e-12, norm, 1.0), 0.0)
-
-        indices = np.clip(center[:, None] + taps[None, :].astype(np.int64), 0, total_in - 1)
-        # Zero weight for out-of-range input indices to match zero-padded boundary without edge distortion.
-        raw_idx = center[:, None] + taps[None, :].astype(np.int64)
-        in_bounds = (raw_idx >= 0) & (raw_idx < total_in)
-        weights *= in_bounds
-        in_norm = weights.sum(axis=1, keepdims=True)
-        weights = np.where(np.abs(in_norm) > 1e-12, weights / np.where(np.abs(in_norm) > 1e-12, in_norm, 1.0), 0.0)
-        out[out_start:out_end] = (samples[indices] * weights).sum(axis=1).astype(np.float32)
+        if exact:
+            idx_out = np.arange(out_start, out_end, dtype=np.int64)
+            numer = idx_out * source_rate
+            center = numer // rate
+            phase = (numer % rate) // g
+        else:
+            pos = np.arange(out_start, out_end, dtype=np.float64) * step
+            center = np.floor(pos).astype(np.int64)
+            phase = np.rint((pos - center) * n_phases).astype(np.int64)
+            carry = phase >= n_phases
+            center = center + carry
+            phase = np.where(carry, 0, phase)
+        weights = table[phase]
+        raw_idx = center[:, None] + taps_i[None, :]
+        if center[0] - support >= 0 and center[-1] + support < total_in:
+            out[out_start:out_end] = np.einsum("ij,ij->i", samples[raw_idx], weights)
+        else:
+            in_bounds = (raw_idx >= 0) & (raw_idx < total_in)
+            w = weights * in_bounds
+            wn = w.sum(axis=1, keepdims=True)
+            w = np.where(np.abs(wn) > 1e-12, w / np.where(np.abs(wn) > 1e-12, wn, 1.0), 0.0)
+            out[out_start:out_end] = np.einsum("ij,ij->i", samples[np.clip(raw_idx, 0, total_in - 1)], w)
     return out
 
 
@@ -199,7 +244,7 @@ def read_wav(path, rate=16000):
 
     import numpy as np
 
-    if rate <= 0:
+    if type(rate) is not int or rate < MIN_WAV_RATE or rate > MAX_WAV_RATE:
         fail("Invalid target sample rate.")
     try:
         with wave.open(path, "rb") as handle:

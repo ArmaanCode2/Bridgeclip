@@ -213,3 +213,13 @@ def test_dot_multi_skill_no_index_error_and_outer_licence(tmp_path: Path):
     assert r_lic["licence"] is not None
     assert "LICENSE" in r_lic["licence"]
     assert os.path.exists(tmp_path / "out-lic" / "SKILL.md")
+
+    # Leading slash or '..' in macOS-named entries must be rejected, not silently skipped.
+    for bad_entry in ("/__MACOSX/evil.exe", "../._evil", "/._foo"):
+        z_mac = write_zip(tmp_path / f"mac-{abs(hash(bad_entry))}.zip", [
+            ("SKILL.md", SKILL_MD),
+            (bad_entry, "bad"),
+        ])
+        r_mac = run_skill_zip(z_mac, tmp_path / f"out-mac-{abs(hash(bad_entry))}")
+        assert r_mac["ok"] is False, f"expected {bad_entry} to fail validation"
+        assert r_mac["problems"]

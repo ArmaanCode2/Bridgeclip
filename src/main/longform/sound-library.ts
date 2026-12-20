@@ -31,6 +31,8 @@ const MAX_PROBLEMS = 12
 const ENTRY_ID = /^[\w.-]{1,60}$/
 const RESERVED_NAME = /^(con|prn|aux|nul|com\d|lpt\d)$/i
 const MUSIC_EXTENSIONS = ['mp3', 'wav', 'm4a', 'ogg', 'flac']
+const activeMusicClaims = new Set<string>()
+const STALE_PLACEHOLDER_MS = 5 * 60 * 1000
 const NO_STORAGE = 'Choose the Long-form storage folder in Long-form Settings first.'
 const NO_KEY = 'Enter your Freesound key in Long-form Settings → Freesound.'
 const UNREADABLE_KEY = 'Your saved Freesound key couldn’t be unlocked on this computer. Unlock your keychain, or replace or remove it in Long-form Settings → Freesound.'
@@ -455,6 +457,21 @@ export async function addMusic(window: BrowserWindow | null): Promise<SoundLibra
           const file = record(raw)?.file
           if (typeof file === 'string') taken.add(file.toLowerCase())
         }
+        // Clear stale 0-byte placeholders left by a crashed import (never active in-process claims).
+        const now = Date.now()
+        try {
+          for (const item of readdirSync(folder, { withFileTypes: true })) {
+            if (!item.isFile() || !isAudioPath(item.name) || taken.has(item.name.toLowerCase())) continue
+            const p = join(folder, item.name)
+            if (activeMusicClaims.has(p.toLowerCase())) continue
+            try {
+              const info = lstatSync(p)
+              if (info.isFile() && !info.isSymbolicLink() && info.size === 0 && now - info.mtimeMs > STALE_PLACEHOLDER_MS) {
+                rmSync(p, { force: true })
+              }
+            } catch { /* best effort */ }
+          }
+        } catch { /* folder may be empty */ }
         for (;;) {
           const candidate = uniqueName(folder, wanted, taken)
           taken.add(candidate.toLowerCase())
@@ -465,6 +482,7 @@ export async function addMusic(window: BrowserWindow | null): Promise<SoundLibra
               try { rmSync(target, { force: true }) } catch { /* best effort */ }
               throw closeError
             }
+            activeMusicClaims.add(target.toLowerCase())
             return candidate
           } catch (error) {
             if ((error as NodeJS.ErrnoException)?.code === 'EEXIST') continue
@@ -488,8 +506,10 @@ export async function addMusic(window: BrowserWindow | null): Promise<SoundLibra
         }
       } catch (error) {
         try { rmSync(temp, { force: true }) } catch { /* best effort */ }
-        try { rmSync(target, { force: true }) } catch { /* best effort */ }
+        try { rmSync(target, { force: true }) } catch (rmError) { logger.warn('longform.sound.placeholder_cleanup_failed', errorSummary(rmError)) }
         throw new Error(`“${base}” could not be copied into the library (${(error as NodeJS.ErrnoException).code ?? 'unknown error'}).`, { cause: error })
+      } finally {
+        activeMusicClaims.delete(target.toLowerCase())
       }
       added.push({
         file: name, title: titleFromFile(name), author: '', source: '', license: 'unknown',

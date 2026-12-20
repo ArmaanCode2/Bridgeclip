@@ -651,8 +651,6 @@ async def run(config: dict) -> bool:
         video_source = os.path.abspath(video_source)
 
     banner_channel_url = config.get("banner_channel_url")
-    if banner_channel_url is not None and (not isinstance(banner_channel_url, str) or len(banner_channel_url) > 8192 or "\x00" in banner_channel_url):
-        raise ValueError("Invalid banner URL")
     request = ClippingJobRequest(
         video_url=video_source,
         workflow=config.get('workflow', 'automatic'),
@@ -811,6 +809,9 @@ def validate_config(config: object) -> dict:
         any(item not in DURATION_RANGE_IDS for item in ranges)
     ):
         raise ValueError("Invalid clip duration")
+    banner_channel_url = config.get("banner_channel_url")
+    if banner_channel_url is not None and (not isinstance(banner_channel_url, str) or len(banner_channel_url) > 8192 or "\x00" in banner_channel_url):
+        raise ValueError("Invalid banner URL")
     return config
 
 

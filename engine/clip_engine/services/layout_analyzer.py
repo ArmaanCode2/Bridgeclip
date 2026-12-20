@@ -215,6 +215,16 @@ class Box:
         y = min(max(ry, 0.0), 1.0 - h)
         return Box(x, y, w, h)
 
+    def clip(self) -> "Box":
+        """Clip box edges to [0, 1] without shifting the visible region."""
+        if not all(math.isfinite(v) for v in (self.x, self.y, self.w, self.h)):
+            return Box(0.0, 0.0, 0.0, 0.0)
+        x0 = min(max(self.x, 0.0), 1.0)
+        y0 = min(max(self.y, 0.0), 1.0)
+        x1 = min(max(self.x + max(self.w, 0.0), 0.0), 1.0)
+        y1 = min(max(self.y + max(self.h, 0.0), 0.0), 1.0)
+        return Box(x0, y0, max(0.0, x1 - x0), max(0.0, y1 - y0))
+
     def contains(self, px: float, py: float) -> bool:
         return self.x <= px <= self.x + self.w and self.y <= py <= self.y + self.h
 
@@ -1356,14 +1366,14 @@ def screen_box_excluding_cam(cam: Box) -> Box:
     """Screen region: the full frame, trimmed away from a side-mounted webcam."""
     if not all(math.isfinite(v) for v in (cam.x, cam.y, cam.w, cam.h)):
         return Box(0.0, 0.0, 1.0, 1.0)
-    cam = cam.clamp()
+    cam = cam.clip()
     # Only trim when the cam spans most of a side; corner cams overlap the
     # screen, which is normal for streams.
     if cam.w > 0.0 and cam.h > 0.8 and cam.x < 0.05:
-        box = Box(cam.x + cam.w, 0.0, max(0.0, 1.0 - cam.x - cam.w), 1.0).clamp()
+        box = Box(cam.x + cam.w, 0.0, max(0.0, 1.0 - cam.x - cam.w), 1.0).clip()
         return box if box.w >= 0.05 else Box(0.0, 0.0, 1.0, 1.0)
     if cam.w > 0.0 and cam.h > 0.8 and cam.x + cam.w > 0.95:
-        box = Box(0.0, 0.0, max(0.0, cam.x), 1.0).clamp()
+        box = Box(0.0, 0.0, max(0.0, cam.x), 1.0).clip()
         return box if box.w >= 0.05 else Box(0.0, 0.0, 1.0, 1.0)
     return Box(0.0, 0.0, 1.0, 1.0)
 

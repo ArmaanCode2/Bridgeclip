@@ -161,6 +161,7 @@ class ChatBins:
     samples: list[list[str]]
     messages: int = 0
     streamer: set[str] = field(default_factory=set)
+    users_capped: bool = False
 
 
 def _number(value: Any) -> Optional[float]:
@@ -370,11 +371,14 @@ def _collect(comments: Iterator[dict], seconds: float, streamer: set[str], shift
         if not body or body.startswith('!') or NOTICE.search(body):
             continue
         index = int(offset // BIN_SECONDS)
-        if len(bins.users[index]) < MAX_BIN_USERS and total_users < MAX_TOTAL_USERS:
-            digest = _user_digest(user_raw)
-            if digest not in bins.users[index]:
-                bins.users[index].add(digest)
-                total_users += 1
+        if len(bins.users[index]) < MAX_BIN_USERS:
+            if total_users < MAX_TOTAL_USERS:
+                digest = _user_digest(user_raw)
+                if digest not in bins.users[index]:
+                    bins.users[index].add(digest)
+                    total_users += 1
+            else:
+                bins.users_capped = True
         bins.counts[index] += 1
         if len(bins.samples[index]) < MAX_BIN_MESSAGES:
             bins.samples[index].append(body[:200])
@@ -551,6 +555,9 @@ def analyze_chat(path: str, video_url: str, video_duration: float, clips: list[t
     end = info.end if info.end is not None else info.length
     covered = (max(0.0, info.start - alignment.offset), min(video_duration, end - alignment.offset))
     stream_span = (-alignment.offset, info.length - alignment.offset)
+    if bins.users_capped:
+        logger.warning('Chat user tracking reached cap (%d entries); later bins may undercount unique chatters', MAX_TOTAL_USERS)
+        report['warning'] = report.get('warning') or 'Chat activity exceeded tracking limit; later moments may be undercounted.'
     spikes = match_spikes(find_spikes(bins, start_seconds, end_seconds, covered, stream_span), clips)
     return {'status': 'checked', **report, 'messages': bins.messages, 'spikes': spikes}
 

@@ -91,13 +91,20 @@ MAX_MEASURED_PIECES = 200
 # Bound raster allocation even when a model ignores the requested title length.
 MAX_TITLE_CHARS = 120
 MAX_BANNER_CHARS = 120
-_BANNER_STRIP = re.compile(r"[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
+_BANNER_SPACE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+_BANNER_REMOVE = re.compile(r"[\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]")
+MAX_PREVIEW_TIMEOUT_SECONDS = 7 * 86400.0
 
 
 def preview_timeout_seconds(duration_ms) -> float:
     """Scale long-source encode timeouts while staying below main's 30m + 3x worker limit."""
-    if isinstance(duration_ms, (int, float)) and not isinstance(duration_ms, bool) and math.isfinite(duration_ms) and duration_ms > 0:
-        return max(float(MEDIA_TIMEOUT_SECONDS), 1800.0 + 2.0 * (duration_ms / 1000.0))
+    if isinstance(duration_ms, (int, float)) and not isinstance(duration_ms, bool):
+        try:
+            finite = math.isfinite(duration_ms)
+        except OverflowError:
+            finite = False
+        if finite and duration_ms > 0:
+            return min(MAX_PREVIEW_TIMEOUT_SECONDS, max(float(MEDIA_TIMEOUT_SECONDS), 1800.0 + 2.0 * (duration_ms / 1000.0)))
     return float(MEDIA_TIMEOUT_SECONDS)
 # Landscape H.264 bitrates (Mbps) by output height at 30 fps, after
 # YouTube's upload recommendations; 60 fps sources get 1.5x.
@@ -345,7 +352,13 @@ class RenderingService:
     @staticmethod
     def _capture_preview_progress(cmd, duration_ms, progress, check=True):
         """Read FFmpeg's machine progress without exposing paths or stderr."""
-        if not isinstance(duration_ms, (int, float)) or isinstance(duration_ms, bool) or not math.isfinite(duration_ms) or duration_ms <= 0:
+        if not isinstance(duration_ms, (int, float)) or isinstance(duration_ms, bool):
+            raise ValueError('Invalid preview duration')
+        try:
+            valid = math.isfinite(duration_ms) and duration_ms > 0
+        except OverflowError:
+            valid = False
+        if not valid:
             raise ValueError('Invalid preview duration')
         reported = 0
         progress(0)
@@ -1128,7 +1141,7 @@ class RenderingService:
         """
         if not (request.banner_platform and request.banner_channel_url):
             return None
-        cleaned = _BANNER_STRIP.sub(" ", request.banner_channel_url)
+        cleaned = _BANNER_SPACE.sub(" ", _BANNER_REMOVE.sub("", request.banner_channel_url))
         text = " ".join(cleaned.split()).upper().strip()
         if not text:
             return None

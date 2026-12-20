@@ -348,18 +348,19 @@ export function acquireAgyRun(request: { videoId: string | null; images: number;
       if (next.at <= now) {
         const releaseLock = await acquireAgyLock(request.signal)
         if (!releaseLock) return { ok: false, reason: 'Stopped before the agy run started.', resumeAfter: null }
-        if (Date.now() < closedUntil) { releaseLock(); return { ok: false, reason: 'BridgeClip is quitting.', resumeAfter: null } }
-        // Re-read after waiting on the shared lock so concurrent gate updates/blocks are never clobbered.
-        const freshNow = Date.now()
-        const freshFile = readGate()
-        const freshNext = nextAllowed(freshFile, request.images, freshNow, limits())
-        if (freshNext.at > freshNow) {
-          releaseLock()
-          continue
-        }
-        const id = randomUUID()
-        freshFile.runs.push({ id, startedAt: new Date(freshNow).toISOString(), endedAt: null, images: request.images, videoId: request.videoId, conversationId: null, result: 'running' })
+        let id: string
         try {
+          if (Date.now() < closedUntil) { releaseLock(); return { ok: false, reason: 'BridgeClip is quitting.', resumeAfter: null } }
+          // Re-read after waiting on the shared lock so concurrent gate updates/blocks are never clobbered.
+          const freshNow = Date.now()
+          const freshFile = readGate()
+          const freshNext = nextAllowed(freshFile, request.images, freshNow, limits())
+          if (freshNext.at > freshNow) {
+            releaseLock()
+            continue
+          }
+          id = randomUUID()
+          freshFile.runs.push({ id, startedAt: new Date(freshNow).toISOString(), endedAt: null, images: request.images, videoId: request.videoId, conversationId: null, result: 'running' })
           writeGate(freshFile)
         } catch (error) {
           releaseLock()

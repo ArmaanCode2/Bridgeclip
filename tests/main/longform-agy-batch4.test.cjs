@@ -134,6 +134,25 @@ test('BUG-022: findAgyLimit ignores USER_INPUT/tool output prose and returns the
     assert.equal(found.limited, true)
     assert.equal(found.resetAt, '2026-12-25T10:00:00.000Z')
 
+    // Mixed stdout JSON + plain-text AGY_ERROR stderr must still catch the quota limit.
+    const mixed = [
+      JSON.stringify({ conversation_id: CID, status: 'ERROR', error: 'request failed' }),
+      'AGY_ERROR: RESOURCE_EXHAUSTED: quota will reset after 30m'
+    ].join('\n')
+    const mixedFound = app.findAgyLimit(mixed, Date.parse('2026-12-20T12:00:00Z'))
+    assert.equal(mixedFound.limited, true)
+    assert.equal(mixedFound.resetAt, '2026-12-20T12:30:00.000Z')
+
+    // Generic status: 'ERROR' with RESOURCE_EXHAUSTED message must not be suppressed,
+    // and an already-past resetAt must NOT carry forward onto a fresh reset-less 429.
+    const staleThenGeneric = [
+      JSON.stringify({ error: { code: 429, status: 'RESOURCE_EXHAUSTED', details: [{ metadata: { quotaResetTimeStamp: '2020-01-01T00:00:00Z' } }] } }),
+      JSON.stringify({ event: 'error', status: 'ERROR', message: 'RESOURCE_EXHAUSTED: capacity exceeded' })
+    ].join('\n')
+    const genericFound = app.findAgyLimit(staleThenGeneric, Date.parse('2026-12-20T12:00:00Z'))
+    assert.equal(genericFound.limited, true)
+    assert.equal(genericFound.resetAt, null, 'past resetAt must not carry forward onto fresh 429')
+
     assert.equal(app.parseDuration('1d2h'), (26 * 60 * 60) * 1000)
   } finally {
     try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }) } catch { cleanup() }
@@ -186,6 +205,7 @@ setTimeout(() => {
     assert.equal((await slow).ok, false)
     assert.equal(app.agyPlanActive(), false)
   } finally {
+    await new Promise((r) => setTimeout(r, 150))
     try { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }) } catch { cleanup() }
   }
 })

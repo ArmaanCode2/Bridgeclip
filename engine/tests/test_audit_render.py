@@ -315,6 +315,17 @@ def test_banner_overlay_is_bounded_and_normalized(tmp_path):
     assert single is not None and multi is not None
     assert multi[2] <= single[2] + 4
 
+    # Zero-width/bidi format chars must be removed (not turned into spaces widening text).
+    zw = banner("https://example.com/@my\u200bchannel")
+    plain = banner("https://example.com/@mychannel")
+    assert zw is not None and plain is not None
+    assert zw[1] == plain[1]
+
+    # Huge duration_ms must not raise OverflowError in preview_timeout_seconds.
+    from clip_engine.services.rendering_service import preview_timeout_seconds
+    assert preview_timeout_seconds(10**400) == 7200.0
+    assert preview_timeout_seconds(1e308) == 7 * 86400.0
+
 
 def test_one_word_title_is_drawn_once(tmp_path):
     # BUG-110: a one-word title was padded to two words by repeating it.

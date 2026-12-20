@@ -288,7 +288,7 @@ async function rollBack(videoFolder: string, journal: Journal): Promise<void> {
   if (hasPrevious && !landsInside(previous, videoFolder)) throw new Error('The saved previous style path goes through a link.')
   const movedAside = join(videoFolder, '.work', `style-incoming-${journal.stamp}-${randomUUID().slice(0, 6)}`)
   if (hasTarget && !landsInside(movedAside, videoFolder)) throw new Error('The video style backup path goes through a link.')
-  if (hasTarget) await rename(target, movedAside)
+  if (hasTarget && (hasPrevious || journal.hadPrevious === false)) await rename(target, movedAside)
   if (hasPrevious) await rename(previous, target)
   else if (journal.hadPrevious === false) await removeQuietly(movedAside)
 }
@@ -345,7 +345,7 @@ export async function applyStyleToVideo(name: unknown, videoId: unknown): Promis
       try {
         await rename(incoming, target)
       } catch (error) {
-        if (existsSync(previous) && !existsSync(target)) {
+        if (entryExists(previous) && !entryExists(target)) {
           try { await rename(previous, target) } catch (undo) {
             logger.warn('longform.apply_style.undo_failed', errorSummary(undo))
             throw new Error('The style couldn’t be swapped in, and the old copy couldn’t be put back yet (a file is held by another program). Restart BridgeClip: it puts the old copy back.')
@@ -407,7 +407,7 @@ export function recoverStyleApplies(): void {
             logger.warn('longform.apply_style.recover_skipped_corrupt_project', { stamp: journal.stamp })
             continue
           }
-          if (project?.styleApplied !== journal.stamp || !entryExists(join(video.folder, 'style'))) {
+          if (project?.styleApplied !== journal.stamp) {
             const previous = join(work, 'previous', `style-${journal.stamp}`)
             const target = join(video.folder, 'style')
             if (entryExists(previous)) {

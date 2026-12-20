@@ -16,8 +16,11 @@ const SIGN_IN_HOSTS: Record<AssistantCliProviderId, readonly string[]> = {
   codex: ['auth.openai.com', 'chatgpt.com']
 }
 
+const ANSI_ESCAPE = new RegExp(`${String.fromCharCode(0x1b)}\\[[0-9;]*[A-Za-z]`, 'g')
+
 function findSignInUrl(provider: AssistantCliProviderId, output: string): { url: string; complete: boolean } | null {
-  for (const match of output.matchAll(/https:\/\/[^\s"'<>]+(?=([\s"'<>]|$))/g)) {
+  const clean = output.replace(ANSI_ESCAPE, '')
+  for (const match of clean.matchAll(/https:\/\/[^\s"'<>]+(?=([\s"'<>]|$))/g)) {
     try {
       const url = new URL(match[0])
       if (url.protocol === 'https:' && !url.username && !url.password && SIGN_IN_HOSTS[provider].includes(url.hostname)) {
@@ -93,9 +96,10 @@ export class SignInManager {
       }
       return this.state(provider)
     }
-    let output = ''
     const outDecoder = new StringDecoder('utf8')
     const errDecoder = new StringDecoder('utf8')
+    let outBuf = ''
+    let errBuf = ''
     const timer = setTimeout(() => {
       if (this.active.get(provider) !== entry) return
       this.update(provider, { status: 'failed', message: 'Sign-in timed out. Try again.' })
@@ -104,24 +108,38 @@ export class SignInManager {
     entry.run = run
     entry.timer = timer
     this.update(provider, { status: 'waiting', url: null, acceptsCode: false, message: 'Finish signing in in your browser.' })
-    const onData = (decoder: StringDecoder) => (chunk: Buffer): void => {
-      if (this.active.get(provider) !== entry) return
-      output = (output + decoder.write(chunk)).slice(-OUTPUT_LIMIT)
+    const scanStream = (text: string, allowIncomplete: boolean): void => {
       if (!entry.capturedUrlComplete) {
-        const found = findSignInUrl(provider, output)
-        if (found) {
+        const found = findSignInUrl(provider, text)
+        if (found && (found.complete || allowIncomplete)) {
           entry.capturedUrl = found.url
           entry.capturedUrlComplete = found.complete
         }
       }
-      if (provider === 'claude' && /paste code/i.test(output)) entry.acceptsCode = true
+      if (provider === 'claude' && /paste code/i.test(text)) entry.acceptsCode = true
       const current = this.state(provider)
       if (current.status === 'waiting' && (entry.capturedUrl !== current.url || entry.acceptsCode !== current.acceptsCode)) {
         this.update(provider, { url: entry.capturedUrl, acceptsCode: entry.acceptsCode })
       }
     }
-    run.child.stdout?.on('data', onData(outDecoder))
-    run.child.stderr?.on('data', onData(errDecoder))
+    const watch = (stream: NodeJS.ReadableStream | null, decoder: StringDecoder, isOut: boolean): void => {
+      stream?.on('data', (chunk: Buffer) => {
+        if (this.active.get(provider) !== entry) return
+        const next = ((isOut ? outBuf : errBuf) + decoder.write(chunk)).slice(-OUTPUT_LIMIT)
+        if (isOut) outBuf = next
+        else errBuf = next
+        scanStream(next, false)
+      })
+      stream?.on('end', () => {
+        if (this.active.get(provider) !== entry) return
+        const next = ((isOut ? outBuf : errBuf) + decoder.end()).slice(-OUTPUT_LIMIT)
+        if (isOut) outBuf = next
+        else errBuf = next
+        scanStream(next, true)
+      })
+    }
+    watch(run.child.stdout, outDecoder, true)
+    watch(run.child.stderr, errDecoder, false)
     run.child.stdin?.on('error', () => {})
     void run.exited.then(({ code }) => {
       clearTimeout(timer)
@@ -132,7 +150,7 @@ export class SignInManager {
         this.update(provider, { status: 'succeeded', acceptsCode: false, message: 'Signed in.' })
         this.onSignedIn(provider)
       } else {
-        const tail = output.replace(/https:\/\/\S+/g, '').trim().split('\n').filter(Boolean).slice(-2).join(' ').slice(0, 300)
+        const tail = `${outBuf}\n${errBuf}`.replace(/https:\/\/\S+/g, '').trim().split('\n').filter(Boolean).slice(-2).join(' ').slice(0, 300)
         this.update(provider, { status: 'failed', acceptsCode: false, message: tail ? `Sign-in didn’t finish: ${tail}` : 'Sign-in didn’t finish. Try again.' })
       }
     })

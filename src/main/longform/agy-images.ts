@@ -89,6 +89,9 @@ function insideVideo(videoFolder: string, given: string, what: string): string {
   if (!text || isAbsolute(text) || /^[A-Za-z]:/.test(text) || text.includes('\0')) {
     throw new AssistantToolError(`${what} must be a path relative to the video folder, like assets/raw/bg-1.png.`)
   }
+  if (text.split('/').some((seg) => seg === '..' || /^\.\.[. ]+$/.test(seg))) {
+    throw new AssistantToolError(`${what} (${given}) is outside the video folder. Use a path inside it.`)
+  }
   const full = resolve(videoFolder, text)
   const rel = relative(videoFolder, full)
   if (rel === '' || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
@@ -342,6 +345,9 @@ export async function makeImages(context: ImagesContext, requests: ImageRequest[
   // 1. The account.
   const before = await checkAgy()
   if (!before.email) {
+    if (before.installed && before.detail?.includes('busy')) {
+      return failure(before.detail, 'Wait for the current agy run to finish, then try again.')
+    }
     return failure(
       before.installed ? 'agy is not signed in. The user signs in under Long-form Settings → Accounts.' : 'agy is not installed. The user installs it, then signs in under Long-form Settings → Accounts.',
       'Stop and write blocked in your log with this reason. Do not try again.'

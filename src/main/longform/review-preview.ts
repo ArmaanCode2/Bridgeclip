@@ -55,7 +55,10 @@ interface PendingOpen {
   videoId: string
   controller: AbortController
   server: CliRun | null
+  view: WebContentsView | null
+  window: BrowserWindow
   stopped: boolean
+  viewClosed: boolean
 }
 
 let current: Review | null = null
@@ -212,9 +215,17 @@ function scheduleReload(): void {
   }, RELOAD_QUIET_MS)
 }
 
+function closePendingView(entry: PendingOpen): void {
+  if (!entry.view || entry.viewClosed) return
+  entry.viewClosed = true
+  try { if (!entry.window.isDestroyed()) entry.window.contentView.removeChildView(entry.view) } catch { /* closing */ }
+  try { entry.view.webContents.close() } catch { /* closed */ }
+}
+
 function abortPending(entry: PendingOpen | null): void {
   if (!entry) return
   if (!entry.controller.signal.aborted) entry.controller.abort()
+  closePendingView(entry)
   if (entry.server && !entry.stopped) {
     entry.stopped = true
     entry.server.stop()
@@ -237,7 +248,7 @@ export function openReview(id: unknown, rawChapter: unknown): Promise<ReviewSess
     stopReview()
     const folder = chapterSource(freshVideo.folder, chapter)
     if (!folder) throw new Error(`This chapter has no HyperFrames project yet (video/${chapter}/index.html). Run the chapter first.`)
-    const entry: PendingOpen = { gen: ++openGen, videoId: freshVideo.id, controller: new AbortController(), server: null, stopped: false }
+    const entry: PendingOpen = { gen: ++openGen, videoId: freshVideo.id, controller: new AbortController(), server: null, view: null, window, stopped: false, viewClosed: false }
     pending = entry
     const cancelIfWindowGone = (): void => abortPending(entry)
     const onStartNav = (details: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>): void => {
@@ -278,6 +289,7 @@ export function openReview(id: unknown, rawChapter: unknown): Promise<ReviewSess
       await waitForPlayer(origin, server, () => output, entry.controller.signal)
       checkActive()
       view = createView(window, origin)
+      entry.view = view
       await view.webContents.loadURL(`${origin}/`)
       checkActive()
       let review: Review | null = null
@@ -297,10 +309,7 @@ export function openReview(id: unknown, rawChapter: unknown): Promise<ReviewSess
     } catch (error) {
       if (!committed) {
         detachView?.()
-        if (view) {
-          try { if (!window.isDestroyed()) window.contentView.removeChildView(view) } catch { /* closing */ }
-          try { view.webContents.close() } catch { /* closed */ }
-        }
+        closePendingView(entry)
         if (server && !entry.stopped) {
           entry.stopped = true
           server.stop()

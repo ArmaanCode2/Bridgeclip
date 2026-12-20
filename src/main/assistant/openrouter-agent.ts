@@ -230,11 +230,11 @@ export async function runOpenRouterTurn(options: OpenRouterTurnOptions): Promise
     for (let step = 0; step < MAX_STEPS; step++) {
       const { text, calls, lengthStop } = await complete(scoped, messages, wroteText)
       if (text) wroteText = true
+      if (lengthStop) {
+        return 'The reply hit the output limit before finishing. Try again or choose another model.'
+      }
       if (calls.length === 0) {
-        if (wroteText) return null
-        return lengthStop
-          ? 'The reply hit the output limit before producing an answer. Try again or choose another model.'
-          : 'The model ended without replying. Try again or choose another model.'
+        return wroteText ? null : 'The model ended without replying. Try again or choose another model.'
       }
       const toolCalls = calls.map((call, index) => ({
         id: call.id || `call_${step}_${index}`,

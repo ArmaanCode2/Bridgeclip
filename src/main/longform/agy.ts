@@ -199,7 +199,8 @@ export async function signInAgy(): Promise<AgyAccountAction> {
     }
     return action
   }
-  let output = ''
+  let outBuf = ''
+  let errBuf = ''
   const outDecoder = new StringDecoder('utf8')
   const errDecoder = new StringDecoder('utf8')
   const timer = setTimeout(() => {
@@ -209,11 +210,12 @@ export async function signInAgy(): Promise<AgyAccountAction> {
   }, SIGN_IN_TIMEOUT_MS)
   entry.run = run
   entry.timer = timer
-  const onData = (decoder: StringDecoder) => (chunk: Buffer): void => {
-    if (signIn !== entry) return
-    output = (output + decoder.write(chunk)).slice(-OUTPUT_LIMIT)
+  const ansiEscape = new RegExp(`${String.fromCharCode(0x1b)}\\[[0-9;]*[A-Za-z]`, 'g')
+  const scanUrl = (raw: string, allowIncomplete: boolean): void => {
     if (signInUrlComplete) return
-    for (const match of output.matchAll(/https:\/\/[^\s"'<>]+(?=([\s"'<>]|$))/g)) {
+    const clean = raw.replace(ansiEscape, '')
+    for (const match of clean.matchAll(/https:\/\/[^\s"'<>]+(?=([\s"'<>]|$))/g)) {
+      if (!match[1] && !allowIncomplete) continue
       try {
         const url = new URL(match[0])
         if (url.protocol === 'https:' && !url.username && !url.password && url.hostname === 'accounts.google.com') {
@@ -224,8 +226,24 @@ export async function signInAgy(): Promise<AgyAccountAction> {
       } catch { /* not a URL */ }
     }
   }
-  run.child.stdout?.on('data', onData(outDecoder))
-  run.child.stderr?.on('data', onData(errDecoder))
+  const watch = (stream: NodeJS.ReadableStream | null, decoder: StringDecoder, isOut: boolean): void => {
+    stream?.on('data', (chunk: Buffer) => {
+      if (signIn !== entry) return
+      const next = ((isOut ? outBuf : errBuf) + decoder.write(chunk)).slice(-OUTPUT_LIMIT)
+      if (isOut) outBuf = next
+      else errBuf = next
+      scanUrl(next, false)
+    })
+    stream?.on('end', () => {
+      if (signIn !== entry) return
+      const next = ((isOut ? outBuf : errBuf) + decoder.end()).slice(-OUTPUT_LIMIT)
+      if (isOut) outBuf = next
+      else errBuf = next
+      scanUrl(next, true)
+    })
+  }
+  watch(run.child.stdout, outDecoder, true)
+  watch(run.child.stderr, errDecoder, false)
   run.child.stdin?.on('error', () => {})
   void run.exited.then(async ({ code }) => {
     clearTimeout(timer)

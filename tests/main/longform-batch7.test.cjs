@@ -114,6 +114,15 @@ test('BUG-035: applyStyleToVideo rolls back new style when no previous style exi
     fs.writeFileSync(path.join(videoDir, '.work', 'apply-style.json'), JSON.stringify({ stamp: '2026-11-23T10-00-00-000Z', style: 'newlook', hadPrevious: false }))
     app.recoverStyleApplies()
     assert.equal(fs.existsSync(path.join(videoDir, 'style')), false, 'orphaned first-ever style/ must be moved aside')
+
+    // When project.styleApplied === journal.stamp and style/ is missing, recovery must NOT resurrect an older style.
+    fs.mkdirSync(path.join(videoDir, '.work', 'previous', 'style-2026-11-23T10-00-00-000Z'), { recursive: true })
+    fs.writeFileSync(path.join(videoDir, '.work', 'previous', 'style-2026-11-23T10-00-00-000Z', 'style.json'), JSON.stringify({ title: 'Stale Old' }))
+    fs.writeFileSync(path.join(videoDir, 'project.json'), JSON.stringify({ ...proj, styleApplied: '2026-11-23T10-00-00-000Z' }, null, 2))
+    fs.writeFileSync(path.join(videoDir, '.work', 'apply-style.json'), JSON.stringify({ stamp: '2026-11-23T10-00-00-000Z', style: 'newlook', hadPrevious: true }))
+    app.recoverStyleApplies()
+    assert.equal(fs.existsSync(path.join(videoDir, 'style')), false, 'matching styleApplied stamp must not restore old style/')
+    assert.equal(fs.existsSync(path.join(videoDir, '.work', 'apply-style.json')), false)
   } finally {
     if (before.root === undefined) delete process.env.ARMAAN_LONGFORM_ROOT
     else process.env.ARMAAN_LONGFORM_ROOT = before.root
@@ -187,6 +196,28 @@ test('BUG-035: setVideoVoiceFiles preserves existing voice on invalid pick and r
 
     const workDir = path.join(videoDir, '.work')
     assert.deepEqual(fs.existsSync(workDir) ? fs.readdirSync(workDir) : [], [], 'backup folder cleaned up')
+
+    // If rollback itself fails after partial removal, backup folder must be preserved (never silently deleted).
+    const failRestore = { on: true }
+    const appRestoreFail = loadMain(`export { setVideoVoiceFiles } from './src/main/longform/voices'`, {
+      electron,
+      './settings': { loadLongformSettings: () => ({ storageFolder: storage }) },
+      'fs/promises': {
+        ...realFsp,
+        rm: async (...args) => {
+          if (path.basename(args[0]) === 'ref.txt') throw Object.assign(new Error('EIO'), { code: 'EIO' })
+          return realFsp.rm(...args)
+        },
+        rename: async (...args) => {
+          if (failRestore.on && String(args[0]).endsWith('.restore')) throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' })
+          return realFsp.rename(...args)
+        }
+      }
+    })
+    await assert.rejects(() => appRestoreFail.setVideoVoiceFiles(videoDir, null), /EIO/)
+    const leftBackups = fs.existsSync(workDir) ? fs.readdirSync(workDir).filter((n) => n.startsWith('voice-backup-')) : []
+    assert.equal(leftBackups.length, 1, 'failed rollback must keep voice-backup-* so user files are not lost')
+    assert.equal(fs.readFileSync(path.join(workDir, leftBackups[0], 'ref.wav'), 'utf8'), 'OLD-WAV')
   } finally {
     if (before.root === undefined) delete process.env.ARMAAN_LONGFORM_ROOT
     else process.env.ARMAAN_LONGFORM_ROOT = before.root

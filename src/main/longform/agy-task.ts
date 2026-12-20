@@ -174,7 +174,12 @@ export async function runAgyTask(context: TaskContext): Promise<TaskOutcome> {
   if (!cli) return outcome('blocked', 'The Antigravity CLI (agy) is not installed. Install it, then sign in under Long-form Settings → Accounts.')
   if (!(await agyIdle(context.signal))) return interruptedOutcome(context)
   const status = await checkAgy()
-  if (!status.email) return outcome('blocked', 'agy is not signed in. Sign in under Long-form Settings → Accounts.')
+  if (!status.email) {
+    if (status.installed && status.detail?.includes('busy')) {
+      return outcome('interrupted', status.detail)
+    }
+    return outcome('blocked', 'agy is not signed in. Sign in under Long-form Settings → Accounts.')
+  }
   const email = status.email
   const account = accountLabel(email) ?? email
   context.onAccount(account)

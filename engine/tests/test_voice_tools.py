@@ -165,3 +165,15 @@ def test_read_wav_rejects_bad_headers_tiny_resample_and_resamples_in_blocks(tmp_
     t_out3 = np.arange(len(out3), dtype=np.float64) / 16000.0
     expected3 = 0.5 * np.sin(2 * np.pi * 1000.0 * t_out3)
     assert np.max(np.abs(out3[1000:-1000] - expected3[1000:-1000])) < 0.01
+
+    # Anti-aliasing check: 10 kHz sine at 48 kHz must be attenuated when downsampling to 16 kHz.
+    sig_alias = (0.5 * np.sin(2 * np.pi * 10000.0 * (np.arange(48000, dtype=np.float64) / 48000.0)) * 32767.0).astype("<i2").tobytes()
+    p_alias = tmp_path / "alias.wav"
+    p_alias.write_bytes(make_wav_bytes(rate=48000, frames=sig_alias))
+    out_alias = voice_tools.read_wav(str(p_alias), rate=16000)
+    assert float(np.max(np.abs(out_alias[1000:-1000]))) < 0.01
+
+    # Invalid target rates (tiny, bool, nan) must fail cleanly instead of allocating huge tap matrices.
+    for bad_rate in (1, True, float("nan")):
+        with pytest.raises(SystemExit):
+            voice_tools.read_wav(str(p_alias), rate=bad_rate)

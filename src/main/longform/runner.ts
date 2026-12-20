@@ -1499,11 +1499,14 @@ export async function stopPhase(id: unknown, phaseId: unknown): Promise<VideoDet
       changed()
     }
   } else if (clearTimer(video.id, def.id)) {
-    await updateProject(video, (file) => {
-      Object.assign(phaseState(file, def.id), { status: 'interrupted', reason: 'Stopped waiting for the reset. Continue when you’re ready.', resumeAfter: null })
-    })
-    logActivity(video, def.id, 'stopped', { provider: providerOf(project, def, null), detail: 'Stopped waiting for the reset.' })
-    pump()
+    try {
+      await updateProject(video, (file) => {
+        Object.assign(phaseState(file, def.id), { status: 'interrupted', reason: 'Stopped waiting for the reset. Continue when you’re ready.', resumeAfter: null })
+      })
+      logActivity(video, def.id, 'stopped', { provider: providerOf(project, def, null), detail: 'Stopped waiting for the reset.' })
+    } finally {
+      pump()
+    }
   } else {
     throw new Error('This phase isn’t running.')
   }

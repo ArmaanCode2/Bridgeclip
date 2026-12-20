@@ -258,16 +258,27 @@ function nativeResolve(target: string): string {
 }
 
 function canonicalStyleRelative(styleFolder: string, outFile: string): string {
-  const parts: string[] = []
-  for (const raw of relative(nativeResolve(styleFolder), nativeResolve(outFile)).replace(/\\/g, '/').split('/')) {
-    const trimmed = raw.replace(/[. ]+$/, '')
-    if (!trimmed) {
-      if (raw.startsWith('..')) parts.pop()
+  const rawParts = relative(nativeResolve(styleFolder), nativeResolve(outFile)).replace(/\\/g, '/').split('/')
+  const unpopped: string[] = []
+  const popped: string[] = []
+  for (const raw of rawParts) {
+    if (raw === '..' || /^\.\. +$/.test(raw)) {
+      popped.pop()
+      unpopped.push(raw)
       continue
     }
-    parts.push(trimmed)
+    const trimmed = raw.replace(/[. ]+$/, '')
+    if (!trimmed) {
+      if (raw && !/^\.+$/.test(raw) && !/^\. +$/.test(raw)) unpopped.push(raw)
+      continue
+    }
+    unpopped.push(trimmed)
+    popped.push(trimmed)
   }
-  return parts.join('/')
+  const unpoppedPath = unpopped.join('/')
+  const poppedPath = popped.join('/')
+  if (STYLE_OWN.test(unpoppedPath)) return unpoppedPath
+  return poppedPath
 }
 
 function styleHandler(context: StyleToolsContext, calls: StyleCalls): McpSessionHandler {

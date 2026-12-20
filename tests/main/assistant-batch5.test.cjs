@@ -89,23 +89,40 @@ test('BUG-018: openrouter-agent ignores headers and keep-alives for onActivity, 
     })
     assert.ok(receivedSignal instanceof AbortSignal, 'callTool must receive scoped AbortSignal')
 
-    // Non-integer tool_calls indexes (NaN / 1.5 / -1 / 16) must error instead of silently dropping.
-    for (const badIndex of [null, 1.5, -1, 16, '0']) {
-      if (badIndex === null) continue
+    // Non-integer / invalid tool_calls indexes (null / NaN / 1.5 / -1 / 16 / "0") must error instead of silently dropping.
+    for (const rawIndex of ['null', '1.5', '-1', '16', '"0"']) {
       const badRes = await app.runOpenRouterTurn({
         apiKey: 'k', model: 'm', systemPrompt: 's', history: [], prompt: 'hi',
         tools: [{ name: 't', description: 'd', parameters: { type: 'object' } }],
         signal: new AbortController().signal,
         fetch: async () => sseResponse([
-          `data: {"choices":[{"delta":{"tool_calls":[{"index":${JSON.stringify(badIndex)},"id":"c1","function":{"name":"t","arguments":"{}"}}]}}]}\n\n`,
+          `data: {"choices":[{"delta":{"tool_calls":[{"index":${rawIndex},"id":"c1","function":{"name":"t","arguments":"{}"}}]}}]}\n\n`,
           'data: [DONE]\n\n'
         ]),
         onText: () => {},
         onActivity: () => {},
         callTool: async () => ({ text: 'ok' })
       })
-      assert.ok(typeof badRes === 'string' && badRes.length > 0, `expected error for index=${JSON.stringify(badIndex)}`)
+      assert.ok(typeof badRes === 'string' && badRes.length > 0, `expected error for index=${rawIndex}`)
     }
+
+    // finish_reason:length with a truncated tool call must return an error instead of executing the tool.
+    let toolRan = false
+    const truncToolErr = await app.runOpenRouterTurn({
+      apiKey: 'k', model: 'm', systemPrompt: 's', history: [], prompt: 'hi',
+      tools: [{ name: 't', description: 'd', parameters: { type: 'object' } }],
+      signal: new AbortController().signal,
+      fetch: async () => sseResponse([
+        'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"t","arguments":""}}]}}]}\n\n',
+        'data: {"choices":[{"delta":{},"finish_reason":"length"}]}\n\n',
+        'data: [DONE]\n\n'
+      ]),
+      onText: () => {},
+      onActivity: () => {},
+      callTool: async () => { toolRan = true; return { text: 'ok' } }
+    })
+    assert.equal(toolRan, false, 'truncated tool call must never run')
+    assert.match(truncToolErr, /output limit/i)
   } finally {
     cleanup()
   }
@@ -159,10 +176,13 @@ test('BUG-019: SignInManager serializes concurrent start, uses homedir, keeps fi
     assert.equal(spawned.length, 1, 'concurrent start() must spawn only once')
     assert.equal(spawned[0].cwd, os.homedir())
 
+    // Split OAuth URL must NOT be exposed before its delimiter arrives, and stderr interleaving must NOT corrupt it.
     spawned[0].child.stdout.emit('data', Buffer.from('Visit https://claude.ai/log'))
-    assert.equal(mgr.state('claude').url, 'https://claude.ai/log')
-    spawned[0].child.stdout.emit('data', Buffer.from('in?a=1\nPaste code\n'))
-    assert.equal(mgr.state('claude').url, 'https://claude.ai/login?a=1', 'split OAuth URL must complete across chunks')
+    assert.equal(mgr.state('claude').url, null, 'incomplete URL must not be published before delimiter')
+    spawned[0].child.stderr.emit('data', Buffer.from('warning: keyring\n'))
+    assert.equal(mgr.state('claude').url, null, 'stderr line must not prematurely terminate stdout URL')
+    spawned[0].child.stdout.emit('data', Buffer.from('in?a=1\x1b[0m\nPaste code\n'))
+    assert.equal(mgr.state('claude').url, 'https://claude.ai/login?a=1', 'split OAuth URL must complete cleanly across chunks and strip ANSI')
     spawned[0].child.stdout.emit('data', Buffer.from('https://claude.ai/other\n'))
     assert.equal(mgr.state('claude').url, 'https://claude.ai/login?a=1', 'completed first URL stays locked')
     spawned[0].child.stdout.emit('data', Buffer.alloc(40 * 1024, 'x'))
@@ -218,6 +238,9 @@ test('BUG-019: signInAgy serializes concurrent start, keeps first URL past 32KB,
     assert.equal(spawned.length, 1, 'concurrent signInAgy() must spawn only once')
 
     spawned[0].child.stdout.emit('data', Buffer.from('Open https://accounts.google.com/o/oauth2/'))
+    assert.equal(await app.openAgySignInPage(), false, 'incomplete agy URL must not open prematurely')
+    spawned[0].child.stderr.emit('data', Buffer.from('keyring notice\n'))
+    assert.equal(await app.openAgySignInPage(), false, 'stderr interleaving must not corrupt stdout URL')
     spawned[0].child.stdout.emit('data', Buffer.from('v2/auth?client=1\n'))
     spawned[0].child.stdout.emit('data', Buffer.alloc(40 * 1024, 'y'))
     assert.equal(await app.openAgySignInPage(), true)
