@@ -438,6 +438,19 @@ class TestGeometry:
         # Fractional bounds[0] stays inward.
         _, _, x_frac, _ = screen_crop(Box(101.5 / 1920, 0, 0.9, 1), None, 1920, 1080, 1080, 960, avoid=Box(0.55, 0, 0.45, 1))
         assert x_frac >= 101.5
+        # Symmetric right-slide edge: ax0 - w is between bounds[0] and even_ceil_coord(bounds[0]), must not slide right into ax0.
+        w_rs, h_rs, x_rs, y_rs = screen_crop(Box(100.5 / 1200, 0, 1000 / 1200, 1), None, 1200, 500, 900, 500, avoid=Box(1019 / 1200, 0, 0.1, 1))
+        ax0_rs = (1019 / 1200 - 0.1 * 0.15) * 1200
+        assert x_rs >= 100.5 and x_rs + w_rs <= ax0_rs and y_rs >= 0 and y_rs + h_rs <= 500
+        # Extreme aspect ratio: narrow y clamp never exceeds bounds[1] + bh / src_h.
+        w_ex, h_ex, x_ex, y_ex = screen_crop(Box(0, 0.5 / 501, 1, 500.5 / 501), None, 3000, 501, 2250, 500, avoid=Box((2250 - 0.5 + 90) / 3000, 0, 0.2, 1))
+        assert y_ex >= 0 and y_ex + h_ex <= 501 and x_ex >= 0 and x_ex + w_ex <= 3000
+        # Vertical fallback keeps fractional bounds[0] and ay1 inward.
+        w_vf, h_vf, x_vf, y_vf = screen_crop(Box(100.5 / 1920, 0, 1000 / 1920, 1.0), None, 1920, 1080, 1080, 960, avoid=Box(0.25, 0.02, 0.50, 0.30))
+        ay1_vf = (0.32 + 0.30 * 0.15) * 1080
+        assert y_vf >= ay1_vf and x_vf >= 100.5 and y_vf + h_vf <= 1080
+        w_vf2, h_vf2, x_vf2, y_vf2 = screen_crop(Box(100.5 / 1920, 0, 1000 / 1920, 1.0), Box(101 / 1920, 0.1, 0.1, 0.1), 1920, 1080, 1080, 960, avoid=Box(0.25, 0.65, 0.40, 0.30))
+        assert x_vf2 >= 100.5 and y_vf2 >= 0 and x_vf2 + w_vf2 <= 1100.5 and y_vf2 + h_vf2 <= 1080
 
 
 def mixed_plan() -> ClipLayoutPlan:

@@ -11,6 +11,7 @@ function makeImageHarness(opts = {}) {
   const { electron } = fakeElectron(dir)
   const gateCalls = []
   const finishes = []
+  const cancels = []
   const spawned = []
   const runReports = []
   const videoFolder = path.join(dir, 'video')
@@ -38,10 +39,12 @@ function makeImageHarness(opts = {}) {
         if (opts.pauseOnCall === gateCalls.length) {
           return { ok: false, reason: 'Paused by gate.', resumeAfter: '2026-12-22T00:00:00.000Z' }
         }
+        if (opts.onAcquire) opts.onAcquire(gateCalls.length, input)
         return {
           ok: true,
           ticket: {
-            finish: (outcome) => finishes.push(outcome)
+            finish: (outcome) => finishes.push(outcome),
+            cancel: () => cancels.push(gateCalls.length)
           }
         }
       },
@@ -90,7 +93,7 @@ function makeImageHarness(opts = {}) {
     agyRunLimitMs: 60_000,
     onAgyRun: (entry) => runReports.push(entry)
   }
-  return { mod, context, videoFolder, gateCalls, finishes, spawned, runReports, cleanup }
+  return { mod, context, videoFolder, gateCalls, finishes, cancels, spawned, runReports, cleanup }
 }
 
 function makeRequests(videoFolder, count, promptLen = 4000, quoteHeavy = false) {
@@ -208,5 +211,62 @@ test('makeImages completes multi-sub-batch done runs with distinct settings and 
     assert.equal(logArgs.size, harness.spawned.length)
   } finally {
     harness.cleanup()
+  }
+})
+
+test('makeImages cancels ticket instead of recording an error when deadline expires during sub-batch gate wait and keeps output.error on partial failure', async () => {
+  const realNow = Date.now
+  let fakeNow = realNow()
+  const harness = makeImageHarness({
+    onAcquire: (callNum) => {
+      if (callNum === 2) fakeNow += 120_000
+    },
+    conversationFolder: (id, baseDir) => {
+      if (id !== 'conv-1') return null
+      const folder = path.join(baseDir, 'conv-1')
+      fs.mkdirSync(folder, { recursive: true })
+      const png = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), Buffer.alloc(2500, 1)])
+      for (const name of ['img-1.png', 'img-2.png', 'img-3.png']) fs.writeFileSync(path.join(folder, name), png)
+      return folder
+    }
+  })
+  Date.now = () => fakeNow
+  const origPlatform = Object.getOwnPropertyDescriptor(process, 'platform')
+  Object.defineProperty(process, 'platform', { value: 'win32' })
+  try {
+    const reqs = makeRequests(harness.videoFolder, 6, 4000, true)
+    const result = await harness.mod.makeImages(harness.context, reqs)
+    assert.equal(result.status, 'partial')
+    assert.equal(harness.gateCalls.length, 2)
+    assert.ok(harness.gateCalls[1].maxWaitMs <= 60_000)
+    assert.equal(harness.finishes.length, 1, 'sub-batch 2 must cancel instead of calling finish(error)')
+    assert.deepEqual(harness.cancels, [2])
+  } finally {
+    Date.now = realNow
+    Object.defineProperty(process, 'platform', origPlatform)
+    harness.cleanup()
+  }
+
+  const partial = makeImageHarness({
+    onRun: (idx, _args, conv) => idx === 1
+      ? { conversationId: conv, status: 'done', tokens: 1, error: null }
+      : { conversationId: conv, status: 'error', tokens: 1, error: 'upstream backend crashed' },
+    conversationFolder: (id, baseDir) => {
+      if (id !== 'conv-1') return null
+      const folder = path.join(baseDir, 'conv-1')
+      fs.mkdirSync(folder, { recursive: true })
+      const png = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), Buffer.alloc(2500, 1)])
+      for (const name of ['img-1.png', 'img-2.png', 'img-3.png']) fs.writeFileSync(path.join(folder, name), png)
+      return folder
+    }
+  })
+  Object.defineProperty(process, 'platform', { value: 'win32' })
+  try {
+    const result = await partial.mod.makeImages(partial.context, makeRequests(partial.videoFolder, 6, 4000, true))
+    assert.equal(result.status, 'partial')
+    assert.match(result.reason, /upstream backend crashed/)
+  } finally {
+    Object.defineProperty(process, 'platform', origPlatform)
+    partial.cleanup()
   }
 })

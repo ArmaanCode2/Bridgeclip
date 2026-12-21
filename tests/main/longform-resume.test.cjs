@@ -400,6 +400,36 @@ test('a chapter blocked by an unreadable note before starting keeps inputsChange
   } finally { cleanup() }
 })
 
+test('startPhase on a done rendered chapter with an unreadable note keeps redoPending so Continue redoes instead of scan-only (BUG-050)', async () => {
+  const ch00 = { status: 'done', task: null, rendered: true, startedAt: '2026-11-21T10:30:00.000Z' }
+  const { app, claude, folder, project, cleanup } = resumeVideo(storyboardDone, {
+    images: storyboardDone,
+    voice: storyboardDone,
+    ch00
+  })
+  const chStatus = () => app.getVideo(VIDEO_ID).phases.find((phase) => phase.id === 'ch00')?.status
+  try {
+    await assertFakeClaude(app, claude)
+    fs.mkdirSync(path.join(folder, 'script'), { recursive: true })
+    fs.writeFileSync(path.join(folder, 'script', 'script.md'), '## Chapter 1: Test\nHello\n')
+    const notePath = path.join(folder, 'notes', 'ch00.md')
+    fs.mkdirSync(notePath, { recursive: true })
+    app.startLongformRunner(() => null)
+    app.startPhase(VIDEO_ID, 'ch00')
+    await until('ch00 redo to block on unreadable note', () => chStatus() === 'blocked')
+    assert.equal(claude.runs().length, 0)
+    assert.equal(project().phases.ch00.redoPending, 'run')
+    assert.equal(project().phases.ch00.rendered, true)
+    assert.equal(project().tasks.animate.chapters.ch00.status, 'blocked')
+    // Fixing the note lets Continue run animate (not scanOnly).
+    fs.rmSync(notePath, { recursive: true, force: true })
+    claude.log({ status: 'paused', reason: 'Stopped mid-chapter.', resumeAfter: new Date(Date.now() + 60 * 60 * 1000).toISOString() })
+    app.continuePhase(VIDEO_ID, 'ch00')
+    await until('ch00 redo follow-up run to invoke claude', () => claude.runs().length > 0 && SETTLED.includes(chStatus()))
+    assert.equal(project().phases.ch00.redoPending, undefined)
+  } finally { cleanup() }
+})
+
 // BUG-088: a Long-form start-up that fails keeps the saved queue and tries again.
 test('a start-up that can’t read the video list keeps the saved queue, and the retry restores it and re-arms waits (BUG-088)', async () => {
   const images = { status: 'paused', task: 'images', startedAt: '2026-11-21T10:30:00.000Z', reason: 'Daily image cap.', resumeAfter: new Date(Date.now() + 60 * 60 * 1000).toISOString() }

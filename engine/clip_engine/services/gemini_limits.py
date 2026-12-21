@@ -93,8 +93,10 @@ class UsageLedger:
                 entry = json.loads(line)
             except ValueError:
                 continue
+            if not isinstance(entry, dict):
+                continue
             is_fix = type(entry.get("fix")) is int and entry["fix"] == 1
-            if (isinstance(entry, dict) and entry.get("m") == model and type(entry.get("t")) is int
+            if (entry.get("m") == model and type(entry.get("t")) is int
                     and _valid_token_count(entry.get("k"), allow_negative=is_fix)
                     and entry["t"] >= since_ms):
                 found.append(entry)
@@ -114,10 +116,19 @@ class UsageLedger:
         handle = None
         token = b""
 
-        def take_reap() -> Optional[int]:
+        def unlink_file_if_matches(target: str, expected: bytes) -> None:
+            try:
+                with open(target, "rb") as current:
+                    data = current.read(64)
+                if data == expected:
+                    os.remove(target)
+            except OSError:
+                pass
+
+        def take_reap() -> Optional[tuple[int, bytes]]:
             for attempt in range(2):
                 try:
-                    return os.open(reap, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                    reap_fd = os.open(reap, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
                 except (FileExistsError, PermissionError):
                     if attempt == 0:
                         try:
@@ -129,23 +140,29 @@ class UsageLedger:
                     return None
                 except OSError:
                     return None
+                reap_written = 0
+                reap_token = b""
+                try:
+                    reap_token = os.urandom(16).hex().encode("ascii")
+                    while reap_written < len(reap_token):
+                        chunk = os.write(reap_fd, reap_token[reap_written:])
+                        if chunk <= 0:
+                            raise OSError("short reap token write")
+                        reap_written += chunk
+                    return reap_fd, reap_token
+                except OSError:
+                    os.close(reap_fd)
+                    unlink_file_if_matches(reap, reap_token[:reap_written])
+                    return None
             return None
 
-        def drop_reap(reap_fd: int) -> None:
+        def drop_reap(reap_state: tuple[int, bytes]) -> None:
+            reap_fd, reap_token = reap_state
             os.close(reap_fd)
-            try:
-                os.remove(reap)
-            except OSError:
-                pass
+            unlink_file_if_matches(reap, reap_token)
 
         def unlink_if_matches(expected: bytes) -> None:
-            try:
-                with open(lock, "rb") as current:
-                    data = current.read(64)
-                if data == expected:
-                    os.remove(lock)
-            except OSError:
-                pass
+            unlink_file_if_matches(lock, expected)
 
         while handle is None:
             try:
@@ -162,18 +179,17 @@ class UsageLedger:
                 except OSError:
                     os.close(handle)
                     handle = None
-                    if written > 0:
-                        reap_fd = take_reap()
-                        if reap_fd is not None:
-                            try:
-                                unlink_if_matches(token[:written])
-                            finally:
-                                drop_reap(reap_fd)
+                    reap_state = take_reap()
+                    if reap_state is not None:
+                        try:
+                            unlink_if_matches(token[:written])
+                        finally:
+                            drop_reap(reap_state)
                     break
             # PermissionError: on Windows, a lock file whose delete is still pending can't be made again yet.
             except (FileExistsError, PermissionError):
-                reap_fd = take_reap()
-                if reap_fd is not None:
+                reap_state = take_reap()
+                if reap_state is not None:
                     reaped = False
                     try:
                         if time.time() - os.path.getmtime(lock) > LOCK_STALE_SECONDS:
@@ -182,7 +198,7 @@ class UsageLedger:
                     except OSError:
                         pass
                     finally:
-                        drop_reap(reap_fd)
+                        drop_reap(reap_state)
                     if reaped:
                         continue
                 if time.monotonic() > deadline:
@@ -199,12 +215,12 @@ class UsageLedger:
                 os.close(handle)
                 release_deadline = time.monotonic() + 0.25
                 while True:
-                    reap_fd = take_reap()
-                    if reap_fd is not None:
+                    reap_state = take_reap()
+                    if reap_state is not None:
                         try:
                             unlink_if_matches(token)
                         finally:
-                            drop_reap(reap_fd)
+                            drop_reap(reap_state)
                         break
                     if time.monotonic() > release_deadline:
                         break

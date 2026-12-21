@@ -166,6 +166,11 @@ def test_a_file_that_cannot_be_written_never_stops_a_job(tmp_path):
 def test_entries_ignore_non_finite_huge_bool_and_negative_non_fix_counts(tmp_path):
     path = tmp_path / "usage.log"
     path.write_text("\n".join([
+        "[]",
+        "null",
+        "123",
+        '"text"',
+        "true",
         f'{{"t":{START},"m":"transcribe","k":NaN}}',
         f'{{"t":{START},"m":"transcribe","k":Infinity}}',
         f'{{"t":{START},"m":"transcribe","k":-Infinity}}',

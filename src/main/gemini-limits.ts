@@ -1,5 +1,5 @@
 import { randomBytes } from 'crypto'
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync, writeSync } from 'fs'
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, rmSync, statSync, writeFileSync, writeSync } from 'fs'
 import { dirname, join } from 'path'
 import { app } from 'electron'
 import { GEMINI_USAGE_LOG_FILE, nextPacificMidnight, pacificDate } from '../shared/gemini-day'
@@ -141,10 +141,24 @@ async function withLock<T>(path: string, decide: () => T): Promise<T> {
   let fd: number | null = null
   let token = ''
 
-  const takeReap = (): number | null => {
+  const unlinkFileIfMatches = (target: string, expected: string): void => {
+    let checkFd: number | null = null
+    try {
+      checkFd = openSync(target, 'r')
+      const buf = Buffer.alloc(64)
+      const bytes = readSync(checkFd, buf, 0, 64, 0)
+      closeSync(checkFd)
+      checkFd = null
+      if (buf.subarray(0, bytes).toString('utf8') === expected) rmSync(target, { force: true })
+    } catch {
+      if (checkFd !== null) try { closeSync(checkFd) } catch { /* Already closed. */ }
+    }
+  }
+  const takeReap = (): { fd: number; token: string } | null => {
     for (let attempt = 0; attempt < 2; attempt++) {
+      let reapFd: number | null = null
       try {
-        return openSync(reap, 'wx')
+        reapFd = openSync(reap, 'wx')
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code ?? ''
         if (attempt === 0 && (code === 'EEXIST' || code === 'EPERM')) {
@@ -154,17 +168,31 @@ async function withLock<T>(path: string, decide: () => T): Promise<T> {
         }
         return null
       }
+      let reapWritten = 0
+      let reapToken = ''
+      try {
+        reapToken = randomBytes(16).toString('hex')
+        const buf = Buffer.from(reapToken, 'ascii')
+        while (reapWritten < buf.length) {
+          const chunk = writeSync(reapFd, buf, reapWritten, buf.length - reapWritten)
+          if (chunk <= 0) throw new Error('short reap token write')
+          reapWritten += chunk
+        }
+        return { fd: reapFd, token: reapToken }
+      } catch {
+        closeSync(reapFd)
+        unlinkFileIfMatches(reap, reapToken.slice(0, reapWritten))
+        return null
+      }
     }
     return null
   }
-  const dropReap = (reapFd: number): void => {
-    closeSync(reapFd)
-    try { rmSync(reap, { force: true }) } catch { /* Already gone. */ }
+  const dropReap = (reapState: { fd: number; token: string }): void => {
+    closeSync(reapState.fd)
+    unlinkFileIfMatches(reap, reapState.token)
   }
   const unlinkIfMatches = (expected: string): void => {
-    try {
-      if (readFileSync(lock, 'utf8') === expected) rmSync(lock, { force: true })
-    } catch { /* Already gone or replaced. */ }
+    unlinkFileIfMatches(lock, expected)
   }
 
   for (;;) {
@@ -183,11 +211,9 @@ async function withLock<T>(path: string, decide: () => T): Promise<T> {
       } catch {
         closeSync(fd)
         fd = null
-        if (written > 0) {
-          const reapFd = takeReap()
-          if (reapFd !== null) {
-            try { unlinkIfMatches(token.slice(0, written)) } finally { dropReap(reapFd) }
-          }
+        const reapState = takeReap()
+        if (reapState !== null) {
+          try { unlinkIfMatches(token.slice(0, written)) } finally { dropReap(reapState) }
         }
         break
       }
@@ -195,13 +221,13 @@ async function withLock<T>(path: string, decide: () => T): Promise<T> {
     } catch (error) {
       // EPERM: on Windows, a lock file whose delete is still pending can't be made again yet.
       if (!['EEXIST', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '')) break
-      const reapFd = takeReap()
-      if (reapFd !== null) {
+      const reapState = takeReap()
+      if (reapState !== null) {
         let reaped = false
         try {
           if (Date.now() - statSync(lock).mtimeMs > LOCK_STALE_MS) { rmSync(lock, { force: true }); reaped = true }
         } catch { /* Gone meanwhile: try again. */ }
-        finally { dropReap(reapFd) }
+        finally { dropReap(reapState) }
         if (reaped) continue
       }
       if (Date.now() > deadline) break
@@ -212,13 +238,13 @@ async function withLock<T>(path: string, decide: () => T): Promise<T> {
     return decide()
   } finally {
     if (fd !== null) {
-      // Keep fd open during decide() (matches Python Windows handle lifetime), close right before checked unlink.
+      // Keep fd open during decide() (on Windows, Node opens with FILE_SHARE_DELETE so .reap + token checks guard deletion), close right before checked unlink.
       closeSync(fd)
       const releaseDeadline = Date.now() + 500
       for (;;) {
-        const reapFd = takeReap()
-        if (reapFd !== null) {
-          try { unlinkIfMatches(token) } finally { dropReap(reapFd) }
+        const reapState = takeReap()
+        if (reapState !== null) {
+          try { unlinkIfMatches(token) } finally { dropReap(reapState) }
           break
         }
         if (Date.now() > releaseDeadline) break

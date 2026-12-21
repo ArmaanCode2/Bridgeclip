@@ -4,17 +4,19 @@ import logging
 import re
 
 _URL = re.compile(
-    r"(?:[a-z][a-z0-9+.-]{1,20}://[^\s/@:]*:[^\s/@]+@\S+|(?:https?|s3|file)://\S+)",
+    r"(?:[a-z][a-z0-9+.-]{1,20}://[^\s/@]+@\S+|(?:https?|s3|file)://\S+)",
     re.IGNORECASE,
 )
 _PATH = re.compile(r"(?<![\w])(?:/[\w. -]+){2,}|[A-Za-z]:\\\S+")
 _CREDENTIAL = re.compile(
-    r"(?i)(?<![A-Za-z0-9_.-])(?:[A-Za-z0-9_.-]{0,40}(?:authorization|api[_ -]?key|token|password|secret)"
-    r"(?:[_-](?:access|session|key|id|hash|value|secret|token)){0,2})"
-    r"['\"]?\s*[:=]\s*"
-    r"(?:'(?:(?:Bearer|Basic|Token|Api-Key|Digest)\s+)?(?:\\.|[^'\\\r\n])*'?"
-    r"|\"(?:(?:Bearer|Basic|Token|Api-Key|Digest)\s+)?(?:\\.|[^\"\\\r\n])*\"?"
-    r"|(?:(?:Bearer|Basic|Token|Api-Key|Digest)\s+)?[^\s,;\"'}\]\)>]+)"
+    r"(?i)(?<![A-Za-z0-9_.-])(?:[A-Za-z0-9_.-]{0,80}(?:authorization|api[_ -]?key|token|password|secret)"
+    r"(?:[_-](?:access|session|key|id|hash|value|secret|token|primary|secondary|master|private|public|auth|bearer|client)){0,3})"
+    r"(?:\\?['\"])?\s*[:=]\s*"
+    r"(?:(?:Bearer|Basic|Token|Api-Key|Digest)\s+)?"
+    r"(?:\\\"(?:(?:Bearer|Basic|Token|Api-Key|Digest)\s+)?(?:\\\\|\\[^\"]|[^\"\\])*\\\"?"
+    r"|'(?:(?:Bearer|Basic|Token|Api-Key|Digest)\s+)?(?:\\.|[^'\\])*'?"
+    r"|\"(?:(?:Bearer|Basic|Token|Api-Key|Digest)\s+)?(?:\\.|[^\"\\])*\"?"
+    r"|[^\s,;\"'}\]\)>]+)"
 )
 _BARE_SECRET = re.compile(
     r"(?<![A-Za-z0-9])(?:"
@@ -25,7 +27,7 @@ _BARE_SECRET = re.compile(
     r"|gh[pousr]_[A-Za-z0-9]{20,}"
     r"|github_pat_[A-Za-z0-9_]{20,}"
     r"|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"
-    r")\b"
+    r")(?![A-Za-z0-9])"
 )
 
 

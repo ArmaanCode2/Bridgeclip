@@ -160,9 +160,12 @@ def _fit_rect(cx: float, cy: float, w: float, h: float, bounds: tuple[float, flo
     """Place a w x h rect centered on (cx, cy), shifted to stay inside bounds (x, y, w, h)."""
     bx, by, bw, bh = bounds
     w, h = min(w, bw), min(h, bh)
-    x = _clamp(cx - w / 2, bx, bx + bw - w)
-    y = _clamp(cy - h / 2, by, by + bh - h)
-    return even(w), even(h), even_coord(x), even_coord(y)
+    rw, rh = even(w), even(h)
+    min_x, min_y = even_ceil_coord(bx), even_ceil_coord(by)
+    max_x, max_y = bx + bw - w, by + bh - h
+    x = max(min_x, even_coord(_clamp(cx - w / 2, min_x, max_x))) if min_x <= max_x else even_coord(_clamp(cx - w / 2, bx, max_x))
+    y = max(min_y, even_coord(_clamp(cy - h / 2, min_y, max_y))) if min_y <= max_y else even_coord(_clamp(cy - h / 2, by, max_y))
+    return rw, rh, x, y
 
 
 def person_crop(
@@ -364,7 +367,7 @@ def screen_crop(
         ay0, ay1 = avoid.y * src_h - my, (avoid.y + avoid.h) * src_h + my
         if x < ax1 and x + w > ax0 and y < ay1 and y + h > ay0:
             on_right = avoid.cx * src_w > x + w / 2
-            if on_right and ax0 - w >= bounds[0]:
+            if on_right and ax0 - w >= even_ceil_coord(bounds[0]):
                 x = max(even_ceil_coord(bounds[0]), even_coord(ax0 - w))  # webcam on the right: slide left
             elif not on_right and even_ceil_coord(ax1) + w <= bounds[0] + bw:
                 x = even_ceil_coord(ax1)   # webcam on the left: slide right
@@ -376,9 +379,11 @@ def screen_crop(
                 if room >= panel_w / MAX_UPSCALE:
                     new_w = even(room)
                     new_h = even(new_w / aspect)
-                    x = left_edge
-                    y = max(even_ceil_coord(bounds[1]), even_coord(_clamp(y + (h - new_h) / 2, bounds[1], bounds[1] + bh - new_h)))
-                    w, h = new_w, new_h
+                    min_y = even_ceil_coord(bounds[1])
+                    if min_y + new_h <= bounds[1] + bh:
+                        x = left_edge
+                        y = max(min_y, even_coord(_clamp(y + (h - new_h) / 2, min_y, bounds[1] + bh - new_h)))
+                        w, h = new_w, new_h
         # A centered webcam leaves too little room on either side. Screen
         # shares often have usable content above it, so crop vertically before
         # allowing the same webcam to appear in both panels. Keep the output
@@ -392,9 +397,15 @@ def screen_crop(
                 if candidate_h < min_h:
                     continue
                 candidate_w = candidate_h * aspect
-                candidate_x = _clamp(cx - candidate_w / 2, bounds[0], bounds[0] + bw - candidate_w)
-                candidate_y = _clamp(cy - candidate_h / 2, top, bottom - candidate_h)
-                choices.append((candidate_h, (even(candidate_w), even(candidate_h), even_coord(candidate_x), even_coord(candidate_y))))
+                cw, ch = even(candidate_w), even(candidate_h)
+                min_x = even_ceil_coord(bounds[0])
+                min_y = even_ceil_coord(top)
+                max_x = bounds[0] + bw - cw
+                max_y = bottom - ch
+                if min_x <= max_x and min_y <= max_y:
+                    cx_px = max(min_x, even_coord(_clamp(cx - cw / 2, min_x, max_x)))
+                    cy_px = max(min_y, even_coord(_clamp(cy - ch / 2, min_y, max_y)))
+                    choices.append((candidate_h, (cw, ch, cx_px, cy_px)))
             if choices:
                 _, (w, h, x, y) = max(choices, key=lambda choice: choice[0])
     return w, h, x, y

@@ -809,9 +809,9 @@ class VideoDownloaderService:
 
                     expected_size = 0
                     content_length = response.headers.get("content-length")
-                    if content_length:
+                    if content_length is not None:
                         stripped = content_length.strip()
-                        if not re.fullmatch(r"[0-9]+", stripped):
+                        if len(stripped) > 20 or not re.fullmatch(r"[0-9]+", stripped):
                             raise VideoDownloadError("Invalid source size")
                         try:
                             expected_size = int(stripped)

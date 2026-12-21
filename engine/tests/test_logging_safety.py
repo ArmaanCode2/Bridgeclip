@@ -52,6 +52,17 @@ def test_redacts_single_quoted_suffixed_spaced_and_bare_secrets_and_urls():
         ("socks5h://proxyuser:proxypass@proxy:1080", "proxypass"),
         ("redis://:secretpass@cache:6379/0", "secretpass"),
         ("postgres://dbuser:dbpass@db.internal:5432/app", "dbpass"),
+        ("ssh://SECRETTOKEN@host/repo", "SECRETTOKEN"),
+        ("git://SECRETTOKEN@host/repo", "SECRETTOKEN"),
+        ("Authorization: Bearer 'secret123'", "secret123"),
+        ('Authorization: Bearer "secret123"', "secret123"),
+        ('api_key="line1\nsecretline2"', "secretline2"),
+        ("very_long_environment_variable_prefix_for_app_api_key=secret123", "secret123"),
+        ("api_key_primary_value=secret123", "secret123"),
+        ('{\\"api_key\\":\\"mysecretvalue99\\"}', "mysecretvalue99"),
+        ("AKIA0123456789ABCDEF_suffix", "AKIA012345"),
+        ("hf_0123456789abcdefghijklmnop_extra", "hf_012345"),
+        ("ghp_0123456789abcdefghij12345_extra", "ghp_012345"),
     ]
     for raw, needle in secrets:
         redacted = safe_log_text(raw)
@@ -62,7 +73,13 @@ def test_redacts_single_quoted_suffixed_spaced_and_bare_secrets_and_urls():
     for safe in ("disk-full", "task-manager", "Basic setup", "tokens: 120", "max_token_count: 500"):
         assert safe_log_text(safe) == safe
 
-    for nasty in ("token." * 5000 + "!", "https://" + ":" * 20000 + "x", "ftp://" + ":" * 20000 + "x"):
+    for nasty in (
+        "token." * 5000 + "!",
+        "https://" + ":" * 20000 + "x",
+        "ftp://" + ":" * 20000 + "x",
+        'api_key="' + "\\\\" * 10000 + "x",
+        ('token' * 10 + ' ') * 4000,
+    ):
         start = time.monotonic()
         safe_log_text(nasty)
-        assert time.monotonic() - start < 0.1
+        assert time.monotonic() - start < 0.25

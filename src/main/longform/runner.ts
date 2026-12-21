@@ -493,7 +493,7 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
     if (firstTask === 'animate') {
       const preNote = noteCheck(video, def.chapter)
       if (preNote.problem) {
-        await endPhase(video, defs, def, firstTask, { ...outcome('blocked', preNote.problem), keepSession: true }, Date.now())
+        await refuseRun(video, def, entry.mode, preNote.problem, providerOf(project, def, firstTask), { defs, task: firstTask })
         return
       }
     }
@@ -931,7 +931,14 @@ async function endScan(video: VideoEntry, def: PhaseDef, result: TaskOutcome, st
  * changes, since the old work still stands. If the run would have been a redo (a Start over, or a run
  * of a finished phase), the redo is remembered, so whichever retry runs it marks later phases then.
  */
-async function refuseRun(video: VideoEntry, def: PhaseDef, mode: QueueEntry['mode'], reason: string, provider: ActivityEntry['provider']): Promise<void> {
+async function refuseRun(
+  video: VideoEntry,
+  def: PhaseDef,
+  mode: QueueEntry['mode'],
+  reason: string,
+  provider: ActivityEntry['provider'],
+  blockedTask?: { defs: PhaseDef[]; task: SkillTask }
+): Promise<void> {
   await updateProject(video, (file) => {
     const phase = phaseState(file, def.id)
     const redo = phase.redoPending !== undefined || mode === 'start' || phase.status === 'done'
@@ -939,6 +946,7 @@ async function refuseRun(video: VideoEntry, def: PhaseDef, mode: QueueEntry['mod
     // A refused Claude run stays one; a refused Render chapter is retried with Render chapter, and
     // Continue only scans the render that still stands.
     if (redo) phase.redoPending = phase.redoPending === 'run' || mode !== 'render' ? 'run' : 'render'
+    if (blockedTask) setTaskStatus(file, blockedTask.defs, def, blockedTask.task, 'blocked')
   }).catch(warnWrite)
   logActivity(video, def.id, 'blocked', { provider, detail: reason })
 }

@@ -168,6 +168,9 @@ class TestFasterWhisperDownload:
         self.install_fake_hub(monkeypatch, tmp_path, {"model.bin": 5, "vocabulary.extra": 3})
         assert setup.download("small") == 1
         assert events(capsys)[-1]["reason"] == "checksum"
+        repo_root = tmp_path / "models--Systran--faster-whisper-small"
+        assert not (repo_root / "snapshots" / pin["revision"] / "vocabulary.extra").exists()
+        assert not (repo_root / "refs" / "main").exists()
 
 
 class TestOpenaiWhisperDownload:

@@ -130,7 +130,7 @@ const allowedOrigins = new Map<number, string>()
 function isAllowedRequest(rawUrl: string, allowed: string | null): boolean {
   if (!allowed) return false
   if (/^data:/i.test(rawUrl)) {
-    return !/^data:(?:text\/html|application\/xhtml\+xml|(?:text|application)\/javascript|image\/svg\+xml)\b/i.test(rawUrl)
+    return /^data:(?:image\/(?:png|jpe?g|webp|gif|avif|bmp|x-icon|vnd\.microsoft\.icon)|font\/(?:woff2?|ttf|otf)|audio\/[a-z0-9.+-]+|video\/[a-z0-9.+-]+|text\/(?:css|plain)|application\/(?:font-woff2?|vnd\.ms-fontobject|octet-stream))(?:;[a-z0-9.=+-]+)*(?:;base64)?,/i.test(rawUrl)
   }
   if (/^blob:/i.test(rawUrl)) return rawUrl.toLowerCase().startsWith(`blob:${allowed.toLowerCase()}/`)
   try {
@@ -175,22 +175,28 @@ function createView(window: BrowserWindow, origin: string): WebContentsView {
   })
   const contents = view.webContents
   allowedOrigins.set(contents.id, origin)
-  contents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp')
-  const sameOrigin = (url: string): boolean => {
-    try { return new URL(url).origin === origin } catch { return false }
+  try {
+    contents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp')
+    const sameOrigin = (url: string): boolean => {
+      try { return new URL(url).origin === origin } catch { return false }
+    }
+    contents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    contents.on('will-navigate', (event, url) => { if (!sameOrigin(url)) event.preventDefault() })
+    contents.on('will-frame-navigate', (event) => { if (!sameOrigin(event.url)) event.preventDefault() })
+    contents.on('will-redirect', (event, url) => { if (!sameOrigin(url)) event.preventDefault() })
+    contents.on('will-attach-webview', (event) => event.preventDefault())
+    contents.on('did-finish-load', () => {
+      // A reload runs the drawing layer's script again: give it back the pointing mode.
+      if (current?.view === view && current.mode) contents.send('review-player:mode', current.mode)
+    })
+    view.setBackgroundColor('#000000')
+    view.setVisible(false)
+    window.contentView.addChildView(view)
+  } catch (error) {
+    allowedOrigins.delete(contents.id)
+    try { contents.close() } catch { /* Already closed or destroyed. */ }
+    throw error
   }
-  contents.setWindowOpenHandler(() => ({ action: 'deny' }))
-  contents.on('will-navigate', (event, url) => { if (!sameOrigin(url)) event.preventDefault() })
-  contents.on('will-frame-navigate', (event) => { if (!sameOrigin(event.url)) event.preventDefault() })
-  contents.on('will-redirect', (event, url) => { if (!sameOrigin(url)) event.preventDefault() })
-  contents.on('will-attach-webview', (event) => event.preventDefault())
-  contents.on('did-finish-load', () => {
-    // A reload runs the drawing layer's script again: give it back the pointing mode.
-    if (current?.view === view && current.mode) contents.send('review-player:mode', current.mode)
-  })
-  view.setBackgroundColor('#000000')
-  view.setVisible(false)
-  window.contentView.addChildView(view)
   return view
 }
 

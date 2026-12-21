@@ -212,7 +212,7 @@ def test_direct_download_follows_gzipped_redirect_and_reports_gzipped_404(servic
     assert caught.value.reason == "link_error"
 
 
-@pytest.mark.parametrize("length", ["-1", "+10", "1_000", "abc", "   ", "9" * 5000])
+@pytest.mark.parametrize("length", ["", "-1", "+10", "1_000", "abc", "   ", "9" * 5000])
 def test_direct_download_rejects_invalid_content_length(service, monkeypatch, tmp_path, length):
     offline(monkeypatch, lambda request: httpx.Response(200, stream=_RawStream(b"ok"), headers={"content-length": length}))
     with pytest.raises(VideoDownloadError, match="Invalid source size"):

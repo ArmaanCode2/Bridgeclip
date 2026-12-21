@@ -451,20 +451,22 @@ export function StyleBoardPanel({ name, locked, refresh, onChanged }: { name: st
     }
   }
 
+  const addingRef = useRef(false)
   const addFiles = (files: FileList | null): void => {
     const pictures = Array.from(files ?? []).filter((file) => /^image\/(png|jpeg|webp)$/.test(file.type)).slice(0, 6)
-    if (!pictures.length || locked || busy !== null) return
+    if (!pictures.length || locked || busy !== null || addingRef.current) return
     const tooLarge = pictures.find((file) => file.size > STYLE_IMAGE_MAX_BYTES)
     if (tooLarge) {
       setNotice(null)
       setError('Pictures can be up to 15 MB.')
       return
     }
+    addingRef.current = true
     void act('drop', async () => {
       let last: StyleBoardView | null = null
       for (const file of pictures) last = await api.addBoardPictureBytes(name, new Uint8Array(await file.arrayBuffer()))
       return last
-    })
+    }).finally(() => { addingRef.current = false })
   }
 
   const starred = view?.refs.filter((ref) => ref.starred).length ?? 0

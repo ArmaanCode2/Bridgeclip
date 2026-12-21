@@ -456,7 +456,8 @@ export async function makeImages(context: ImagesContext, requests: ImageRequest[
     }
     let gate: Awaited<ReturnType<typeof acquireAgyRun>>
     try {
-      gate = await acquireAgyRun({ videoId: context.videoId, images: batch.length, maxWaitMs: MAX_WAIT_MS, signal })
+      const maxWaitMs = batchIndex > 0 ? Math.min(MAX_WAIT_MS, Math.max(0, deadline - Date.now())) : MAX_WAIT_MS
+      gate = await acquireAgyRun({ videoId: context.videoId, images: batch.length, maxWaitMs, signal })
     } catch (error) {
       missingRest(batchIndex, 'agy did not run this image yet')
       return failure(
@@ -488,7 +489,10 @@ export async function makeImages(context: ImagesContext, requests: ImageRequest[
       ticket.finish(outcome)
     }
     if (batchIndex > 0 && Date.now() >= deadline) {
-      finish({ result: 'error', images: 0 })
+      if (!finished) {
+        finished = true
+        ticket.cancel()
+      }
       missingRest(batchIndex, 'agy did not run this image because the time limit was reached')
       const reason = `agy didn’t finish within its time limit (${AGY_RUN_LIMIT_MS / HOUR_MS} hours), so the remaining images were skipped.`
       return totalMade > 0
@@ -574,9 +578,10 @@ export async function makeImages(context: ImagesContext, requests: ImageRequest[
         missingRest(batchIndex + 1, 'agy did not run this image yet')
         if (totalMade > 0) {
           const remaining = requests.length - totalMade
+          const detail = endedNote ? ` ${endedNote}` : output.error ? ` ${output.error.slice(0, 200)}` : ''
           return {
             status: 'partial', images: allImages, model: lastModel,
-            reason: `${remaining} image${remaining === 1 ? '' : 's'} not made.${endedNote ? ` ${endedNote}` : ''}`,
+            reason: `${remaining} image${remaining === 1 ? '' : 's'} not made.${detail}`,
             next: 'Keep what was made. Ask again only for the missing ids, in a new call, after you have checked the made images.'
           }
         }

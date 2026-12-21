@@ -141,3 +141,21 @@ test('lock files store a non-empty owner token and clean up .reap on stale takeo
   assert.equal(fs.existsSync(lock), false)
   assert.equal(fs.existsSync(reap), false)
 })
+
+test('lock release preserves foreign .lock and foreign .reap owners', async () => {
+  const file = path.join(base.dir, 'foreign.log')
+  const lock = `${file}.lock`
+  const reap = `${lock}.reap`
+  await limits.reserveGeminiRequest('transcribe', { rpm: 0, tpm: 0, rpd: 10 }, 1, {
+    path: file,
+    now: () => {
+      fs.writeFileSync(lock, 'foreign-lock-token')
+      fs.writeFileSync(reap, 'foreign-reap-token')
+      return START
+    }
+  })
+  assert.equal(fs.readFileSync(lock, 'utf8'), 'foreign-lock-token')
+  assert.equal(fs.readFileSync(reap, 'utf8'), 'foreign-reap-token')
+  fs.rmSync(lock, { force: true })
+  fs.rmSync(reap, { force: true })
+})
