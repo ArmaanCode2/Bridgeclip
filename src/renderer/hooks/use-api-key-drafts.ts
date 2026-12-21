@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useSettingsStore } from '../store/use-settings-store'
 import { createKeyDrafts, EMPTY_DRAFTS, type Drafts, type KeyName, type KeyProblems } from '../lib/api-key-drafts'
+import { registerUnsavedWork, reportUnsavedWork } from '../lib/unsaved-work'
 
 /**
  * Keep edited fields local until saved; never persist untouched stale keys. A key is saved when its field
@@ -28,7 +29,10 @@ export function useApiKeyDrafts(): {
   const mounted = useRef(true)
   const [keys] = useState(() => createKeyDrafts({
     replaceApiKey: (key, value) => replace.current(key, value),
-    onChange: (next) => { if (mounted.current) setDrafts(next) },
+    onChange: (next) => {
+      if (mounted.current) setDrafts(next)
+      reportUnsavedWork()
+    },
     onProblems: (next) => { if (mounted.current) setProblems(next) },
     onSaved: () => { if (mounted.current) setSavedAt(Date.now()) },
     onError: (message) => { if (mounted.current) setError(message) }
@@ -36,10 +40,19 @@ export function useApiKeyDrafts(): {
 
   useEffect(() => {
     mounted.current = true
+    const unregister = registerUnsavedWork({
+      kind: 'settings',
+      dirty: () => keys.dirty(),
+      save: async () => {
+        const failure = await keys.persist()
+        if (failure) throw new Error(failure)
+      }
+    })
     // Navigation may unmount this form while a key is still in its field.
     return () => {
       mounted.current = false
-      void keys.persist()
+      if (keys.dirty()) void keys.persist().catch(() => {}).finally(unregister)
+      else unregister()
     }
   }, [keys])
 

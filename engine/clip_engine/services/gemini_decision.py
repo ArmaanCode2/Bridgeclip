@@ -103,7 +103,7 @@ class GeminiDecisionService:
                     if response.headers.get("content-encoding", "identity").lower() != "identity":
                         return response.status_code, None
                     raw = bytearray()
-                    async for chunk in response.aiter_bytes():
+                    async for chunk in response.aiter_raw():
                         if len(raw) + len(chunk) > MAX_RESPONSE_BYTES:
                             return response.status_code, None
                         raw.extend(chunk)
@@ -162,6 +162,13 @@ class GeminiDecisionService:
                             result = {**record, "status": "invalid_response", "input_tokens": tokens}
                     self._note(result["status"])
                     self._cache[cache_id] = result
+                    return copy.deepcopy(result)
+                if status == 200:
+                    result = {**record, "status": "invalid_response"}
+                    self._note(result["status"])
+                    # Keep transient transport/proxy failures (reply is None) uncached so a retry can succeed.
+                    if reply is not None:
+                        self._cache[cache_id] = result
                     return copy.deepcopy(result)
                 error = reply.get("error") if isinstance(reply, dict) else None
                 code = error.get("code") if isinstance(error, dict) else None

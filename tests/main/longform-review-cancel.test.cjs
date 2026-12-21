@@ -10,6 +10,10 @@ function makeReviewHarness(options = {}) {
   let viewsCreated = 0
   let stopCalls = 0
   let spawnCalls = 0
+  let lastWebPreferences = null
+  let webrtcPolicy = null
+  let willDownloadHandler = null
+  let beforeRequestHandler = null
   const videos = new Map([
     ['vid-a', { id: 'vid-a', folder: dir, title: 'A', createdAt: '2026-01-01T00:00:00.000Z' }],
     ['vid-b', { id: 'vid-b', folder: dir, title: 'B', createdAt: '2026-01-01T00:00:00.000Z' }]
@@ -23,18 +27,28 @@ function makeReviewHarness(options = {}) {
     getContentSize: () => [1280, 720]
   }
   electron.WebContentsView = class {
-    constructor() {
+    constructor(opts) {
       viewsCreated++
+      lastWebPreferences = opts?.webPreferences ?? null
       this.webContents = {
+        id: viewsCreated,
         setWindowOpenHandler: () => {}, on: () => {}, send: () => {}, close: () => {},
-        loadURL: async () => {}, focus: () => {}
+        loadURL: async () => {}, focus: () => {},
+        setWebRTCIPHandlingPolicy: (policy) => { webrtcPolicy = policy }
       }
     }
     setBackgroundColor() {}
     setVisible() {}
     setBounds() {}
   }
-  electron.session = { fromPartition: () => ({ setPermissionRequestHandler: () => {}, setPermissionCheckHandler: () => {} }) }
+  electron.session = {
+    fromPartition: () => ({
+      setPermissionRequestHandler: () => {},
+      setPermissionCheckHandler: () => {},
+      on: (event, handler) => { if (event === 'will-download') willDownloadHandler = handler },
+      webRequest: { onBeforeRequest: (handler) => { beforeRequestHandler = handler } }
+    })
+  }
 
   const exitedResolvers = []
   const mocks = {
@@ -73,7 +87,7 @@ function makeReviewHarness(options = {}) {
   return {
     app,
     videos,
-    stats: () => ({ viewsCreated, stopCalls, spawnCalls }),
+    stats: () => ({ viewsCreated, stopCalls, spawnCalls, lastWebPreferences, webrtcPolicy, willDownloadHandler, beforeRequestHandler }),
     cleanup
   }
 }
@@ -173,6 +187,51 @@ test('closeReview cancels both an in-flight openReview and another queued behind
     assert.equal(stats().stopCalls, 1)
     assert.equal(stats().viewsCreated, 0)
   } finally {
+    globalThis.fetch = prevFetch
+    cleanup()
+  }
+})
+
+test('openReview uses 127.0.0.1 and locks down downloads, WebRTC, dialogs, and subresources (BUG-051)', async () => {
+  const prevFetch = globalThis.fetch
+  const fetched = []
+  globalThis.fetch = async (url) => { fetched.push(String(url)); return { ok: true, body: null } }
+  const { app, stats, cleanup } = makeReviewHarness()
+  try {
+    const session = await app.review.openReview('vid-a', 'ch01')
+    assert.match(session.url, /^http:\/\/127\.0\.0\.1:\d+\/$/)
+    assert.ok(fetched.every((url) => url.startsWith('http://127.0.0.1:')))
+    const { lastWebPreferences, webrtcPolicy, willDownloadHandler, beforeRequestHandler } = stats()
+    assert.equal(lastWebPreferences.disableDialogs, true)
+    assert.equal(webrtcPolicy, 'disable_non_proxied_udp')
+    assert.equal(typeof willDownloadHandler, 'function')
+    let prevented = false
+    willDownloadHandler({ preventDefault: () => { prevented = true } })
+    assert.equal(prevented, true)
+    assert.equal(typeof beforeRequestHandler, 'function')
+    const origin = new URL(session.url).origin
+    const port = new URL(session.url).port
+    const check = (url, webContentsId = 1) => {
+      let result
+      beforeRequestHandler({ url, webContentsId }, (res) => { result = res })
+      return !result.cancel
+    }
+    assert.equal(check(`${origin}/assets/app.js`), true)
+    assert.equal(check(`${origin}/assets/app.js`, 99), false)
+    assert.equal(check(`ws://127.0.0.1:${port}/ws`), true)
+    assert.equal(check('data:image/png;base64,AA=='), true)
+    assert.equal(check('data:text/html,<script>alert(1)</script>'), false)
+    assert.equal(check('data:image/svg+xml,<svg/>'), false)
+    assert.equal(check(`blob:${origin}/1234`), true)
+    assert.equal(check('https://evil.example/script.js'), false)
+    assert.equal(check(`http://user:pass@127.0.0.1:${port}/`), false)
+    assert.equal(check('http://127.0.0.1:1/other'), false)
+    assert.equal(check('blob:https://evil.example/1234'), false)
+    await app.review.closeReview()
+    assert.equal(check(`${origin}/assets/app.js`), false)
+    assert.equal(check('data:image/png;base64,AA=='), false)
+  } finally {
+    await app.review.closeReview()
     globalThis.fetch = prevFetch
     cleanup()
   }

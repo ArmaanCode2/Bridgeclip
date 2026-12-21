@@ -92,3 +92,52 @@ test('old lines are pruned and today’s kept', () => {
   assert.equal(kept.length, 4, kept.join('|'))
   assert.ok(kept.every((line) => JSON.parse(line).t >= 1765612800000), kept.join('|'))
 })
+
+test('non-fix negative and out-of-range counts are ignored, while fix negative counts stay', async () => {
+  const file = path.join(base.dir, 'bad-counts.log')
+  fs.writeFileSync(file, [
+    JSON.stringify({ t: START, m: 'transcribe', k: -50 }),
+    JSON.stringify({ t: START, m: 'transcribe', k: -10, fix: 'yes' }),
+    JSON.stringify({ t: START, m: 'transcribe', k: 1e13 }),
+    JSON.stringify({ t: START, m: 'transcribe', k: 100 }),
+    JSON.stringify({ t: START, m: 'transcribe', k: -20, fix: 1 })
+  ].join('\n') + '\n')
+  assert.equal(limits.usedToday('transcribe', START, file), 1)
+  // Valid non-fix entry (100) + valid fix (-20) = 80; 9920 fits inside 10000 TPM, whereas -50 would have let 9970 through.
+  let waited = false
+  const sent = await limits.reserveGeminiRequest('transcribe', { rpm: 0, tpm: 10_000, rpd: 0 }, 9950, {
+    now: () => START,
+    sleep: async () => { waited = true; throw new Error('waited') },
+    path: file
+  }).catch((error) => error.message)
+  assert.equal(waited, true)
+  assert.equal(sent, 'waited')
+  const guarded = path.join(base.dir, 'guarded.log')
+  await limits.reserveGeminiRequest('transcribe', { rpm: 0, tpm: 0, rpd: 0 }, Number.NaN, { now: () => START, path: guarded })
+  await limits.reserveGeminiRequest('transcribe', { rpm: 0, tpm: 0, rpd: 0 }, Number.POSITIVE_INFINITY, { now: () => START, path: guarded })
+  limits.correctGeminiRequest('transcribe', START, Number.NaN, 50, guarded)
+  limits.correctGeminiRequest('transcribe', START, 10, 1e13, guarded)
+  limits.correctGeminiRequest('transcribe', START, 10, -5, guarded)
+  limits.correctGeminiRequest('transcribe', START, 10, '50', guarded)
+  const rows = fs.readFileSync(guarded, 'utf8').trim().split('\n').map((line) => JSON.parse(line))
+  assert.deepEqual(rows.map((row) => row.k), [0, 0])
+})
+
+test('lock files store a non-empty owner token and clean up .reap on stale takeover', async () => {
+  const file = path.join(base.dir, 'token.log')
+  const lock = `${file}.lock`
+  const reap = `${lock}.reap`
+  fs.writeFileSync(lock, 'dead-process-token')
+  fs.writeFileSync(reap, '')
+  const old = new Date(Date.now() - 60_000)
+  fs.utimesSync(lock, old, old)
+  fs.utimesSync(reap, old, old)
+  const seen = []
+  await limits.reserveGeminiRequest('transcribe', { rpm: 0, tpm: 0, rpd: 10 }, 1, {
+    path: file,
+    now: () => { seen.push(fs.existsSync(lock) ? fs.readFileSync(lock, 'utf8') : null); return START }
+  })
+  assert.ok(seen.length >= 1 && seen[0] && seen[0] !== 'dead-process-token', `expected fresh lock token, got ${JSON.stringify(seen)}`)
+  assert.equal(fs.existsSync(lock), false)
+  assert.equal(fs.existsSync(reap), false)
+})

@@ -364,9 +364,9 @@ class TestGeometry:
         assert x + w <= (cam.x - 0.15 * cam.w) * SRC_W + 2
 
     def test_screen_crop_avoids_bottom_center_webcam_vertically(self):
-        # Neither side has enough width at MAX_UPSCALE, but the screen above
-        # this webcam has enough height for a clean crop.
-        cam = Box(0.30, 0.70, 0.40, 0.28)
+        # Neither side has enough width at MAX_UPSCALE (ax0=336 < 1080/2.6≈415),
+        # but the screen above this webcam has enough height for a clean crop.
+        cam = Box(0.25, 0.70, 0.50, 0.28)
         w, h, x, y = screen_crop(Box(0, 0, 1, 1), None, SRC_W, SRC_H, 1080, 960, avoid=cam)
         assert y + h <= (cam.y - 0.15 * cam.h) * SRC_H + 2
         assert x >= 0 and x + w <= SRC_W
@@ -417,6 +417,27 @@ class TestGeometry:
             ShotLayout(0, 1000, LayoutType.SCREEN, screen_box=Box(0.0, 0.0, 0.0, 1.0)), SRC_W, SRC_H, 1080, 1920
         )
         assert fw > 0 and fh > 0 and fx >= 0 and fy >= 0 and fx + fw <= SRC_W and fy + fh <= SRC_H
+
+    def test_screen_crop_keeps_zero_origin_and_cam_crop_stays_inside_odd_or_tiny_frames(self):
+        # Webcam on the right forces narrowed screen crop starting at frame edge x=0 (must not shift to 2).
+        w, h, x, y = screen_crop(Box(0.0, 0.0, 1.0, 1.0), None, SRC_W, SRC_H, 1080, 960, avoid=Box(0.58, 0.0, 0.42, 1.0))
+        assert x == 0 and y >= 0 and x + w <= SRC_W and y + h <= SRC_H
+
+        for src_w, src_h in ((101, 101), (1919, 1079), (3, 3), (2, 2)):
+            for cam in (Box(0.9999, 0.9999, 0.0001, 0.0001), Box(0.99, 0.99, 0.01, 0.01), Box(0.0, 0.0, 1.0, 1.0)):
+                cw, ch, cx, cy = cam_crop(cam, None, src_w, src_h, 1080, 960)
+                assert cw >= 2 and ch >= 2 and cw % 2 == 0 and ch % 2 == 0
+                assert cx >= 0 and cy >= 0 and cx % 2 == 0 and cy % 2 == 0
+                assert cx + cw <= src_w and cy + ch <= src_h
+
+        # Tiny sub-2px frames return (w, h, x, y), never swapped (x, y, w, h).
+        assert cam_crop(Box(0, 0, 1, 1), None, 1, 100, 1080, 960) == (1, 100, 0, 0)
+        # Left webcam with fractional ax1 slides inward instead of triggering vertical fallback.
+        w_left, h_left, x_left, _ = screen_crop(Box(0, 0, 1, 1), None, 1920, 1080, 1080, 960, avoid=Box(0.0, 0.50, 0.24, 0.48))
+        assert (w_left, h_left) == (1214, 1080) and x_left >= 529.92
+        # Fractional bounds[0] stays inward.
+        _, _, x_frac, _ = screen_crop(Box(101.5 / 1920, 0, 0.9, 1), None, 1920, 1080, 1080, 960, avoid=Box(0.55, 0, 0.45, 1))
+        assert x_frac >= 101.5
 
 
 def mixed_plan() -> ClipLayoutPlan:

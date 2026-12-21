@@ -408,6 +408,25 @@ test('captions: on by default for a short, written to project.json and the brief
   save(off, { status: 'blocked', startedAt: '2026-12-16T10:00:00.000Z', reason: 'Loudness check failed.' })
   await assert.rejects(app.setCaptions(off.id, true), /The Review phase has started for this short/)
   assert.deepEqual(project(off).captions, { burn: false })
+  // BUG-056(a): once a redo/style apply marks Review out of date, captions can change again.
+  save(off, { status: 'done', startedAt: '2026-12-16T10:00:00.000Z', outOfDate: true })
+  assert.equal((await app.setCaptions(off.id, true)).captions, true)
+  // BUG-056(b): CRLF brief.md files are updated in place while preserving CRLF line endings.
+  const briefPath = path.join(off.folder, 'brief.md')
+  fs.writeFileSync(briefPath, '# Brief\r\n- Captions burned in: yes\r\n- Next: ok\r\n')
+  assert.equal((await app.setCaptions(off.id, false)).captions, false)
+  assert.equal(fs.readFileSync(briefPath, 'utf8'), '# Brief\r\n- Captions burned in: no\r\n- Next: ok\r\n')
+})
+
+test('slugify appends -video for Windows reserved device names (BUG-056)', (t) => {
+  const dir = tempDir('bridgeclip-slug-')
+  t.after(() => dir.cleanup())
+  const { slugify } = loadMain("export { slugify } from './src/main/longform/videos'", { electron: fakeElectron(dir.dir).electron })
+  assert.equal(slugify('CON!'), 'con-video')
+  assert.equal(slugify('Nul?'), 'nul-video')
+  assert.equal(slugify('COM¹'), 'com1-video')
+  assert.equal(slugify('LPT0'), 'lpt0-video')
+  assert.equal(slugify(''), 'video')
 })
 
 test('a short queued on skill 1.9.0 is refused when the runner gets to it on an older skill, before anything starts', async (t) => {

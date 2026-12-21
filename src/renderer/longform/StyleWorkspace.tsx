@@ -4,7 +4,7 @@ import {
   CLAUDE_MODEL_ALIASES, CLAUDE_MODEL_LABELS, COSTLY_EFFORTS, LONGFORM_EFFORTS, LONGFORM_EFFORT_LABELS, type LongformEffort
 } from '../../shared/longform'
 import {
-  STYLE_MESSAGE_MAX, STYLE_SKILLS_MAX, STYLE_STARRED_MAX, claudeNameAdvice, type ApplyStyleChoice, type ApplyStylePreview, type StyleBoardView, type StyleChatView, type SkillImportReview, type StyleKitPending, type StyleKitView, type StyleSkillsView, type StyleVersionLook, type StyleVersionsView
+  STYLE_IMAGE_MAX_BYTES, STYLE_MESSAGE_MAX, STYLE_SKILLS_MAX, STYLE_STARRED_MAX, claudeNameAdvice, type ApplyStyleChoice, type ApplyStylePreview, type StyleBoardView, type StyleChatView, type SkillImportReview, type StyleKitPending, type StyleKitView, type StyleSkillsView, type StyleVersionLook, type StyleVersionsView
 } from '../../shared/longform-style-chat'
 import type { StyleSummary } from '../../shared/longform-look'
 import { videoLinkKind } from '../../shared/video-source'
@@ -289,7 +289,7 @@ function SkillsPicker({ name, disabled }: { name: string; disabled: boolean }): 
         )}
         {error && <p role="alert" className="mt-1 text-xs text-danger">{error}</p>}
       </Disclosure>
-      {review && <SkillImportDialog review={review} onClose={() => setReview(null)} onInstalled={reload} />}
+      {review && <SkillImportDialog key={review.stagingId ?? review.zipName} review={review} onClose={() => setReview(null)} onInstalled={reload} />}
     </div>
   )
 }
@@ -303,35 +303,47 @@ function SkillImportDialog({ review, onClose, onInstalled }: { review: SkillImpo
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [confirmReplace, setConfirmReplace] = useState(false)
+  const busyRef = useRef(false)
+  const mountedRef = useRef(true)
   // However the dialog goes (Cancel, Escape, the backdrop, leaving the page), an import not installed is
   // cleared. One tick later, so StrictMode's trial unmount and remount doesn't clear it while it's open.
-  const installed = useRef(false)
+  const installedId = useRef<string | null>(null)
   const pendingCancel = useRef<number | null>(null)
   useEffect(() => {
+    mountedRef.current = true
     if (pendingCancel.current !== null) window.clearTimeout(pendingCancel.current)
     pendingCancel.current = null
     const stagingId = review.stagingId
     return () => {
-      if (stagingId && !installed.current) pendingCancel.current = window.setTimeout(() => void api.cancelSkillImport(stagingId), 0)
+      mountedRef.current = false
+      if (stagingId && installedId.current !== stagingId && !busyRef.current) {
+        pendingCancel.current = window.setTimeout(() => void api.cancelSkillImport(stagingId).catch(() => {}), 0)
+      }
     }
   }, [api, review.stagingId])
-  const cancel = useCallback(() => onClose(), [onClose])
+  const cancel = useCallback(() => { if (!busyRef.current) onClose() }, [onClose])
   useDialogKeys(panelRef, closeRef, cancel)
 
   const install = async (): Promise<void> => {
-    if (!review.stagingId) return
+    const stagingId = review.stagingId
+    if (busyRef.current || !stagingId) return
     if (review.conflict === 'imported' && !confirmReplace) { setConfirmReplace(true); return }
+    busyRef.current = true
     setBusy(true)
     setError(null)
     try {
-      await api.installSkillImport(review.stagingId, review.conflict === 'imported')
-      installed.current = true
-      onInstalled()
-      onClose()
+      await api.installSkillImport(stagingId, review.conflict === 'imported')
+      installedId.current = stagingId
+      if (mountedRef.current) {
+        onInstalled()
+        onClose()
+      }
     } catch (err) {
-      setError(errorMessage(err, 'Could not install the skill.'))
+      if (mountedRef.current) setError(errorMessage(err, 'Could not install the skill.'))
+      else if (installedId.current !== stagingId) void api.cancelSkillImport(stagingId).catch(() => {})
     } finally {
-      setBusy(false)
+      busyRef.current = false
+      if (mountedRef.current) setBusy(false)
     }
   }
 
@@ -441,7 +453,13 @@ export function StyleBoardPanel({ name, locked, refresh, onChanged }: { name: st
 
   const addFiles = (files: FileList | null): void => {
     const pictures = Array.from(files ?? []).filter((file) => /^image\/(png|jpeg|webp)$/.test(file.type)).slice(0, 6)
-    if (!pictures.length || locked) return
+    if (!pictures.length || locked || busy !== null) return
+    const tooLarge = pictures.find((file) => file.size > STYLE_IMAGE_MAX_BYTES)
+    if (tooLarge) {
+      setNotice(null)
+      setError('Pictures can be up to 15 MB.')
+      return
+    }
     void act('drop', async () => {
       let last: StyleBoardView | null = null
       for (const file of pictures) last = await api.addBoardPictureBytes(name, new Uint8Array(await file.arrayBuffer()))

@@ -20,8 +20,10 @@ export function useSettingDraft(value: string, options: Omit<SettingDraftOptions
   draft.update({ ...options, onError: setError })
 
   useEffect(() => {
-    draft.reset(value)
-    setTextState(value)
+    if (draft.sync(value)) {
+      setTextState(value)
+      setError(null)
+    }
     reportUnsavedWork()
   }, [value, draft])
 

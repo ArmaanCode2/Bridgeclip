@@ -3,17 +3,37 @@
 import logging
 import re
 
-_URL = re.compile(r"(?:https?|s3)://\S+", re.IGNORECASE)
+_URL = re.compile(
+    r"(?:[a-z][a-z0-9+.-]{1,20}://[^\s/@:]*:[^\s/@]+@\S+|(?:https?|s3|file)://\S+)",
+    re.IGNORECASE,
+)
 _PATH = re.compile(r"(?<![\w])(?:/[\w. -]+){2,}|[A-Za-z]:\\\S+")
 _CREDENTIAL = re.compile(
-    r"(?i)\b(?:authorization|api[_ -]?key|token|password|secret)\"?\s*[:=]\s*\"?(?:Bearer\s+|Basic\s+)?[^\s,;\"}]+"
+    r"(?i)(?<![A-Za-z0-9_.-])(?:[A-Za-z0-9_.-]{0,40}(?:authorization|api[_ -]?key|token|password|secret)"
+    r"(?:[_-](?:access|session|key|id|hash|value|secret|token)){0,2})"
+    r"['\"]?\s*[:=]\s*"
+    r"(?:'(?:(?:Bearer|Basic|Token|Api-Key|Digest)\s+)?(?:\\.|[^'\\\r\n])*'?"
+    r"|\"(?:(?:Bearer|Basic|Token|Api-Key|Digest)\s+)?(?:\\.|[^\"\\\r\n])*\"?"
+    r"|(?:(?:Bearer|Basic|Token|Api-Key|Digest)\s+)?[^\s,;\"'}\]\)>]+)"
+)
+_BARE_SECRET = re.compile(
+    r"(?<![A-Za-z0-9])(?:"
+    r"sk-(?:or-v1-|ant-|proj-)?[A-Za-z0-9_-]{20,}"
+    r"|AIza[0-9A-Za-z_-]{30,}"
+    r"|hf_[A-Za-z0-9]{20,}"
+    r"|(?:AKIA|ASIA)[0-9A-Z]{16}"
+    r"|gh[pousr]_[A-Za-z0-9]{20,}"
+    r"|github_pat_[A-Za-z0-9_]{20,}"
+    r"|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"
+    r")\b"
 )
 
 
 def safe_log_text(value: object) -> str:
     text = str(value)
-    text = _CREDENTIAL.sub("[redacted credential]", text)
     text = _URL.sub("[redacted URL]", text)
+    text = _CREDENTIAL.sub("[redacted credential]", text)
+    text = _BARE_SECRET.sub("[redacted credential]", text)
     text = _PATH.sub("[redacted path]", text)
     return text[:1000]
 

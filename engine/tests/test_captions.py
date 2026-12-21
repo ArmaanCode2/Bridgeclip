@@ -107,6 +107,43 @@ def test_karaoke_sweep_spans_gaps_between_words(tmp_path):
     assert "\\kf50" in face[0] and "\\kf20" in face[0]
 
 
+def test_karaoke_sweep_clamps_straddling_first_word_and_sorts_words(tmp_path):
+    import asyncio
+
+    from clip_engine.config import get_caption_preset
+    from clip_engine.services.transcription_service import TranscriptSegment
+
+    words = [
+        TranscriptWord(word="two", start_time_ms=5300, end_time_ms=5700),
+        TranscriptWord(word="   ", start_time_ms=5250, end_time_ms=5290),
+        TranscriptWord(word="one", start_time_ms=4500, end_time_ms=5200),
+    ]
+    out = tmp_path / "sweep.ass"
+    asyncio.run(CaptionGeneratorService().generate_captions(
+        transcript_segments=[TranscriptSegment(4500, 5700, "one two", words=words)],
+        clip_start_ms=5000, clip_end_ms=7000, output_path=str(out),
+        caption_style=get_caption_preset("sweep"),
+    ))
+    face = [e for e in out.read_text().splitlines() if e.startswith("Dialogue: 4,")]
+    assert len(face) == 1
+    assert "\\kf30" in face[0] and "\\kf40" in face[0]
+    assert face[0].index("ONE") < face[0].index("TWO")
+
+    # Equal start_time_ms ties order by end_time_ms ascending.
+    tied = [
+        TranscriptWord(word="second", start_time_ms=1000, end_time_ms=1500),
+        TranscriptWord(word="first", start_time_ms=1000, end_time_ms=1200),
+    ]
+    out2 = tmp_path / "ties.ass"
+    asyncio.run(CaptionGeneratorService().generate_captions(
+        transcript_segments=[TranscriptSegment(1000, 1500, "first second", words=tied)],
+        clip_start_ms=0, clip_end_ms=2500, output_path=str(out2),
+        caption_style=get_caption_preset("sweep"),
+    ))
+    tied_face = [e for e in out2.read_text().splitlines() if e.startswith("Dialogue: 4,")]
+    assert tied_face[0].index("FIRST") < tied_face[0].index("SECOND")
+
+
 def test_emphasis_words_get_accent_color(tmp_path):
     from clip_engine.config import get_caption_preset
 

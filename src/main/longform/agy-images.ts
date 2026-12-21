@@ -26,6 +26,55 @@ export const MIN_IMAGES = 2
 export const MAX_IMAGES = 6
 const MAX_REFS = 3
 const MAX_PROMPT_CHARS = 4000
+const WINDOWS_ARGV_LIMIT = 28_000
+
+function windowsQuoteArg(arg: string): string {
+  if (arg.length > 0 && !/[\s"]/.test(arg)) return arg
+  let out = '"'
+  let backslashes = 0
+  for (let i = 0; i < arg.length; i++) {
+    const ch = arg[i]
+    if (ch === '\\') {
+      backslashes++
+    } else if (ch === '"') {
+      out += '\\'.repeat(backslashes * 2 + 1) + '"'
+      backslashes = 0
+    } else {
+      out += '\\'.repeat(backslashes) + ch
+      backslashes = 0
+    }
+  }
+  out += '\\'.repeat(backslashes * 2) + '"'
+  return out
+}
+
+/** Conservative UTF-16 command-line length estimate using CreateProcessW / CommandLineToArgvW quoting rules. */
+export function windowsArgvLength(command: string, args: string[]): number {
+  return [command, ...args].map(windowsQuoteArg).join(' ').length
+}
+
+/** Splits oversized Windows image batches so every invocation stays safely under CreateProcessW's 32,767-char limit. */
+export function splitImageBatches(
+  command: string,
+  prefixArgs: string[],
+  requests: ImageRequest[],
+  makeArgs: (batch: ImageRequest[]) => string[],
+  options: { platform?: NodeJS.Platform; maxChars?: number } = {}
+): ImageRequest[][] {
+  if (requests.length === 0) return []
+  const platform = options.platform ?? process.platform
+  const maxChars = options.maxChars ?? WINDOWS_ARGV_LIMIT
+  if (platform !== 'win32') return [requests]
+  const split = (batch: ImageRequest[]): ImageRequest[][] => {
+    if (windowsArgvLength(command, [...prefixArgs, ...makeArgs(batch)]) <= maxChars) return [batch]
+    if (batch.length === 1) {
+      throw new Error('This image prompt and its reference paths exceed Windows’ command-line limit.')
+    }
+    const mid = Math.ceil(batch.length / 2)
+    return [...split(batch.slice(0, mid)), ...split(batch.slice(mid))]
+  }
+  return split(requests)
+}
 const MAX_WAIT_MS = 10 * 60 * 1000
 const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp'])
 const MIN_IMAGE_BYTES = 2048
@@ -355,132 +404,199 @@ export async function makeImages(context: ImagesContext, requests: ImageRequest[
   }
   const account = before.label ?? before.email
 
-  // 2. The gate.
-  let gate: Awaited<ReturnType<typeof acquireAgyRun>>
+  // 2. Resolve CLI and split oversized Windows batches BEFORE acquiring any gate ticket (BUG-057).
+  const cli = await resolveCli('agy')
+  if (!cli) {
+    return failure('agy is not installed.', 'Stop and write blocked in your log with this reason.')
+  }
+  const stampText = stamp()
+  const workFolder = context.workFolder ? join(context.workFolder, '.work') : join(videoFolder, '.work')
+  const runnerFolder = context.workFolder ? join(context.workFolder, 'runner') : join(videoFolder, 'runner')
+  const tempFolder = join(workFolder, 'tmp')
+  const modelArg = imagesAgyModel(videoFolder)
+  const buildArgs = (batch: ImageRequest[], settingsFile: string, logFile: string): string[] => [
+    '-p', buildImagesPrompt(batch), '--model', modelArg, '--output-format', 'json',
+    '--settings', settingsFile, '--log-file', logFile
+  ]
+  const reserveSettings = join(runnerFolder, `images-${stampText}-99.agy.json`)
+  const reserveLog = join(workFolder, `agy-images-${stampText}-99.log`)
+  let batches: ImageRequest[][]
   try {
-    gate = await acquireAgyRun({ videoId: context.videoId, images: requests.length, maxWaitMs: MAX_WAIT_MS, signal })
+    batches = splitImageBatches(cli.command, cli.prefixArgs, requests, (batch) => buildArgs(batch, reserveSettings, reserveLog))
   } catch (error) {
-    // The pacing record couldn't be read or saved: pass on its readable reason, which the tool layer
-    // would otherwise replace with a generic failure (BUG-087).
-    return failure(error instanceof Error ? error.message : 'The agy pacing record couldn’t be read.', 'Try make_images once more. If it fails the same way, stop and write blocked in your log with this reason.')
-  }
-  if (!gate.ok) {
-    if (!gate.resumeAfter) return failure(gate.reason)
-    return {
-      status: 'paused', images: [], resumeAfter: gate.resumeAfter, reason: gate.reason, model: 'not reported',
-      next: 'Write paused with this resume time in your log and stop. Do not call again in a loop.'
-    }
-  }
-  const ticket = gate.ticket
-  const startedAt = new Date().toISOString()
-  let finished = false
-  const finish = (outcome: Parameters<typeof ticket.finish>[0]): void => {
-    if (finished) return
-    finished = true
-    ticket.finish(outcome)
+    return failure(
+      error instanceof Error ? error.message : 'This image batch exceeds Windows’ command-line limit.',
+      'Shorten the prompt or pass fewer reference files, then try again.'
+    )
   }
 
-  try {
-    // 3. The settings file and 4. the prompt.
-    const stampText = stamp()
-    const workFolder = context.workFolder ? join(context.workFolder, '.work') : join(videoFolder, '.work')
-    const runnerFolder = context.workFolder ? join(context.workFolder, 'runner') : join(videoFolder, 'runner')
-    const tempFolder = join(workFolder, 'tmp')
-    mkdirSync(tempFolder, { recursive: true })
-    mkdirSync(runnerFolder, { recursive: true })
-    const settingsFile = join(runnerFolder, `images-${stampText}.agy.json`)
-    writeFileSync(settingsFile, JSON.stringify(settingsFor(videoFolder), null, 2), 'utf8')
-    const logFile = join(workFolder, `agy-images-${stampText}.log`)
-    const cli = await resolveCli('agy')
-    if (!cli) {
-      finish({ result: 'error', images: 0 })
-      return failure('agy is not installed.', 'Stop and write blocked in your log with this reason.')
-    }
-    const args = [
-      '-p', buildImagesPrompt(requests), '--model', imagesAgyModel(videoFolder), '--output-format', 'json',
-      '--settings', settingsFile, '--log-file', logFile
-    ]
-    const run = spawnCli(cli, args, { cwd: videoFolder, env: cliEnvironment(cli.pathValue, { TEMP: tempFolder, TMP: tempFolder, TMPDIR: tempFolder }) })
-    let stdout = ''
-    let stderr = ''
-    run.child.stdout?.on('data', (chunk: Buffer) => { stdout = (stdout + chunk.toString('utf8')).slice(-MAX_OUTPUT_CHARS) })
-    run.child.stderr?.on('data', (chunk: Buffer) => { stderr = (stderr + chunk.toString('utf8')).slice(-MAX_OUTPUT_CHARS) })
-    run.child.stdin?.on('error', () => {})
-    run.child.stdin?.end()
-    // A cancelled call still lets the run finish (`signal` is not wired to it); only the time limit or
-    // the quit dialog ends it (BUG-026).
-    const exit = await waitForAgyRun(run, context.agyRunLimitMs)
-    const endedNote = exit.ended === 'limit'
-      ? `agy didn’t finish within its time limit (${AGY_RUN_LIMIT_MS / HOUR_MS} hours), so BridgeClip ended it.`
-      : exit.ended === 'user' ? 'The agy run was ended from the quit dialog so BridgeClip could quit.' : null
-    const endedAt = new Date().toISOString()
-    const output = parseAgyOutput(stdout) ?? { conversationId: null, status: null, tokens: 0, error: null }
-    logger.info('longform.images.agy_exit', { code: exit.code, conversation: output.conversationId, status: output.status })
-
-    // 5. and 6. Find, match and convert.
-    const conversationId = output.conversationId
-    const found = conversationId ? findImages(conversationId) : []
-    const matches = matchImages(requests.map((request) => request.id), found)
-    const images: ImageOutcome[] = requests.map((request) => {
-      const match = matches.get(request.id)
-      if (!match) return { id: request.id, status: 'missing', path: null, width: null, height: null, note: 'agy did not save an image with this id' }
-      const converted = convertToPng(match.file, request.outFile, videoFolder)
-      if (typeof converted === 'string') return { id: request.id, status: 'missing', path: null, width: null, height: null, note: converted }
-      return { id: request.id, status: 'done', path: request.out, width: converted.width, height: converted.height }
-    })
-    const made = images.filter((image) => image.status === 'done').length
-    const model = reportedModel(conversationId, stdout)
-
-    // 7. The limit. It only matters when something is missing: a 429 that agy got past is not a block.
-    let limit: AgyLimitFound = conversationId ? readAgyLimit(conversationId) : { limited: false, resetAt: null, message: null }
-    if (!limit.limited && made === 0) limit = findAgyLimit(`${stdout}\n${stderr}`)
-    const limited = limit.limited && made < requests.length
-
-    // The account the run really used.
-    const after = parseAgyEmail(readLog(logFile))
-    const switched = after !== null && after.toLowerCase() !== before.email.toLowerCase()
-
-    const result: 'ok' | 'limit' | 'error' = limited ? 'limit' : made === 0 ? 'error' : 'ok'
-    finish({ result, conversationId, images: made, blockedUntil: limited ? limit.resetAt : undefined })
-    const detail = limited
-      ? limit.message
-      : made === requests.length ? `${made} image${made === 1 ? '' : 's'} made`
-        : `${made} of ${requests.length} images made${endedNote ? `: ${endedNote}` : output.error ? `: ${output.error.slice(0, 200)}` : ''}`
-    context.onAgyRun({ conversationId, images: made, result, account, startedAt, endedAt, detail })
-
-    // 9. What to tell the task.
-    if (switched) {
-      return {
-        status: 'error', images, model,
-        reason: 'The Google account changed during the task, so the run is not trusted.',
-        next: 'Stop and write blocked in your log: "account changed during the task". Images already saved are listed above.'
+  const deadline = Date.now() + (context.agyRunLimitMs ?? AGY_RUN_LIMIT_MS)
+  const allImages: ImageOutcome[] = []
+  let totalMade = 0
+  let lastModel = 'not reported'
+  const missingRest = (startBatch: number, note: string): void => {
+    for (const pendingBatch of batches.slice(startBatch)) {
+      for (const req of pendingBatch) {
+        allImages.push({ id: req.id, status: 'missing', path: null, width: null, height: null, note })
       }
     }
-    if (limited) {
-      const resumeAfter = limit.resetAt ?? new Date(Date.now() + HOUR_MS).toISOString()
+  }
+
+  // Each sub-batch acquires its own agy-gate ticket (Option A2) so pacing/caps stay strictly enforced.
+  for (let batchIndex = 0; batchIndex < batches.length; batchIndex++) {
+    const batch = batches[batchIndex]
+    const suffix = batches.length > 1 ? `-${batchIndex + 1}` : ''
+    const prevCount = allImages.length
+    if (batchIndex > 0 && Date.now() >= deadline) {
+      missingRest(batchIndex, 'agy did not run this image because the time limit was reached')
+      const reason = `agy didn’t finish within its time limit (${AGY_RUN_LIMIT_MS / HOUR_MS} hours), so the remaining images were skipped.`
+      return totalMade > 0
+        ? { status: 'partial', images: allImages, model: lastModel, reason, next: 'Keep what was made. Ask again only for the missing ids, in a new call, after you have checked the made images.' }
+        : failure(reason, 'Try again later for the missing images.', { images: allImages, model: lastModel })
+    }
+    let gate: Awaited<ReturnType<typeof acquireAgyRun>>
+    try {
+      gate = await acquireAgyRun({ videoId: context.videoId, images: batch.length, maxWaitMs: MAX_WAIT_MS, signal })
+    } catch (error) {
+      missingRest(batchIndex, 'agy did not run this image yet')
+      return failure(
+        error instanceof Error ? error.message : 'The agy pacing record couldn’t be read.',
+        'Try make_images once more. If it fails the same way, stop and write blocked in your log with this reason.',
+        { images: allImages, model: lastModel, status: totalMade > 0 ? 'partial' : 'error' }
+      )
+    }
+    if (!gate.ok) {
+      missingRest(batchIndex, 'agy did not run this image yet')
+      if (!gate.resumeAfter) {
+        return failure(
+          gate.reason,
+          totalMade > 0 ? 'Keep what was made. Ask again only for the missing ids, in a new call, after you have checked the made images.' : undefined,
+          { images: allImages, model: lastModel, status: totalMade > 0 ? 'partial' : 'error' }
+        )
+      }
       return {
-        status: 'paused', images, model, resumeAfter,
-        reason: limit.message ?? 'agy reported a quota or rate limit.',
+        status: 'paused', images: allImages, resumeAfter: gate.resumeAfter, reason: gate.reason, model: lastModel,
         next: 'Keep what was made. Write paused with this resume time in your log and stop. Do not call again in a loop.'
       }
     }
-    if (made === requests.length) return { status: 'done', images, model }
-    if (made > 0) {
-      return {
-        status: 'partial', images, model,
-        reason: `${requests.length - made} image${requests.length - made === 1 ? '' : 's'} not made.${endedNote ? ` ${endedNote}` : ''}`,
-        next: 'Keep what was made. Ask again only for the missing ids, in a new call, after you have checked the made images.'
+    const ticket = gate.ticket
+    const startedAt = new Date().toISOString()
+    let finished = false
+    const finish = (outcome: Parameters<typeof ticket.finish>[0]): void => {
+      if (finished) return
+      finished = true
+      ticket.finish(outcome)
+    }
+    if (batchIndex > 0 && Date.now() >= deadline) {
+      finish({ result: 'error', images: 0 })
+      missingRest(batchIndex, 'agy did not run this image because the time limit was reached')
+      const reason = `agy didn’t finish within its time limit (${AGY_RUN_LIMIT_MS / HOUR_MS} hours), so the remaining images were skipped.`
+      return totalMade > 0
+        ? { status: 'partial', images: allImages, model: lastModel, reason, next: 'Keep what was made. Ask again only for the missing ids, in a new call, after you have checked the made images.' }
+        : failure(reason, 'Try again later for the missing images.', { images: allImages, model: lastModel })
+    }
+    let batchMade = 0
+    try {
+      mkdirSync(tempFolder, { recursive: true })
+      mkdirSync(runnerFolder, { recursive: true })
+      const settingsFile = join(runnerFolder, `images-${stampText}${suffix}.agy.json`)
+      writeFileSync(settingsFile, JSON.stringify(settingsFor(videoFolder), null, 2), 'utf8')
+      const logFile = join(workFolder, `agy-images-${stampText}${suffix}.log`)
+      const args = buildArgs(batch, settingsFile, logFile)
+      const run = spawnCli(cli, args, { cwd: videoFolder, env: cliEnvironment(cli.pathValue, { TEMP: tempFolder, TMP: tempFolder, TMPDIR: tempFolder }) })
+      let stdout = ''
+      let stderr = ''
+      run.child.stdout?.on('data', (chunk: Buffer) => { stdout = (stdout + chunk.toString('utf8')).slice(-MAX_OUTPUT_CHARS) })
+      run.child.stderr?.on('data', (chunk: Buffer) => { stderr = (stderr + chunk.toString('utf8')).slice(-MAX_OUTPUT_CHARS) })
+      run.child.stdin?.on('error', () => {})
+      run.child.stdin?.end()
+      // A cancelled call still lets the run finish (`signal` is not wired to it); only the time limit or
+      // the quit dialog ends it (BUG-026). All sub-batches share one absolute deadline.
+      const exit = await waitForAgyRun(run, Math.max(1, deadline - Date.now()))
+      const endedNote = exit.ended === 'limit'
+        ? `agy didn’t finish within its time limit (${AGY_RUN_LIMIT_MS / HOUR_MS} hours), so BridgeClip ended it.`
+        : exit.ended === 'user' ? 'The agy run was ended from the quit dialog so BridgeClip could quit.' : null
+      const endedAt = new Date().toISOString()
+      const output = parseAgyOutput(stdout) ?? { conversationId: null, status: null, tokens: 0, error: null }
+      logger.info('longform.images.agy_exit', { code: exit.code, conversation: output.conversationId, status: output.status })
+
+      const conversationId = output.conversationId
+      const found = conversationId ? findImages(conversationId) : []
+      const matches = matchImages(batch.map((request) => request.id), found)
+      const images: ImageOutcome[] = batch.map((request) => {
+        const match = matches.get(request.id)
+        if (!match) return { id: request.id, status: 'missing', path: null, width: null, height: null, note: 'agy did not save an image with this id' }
+        const converted = convertToPng(match.file, request.outFile, videoFolder)
+        if (typeof converted === 'string') return { id: request.id, status: 'missing', path: null, width: null, height: null, note: converted }
+        return { id: request.id, status: 'done', path: request.out, width: converted.width, height: converted.height }
+      })
+      batchMade = images.filter((image) => image.status === 'done').length
+      totalMade += batchMade
+      allImages.push(...images)
+      const model = reportedModel(conversationId, stdout)
+      if (model !== 'not reported') lastModel = model
+
+      // The limit only matters when something is missing: a 429 that agy got past is not a block.
+      let limit: AgyLimitFound = conversationId ? readAgyLimit(conversationId) : { limited: false, resetAt: null, message: null }
+      if (!limit.limited && batchMade === 0) limit = findAgyLimit(`${stdout}\n${stderr}`)
+      const limited = limit.limited && batchMade < batch.length
+
+      // The account the run really used.
+      const after = parseAgyEmail(readLog(logFile))
+      const switched = after !== null && after.toLowerCase() !== before.email.toLowerCase()
+
+      const result: 'ok' | 'limit' | 'error' = limited ? 'limit' : batchMade === 0 ? 'error' : 'ok'
+      finish({ result, conversationId, images: batchMade, blockedUntil: limited ? limit.resetAt : undefined })
+      const detail = limited
+        ? limit.message
+        : batchMade === batch.length ? `${batchMade} image${batchMade === 1 ? '' : 's'} made`
+          : `${batchMade} of ${batch.length} images made${endedNote ? `: ${endedNote}` : output.error ? `: ${output.error.slice(0, 200)}` : ''}`
+      context.onAgyRun({ conversationId, images: batchMade, result, account, startedAt, endedAt, detail })
+
+      if (switched) {
+        missingRest(batchIndex + 1, 'agy did not run this image after the account changed')
+        return {
+          status: 'error', images: allImages, model: lastModel,
+          reason: 'The Google account changed during the task, so the run is not trusted.',
+          next: 'Stop and write blocked in your log: "account changed during the task". Images already saved are listed above.'
+        }
       }
+      if (limited) {
+        missingRest(batchIndex + 1, 'agy did not run this image after hitting a limit')
+        const resumeAfter = limit.resetAt ?? new Date(Date.now() + HOUR_MS).toISOString()
+        return {
+          status: 'paused', images: allImages, model: lastModel, resumeAfter,
+          reason: limit.message ?? 'agy reported a quota or rate limit.',
+          next: 'Keep what was made. Write paused with this resume time in your log and stop. Do not call again in a loop.'
+        }
+      }
+      if (batchMade < batch.length) {
+        missingRest(batchIndex + 1, 'agy did not run this image yet')
+        if (totalMade > 0) {
+          const remaining = requests.length - totalMade
+          return {
+            status: 'partial', images: allImages, model: lastModel,
+            reason: `${remaining} image${remaining === 1 ? '' : 's'} not made.${endedNote ? ` ${endedNote}` : ''}`,
+            next: 'Keep what was made. Ask again only for the missing ids, in a new call, after you have checked the made images.'
+          }
+        }
+        return {
+          status: 'error', images: allImages, model: lastModel,
+          reason: endedNote ?? output.error ?? (conversationId ? 'agy finished without saving any of the images.' : 'agy did not report a conversation, so no images could be found.'),
+          next: 'Do not retry at once: a retry spends quota. Write blocked in your log with this reason, or ask again later for one image to test.'
+        }
+      }
+    } catch (error) {
+      // Anything unexpected still frees the gate and keeps any images saved in earlier sub-batches.
+      finish({ result: 'error', images: batchMade })
+      missingRest(batchIndex + (allImages.length > prevCount ? 1 : 0), 'agy did not run this image yet')
+      logger.error('longform.images.failed', { message: error instanceof Error ? error.message.slice(0, 200) : 'unknown' })
+      return failure(
+        'The image run failed inside BridgeClip before it could finish.',
+        'Stop and write blocked in your log with this reason.',
+        { images: allImages, model: lastModel, status: totalMade > 0 ? 'partial' : 'error' }
+      )
     }
-    return {
-      status: 'error', images, model,
-      reason: endedNote ?? output.error ?? (conversationId ? 'agy finished without saving any of the images.' : 'agy did not report a conversation, so no images could be found.'),
-      next: 'Do not retry at once: a retry spends quota. Write blocked in your log with this reason, or ask again later for one image to test.'
-    }
-  } catch (error) {
-    // Anything unexpected still frees the gate.
-    finish({ result: 'error', images: 0 })
-    logger.error('longform.images.failed', { message: error instanceof Error ? error.message.slice(0, 200) : 'unknown' })
-    return failure('The image run failed inside BridgeClip before it could finish.', 'Stop and write blocked in your log with this reason.')
   }
+  return { status: 'done', images: allImages, model: lastModel }
 }

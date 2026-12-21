@@ -62,6 +62,16 @@ def even(value: float) -> int:
     return max(2, int(value) // 2 * 2)
 
 
+def even_coord(value: float) -> int:
+    """Round down to a non-negative even coordinate (0 stays 0, never shifted to 2)."""
+    return max(0, int(value) // 2 * 2)
+
+
+def even_ceil_coord(value: float) -> int:
+    """Round up to a non-negative even coordinate (keeps lower bounds inward)."""
+    return max(0, ceil(value / 2) * 2)
+
+
 def _clamp(value: float, lo: float, hi: float) -> float:
     return max(lo, min(hi, value))
 
@@ -152,7 +162,7 @@ def _fit_rect(cx: float, cy: float, w: float, h: float, bounds: tuple[float, flo
     w, h = min(w, bw), min(h, bh)
     x = _clamp(cx - w / 2, bx, bx + bw - w)
     y = _clamp(cy - h / 2, by, by + bh - h)
-    return even(w), even(h), max(0, int(x) // 2 * 2), max(0, int(y) // 2 * 2)
+    return even(w), even(h), even_coord(x), even_coord(y)
 
 
 def person_crop(
@@ -198,10 +208,18 @@ def cam_crop(cam: Box, face: Optional[Box], src_w: int, src_h: int, panel_w: int
     # Rounding a fractional webcam origin down includes screen pixels outside
     # the overlay, which become a conspicuous strip after enlargement.
     cam = cam.clamp()
+    if src_w < 2 or src_h < 2:
+        return (max(0, src_w), max(0, src_h), 0, 0)
     left, top = ceil(cam.x * src_w / 2) * 2, ceil(cam.y * src_h / 2) * 2
     right = int((cam.x + cam.w) * src_w) // 2 * 2
     bottom = int((cam.y + cam.h) * src_h) // 2 * 2
-    bounds = (left, top, max(2, right - left), max(2, bottom - top))
+    max_left = max(0, (src_w - 2) // 2 * 2)
+    max_top = max(0, (src_h - 2) // 2 * 2)
+    left = min(max(0, left), max_left)
+    top = min(max(0, top), max_top)
+    right = max(left + 2, min(src_w // 2 * 2, right))
+    bottom = max(top + 2, min(src_h // 2 * 2, bottom))
+    bounds = (left, top, right - left, bottom - top)
     bw, bh = bounds[2], bounds[3]
     # The largest panel-aspect crop inside the overlay.
     if bw / bh > aspect:
@@ -347,18 +365,19 @@ def screen_crop(
         if x < ax1 and x + w > ax0 and y < ay1 and y + h > ay0:
             on_right = avoid.cx * src_w > x + w / 2
             if on_right and ax0 - w >= bounds[0]:
-                x = even(ax0 - w)          # webcam on the right: slide left
-            elif not on_right and ax1 + w <= bounds[0] + bw:
-                x = even(ax1)              # webcam on the left: slide right
+                x = max(even_ceil_coord(bounds[0]), even_coord(ax0 - w))  # webcam on the right: slide left
+            elif not on_right and even_ceil_coord(ax1) + w <= bounds[0] + bw:
+                x = even_ceil_coord(ax1)   # webcam on the left: slide right
             else:
                 # No room to slide: narrow the crop to the webcam's edge if
                 # that stays within MAX_UPSCALE, keeping the panel's aspect.
-                room = (ax0 - bounds[0]) if on_right else (bounds[0] + bw - ax1)
+                left_edge = even_ceil_coord(bounds[0]) if on_right else even_ceil_coord(ax1)
+                room = (ax0 - left_edge) if on_right else (bounds[0] + bw - left_edge)
                 if room >= panel_w / MAX_UPSCALE:
                     new_w = even(room)
                     new_h = even(new_w / aspect)
-                    x = even(bounds[0]) if on_right else even(ax1)
-                    y = even(_clamp(y + (h - new_h) / 2, bounds[1], bounds[1] + bh - new_h))
+                    x = left_edge
+                    y = max(even_ceil_coord(bounds[1]), even_coord(_clamp(y + (h - new_h) / 2, bounds[1], bounds[1] + bh - new_h)))
                     w, h = new_w, new_h
         # A centered webcam leaves too little room on either side. Screen
         # shares often have usable content above it, so crop vertically before
@@ -375,7 +394,7 @@ def screen_crop(
                 candidate_w = candidate_h * aspect
                 candidate_x = _clamp(cx - candidate_w / 2, bounds[0], bounds[0] + bw - candidate_w)
                 candidate_y = _clamp(cy - candidate_h / 2, top, bottom - candidate_h)
-                choices.append((candidate_h, (even(candidate_w), even(candidate_h), even(candidate_x), even(candidate_y))))
+                choices.append((candidate_h, (even(candidate_w), even(candidate_h), even_coord(candidate_x), even_coord(candidate_y))))
             if choices:
                 _, (w, h, x, y) = max(choices, key=lambda choice: choice[0])
     return w, h, x, y

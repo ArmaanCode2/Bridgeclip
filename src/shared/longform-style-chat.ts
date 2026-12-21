@@ -247,3 +247,4 @@ export type StyleChatEvent =
 export const STYLE_MESSAGE_MAX = 8000
 export const STYLE_SKILLS_MAX = 8
 export const STYLE_STARRED_MAX = 3
+export const STYLE_IMAGE_MAX_BYTES = 15 * 1024 * 1024

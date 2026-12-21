@@ -141,7 +141,7 @@ export function VideoDetailView({ videoId, onOpenStyle }: { videoId: string; onO
             <YouTubeSwitch videoId={detail.id} enabled={detail.youtube} bare />
             {detail.captions !== null && (
               <div className="mt-2">
-                <CaptionsSwitch videoId={detail.id} burn={detail.captions} reviewStarted={!!detail.phases.find((phase) => phase.id === 'review')?.startedAt} />
+                <CaptionsSwitch videoId={detail.id} burn={detail.captions} reviewStarted={detail.phases.some((phase) => phase.id === 'review' && !!phase.startedAt && phase.outOfDate !== true)} />
               </div>
             )}
           </div>

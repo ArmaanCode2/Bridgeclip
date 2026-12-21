@@ -37,6 +37,18 @@ export class SettingDraft {
     this.saved = value
   }
 
+  /**
+   * Syncs an incoming saved value without clobbering active typing from unrelated refreshes.
+   * Accepts the value when clean, or when an in-flight commit matches the current text (so main's
+   * canonical form arriving mid-save still updates the field unless the user kept typing).
+   */
+  sync(value: string): boolean {
+    if (this.pending && value === this.saved) return false
+    if (this.dirty() && this.pending?.value !== this.next()) return false
+    this.reset(value)
+    return true
+  }
+
   type(text: string): void { this.text = text }
 
   get value(): string { return this.text }

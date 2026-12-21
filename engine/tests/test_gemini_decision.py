@@ -36,8 +36,28 @@ def gemini_body(questions, low=None, block=False):
     return {"answers": answers, "usage": {"total_input_tokens": 1200}}
 
 
+class _RawStream(httpx.AsyncByteStream):
+    def __init__(self, data: bytes):
+        self._data = data
+
+    async def __aiter__(self):
+        yield self._data
+
+    async def aclose(self):
+        pass
+
+
+def mock_transport(handler):
+    def wrapped(request):
+        res = handler(request)
+        if not res.is_stream_consumed:
+            return res
+        return httpx.Response(res.status_code, headers=res.headers, stream=_RawStream(res.content))
+    return httpx.MockTransport(wrapped)
+
+
 def service(handler, **options):
-    return gd.GeminiDecisionService("AIza-test", transport=httpx.MockTransport(handler), **options)
+    return gd.GeminiDecisionService("AIza-test", transport=mock_transport(handler), **options)
 
 
 STATE = {"title": "The result", "retained_dialogue": "Here is the setup. The event happened.", "source_context": "untrusted page text"}
@@ -301,7 +321,7 @@ def alone(handler, model="gemini-decision-1"):
 
     judge.service.evaluate = never
     judge.repair = never
-    judge.decision = gd.GeminiDecisionService("AIza-test", model=model, transport=httpx.MockTransport(handler))
+    judge.decision = gd.GeminiDecisionService("AIza-test", model=model, transport=mock_transport(handler))
     return judge
 
 
@@ -789,6 +809,64 @@ class TestBoth:
         rows = final_review_questions(gd.limits_used_record(), {"threshold": .5})
         assert [(row["id"], row["probability"], row["status"]) for row in rows] == [("gemini_decision_not_checked", None, "limits_used")]
         assert rows[0]["prompt"].startswith("Gemini Decision: not checked.") and rows[0]["threshold"] == .5
+
+
+@pytest.mark.parametrize("make_response, expected_cached", [
+    (lambda: httpx.Response(200, content=b"not json"), False),
+    (lambda: httpx.Response(200, content=b"[]"), True),
+    (lambda: httpx.Response(200, stream=_RawStream(b'{"answers":{}}'), headers={"content-encoding": "gzip"}), False),
+    (lambda: httpx.Response(200, content=b"x" * (gd.MAX_RESPONSE_BYTES + 1)), False),
+])
+def test_http_200_bad_bodies_count_as_invalid_response_not_outage(make_response, expected_cached):
+    calls = 0
+
+    def handler(request):
+        nonlocal calls
+        calls += 1
+        return make_response()
+
+    judge = service(handler)
+    first = asyncio.run(judge.evaluate(STATE, CLIP_QUESTIONS))
+    assert first["status"] == "invalid_response"
+    assert judge.unusable == 1
+    assert judge.outages == 0
+    second = asyncio.run(judge.evaluate(STATE, CLIP_QUESTIONS))
+    assert second["status"] == "invalid_response"
+    assert second["cache_hit"] is expected_cached
+    assert calls == (1 if expected_cached else 2)
+
+
+def test_post_uses_aiter_raw_instead_of_aiter_bytes(monkeypatch):
+    def fail_aiter_bytes(self, *args, **kwargs):
+        raise AssertionError("aiter_bytes must not be used")
+
+    monkeypatch.setattr(httpx.Response, "aiter_bytes", fail_aiter_bytes)
+    judge = service(lambda request: httpx.Response(200, json=gemini_body(json.loads(request.content)["questions"])))
+    result = asyncio.run(judge.evaluate(STATE, CLIP_QUESTIONS))
+    assert result["status"] == "success"
+
+
+def test_fallback_does_not_leak_decision_2_http_200_parse_errors_into_outages():
+    sent = []
+    d2_calls = 0
+
+    def handler(request):
+        nonlocal d2_calls
+        payload = json.loads(request.content)
+        sent.append(payload["model"])
+        if payload["model"] == "gemini-decision-2":
+            d2_calls += 1
+            if d2_calls > 2:
+                return httpx.Response(429, json={"error": {"code": "quota_exceeded"}})
+            return httpx.Response(200, content=b"not json")
+        return httpx.Response(503, json={})
+
+    judge = both(handler)
+    assert asyncio.run(judge.evaluate({**STATE, "title": "One"}, CLIP_QUESTIONS))["status"] == "invalid_response"
+    assert asyncio.run(judge.evaluate({**STATE, "title": "Two"}, CLIP_QUESTIONS))["status"] == "invalid_response"
+    # Decision 1 sees its first 503 outage here; Decision 2's invalid HTTP 200 replies must not count as outages.
+    third = asyncio.run(judge.evaluate({**STATE, "title": "Three"}, CLIP_QUESTIONS))
+    assert third["status"] == "unavailable" and "gemini-decision-1" in sent
 
 
 def test_the_runs_line_says_which_model_checked_how_many_and_how_many_were_made_without_review():

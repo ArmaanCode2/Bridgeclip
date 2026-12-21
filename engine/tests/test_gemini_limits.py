@@ -161,3 +161,67 @@ def test_a_file_that_cannot_be_written_never_stops_a_job(tmp_path):
     blocked.mkdir()
     gate = pacer(FakeTime(START), UsageLedger(str(blocked)))
     assert asyncio.run(gate.acquire(1)) == START
+
+
+def test_entries_ignore_non_finite_huge_bool_and_negative_non_fix_counts(tmp_path):
+    path = tmp_path / "usage.log"
+    path.write_text("\n".join([
+        f'{{"t":{START},"m":"transcribe","k":NaN}}',
+        f'{{"t":{START},"m":"transcribe","k":Infinity}}',
+        f'{{"t":{START},"m":"transcribe","k":-Infinity}}',
+        f'{{"t":{START},"m":"transcribe","k":-50}}',
+        f'{{"t":{START},"m":"transcribe","k":{10 ** 400}}}',
+        f'{{"t":{START},"m":"transcribe","k":true}}',
+        f'{{"t":{START},"m":"transcribe","k":-10,"fix":"yes"}}',
+        f'{{"t":{START},"m":"transcribe","k":100}}',
+        f'{{"t":{START},"m":"transcribe","k":-20,"fix":1}}',
+    ]) + "\n", encoding="utf-8")
+    rows = UsageLedger(str(path)).entries("transcribe", START - 60_000)
+    assert [row["k"] for row in rows] == [100, -20]
+
+
+def test_acquire_and_correct_guard_non_finite_tokens_and_estimated(tmp_path):
+    path = tmp_path / "usage.log"
+    ledger = UsageLedger(str(path))
+    gate = pacer(FakeTime(START), ledger, tpm=10_000)
+    for bad in (float("nan"), float("inf"), float("-inf"), True, -5, 10 ** 400):
+        asyncio.run(gate.acquire(bad))
+    asyncio.run(gate.correct(START, 7600, float("inf")))
+    asyncio.run(gate.correct(START, float("nan"), 100))
+    asyncio.run(gate.correct(START, 100, 10 ** 400))
+    asyncio.run(gate.correct(START, 100, -1))
+    asyncio.run(gate.correct(START, 100, True))
+    ledger.append({"t": START, "m": "transcribe", "k": float("nan")})
+    rows = ledger.entries("transcribe", START - 60_000)
+    assert [row["k"] for row in rows] == [0, 0, 0, 0, 0, 0]
+    mem = UsageLedger()
+    row = {"t": START, "m": "transcribe", "k": 42}
+    mem.append(row)
+    row["k"] = 999
+    mem.append({"t": START, "m": "transcribe", "k": float("nan")})
+    assert [entry["k"] for entry in mem.entries("transcribe", START - 60_000)] == [42]
+
+
+def test_lock_release_preserves_foreign_token(tmp_path):
+    import os
+    import time as clock
+    path = tmp_path / "usage.log"
+    lock = path.with_name("usage.log.lock")
+    reap = path.with_name("usage.log.lock.reap")
+    ledger = UsageLedger(str(path))
+
+    async def run():
+        async with ledger.locked():
+            assert lock.exists()
+            assert lock.read_bytes() != b""
+            lock.write_bytes(b"foreign-owner-token")
+
+    asyncio.run(run())
+    assert lock.exists() and lock.read_bytes() == b"foreign-owner-token"
+    # Stale lock + stale .reap both clear cleanly on takeover.
+    old = clock.time() - 60
+    os.utime(lock, (old, old))
+    reap.write_bytes(b"")
+    os.utime(reap, (old, old))
+    asyncio.run(pacer(FakeTime(START), ledger, rpd=10).acquire(1))
+    assert not lock.exists() and not reap.exists()

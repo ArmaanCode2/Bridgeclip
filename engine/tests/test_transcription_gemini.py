@@ -375,6 +375,20 @@ class LongRunTest(GeminiTest):
         self.assertEqual(len(calls), 4)
         self.assertTrue(result.segments)
 
+    def test_persistent_lost_reply_caps_gemini_posts_at_one_per_outer_attempt(self):
+        stt.GEMINI_RETRY_WAITS = (0.0,) * 6
+        calls = []
+
+        async def always_lost(audio_path, language, keyterms, model):
+            calls.append(1)
+            raise stt._lost_reply()
+
+        svc = service()
+        svc._request_gemini_transcript = always_lost
+        with self.assertRaises(stt.TranscriptionProviderError):
+            asyncio.run(svc.transcribe_audio(silent_wav(self.folder)))
+        self.assertEqual(len(calls), len(stt.GEMINI_RETRY_WAITS) + 1)
+
     def test_gemini_parts_have_their_own_length(self):
         # Two minutes: under Google's "high demand" 503s, 1- and 2-minute parts went through and every 5-minute one
         # was refused (the owner's check, 2026-12-13). A four-to-five-hour video is 120-150 requests of 300 a day.

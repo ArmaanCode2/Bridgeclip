@@ -472,11 +472,14 @@ export function checkedRequest(raw: unknown): NewVideoRequest {
   }
 }
 
+const RESERVED_NAME = /^(con|prn|aux|nul|com\d|lpt\d)$/i
+
 /** The topic in kebab-case, at most 60 characters. */
 export function slugify(topic: string): string {
   const slug = topic.normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase()
     .replace(/[^a-z0-9]+/g, '-').replace(/^-+/, '').slice(0, 60).replace(/-+$/, '')
-  return slug || 'video'
+  const base = slug || 'video'
+  return RESERVED_NAME.test(base) ? `${base}-video` : base
 }
 
 /** Claims `projects/<slug>`, or `-2`, `-3`… when it is taken. mkdir fails on an existing folder, so two creates can't share one. */

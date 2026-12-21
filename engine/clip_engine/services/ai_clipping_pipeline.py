@@ -80,6 +80,7 @@ from clip_engine.services.s3_upload_service import (
     UploadResult,
 )
 from clip_engine.services.transcription_service import (
+    GEMINI_CHUNK_SECONDS,
     PARTIAL_TRANSCRIPT_NAME,
     TRANSCRIPTION_CHUNK_SECONDS,
     NoAudioTrackError,
@@ -423,11 +424,12 @@ class AIClippingPipeline:
                             segments=prefix, full_text=" ".join(s.text for s in prefix), language=prefix_language,
                             provider="saved", model="saved")
                     else:
+                        chunk_seconds = GEMINI_CHUNK_SECONDS if self.settings.transcription_source == "gemini" else TRANSCRIPTION_CHUNK_SECONDS
                         continuing = {
                             # Local Whisper keeps the language the stopped run settled on.
                             "language": prefix_language if self.settings.transcription_source == "local" else None,
                             # Speaker labels of the continued chunks don't reuse the saved chunks' numbers.
-                            "chunk_offset": round((start_at - (transcript_range[0] or 0)) / TRANSCRIPTION_CHUNK_SECONDS),
+                            "chunk_offset": max(0, round((start_at - (transcript_range[0] or 0)) / chunk_seconds)),
                         } if resumed else {}
                         transcription_result = await self.transcription_service.transcribe(
                             video_path=download_result.video_path,

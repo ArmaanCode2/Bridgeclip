@@ -41,16 +41,36 @@ def test_a_source_over_20_gb_says_so():
     assert caught.value.reason == "too_large"
 
 
+class _RawStream(httpx.AsyncByteStream):
+    def __init__(self, data: bytes):
+        self._data = data
+        self.reads = 0
+        self.closed = False
+
+    async def __aiter__(self):
+        self.reads += 1
+        yield self._data
+
+    async def aclose(self):
+        self.closed = True
+
+
 def offline(monkeypatch, handler):
     """Direct links go to `handler` instead of the network, past the public-address check."""
     monkeypatch.setattr(module, "resolve_public_destination", lambda url: SimpleNamespace(
         url=url, host_header="example.com", hostname="example.com"))
     real = httpx.AsyncClient
 
+    def wrapped(request):
+        res = handler(request)
+        if not res.is_stream_consumed:
+            return res
+        return httpx.Response(res.status_code, headers=res.headers, stream=_RawStream(res.content))
+
     class Offline(real):
         def __init__(self, **kwargs):
             kwargs.pop("transport", None)
-            super().__init__(transport=httpx.MockTransport(handler), **kwargs)
+            super().__init__(transport=httpx.MockTransport(wrapped), **kwargs)
 
     monkeypatch.setattr(httpx, "AsyncClient", Offline)
 
@@ -148,3 +168,99 @@ def test_a_local_file_that_is_not_a_video_or_is_gone_says_which(service, tmp_pat
     with pytest.raises(VideoDownloadError) as caught:
         asyncio.run(service._use_local_file(str(tmp_path / "moved-away.mp4")))
     assert caught.value.reason == "local_missing"
+
+
+def test_direct_download_requests_identity_uses_aiter_raw_and_checks_compression(service, monkeypatch, tmp_path):
+    seen_headers = []
+    stream = _RawStream(b"fake gzip")
+
+    def handler(request):
+        seen_headers.append(request.headers.get("accept-encoding"))
+        return httpx.Response(200, stream=stream, headers={"content-encoding": "gzip"})
+
+    offline(monkeypatch, handler)
+    with pytest.raises(VideoDownloadError, match="compressed"):
+        asyncio.run(service._download_direct_url("https://example.com/video.mp4", str(tmp_path / "source.mp4")))
+    assert seen_headers == ["identity"]
+    assert stream.reads == 0 and stream.closed
+    assert not (tmp_path / "source.mp4").exists()
+
+
+def test_direct_download_follows_gzipped_redirect_and_reports_gzipped_404(service, monkeypatch, tmp_path):
+    mode = {"missing": False}
+
+    def redirect_handler(request):
+        if mode["missing"]:
+            return httpx.Response(404, stream=_RawStream(b""), headers={"content-encoding": "gzip"})
+        if request.url.path == "/start":
+            return httpx.Response(302, stream=_RawStream(b""), headers={"location": "/target", "content-encoding": "gzip"})
+        return httpx.Response(200, content=b"video bytes")
+
+    offline(monkeypatch, redirect_handler)
+
+    async def probe(path):
+        return module.VideoMetadata(title=path, duration_seconds=1.0, width=640, height=360, fps=30.0,
+                                    format_id="mp4", extractor="ffprobe")
+
+    monkeypatch.setattr(service, "_get_video_metadata_ffprobe", probe)
+    result = asyncio.run(service._download_direct_url("https://example.com/start", str(tmp_path / "source.mp4")))
+    assert result.file_size_bytes == len(b"video bytes")
+
+    mode["missing"] = True
+    with pytest.raises(VideoDownloadError) as caught:
+        asyncio.run(service._download_direct_url("https://example.com/missing", str(tmp_path / "missing.mp4")))
+    assert caught.value.reason == "link_error"
+
+
+@pytest.mark.parametrize("length", ["-1", "+10", "1_000", "abc", "   ", "9" * 5000])
+def test_direct_download_rejects_invalid_content_length(service, monkeypatch, tmp_path, length):
+    offline(monkeypatch, lambda request: httpx.Response(200, stream=_RawStream(b"ok"), headers={"content-length": length}))
+    with pytest.raises(VideoDownloadError, match="Invalid source size"):
+        asyncio.run(service._download_direct_url("https://example.com/video.mp4", str(tmp_path / "source.mp4")))
+
+
+def test_direct_download_checks_free_space_for_large_chunk_without_content_length(service, monkeypatch, tmp_path):
+    calls = []
+
+    def check(directory, remaining):
+        calls.append(remaining)
+        if remaining >= 64 * 1024 * 1024:
+            raise VideoDownloadError("No space left on device for this video")
+
+    monkeypatch.setattr(service, "_check_free_space", check)
+    offline(monkeypatch, lambda request: httpx.Response(200, stream=_RawStream(b"x" * (65 * 1024 * 1024))))
+    with pytest.raises(VideoDownloadError, match="No space left"):
+        asyncio.run(service._download_direct_url("https://example.com/big.mp4", str(tmp_path / "source.mp4")))
+    assert calls == [0, 65 * 1024 * 1024]
+    assert not (tmp_path / "source.mp4").exists()
+
+
+def test_direct_download_checks_free_space_before_writing(service, monkeypatch, tmp_path):
+    calls = []
+
+    def refuse_space(directory, remaining):
+        calls.append((directory, remaining))
+        raise VideoDownloadError("No space left on device for this video")
+
+    monkeypatch.setattr(service, "_check_free_space", refuse_space)
+    offline(monkeypatch, lambda request: httpx.Response(200, stream=_RawStream(b"bytes"), headers={"content-length": "5"}))
+    with pytest.raises(VideoDownloadError, match="No space left"):
+        asyncio.run(service._download_direct_url("https://example.com/video.mp4", str(tmp_path / "source.mp4")))
+    assert calls == [(str(tmp_path), 5)]
+    assert not (tmp_path / "source.mp4").exists()
+
+
+def test_direct_download_uses_aiter_raw_not_aiter_bytes(service, monkeypatch, tmp_path):
+    def fail_aiter_bytes(self, *args, **kwargs):
+        raise AssertionError("aiter_bytes must not be used")
+
+    monkeypatch.setattr(httpx.Response, "aiter_bytes", fail_aiter_bytes)
+    offline(monkeypatch, lambda request: httpx.Response(200, stream=_RawStream(b"video bytes")))
+
+    async def probe(path):
+        return module.VideoMetadata(title=path, duration_seconds=1.0, width=640, height=360, fps=30.0,
+                                    format_id="mp4", extractor="ffprobe")
+
+    monkeypatch.setattr(service, "_get_video_metadata_ffprobe", probe)
+    result = asyncio.run(service._download_direct_url("https://example.com/v.mp4", str(tmp_path / "source.mp4")))
+    assert result.file_size_bytes == len(b"video bytes")

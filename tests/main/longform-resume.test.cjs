@@ -366,6 +366,40 @@ test('a redo waits until a later phase waiting for its reset is stopped (BUG-085
   } finally { cleanup() }
 })
 
+test('a chapter blocked by an unreadable note before starting keeps inputsChanged, redoPending and session (BUG-050)', async () => {
+  const ch00 = { status: 'interrupted', task: 'animate', session: OLD_SESSION, inputsChanged: true, redoPending: 'run', startedAt: '2026-11-21T10:30:00.000Z' }
+  const { app, claude, folder, project, cleanup } = resumeVideo(storyboardDone, {
+    images: storyboardDone,
+    voice: storyboardDone,
+    ch00
+  })
+  const chStatus = () => app.getVideo(VIDEO_ID).phases.find((phase) => phase.id === 'ch00')?.status
+  try {
+    await assertFakeClaude(app, claude)
+    fs.mkdirSync(path.join(folder, 'script'), { recursive: true })
+    fs.writeFileSync(path.join(folder, 'script', 'script.md'), '## Chapter 1: Test\nHello\n')
+    // A directory at notes/ch00.md causes readChapterNote() to throw -> noteCheck blocks before mutating phase state.
+    const notePath = path.join(folder, 'notes', 'ch00.md')
+    fs.mkdirSync(notePath, { recursive: true })
+    app.startLongformRunner(() => null)
+    app.continuePhase(VIDEO_ID, 'ch00')
+    await until('ch00 to block on unreadable note', () => chStatus() === 'blocked')
+    assert.equal(claude.runs().length, 0)
+    assert.equal(project().phases.ch00.inputsChanged, true)
+    assert.equal(project().phases.ch00.redoPending, 'run')
+    assert.equal(project().phases.ch00.session, OLD_SESSION)
+    // Fixing the note lets the follow-up Continue carry out the redo, pass inputsChanged, and clear both flags.
+    fs.rmSync(notePath, { recursive: true, force: true })
+    claude.log({ status: 'paused', reason: 'Stopped mid-chapter.', resumeAfter: new Date(Date.now() + 60 * 60 * 1000).toISOString() })
+    app.continuePhase(VIDEO_ID, 'ch00')
+    await until('ch00 follow-up run to settle', () => claude.runs().length > 0 && SETTLED.includes(chStatus()))
+    const prompt = claude.runs()[0][claude.runs()[0].indexOf('-p') + 1]
+    assert.match(prompt, /An earlier phase changed/)
+    assert.equal(project().phases.ch00.inputsChanged, undefined)
+    assert.equal(project().phases.ch00.redoPending, undefined)
+  } finally { cleanup() }
+})
+
 // BUG-088: a Long-form start-up that fails keeps the saved queue and tries again.
 test('a start-up that can’t read the video list keeps the saved queue, and the retry restores it and re-arms waits (BUG-088)', async () => {
   const images = { status: 'paused', task: 'images', startedAt: '2026-11-21T10:30:00.000Z', reason: 'Daily image cap.', resumeAfter: new Date(Date.now() + 60 * 60 * 1000).toISOString() }

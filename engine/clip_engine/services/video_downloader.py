@@ -792,7 +792,7 @@ class VideoDownloaderService:
 
                 async with client.stream(
                     "GET", destination.url,
-                    headers={"Host": destination.host_header},
+                    headers={"Host": destination.host_header, "Accept-Encoding": "identity"},
                     extensions={"sni_hostname": destination.hostname},
                 ) as response:
                     if response.status_code in (301, 302, 303, 307, 308):
@@ -803,22 +803,38 @@ class VideoDownloaderService:
                         continue
                     response.raise_for_status()
 
+                    encoding = response.headers.get("content-encoding", "identity").strip().lower()
+                    if encoding and encoding != "identity":
+                        raise VideoDownloadError("Unsupported compressed response from source")
+
+                    expected_size = 0
                     content_length = response.headers.get("content-length")
                     if content_length:
+                        stripped = content_length.strip()
+                        if not re.fullmatch(r"[0-9]+", stripped):
+                            raise VideoDownloadError("Invalid source size")
                         try:
-                            self._check_source_size(int(content_length))
+                            expected_size = int(stripped)
                         except ValueError as exc:
                             raise VideoDownloadError("Invalid source size") from exc
+                        self._check_source_size(expected_size)
+
+                    dest_dir = os.path.dirname(output_path) or "."
+                    self._check_free_space(dest_dir, expected_size)
 
                     with open(output_path, "wb") as f:
                         downloaded = 0
-                        async for chunk in response.aiter_bytes():
+                        next_space_check = 64 * 1024 * 1024
+                        async for chunk in response.aiter_raw():
                             downloaded += len(chunk)
                             self._check_source_size(downloaded)
+                            if downloaded >= next_space_check or len(chunk) >= 64 * 1024 * 1024:
+                                self._check_free_space(dest_dir, len(chunk))
+                                next_space_check = downloaded + 64 * 1024 * 1024
                             if time.monotonic() > deadline:
                                 raise VideoDownloadError("Video download deadline exceeded")
                             f.write(chunk)
-                            self._progress('Downloading video', downloaded, int(content_length) if content_length else None)
+                            self._progress('Downloading video', downloaded, expected_size or None)
                     break
         
         if not os.path.isfile(output_path):

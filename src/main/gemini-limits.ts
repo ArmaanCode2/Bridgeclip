@@ -1,4 +1,5 @@
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from 'fs'
+import { randomBytes } from 'crypto'
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync, writeSync } from 'fs'
 import { dirname, join } from 'path'
 import { app } from 'electron'
 import { GEMINI_USAGE_LOG_FILE, nextPacificMidnight, pacificDate } from '../shared/gemini-day'
@@ -27,6 +28,12 @@ const DAY_MS = 24 * 60 * 60_000
 const MAX_WAIT_MS = 30_000
 const LOCK_WAIT_MS = 1000
 const LOCK_STALE_MS = 5000
+const MAX_TOKENS = 1e12
+
+function isValidTokenCount(value: unknown, allowNegative = false): value is number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return false
+  return (allowNegative ? value >= -MAX_TOKENS : value >= 0) && value <= MAX_TOKENS
+}
 /** Requests a Gemini transcription part counts: about 25 tokens a second of audio (Google's estimate), plus its text. */
 export const TRANSCRIBE_TOKENS_PER_SECOND = 25
 
@@ -46,7 +53,7 @@ function entries(model: GeminiUsageModel, since: number, path: string): Entry[] 
     if (!line) continue
     try {
       const entry = JSON.parse(line) as Partial<Entry>
-      if (entry && entry.m === model && Number.isInteger(entry.t) && typeof entry.k === 'number' && Number.isFinite(entry.k) && entry.t! >= since) found.push(entry as Entry)
+      if (entry && entry.m === model && Number.isInteger(entry.t) && isValidTokenCount(entry.k, entry.fix === 1) && entry.t! >= since) found.push(entry as Entry)
     } catch { /* A damaged line is skipped. */ }
   }
   return found
@@ -81,7 +88,7 @@ export async function reserveGeminiRequest(model: GeminiUsageModel, limits: Gemi
   const now = options.now ?? Date.now
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)))
   const path = options.path ?? usageLogPath()
-  const cost = Math.max(0, Math.round(tokens))
+  const cost = isValidTokenCount(tokens) ? Math.round(tokens) : 0
   for (;;) {
     // Reading, deciding and writing happen under the lock, with nothing awaited in between.
     const decided = await withLock(path, (): { sent: number } | { wait: number } => {
@@ -129,20 +136,74 @@ export async function reserveGeminiRequest(model: GeminiUsageModel, limits: Gemi
  */
 async function withLock<T>(path: string, decide: () => T): Promise<T> {
   const lock = `${path}.lock`
+  const reap = `${lock}.reap`
   const deadline = Date.now() + LOCK_WAIT_MS
-  let held = false
+  let fd: number | null = null
+  let token = ''
+
+  const takeReap = (): number | null => {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        return openSync(reap, 'wx')
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code ?? ''
+        if (attempt === 0 && (code === 'EEXIST' || code === 'EPERM')) {
+          try {
+            if (Date.now() - statSync(reap).mtimeMs > LOCK_STALE_MS) { rmSync(reap, { force: true }); continue }
+          } catch { /* Gone meanwhile. */ }
+        }
+        return null
+      }
+    }
+    return null
+  }
+  const dropReap = (reapFd: number): void => {
+    closeSync(reapFd)
+    try { rmSync(reap, { force: true }) } catch { /* Already gone. */ }
+  }
+  const unlinkIfMatches = (expected: string): void => {
+    try {
+      if (readFileSync(lock, 'utf8') === expected) rmSync(lock, { force: true })
+    } catch { /* Already gone or replaced. */ }
+  }
+
   for (;;) {
     try {
       mkdirSync(dirname(lock), { recursive: true })
-      closeSync(openSync(lock, 'wx'))
-      held = true
+      fd = openSync(lock, 'wx')
+      let written = 0
+      try {
+        token = randomBytes(16).toString('hex')
+        const buf = Buffer.from(token, 'ascii')
+        while (written < buf.length) {
+          const chunk = writeSync(fd, buf, written, buf.length - written)
+          if (chunk <= 0) throw new Error('short lock token write')
+          written += chunk
+        }
+      } catch {
+        closeSync(fd)
+        fd = null
+        if (written > 0) {
+          const reapFd = takeReap()
+          if (reapFd !== null) {
+            try { unlinkIfMatches(token.slice(0, written)) } finally { dropReap(reapFd) }
+          }
+        }
+        break
+      }
       break
     } catch (error) {
       // EPERM: on Windows, a lock file whose delete is still pending can't be made again yet.
       if (!['EEXIST', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '')) break
-      try {
-        if (Date.now() - statSync(lock).mtimeMs > LOCK_STALE_MS) { rmSync(lock, { force: true }); continue }
-      } catch { /* Gone meanwhile: try again. */ }
+      const reapFd = takeReap()
+      if (reapFd !== null) {
+        let reaped = false
+        try {
+          if (Date.now() - statSync(lock).mtimeMs > LOCK_STALE_MS) { rmSync(lock, { force: true }); reaped = true }
+        } catch { /* Gone meanwhile: try again. */ }
+        finally { dropReap(reapFd) }
+        if (reaped) continue
+      }
       if (Date.now() > deadline) break
       await new Promise<void>((done) => setTimeout(done, 10))
     }
@@ -150,13 +211,26 @@ async function withLock<T>(path: string, decide: () => T): Promise<T> {
   try {
     return decide()
   } finally {
-    if (held) rmSync(lock, { force: true })
+    if (fd !== null) {
+      // Keep fd open during decide() (matches Python Windows handle lifetime), close right before checked unlink.
+      closeSync(fd)
+      const releaseDeadline = Date.now() + 500
+      for (;;) {
+        const reapFd = takeReap()
+        if (reapFd !== null) {
+          try { unlinkIfMatches(token) } finally { dropReap(reapFd) }
+          break
+        }
+        if (Date.now() > releaseDeadline) break
+        await new Promise<void>((done) => setTimeout(done, 5))
+      }
+    }
   }
 }
 
 /** Google's own count of a request's tokens replaces the estimate. */
 export function correctGeminiRequest(model: GeminiUsageModel, sentAt: number, estimated: number, actual: unknown, path = usageLogPath()): void {
-  if (typeof actual === 'number' && Number.isFinite(actual) && actual >= 0 && Math.round(actual) !== Math.round(estimated)) {
+  if (isValidTokenCount(actual) && isValidTokenCount(estimated) && Math.round(actual) !== Math.round(estimated)) {
     append({ t: sentAt, m: model, k: Math.round(actual) - Math.round(estimated), fix: 1 }, path)
   }
 }

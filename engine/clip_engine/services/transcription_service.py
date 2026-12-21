@@ -907,7 +907,7 @@ class TranscriptionService:
             name = "Gemini" if gemini else TRANSCRIPTION_MODEL_NAMES.get(model, "transcription model")
             for attempt in range(attempts):
                 try:
-                    response = await self._request_through_drops(path, language, keyterms, model, costs)
+                    response = await self._request_through_drops(path, language, keyterms, model, costs, retry_reply_lost=not gemini)
                     # A 200 response can be billed even if its words are unusable.
                     # Include that cost before parsing or trying another model.
                     charge = self._response_cost(response, duration, model)
@@ -955,7 +955,7 @@ class TranscriptionService:
         raise TranscriptionError("No transcription model available")
 
     async def _request_through_drops(self, path: str, language: Optional[str], keyterms: Optional[list[str]],
-                                     model: str, costs: TranscriptionApiCosts) -> dict:
+                                     model: str, costs: TranscriptionApiCosts, retry_reply_lost: bool = True) -> dict:
         """One chunk's request, retried on the same model while the connection is down.
 
         A dropped connection (offline, Wi-Fi roaming, a VPN reconnecting) never reached the
@@ -968,9 +968,10 @@ class TranscriptionService:
                 return await self._request_transcript(path, language, keyterms, model)
             except TranscriptionProviderError as error:
                 # One lost reply is tried again here; a second goes the usual way (BUG-029).
+                # Gemini already retries lost replies in the outer loop (BUG-037).
                 reply_lost = getattr(error, "reply_lost", False)
                 replies_lost += reply_lost
-                if wait is None or not (_connection_lost(error) or (reply_lost and replies_lost == 1)):
+                if wait is None or not (_connection_lost(error) or (retry_reply_lost and reply_lost and replies_lost == 1)):
                     raise
                 logger.warning("Transcription connection lost: model=%s, retrying in %ss", model, wait)
                 self._progress(f"The connection dropped. Retrying in {math.ceil(wait)} seconds...")

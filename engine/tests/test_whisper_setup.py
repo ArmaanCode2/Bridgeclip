@@ -4,6 +4,7 @@ import errno
 import hashlib
 import io
 import json
+import os
 import sys
 import types
 from types import SimpleNamespace
@@ -50,24 +51,36 @@ class TestErrorClassification:
 
 
 class TestFasterWhisperDownload:
-    def install_fake_hub(self, monkeypatch, cache, files, fail=None):
+    def install_fake_hub(self, monkeypatch, cache, files, fail=None, content=None, use_blob=False):
         """A huggingface_hub that 'downloads' by writing files into the cache folder."""
         calls = []
 
         class Api:
-            def model_info(self, repo, files_metadata=False):
+            def model_info(self, repo, files_metadata=False, revision=None):
                 siblings = [SimpleNamespace(rfilename=name, size=size) for name, size in files.items()]
                 siblings.append(SimpleNamespace(rfilename="README.md", size=999_999))  # not a model file
-                return SimpleNamespace(siblings=siblings, sha="abc123")
+                return SimpleNamespace(siblings=siblings, sha=revision or "abc123")
 
         def snapshot_download(repo, allow_patterns=None, **kwargs):
             calls.append((repo, allow_patterns, kwargs))
             if fail:
                 raise fail
-            snapshot = cache / ("models--" + repo.replace("/", "--")) / "snapshots" / "abc123"
+            rev = kwargs.get("revision") or "abc123"
+            repo_dir = cache / ("models--" + repo.replace("/", "--"))
+            snapshot = repo_dir / "snapshots" / rev
             snapshot.mkdir(parents=True, exist_ok=True)
             for name, size in files.items():
-                (snapshot / name).write_bytes(b"x" * size)
+                data = content[name] if content and name in content else b"x" * size
+                if use_blob and name == "model.bin":
+                    blob = repo_dir / "blobs" / "badblob"
+                    blob.parent.mkdir(parents=True, exist_ok=True)
+                    blob.write_bytes(data)
+                    try:
+                        (snapshot / name).symlink_to(blob)
+                    except OSError:
+                        (snapshot / name).write_bytes(data)
+                else:
+                    (snapshot / name).write_bytes(data)
             return str(snapshot)
 
         hub = types.ModuleType("huggingface_hub")
@@ -82,6 +95,8 @@ class TestFasterWhisperDownload:
 
     def test_downloads_only_the_model_files_and_reports_bytes(self, tmp_path, capsys, monkeypatch):
         files = {"model.bin": 3000, "config.json": 10, "tokenizer.json": 20, "vocabulary.txt": 30}
+        pin = {"revision": "536b0662742c02347bc0e980a01041f333bce120", "files": {k: hashlib.sha256(b"x" * v).hexdigest() for k, v in files.items()}}
+        monkeypatch.setitem(setup.FASTER_WHISPER_PINS, "small", pin)
         calls = self.install_fake_hub(monkeypatch, tmp_path, files)
         assert setup.download("small") == 0
         out = events(capsys)
@@ -92,19 +107,67 @@ class TestFasterWhisperDownload:
         repo, patterns, kwargs = calls[0]
         assert repo == "Systran/faster-whisper-small"
         assert patterns == setup.FASTER_WHISPER_FILES
-        # "main", not a pinned commit: faster-whisper finds offline models through refs/main.
-        assert "revision" not in kwargs
+        assert kwargs["revision"] == pin["revision"]
+        refs_main = tmp_path / "models--Systran--faster-whisper-small" / "refs" / "main"
+        assert refs_main.read_text(encoding="utf-8").strip() == pin["revision"]
 
     def test_turbo_comes_from_the_repo_faster_whisper_uses(self, tmp_path, capsys, monkeypatch):
+        pin = {"revision": setup.FASTER_WHISPER_PINS["turbo"]["revision"], "files": {"model.bin": hashlib.sha256(b"x" * 5).hexdigest()}}
+        monkeypatch.setitem(setup.FASTER_WHISPER_PINS, "turbo", pin)
         calls = self.install_fake_hub(monkeypatch, tmp_path, {"model.bin": 5})
         assert setup.download("turbo") == 0
         assert calls[0][0] == "mobiuslabsgmbh/faster-whisper-large-v3-turbo"
+        assert calls[0][2]["revision"] == pin["revision"]
+
+    def test_mismatched_checksum_removes_file_skips_refs_main_and_reports_checksum(self, tmp_path, capsys, monkeypatch):
+        files = {"model.bin": 12}
+        pin = {"revision": "536b0662742c02347bc0e980a01041f333bce120", "files": {"model.bin": hashlib.sha256(b"good-weights").hexdigest()}}
+        monkeypatch.setitem(setup.FASTER_WHISPER_PINS, "small", pin)
+        self.install_fake_hub(monkeypatch, tmp_path, files, content={"model.bin": b"corrupt-data"}, use_blob=True)
+        repo_dir = tmp_path / "models--Systran--faster-whisper-small"
+        blob = repo_dir / "blobs" / "badblob"
+        snap_file = repo_dir / "snapshots" / pin["revision"] / "model.bin"
+        real_realpath = os.path.realpath
+        # Simulate HF symlinked snapshot -> blobs/ even on Windows without symlink privilege.
+        monkeypatch.setattr(setup.os.path, "realpath", lambda p: str(blob) if os.path.normpath(p) == os.path.normpath(str(snap_file)) else real_realpath(p))
+        assert setup.download("small") == 1
+        assert events(capsys)[-1]["reason"] == "checksum"
+        assert not snap_file.exists()
+        assert not blob.exists()
+        assert not (repo_dir / "refs" / "main").exists()
 
     def test_a_network_failure_is_reported_in_plain_words(self, tmp_path, capsys, monkeypatch):
         self.install_fake_hub(monkeypatch, tmp_path, {"model.bin": 5}, fail=ConnectionError("boom C:\\secret"))
         assert setup.download("small") == 1
         last = events(capsys)[-1]
         assert last["reason"] == "network" and "secret" not in last["message"]
+
+    def test_all_pinned_revisions_and_digests_are_well_formed(self):
+        import re
+        assert set(setup.FASTER_WHISPER_PINS) == set(setup.FASTER_WHISPER_REPOS)
+        for name, pin in setup.FASTER_WHISPER_PINS.items():
+            assert re.fullmatch(r"[0-9a-f]{40}", pin["revision"]), name
+            assert "model.bin" in pin["files"], name
+            for filename, digest in pin["files"].items():
+                assert re.fullmatch(r"[0-9a-f]{64}", digest), f"{name}/{filename}: len={len(digest)}"
+
+    def test_checksum_cleanup_never_deletes_outside_repo_root_and_rejects_extra_model_files(self, tmp_path, capsys, monkeypatch):
+        outside = tmp_path / "outside.bin"
+        outside.write_bytes(b"keep-me")
+        pin = {"revision": "536b0662742c02347bc0e980a01041f333bce120", "files": {"model.bin": hashlib.sha256(b"x" * 5).hexdigest()}}
+        monkeypatch.setitem(setup.FASTER_WHISPER_PINS, "small", pin)
+        self.install_fake_hub(monkeypatch, tmp_path, {"model.bin": 5}, content={"model.bin": b"wrong"})
+        snap_file = tmp_path / "models--Systran--faster-whisper-small" / "snapshots" / pin["revision"] / "model.bin"
+        real_realpath = os.path.realpath
+        monkeypatch.setattr(setup.os.path, "realpath", lambda p: str(outside) if os.path.normpath(p) == os.path.normpath(str(snap_file)) else real_realpath(p))
+        assert setup.download("small") == 1
+        assert events(capsys)[-1]["reason"] == "checksum"
+        assert outside.read_bytes() == b"keep-me"
+
+        monkeypatch.setattr(setup.os.path, "realpath", real_realpath)
+        self.install_fake_hub(monkeypatch, tmp_path, {"model.bin": 5, "vocabulary.extra": 3})
+        assert setup.download("small") == 1
+        assert events(capsys)[-1]["reason"] == "checksum"
 
 
 class TestOpenaiWhisperDownload:

@@ -53,6 +53,7 @@ interface Review {
 interface PendingOpen {
   gen: number
   videoId: string
+  origin: string | null
   controller: AbortController
   server: CliRun | null
   view: WebContentsView | null
@@ -124,12 +125,36 @@ async function waitForPlayer(origin: string, server: CliRun, output: () => strin
 }
 
 let sessionReady = false
+const allowedOrigins = new Map<number, string>()
+
+function isAllowedRequest(rawUrl: string, allowed: string | null): boolean {
+  if (!allowed) return false
+  if (/^data:/i.test(rawUrl)) {
+    return !/^data:(?:text\/html|application\/xhtml\+xml|(?:text|application)\/javascript|image\/svg\+xml)\b/i.test(rawUrl)
+  }
+  if (/^blob:/i.test(rawUrl)) return rawUrl.toLowerCase().startsWith(`blob:${allowed.toLowerCase()}/`)
+  try {
+    const parsed = new URL(rawUrl)
+    const allowedUrl = new URL(allowed)
+    return (parsed.protocol === 'http:' || parsed.protocol === 'ws:')
+      && parsed.host === allowedUrl.host
+      && !parsed.username
+      && !parsed.password
+  } catch {
+    return false
+  }
+}
 
 function reviewSession(): Electron.Session {
   const ses = session.fromPartition(PARTITION)
   if (!sessionReady) {
     ses.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
     ses.setPermissionCheckHandler(() => false)
+    ses.on('will-download', (event) => event.preventDefault())
+    ses.webRequest.onBeforeRequest((details, callback) => {
+      const allowed = allowedOrigins.get(details.webContentsId ?? -1) ?? null
+      callback({ cancel: !isAllowedRequest(details.url, allowed) })
+    })
     sessionReady = true
   }
   return ses
@@ -142,12 +167,15 @@ function createView(window: BrowserWindow, origin: string): WebContentsView {
       sandbox: true,
       contextIsolation: true,
       nodeIntegration: false,
+      disableDialogs: true,
       session: reviewSession(),
       backgroundThrottling: false,
       spellcheck: false
     }
   })
   const contents = view.webContents
+  allowedOrigins.set(contents.id, origin)
+  contents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp')
   const sameOrigin = (url: string): boolean => {
     try { return new URL(url).origin === origin } catch { return false }
   }
@@ -218,12 +246,14 @@ function scheduleReload(): void {
 function closePendingView(entry: PendingOpen): void {
   if (!entry.view || entry.viewClosed) return
   entry.viewClosed = true
+  allowedOrigins.delete(entry.view.webContents.id)
   try { if (!entry.window.isDestroyed()) entry.window.contentView.removeChildView(entry.view) } catch { /* closing */ }
   try { entry.view.webContents.close() } catch { /* closed */ }
 }
 
 function abortPending(entry: PendingOpen | null): void {
   if (!entry) return
+  entry.origin = null
   if (!entry.controller.signal.aborted) entry.controller.abort()
   closePendingView(entry)
   if (entry.server && !entry.stopped) {
@@ -248,7 +278,7 @@ export function openReview(id: unknown, rawChapter: unknown): Promise<ReviewSess
     stopReview()
     const folder = chapterSource(freshVideo.folder, chapter)
     if (!folder) throw new Error(`This chapter has no HyperFrames project yet (video/${chapter}/index.html). Run the chapter first.`)
-    const entry: PendingOpen = { gen: ++openGen, videoId: freshVideo.id, controller: new AbortController(), server: null, view: null, window, stopped: false, viewClosed: false }
+    const entry: PendingOpen = { gen: ++openGen, videoId: freshVideo.id, origin: null, controller: new AbortController(), server: null, view: null, window, stopped: false, viewClosed: false }
     pending = entry
     const cancelIfWindowGone = (): void => abortPending(entry)
     const onStartNav = (details: Electron.Event<Electron.WebContentsDidStartNavigationEventParams>): void => {
@@ -285,7 +315,8 @@ export function openReview(id: unknown, rawChapter: unknown): Promise<ReviewSess
       const collect = (chunk: Buffer): void => { output = (output + chunk.toString('utf8')).slice(-OUTPUT_LIMIT) }
       server.child.stdout?.on('data', collect)
       server.child.stderr?.on('data', collect)
-      const origin = `http://localhost:${port}`
+      const origin = `http://127.0.0.1:${port}`
+      entry.origin = origin
       await waitForPlayer(origin, server, () => output, entry.controller.signal)
       checkActive()
       view = createView(window, origin)
@@ -334,6 +365,7 @@ function stopReview(): void {
   forgetPointing()
   review.detach()
   review.watcher?.close()
+  allowedOrigins.delete(review.view.webContents.id)
   if (review.reloadTimer) clearTimeout(review.reloadTimer)
   try { if (!review.window.isDestroyed()) review.window.contentView.removeChildView(review.view) } catch { /* the window is closing */ }
   try { review.view.webContents.close() } catch { /* already closed */ }

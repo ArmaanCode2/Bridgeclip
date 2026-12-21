@@ -485,6 +485,19 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
 
   // A redo refused earlier (BUG-084) is run now by whichever retry this is: Continue runs it too.
   const redoPending = project.phases[def.id]?.redoPending === 'run' && entry.mode !== 'fix'
+  // Check an animate chapter's note before moving its render aside or wiping session/downstream state (BUG-050).
+  if (def.kind === 'chapter' && def.chapter && !fixing) {
+    const existing = project.phases[def.id]
+    const willScanOnly = !redoPending && entry.mode === 'continue' && existing?.rendered === true
+    const firstTask = willScanOnly ? null : (redoPending || entry.mode === 'start' || !existing?.task || !def.tasks.includes(existing.task) ? def.tasks[0] : existing.task)
+    if (firstTask === 'animate') {
+      const preNote = noteCheck(video, def.chapter)
+      if (preNote.problem) {
+        await endPhase(video, defs, def, firstTask, { ...outcome('blocked', preNote.problem), keepSession: true }, Date.now())
+        return
+      }
+    }
+  }
   // A redo means a new render. With the old one in place, the animate task sees an up-to-date
   // chapter and skips it, and the scan then refuses the old file, so it waits in .work instead.
   if ((entry.mode === 'start' || redoPending) && def.kind === 'chapter' && def.chapter) {
@@ -500,9 +513,14 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
   // Only this run's first task, when it starts afresh after a redo, is told to remake the phase's work
   // (BUG-085): a later continue carries on from what that run made.
   let remake = false
+  // Wait to clear redoPending / inputsChanged until the first task actually passes pre-task checks (BUG-050).
+  let clearRedoPending = false
+  let clearInputsChanged = false
   project = await updateProject(video, (file) => {
     restarted = []
     remake = false
+    clearRedoPending = false
+    clearInputsChanged = false
     const phase = phaseState(file, def.id)
     // A chapter whose animate task already finished continues with the frame scan alone.
     const scanOnly = !redoPending && entry.mode === 'continue' && def.kind === 'chapter' && phase.rendered === true && !fixing
@@ -515,12 +533,14 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
         restarted = redoMarks(file, defs, def.id, phase.status === 'done' || !!phase.startedAt || redoPending)
       }
       // A refused redo is done once a run carries it out; a fix run doesn't, so the mark stays.
-      if (redoPending) delete phase.redoPending
+      if (redoPending) clearRedoPending = true
       if (!fixing && phase.inputsChanged === true) {
         remake = true
-        delete phase.inputsChanged
+        clearInputsChanged = true
       }
       Object.assign(phase, { task: def.tasks[0] ?? null, session: null, rounds: 0, tokens: null, startedAt: now })
+      // Once a fresh Review re-run actually starts, captions must lock again even if it later stops mid-way (BUG-056).
+      if (def.id === 'review' && !fixing) phase.outOfDate = false
       // A new render needs a new scan: the last one says nothing about it. A fix run changes the
       // sources, so the render it leaves in place is out of date too.
       delete phase.scan
@@ -565,7 +585,16 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
     changed()
     project = await updateProject(video, (file) => {
       const choice = choiceFor(file, def.id, current)
-      Object.assign(phaseState(file, def.id), { task: current, model: choice.model, effort: choice.effort })
+      const phase = phaseState(file, def.id)
+      if (clearRedoPending) {
+        delete phase.redoPending
+        clearRedoPending = false
+      }
+      if (clearInputsChanged) {
+        delete phase.inputsChanged
+        clearInputsChanged = false
+      }
+      Object.assign(phase, { task: current, model: choice.model, effort: choice.effort })
       setTaskStatus(file, defs, def, current, 'running')
     })
     const context = taskContext(video, def, current, run, resume, project, fixing)
@@ -608,6 +637,8 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
       // in a new session that picks up from the files (BUG-021). `resume` is null from here, so only once.
       logActivity(video, def.id, 'blocked', { task: current, provider: context.choice.provider, durationMs: Date.now() - startedAt, detail: `${result.reason} Starting a new session.` })
       await updateProject(video, (file) => { phaseState(file, def.id).session = null })
+      // Keep remake instructions if a resumed run ever retries in a new session (BUG-050).
+      remake = context.inputsChanged
       resume = null
       lostSession = true
       continue

@@ -17,11 +17,11 @@ const BUSY_MESSAGE = 'A phase of this video is running, queued or waiting to con
 const STARTED_MESSAGE = 'The Review phase has started for this short, and it is where captions are burned in, so they can’t change now.'
 
 /**
- * True once the Review phase has really run: it has a start time. A Review refused at pickup or stopped while queued
- * never got one, and Start over clears it, so the captions can change again then.
+ * True once the Review phase has really run and is still current: it has a start time and hasn't been marked
+ * out of date by a redo or style change. A Review refused at pickup or stopped while queued never got one.
  */
 function reviewStarted(project: ProjectFile): boolean {
-  return !!project.phases.review?.startedAt
+  return !!project.phases.review?.startedAt && project.phases.review.outOfDate !== true
 }
 
 /** brief.md's captions line says the new setting (it was written when the short was made). */
@@ -29,7 +29,7 @@ function updateBrief(folder: string, burn: boolean): void {
   const path = join(folder, 'brief.md')
   try {
     const text = readFileSync(path, 'utf8')
-    const next = text.replace(/^- Captions burned in: (yes|no)$/m, `- Captions burned in: ${burn ? 'yes' : 'no'}`)
+    const next = text.replace(/^- Captions burned in: (yes|no)(?=\r?$)/m, `- Captions burned in: ${burn ? 'yes' : 'no'}`)
     if (next !== text) writeTextAtomic(path, next)
   } catch { /* no brief.md: nothing to say */ }
 }

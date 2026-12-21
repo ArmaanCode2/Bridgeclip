@@ -33,6 +33,8 @@ const bundled = buildSync({
       export { rebaseDraft, changedElsewhere, withEnabled } from './src/renderer/lib/automation-draft';
       export { registerUnsavedWork, unsavedKinds, saveAllUnsavedWork } from './src/renderer/lib/unsaved-work';
       export { SettingDraft } from './src/renderer/lib/setting-draft';
+      export { createKeyDrafts } from './src/renderer/lib/api-key-drafts';
+      export { OutputStorage } from './src/renderer/components/OutputStorage';
       export { ApprovalCard, UserMessage, AssistantReply } from './src/renderer/components/assistant/MessageView';
       export { AssistantMarkdown } from './src/renderer/components/assistant/AssistantMarkdown';
       export { modalOpen } from './src/renderer/lib/navigation';
@@ -75,7 +77,7 @@ const {
   localFileUrl, youtubeId, sourceLabel, errorMessage, clipFilePath, SourcePicker, chooseLocalVideo, ClipList, PostsPage, AccountsPage, SettingsPage,
   SettingsLoadError, UnreadableKeysNotice, AutomationAccountChips, PhaseRow, approveBlock, ModelRow, canDeleteRun, restartRequestFor,
   usePostsStore, useAccountsStore, useSettingsStore, parseJobOutput, formatScheduled, postSendingStage, rebaseDraft, changedElsewhere, withEnabled,
-  registerUnsavedWork, unsavedKinds, saveAllUnsavedWork, SettingDraft, ApprovalCard, modalOpen, useAssistantStore, AssistantSettings, DeleteResultView, playFile, LibraryPage, useJobStore,
+  registerUnsavedWork, unsavedKinds, saveAllUnsavedWork, SettingDraft, createKeyDrafts, OutputStorage, ApprovalCard, modalOpen, useAssistantStore, AssistantSettings, DeleteResultView, playFile, LibraryPage, useJobStore,
   UserMessage, AssistantReply, AssistantMarkdown, AgyCard, useLongformStore
 } = mod.exports
 
@@ -1063,4 +1065,67 @@ test('BUG-036: ClipEditor uses titleDraft, guards trim pointers, optional-chains
   assert.match(editor, /target instanceof HTMLElement/, 'keydown handlers must check HTMLElement before matches/closest')
   assert.match(editor, /window\.removeEventListener\('keydown', handler\)\s*\}\s*\}\s*,\s*\[\s*\]\s*\)/, 'global keydown effect must bind once with [] deps')
   assert.match(editor, /try\s*\{\s*target\.setPointerCapture\((?:e\.)?pointerId\)/, 'scene and crop drags must tolerate setPointerCapture failure')
+})
+
+test('BUG-052: OutputStorage stops loading on empty path, SettingDraft.sync preserves dirty edits, KeyDrafts tracks dirty', async () => {
+  const html = renderToStaticMarkup(React.createElement(OutputStorage, { outputDirectory: '' }))
+  assert.doesNotMatch(html, /Calculating size/)
+  assert.match(html, /disabled=""/)
+
+  let release
+  const draft = new SettingDraft('old', {
+    commit: async () => { await new Promise((resolve) => { release = resolve }); return null },
+    onError: () => {}
+  })
+  assert.equal(draft.sync('from main'), true)
+  assert.equal(draft.value, 'from main')
+  draft.type('typing')
+  assert.equal(draft.sync('unrelated reload'), false)
+  assert.equal(draft.value, 'typing')
+  // While saving "typing", a stale echo of "from main" is ignored, while canonical "TYPING" still syncs.
+  const saving = draft.save()
+  assert.equal(draft.sync('from main'), false)
+  assert.equal(draft.value, 'typing')
+  assert.equal(draft.sync('TYPING'), true)
+  assert.equal(draft.value, 'TYPING')
+  release()
+  await saving
+  assert.equal(draft.dirty(), false)
+  // If user keeps typing while save is in flight, canonical echo does not wipe new keystrokes.
+  draft.type('first')
+  const saving2 = draft.save()
+  draft.type('first more')
+  assert.equal(draft.sync('FIRST'), false)
+  assert.equal(draft.value, 'first more')
+  release()
+  await saving2
+
+  const keys = createKeyDrafts({
+    replaceApiKey: async () => {},
+    onChange: () => {},
+    onProblems: () => {},
+    onSaved: () => {},
+    onError: () => {}
+  })
+  assert.equal(keys.dirty(), false)
+  keys.setDraft('openrouterApiKey', 'sk-test')
+  assert.equal(keys.dirty(), true)
+  keys.setDraft('openrouterApiKey', '   ')
+  assert.equal(keys.dirty(), false)
+
+  const settingHook = fs.readFileSync(path.join(__dirname, '../src/renderer/hooks/use-setting-draft.ts'), 'utf8')
+  assert.match(settingHook, /draft\.sync\(value\)/)
+  const keyHook = fs.readFileSync(path.join(__dirname, '../src/renderer/hooks/use-api-key-drafts.ts'), 'utf8')
+  assert.match(keyHook, /registerUnsavedWork\(/)
+  assert.match(keyHook, /reportUnsavedWork\(\)/)
+  assert.match(keyHook, /if \(keys\.dirty\(\)\)/)
+})
+
+test('BUG-053: SkillImportDialog guards close/unmount mid-install and StyleBoardPanel checks sizes before arrayBuffer', () => {
+  const ws = fs.readFileSync(path.join(__dirname, '../src/renderer/longform/StyleWorkspace.tsx'), 'utf8')
+  assert.match(ws, /STYLE_IMAGE_MAX_BYTES/)
+  assert.match(ws, /if \(!busyRef\.current\) onClose\(\)/)
+  assert.match(ws, /!installedId\.current \|\| installedId\.current !== stagingId|installedId\.current !== stagingId && !busyRef\.current/)
+  assert.match(ws, /pictures\.find\(\(file\) => file\.size > STYLE_IMAGE_MAX_BYTES\)/)
+  assert.ok(ws.indexOf('file.size > STYLE_IMAGE_MAX_BYTES') < ws.indexOf('await file.arrayBuffer()'))
 })

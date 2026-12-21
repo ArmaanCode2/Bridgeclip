@@ -336,6 +336,26 @@ test('the reference board: pictures checked by their bytes, at most 3 starred, r
     assert.equal(fs.existsSync(path.join(storage, 'styles', 'board', 'refs', 'inputs', first.name)), false)
     // Website addresses are checked before anything is fetched.
     await assert.rejects(app.refs.addBoardLink('board', 'http://127.0.0.1/page'), /public web address/)
+    // BUG-053: oversized bytes reject before copying (Buffer.from) and accept Uint8Array subarrays with byteOffset > 0.
+    const big = new Uint8Array(16 * 1024 * 1024)
+    const origFrom = Buffer.from
+    let copiedBig = false
+    Buffer.from = function (...args) {
+      if (args[0] === big || args[0] === big.buffer) copiedBig = true
+      return origFrom.apply(Buffer, args)
+    }
+    try {
+      await assert.rejects(app.refs.addBoardPictureBytes('board', big), /up to 15 MB/)
+      assert.equal(copiedBig, false, 'oversized payload must be rejected before Buffer.from copies it')
+    } finally {
+      Buffer.from = origFrom
+    }
+    const valid = png()
+    const padded = new Uint8Array(valid.length + 8)
+    padded.set(valid, 5)
+    const subarray = new Uint8Array(padded.buffer, 5, valid.length)
+    view = await app.refs.addBoardPictureBytes('board', subarray)
+    assert.equal(view.refs.length, 4)
   } finally {
     await cleanup()
   }

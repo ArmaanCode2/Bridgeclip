@@ -75,3 +75,44 @@ def test_provider_error_and_redirect_are_not_followed():
                     {"location": "https://attacker.invalid"})
         assert "private-provider-detail" not in str(error.value)
         assert error.value.retryable == (status in {429, 500})
+
+
+@pytest.mark.parametrize("raw_usage", [
+    "bad",
+    ["not", "a", "dict"],
+    123,
+    True,
+    None,
+])
+def test_non_dict_usage_defaults_safely(raw_usage):
+    raw = json.dumps({"choices": [], "usage": raw_usage}).encode()
+    _, usage = request(Body([raw]))
+    assert usage == {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "cost": None}
+    json.dumps(usage, allow_nan=False)
+
+
+def test_malformed_and_non_finite_usage_fields_are_sanitized(caplog):
+    raw = (
+        b'{"choices":[],"usage":{'
+        b'"prompt_tokens":null,"completion_tokens":"12","total_tokens":NaN,'
+        b'"cost":"0.0125","completion_tokens_details":[]}}'
+    )
+    with caplog.at_level("INFO", logger=openrouter.__name__):
+        _, usage = request(Body([raw]))
+    assert usage == {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "cost": None}
+    assert "cost=$None" not in caplog.text and "cost=$n/a" in caplog.text
+    json.dumps(usage, allow_nan=False)
+
+    raw_weird = (
+        f'{{"choices":[],"usage":{{"prompt_tokens":true,"completion_tokens":-5,'
+        f'"total_tokens":{10 ** 400},"cost":-0.0}}}}'
+    ).encode()
+    _, usage2 = request(Body([raw_weird]))
+    assert usage2 == {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "cost": 0.0}
+    assert str(usage2["cost"]) == "0.0"
+    json.dumps(usage2, allow_nan=False)
+
+    raw_inf_cost = b'{"choices":[],"usage":{"prompt_tokens":5,"cost":Infinity}}'
+    _, usage3 = request(Body([raw_inf_cost]))
+    assert usage3 == {"prompt_tokens": 5, "completion_tokens": 0, "total_tokens": 0, "cost": None}
+    json.dumps(usage3, allow_nan=False)

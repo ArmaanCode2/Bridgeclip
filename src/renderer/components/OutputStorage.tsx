@@ -13,15 +13,15 @@ function formatSize(bytes: number): string {
 export function OutputStorage({ outputDirectory }: { outputDirectory: string }): React.JSX.Element {
   const [refresh, setRefresh] = useState(0)
   const [usage, setUsage] = useState<OutputStorageUsage | null>(null)
-  const [loading, setLoading] = useState(true)
+  const [loading, setLoading] = useState(Boolean(outputDirectory))
   const [failure, setFailure] = useState<string | null>(null)
 
   useEffect(() => {
     let cancelled = false
-    setLoading(true)
     setUsage(null)
     setFailure(null)
     if (outputDirectory) {
+      setLoading(true)
       // A renderer hot update can arrive before Electron restarts its preload.
       // Catch synchronous bridge failures as well as rejected IPC requests.
       void (async () => {
@@ -42,6 +42,8 @@ export function OutputStorage({ outputDirectory }: { outputDirectory: string }):
           if (!cancelled) setLoading(false)
         }
       })()
+    } else {
+      setLoading(false)
     }
     return () => { cancelled = true }
   }, [outputDirectory, refresh])
@@ -53,7 +55,7 @@ export function OutputStorage({ outputDirectory }: { outputDirectory: string }):
           <HardDrive aria-hidden className="h-4 w-4 text-ink-muted" />
           Content storage
         </h3>
-        <Button size="sm" variant="ghost" aria-label="Refresh storage usage" loading={loading} icon={<RefreshCw className="h-3.5 w-3.5" />} onClick={() => setRefresh((value) => value + 1)}>
+        <Button size="sm" variant="ghost" aria-label="Refresh storage usage" loading={loading} disabled={!outputDirectory} icon={<RefreshCw className="h-3.5 w-3.5" />} onClick={() => setRefresh((value) => value + 1)}>
           Refresh
         </Button>
       </div>

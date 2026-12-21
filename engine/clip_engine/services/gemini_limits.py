@@ -17,6 +17,7 @@ request of a minute or a day. Google's own limit still answers if anything gets 
 import asyncio
 import json
 import logging
+import math
 import os
 import time
 from contextlib import asynccontextmanager
@@ -32,6 +33,14 @@ MAX_WAIT_SECONDS = 30.0
 # The lock each process holds while it reads, decides and writes (see UsageLedger.locked).
 LOCK_WAIT_SECONDS = 1.0
 LOCK_STALE_SECONDS = 5.0
+MAX_TOKENS = 10 ** 12
+
+
+def _valid_token_count(value, *, allow_negative: bool = False) -> bool:
+    if type(value) not in (int, float):
+        return False
+    low = -MAX_TOKENS if allow_negative else 0
+    return low <= value <= MAX_TOKENS and math.isfinite(value)
 
 
 class DailyLimitReached(Exception):
@@ -63,11 +72,11 @@ class UsageLedger:
 
     def __init__(self, path: str = ""):
         self.path = path or ""
-        self._memory: list[dict] = []
+        self._memory: list[str] = []
 
     def entries(self, model: str, since_ms: int) -> list[dict]:
         if not self.path:
-            lines = [json.dumps(entry) for entry in self._memory]
+            lines = list(self._memory)
         else:
             try:
                 with open(self.path, "r", encoding="utf-8", errors="replace") as handle:
@@ -84,8 +93,10 @@ class UsageLedger:
                 entry = json.loads(line)
             except ValueError:
                 continue
+            is_fix = type(entry.get("fix")) is int and entry["fix"] == 1
             if (isinstance(entry, dict) and entry.get("m") == model and type(entry.get("t")) is int
-                    and type(entry.get("k")) in (int, float) and entry["t"] >= since_ms):
+                    and _valid_token_count(entry.get("k"), allow_negative=is_fix)
+                    and entry["t"] >= since_ms):
                 found.append(entry)
         return found
 
@@ -98,20 +109,82 @@ class UsageLedger:
             yield
             return
         lock = self.path + ".lock"
+        reap = lock + ".reap"
         deadline = time.monotonic() + LOCK_WAIT_SECONDS
         handle = None
+        token = b""
+
+        def take_reap() -> Optional[int]:
+            for attempt in range(2):
+                try:
+                    return os.open(reap, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                except (FileExistsError, PermissionError):
+                    if attempt == 0:
+                        try:
+                            if time.time() - os.path.getmtime(reap) > LOCK_STALE_SECONDS:
+                                os.remove(reap)
+                                continue
+                        except OSError:
+                            pass
+                    return None
+                except OSError:
+                    return None
+            return None
+
+        def drop_reap(reap_fd: int) -> None:
+            os.close(reap_fd)
+            try:
+                os.remove(reap)
+            except OSError:
+                pass
+
+        def unlink_if_matches(expected: bytes) -> None:
+            try:
+                with open(lock, "rb") as current:
+                    data = current.read(64)
+                if data == expected:
+                    os.remove(lock)
+            except OSError:
+                pass
+
         while handle is None:
             try:
                 os.makedirs(os.path.dirname(lock) or ".", exist_ok=True)
                 handle = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                written = 0
+                try:
+                    token = os.urandom(16).hex().encode("ascii")
+                    while written < len(token):
+                        chunk = os.write(handle, token[written:])
+                        if chunk <= 0:
+                            raise OSError("short lock token write")
+                        written += chunk
+                except OSError:
+                    os.close(handle)
+                    handle = None
+                    if written > 0:
+                        reap_fd = take_reap()
+                        if reap_fd is not None:
+                            try:
+                                unlink_if_matches(token[:written])
+                            finally:
+                                drop_reap(reap_fd)
+                    break
             # PermissionError: on Windows, a lock file whose delete is still pending can't be made again yet.
             except (FileExistsError, PermissionError):
-                try:
-                    if time.time() - os.path.getmtime(lock) > LOCK_STALE_SECONDS:
-                        os.remove(lock)
+                reap_fd = take_reap()
+                if reap_fd is not None:
+                    reaped = False
+                    try:
+                        if time.time() - os.path.getmtime(lock) > LOCK_STALE_SECONDS:
+                            os.remove(lock)
+                            reaped = True
+                    except OSError:
+                        pass
+                    finally:
+                        drop_reap(reap_fd)
+                    if reaped:
                         continue
-                except OSError:
-                    pass
                 if time.monotonic() > deadline:
                     break
                 await asyncio.sleep(0.01)
@@ -121,21 +194,35 @@ class UsageLedger:
             yield
         finally:
             if handle is not None:
+                # Keep handle open across yield (blocks delete of live Windows locks), close right before checking+unlinking.
+                # Sync sleep keeps finally cancellation-safe so CancelledError can't skip unlink_if_matches(token).
                 os.close(handle)
-                try:
-                    os.remove(lock)
-                except OSError:
-                    pass
+                release_deadline = time.monotonic() + 0.25
+                while True:
+                    reap_fd = take_reap()
+                    if reap_fd is not None:
+                        try:
+                            unlink_if_matches(token)
+                        finally:
+                            drop_reap(reap_fd)
+                        break
+                    if time.monotonic() > release_deadline:
+                        break
+                    time.sleep(0.005)
 
     def append(self, entry: dict) -> None:
+        try:
+            encoded = json.dumps(entry, separators=(",", ":"), allow_nan=False)
+        except (TypeError, ValueError):
+            return
         if not self.path:
-            self._memory.append(entry)
+            self._memory.append(encoded)
             return
         try:
             os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
             # One short line per write, appended: lines from two processes don't interleave.
             with open(self.path, "a", encoding="utf-8") as handle:
-                handle.write(json.dumps(entry, separators=(",", ":")) + "\n")
+                handle.write(encoded + "\n")
         except OSError:
             # Counting must never stop a job; Google's own limit still answers.
             pass
@@ -193,7 +280,7 @@ class GeminiPacer:
     async def acquire(self, tokens: int) -> int:
         """Counts one request of about `tokens` tokens once it may be sent; returns its send time (epoch ms).
         Cancelling the job cancels the wait."""
-        tokens = max(0, int(tokens))
+        tokens = max(0, int(tokens)) if _valid_token_count(tokens) else 0
         while True:
             # Reading, deciding and writing happen under the lock, with nothing awaited in between.
             async with self.ledger.locked():
@@ -211,6 +298,6 @@ class GeminiPacer:
 
     async def correct(self, sent_ms: int, estimated: int, actual) -> None:
         """Google's own count of a request's tokens replaces the estimate (written under the lock too)."""
-        if type(actual) in (int, float) and actual >= 0 and int(actual) != int(estimated):
+        if _valid_token_count(actual) and _valid_token_count(estimated) and int(actual) != int(estimated):
             async with self.ledger.locked():
                 self.ledger.append({"t": sent_ms, "m": self.model, "k": int(actual) - int(estimated), "fix": 1})

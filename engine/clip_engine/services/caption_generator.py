@@ -344,8 +344,8 @@ class CaptionGeneratorService:
                 all_words.extend(self._split_segment_into_words(segment))
 
         clip_words = [
-            w for w in all_words
-            if w.end_time_ms > clip_start_ms and w.start_time_ms < clip_end_ms
+            w for w in sorted(all_words, key=lambda w: (w.start_time_ms, w.end_time_ms))
+            if w.end_time_ms > clip_start_ms and w.start_time_ms < clip_end_ms and w.word.strip()
         ]
         word_groups = self._group_words(clip_words, style.max_words_per_line)
 
@@ -572,16 +572,14 @@ Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour,
             if end <= start:
                 return []
             # Each sweep lasts until the next word starts, so gaps don't make it drift.
-            tokens = [
-                _Token(
+            tokens = []
+            for k, w in enumerate(words):
+                w_start = max(clip_start_ms, w.start_time_ms)
+                w_next = max(w_start, words[k + 1].start_time_ms if k + 1 < len(words) else w.end_time_ms)
+                tokens.append(_Token(
                     self._display_word(w.word, style), FUTURE, self._is_emphasis(w.word),
-                    karaoke_cs=max(1, round((
-                        (words[k + 1].start_time_ms if k + 1 < len(words) else w.end_time_ms)
-                        - w.start_time_ms
-                    ) / 10)),
-                )
-                for k, w in enumerate(words)
-            ]
+                    karaoke_cs=max(1, round((w_next - w_start) / 10)),
+                ))
             return self._layered_events(tokens, start, end, style, entrance=style.entrance_pop)
 
         events: list[str] = []

@@ -262,3 +262,19 @@ def test_a_run_stopped_mid_transcription_continues_after_the_saved_part(local_pi
     assert [s["text"] for s in whole["segments"]] == ["First.", "Second.", "Third."]
     assert not (out / "second" / stt.PARTIAL_TRANSCRIPT_NAME).exists()
     assert resumed.output.metrics["requested_settings"]["transcription_model"] != "saved transcript"
+
+
+@pytest.mark.parametrize("partial_until, expected_offset", [(120.0, 1), (240.0, 2)])
+def test_resuming_gemini_partial_transcript_divides_chunk_offset_by_120s(local_pipeline, monkeypatch, partial_until, expected_offset):
+    build, calls, out = local_pipeline
+    settings = pipeline_module.get_settings()
+    monkeypatch.setattr(settings, "transcription_source", "gemini")
+    partial_dir = out / "gemini-partial"
+    partial_dir.mkdir(parents=True)
+    partial = write_partial(partial_dir / stt.PARTIAL_TRANSCRIPT_NAME, partial_until, [segment(1000, "First.")])
+
+    resumed = asyncio.run(build().process_video(ClippingJobRequest(
+        video_url="local.mp4", job_id=f"gemini-resume-{int(partial_until)}", resume_transcript_path=str(partial))))
+    assert resumed.status == JobStatus.COMPLETED, resumed.error
+    assert calls.starts[-1] == partial_until
+    assert calls.offsets[-1] == expected_offset

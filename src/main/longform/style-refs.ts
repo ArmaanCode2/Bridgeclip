@@ -15,7 +15,7 @@ import { longformDataFolder } from './settings'
 import { captureSite, type SiteCapture } from './site-capture'
 import { assertStyleWritable, holdStyle, markVideoLinkRunning } from './style-busy'
 import { workspaceStyleFolder } from './styles'
-import { STYLE_STARRED_MAX, type StyleBoardView, type StyleRef, type StyleRefColour } from '../../shared/longform-style-chat'
+import { STYLE_IMAGE_MAX_BYTES, STYLE_STARRED_MAX, type StyleBoardView, type StyleRef, type StyleRefColour } from '../../shared/longform-style-chat'
 
 /**
  * A style's reference board (docs/LONGFORM_NEXT_PLAN.md Phase 3): `refs/inputs/` holds the pictures,
@@ -25,7 +25,7 @@ import { STYLE_STARRED_MAX, type StyleBoardView, type StyleRef, type StyleRefCol
  */
 
 const MAX_REFS = 60
-const MAX_IMAGE_BYTES = 15 * 1024 * 1024
+const MAX_IMAGE_BYTES = STYLE_IMAGE_MAX_BYTES
 const PALETTE_TIMEOUT_MS = 60_000
 const REF_ID = /^[0-9a-f]{8}$/
 const REF_NAME = /^(pic|site|link)-[0-9a-f]{8}(-full)?\.(png|jpg|webp|json)$/
@@ -256,8 +256,11 @@ export async function addBoardPictures(window: BrowserWindow | null, name: unkno
 /** A pasted or dropped picture: its bytes, checked here (type from the bytes themselves, 15 MB). */
 export async function addBoardPictureBytes(name: unknown, raw: unknown): Promise<StyleBoardView> {
   const folder = workspaceStyleFolder(name)
-  const bytes = raw instanceof Uint8Array ? Buffer.from(raw) : raw instanceof ArrayBuffer ? Buffer.from(new Uint8Array(raw)) : null
-  if (!bytes || bytes.length === 0) throw new Error('That isn’t a picture.')
+  if (!(raw instanceof Uint8Array) && !(raw instanceof ArrayBuffer)) throw new Error('That isn’t a picture.')
+  const length = raw.byteLength
+  if (length === 0) throw new Error('That isn’t a picture.')
+  if (length > MAX_IMAGE_BYTES) throw new Error('Pictures can be up to 15 MB.')
+  const bytes = raw instanceof Uint8Array ? Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength) : Buffer.from(raw)
   await holdStyle(name as string, 'board', () => addPictureToBoard(folder, bytes, 'image', null, null))
   return styleBoard(name)
 }

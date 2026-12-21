@@ -19,6 +19,19 @@ logger = logging.getLogger(__name__)
 MAX_CHAT_RESPONSE_BYTES = 2 * 1024 * 1024
 
 RETRYABLE_STATUS_CODES = {408, 429, 500, 502, 503, 504}
+_MAX_USAGE_NUMBER = 10 ** 12
+
+
+def _usage_int(value: Any) -> int:
+    if type(value) in (int, float) and 0 <= value <= _MAX_USAGE_NUMBER and math.isfinite(value):
+        return int(value)
+    return 0
+
+
+def _usage_cost(value: Any) -> Optional[float]:
+    if type(value) in (int, float) and 0 <= value <= _MAX_USAGE_NUMBER and math.isfinite(value):
+        return 0.0 if value == 0 else float(value)
+    return None
 
 
 class OpenRouterError(Exception):
@@ -124,7 +137,8 @@ async def chat_completion(client: httpx.AsyncClient, payload: dict[str, Any]) ->
     from .run_diagnostics import model_request
     with model_request(payload.get('model', '')) as call:
         body, usage = await _chat_completion(client, payload)
-        raw = body.get('usage') or {}
+        raw = body.get('usage')
+        raw = raw if isinstance(raw, dict) else {}
         call.update(success=True, input_tokens=raw.get('prompt_tokens'),
                     output_tokens=raw.get('completion_tokens'), cost_usd=raw.get('cost'))
         return body, usage
@@ -199,20 +213,22 @@ async def _chat_completion(
             retry_after=retry_after_seconds(upstream) if isinstance(upstream, dict) else None,
         )
 
-    usage = body.get("usage") or {}
-    cost = usage.get("cost")
+    raw_usage = body.get("usage")
+    usage = raw_usage if isinstance(raw_usage, dict) else {}
     usage_data = {
-        "prompt_tokens": usage.get("prompt_tokens", 0),
-        "completion_tokens": usage.get("completion_tokens", 0),
-        "total_tokens": usage.get("total_tokens", 0),
-        "cost": float(cost) if cost is not None else None,
+        "prompt_tokens": _usage_int(usage.get("prompt_tokens")),
+        "completion_tokens": _usage_int(usage.get("completion_tokens")),
+        "total_tokens": _usage_int(usage.get("total_tokens")),
+        "cost": _usage_cost(usage.get("cost")),
     }
-    reasoning_tokens = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens", 0)
+    raw_details = usage.get("completion_tokens_details")
+    details = raw_details if isinstance(raw_details, dict) else {}
+    reasoning_tokens = _usage_int(details.get("reasoning_tokens"))
 
     logger.info(
         f"OpenRouter usage ({body.get('model', model)}): "
         f"{usage_data['prompt_tokens']} prompt, "
         f"{usage_data['completion_tokens']} completion "
-        f"({reasoning_tokens} reasoning), cost=${usage_data['cost'] if cost is not None else 'n/a'}"
+        f"({reasoning_tokens} reasoning), cost=${usage_data['cost'] if usage_data['cost'] is not None else 'n/a'}"
     )
     return body, usage_data

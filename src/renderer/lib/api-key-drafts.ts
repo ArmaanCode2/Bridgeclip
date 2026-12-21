@@ -35,6 +35,8 @@ export interface KeyDraftHandlers {
 
 export interface KeyDrafts {
   setDraft: (key: KeyName, value: string) => void
+  /** True when at least one edited key field has non-whitespace text waiting to save. */
+  dirty: () => boolean
   /** Saves the edited keys; resolves to why one wasn't saved (refused or failed), or null. */
   persist: () => Promise<string | null>
   remove: (key: KeyName) => Promise<void>
@@ -105,6 +107,7 @@ export function createKeyDrafts(handlers: KeyDraftHandlers): KeyDrafts {
       setProblem(key, null)
       update({ ...drafts, [key]: value })
     },
+    dirty: () => [...dirty].some((key) => drafts[key].trim().length > 0),
     persist,
     remove: async (key) => {
       try {
