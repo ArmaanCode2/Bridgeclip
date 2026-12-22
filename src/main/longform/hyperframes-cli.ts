@@ -21,6 +21,30 @@ const MAX_WORKERS = 16
 /** Terminal colour codes in the CLI's output. */
 const ANSI = new RegExp(`${String.fromCharCode(27)}\\[[0-9;?]*[ -/]*[@-~]`, 'g')
 
+/**
+ * Run by Node before HyperFrames itself: its servers listen on this computer only. `hyperframes play`
+ * calls `server.listen(port)`, which listens on every address, and has no option for it, so other
+ * devices on the network could open the chapter while Review is open.
+ */
+const LOOPBACK_ONLY = `
+import net from 'node:net'
+const listen = net.Server.prototype.listen
+const local = (host) => (host === '127.0.0.1' || host === '::1' || host === 'localhost' ? host : '127.0.0.1')
+net.Server.prototype.listen = function (...args) {
+  if (args.length === 0 || typeof args[0] === 'function') args.unshift(0)
+  const [first, second] = args
+  if (first !== null && typeof first === 'object') {
+    if ('port' in first) args[0] = { ...first, host: local(first.host) }
+  } else if (typeof first !== 'string' || Number(first) >= 0) {
+    // A port. Any other string is a pipe's name.
+    if (typeof second === 'function') args.splice(1, 0, local())
+    else args[1] = local(second)
+  }
+  return listen.apply(this, args)
+}`
+/** As NODE_OPTIONS, which npx hands down to HyperFrames. Inside the option itself: no file to write, quote or change. */
+const LOOPBACK_ONLY_OPTION = `--import=data:text/javascript,${encodeURIComponent(LOOPBACK_ONLY)}`
+
 /** The chapter's HyperFrames project folder (`video/<chapter>`), when it has an index.html of its own. */
 export function chapterSource(videoFolder: string, chapter: string): string | null {
   if (!CHAPTER_ID.test(chapter)) return null
@@ -76,10 +100,11 @@ export function startHyperframes(options: { videoFolder: string; storageFolder: 
   if (!version) throw new Error(`video/${options.chapter}/package.json doesn’t say which HyperFrames version built this chapter.`)
   const npx = resolveNpx()
   if (!npx) throw new Error('Node.js (npx) was not found. HyperFrames needs it; install Node.js, then try again.')
-  const env = taskEnvironment(npx.pathValue, { videoFolder: options.videoFolder, storageFolder: options.storageFolder })
+  const [command, ...rest] = options.args
+  const env = taskEnvironment(npx.pathValue, { videoFolder: options.videoFolder, storageFolder: options.storageFolder },
+    command === 'play' ? { NODE_OPTIONS: LOOPBACK_ONLY_OPTION } : {})
   const cwd = join(longformDataFolder(), 'hyperframes')
   mkdirSync(cwd, { recursive: true })
-  const [command, ...rest] = options.args
   const run = spawnCli(npx, ['--yes', `hyperframes@${version}`, command, folder, ...rest], { cwd, env })
   run.child.stdin?.on('error', () => {})
   run.child.stdin?.end()
