@@ -211,34 +211,62 @@ test('openReview uses 127.0.0.1 and locks down downloads, WebRTC, dialogs, and s
     assert.equal(typeof beforeRequestHandler, 'function')
     const origin = new URL(session.url).origin
     const port = new URL(session.url).port
-    const check = (url, webContentsId = 1) => {
+    const check = (url, resourceType = 'other', webContentsId = 1) => {
       let result
-      beforeRequestHandler({ url, webContentsId }, (res) => { result = res })
+      beforeRequestHandler({ url, resourceType, webContentsId }, (res) => { result = res })
       return !result.cancel
     }
-    assert.equal(check(`${origin}/assets/app.js`), true)
-    assert.equal(check(`${origin}/assets/app.js`, 99), false)
-    assert.equal(check(`ws://127.0.0.1:${port}/ws`), true)
-    assert.equal(check('data:image/png;base64,AA=='), true)
-    assert.equal(check('data:text/html,<script>alert(1)</script>'), false)
-    assert.equal(check('data: text/html,<script>alert(1)</script>'), false)
-    assert.equal(check('data:image/svg+xml,<svg/>'), false)
-    assert.equal(check('data:application/xml,<x/>'), false)
-    assert.equal(check('data:text/xml,<x/>'), false)
-    assert.equal(check('data:text/ecmascript,alert(1)'), false)
-    assert.equal(check('data:application/ecmascript,alert(1)'), false)
-    assert.equal(check('data:text/x-javascript,alert(1)'), false)
-    assert.equal(check('data:text/xsl,<xsl:stylesheet/>'), false)
-    assert.equal(check('data:font/woff2;base64,AA=='), true)
-    assert.equal(check('data:text/css;charset=utf-8,body{}'), true)
-    assert.equal(check(`blob:${origin}/1234`), true)
-    assert.equal(check('https://evil.example/script.js'), false)
+    assert.equal(check(`${origin}/assets/app.js`, 'script'), true)
+    assert.equal(check(`${origin}/composition/index.html`, 'subFrame'), true)
+    assert.equal(check(`${origin}/assets/app.js`, 'script', 99), false)
+    assert.equal(check(`ws://127.0.0.1:${port}/ws`, 'webSocket'), true)
+    assert.equal(check(`blob:${origin}/1234`, 'media'), true)
+    assert.equal(check('https://evil.example/script.js', 'script'), false)
     assert.equal(check(`http://user:pass@127.0.0.1:${port}/`), false)
     assert.equal(check('http://127.0.0.1:1/other'), false)
     assert.equal(check('blob:https://evil.example/1234'), false)
+
+    // The scripts chapters load (docs/LONGFORM_3D_RECIPE.md): without them Review shows a chapter that never moves.
+    const cdn = 'https://cdn.jsdelivr.net/npm'
+    for (const url of [`${cdn}/gsap@3.15.0/dist/gsap.min.js`, `${cdn}/three@0.181.2/+esm`, `${cdn}/three@0.181.2/examples/jsm/loaders/GLTFLoader.js/+esm`]) {
+      assert.equal(check(url, 'script'), true, url)
+      for (const type of ['image', 'xhr', 'subFrame', 'stylesheet', 'ping', undefined]) {
+        let result
+        beforeRequestHandler({ url, resourceType: type, webContentsId: 1 }, (res) => { result = res })
+        assert.equal(result.cancel, true, `${type} ${url}`)
+      }
+      assert.equal(check(url, 'script', 99), false, 'only for the open review')
+    }
+    for (const url of [
+      `${cdn}/gsap/dist/gsap.min.js`, `${cdn}/gsap@3/dist/gsap.min.js`, `${cdn}/gsap@latest/dist/gsap.min.js`,
+      `${cdn}/gsap@3.15.0/dist/gsap.min.js?leak=1`, `${cdn}/gsap@3.15.0/dist/%67sap.min.js`, `${cdn}/gsap@3.15.0/../evil@1.0.0/x.js`,
+      `${cdn}/gsap-evil@3.15.0/x.js`, `${cdn}/evil@1.0.0/x.js`, 'https://cdn.jsdelivr.net/gh/user/repo@1.0.0/x.js',
+      'https://cdn.jsdelivr.net/combine/npm/gsap@3.15.0,npm/evil@1.0.0', 'https://cdn.jsdelivr.net:8443/npm/gsap@3.15.0/x.js',
+      'http://cdn.jsdelivr.net/npm/gsap@3.15.0/x.js', 'https://u:p@cdn.jsdelivr.net/npm/gsap@3.15.0/x.js',
+      'https://cdn.jsdelivr.net.evil.example/npm/gsap@3.15.0/x.js', 'https://unpkg.com/gsap@3.15.0/dist/gsap.min.js'
+    ]) assert.equal(check(url, 'script'), false, url)
+
+    // data: never reaches the network. It is refused only where it would become a page of its own.
+    for (const [url, type] of [
+      ['data:image/png;base64,AA==', 'image'], ['data:image/svg+xml,<svg/>', 'image'], ['data:font/woff2;base64,AA==', 'font'],
+      ['data:audio/mpeg;base64,AA==', 'media'], ['data:text/css;charset=utf-8,body{}', 'stylesheet'],
+      // The player's own audio worklet.
+      ['data:text/javascript;base64,AA==', 'script']
+    ]) assert.equal(check(url, type), true, `${type} ${url}`)
+    for (const type of ['mainFrame', 'subFrame', 'object']) {
+      for (const url of ['data:text/html,<script>alert(1)</script>', 'data: text/html,x', 'DATA:image/svg+xml,<svg/>', 'data:application/xml,<x/>', 'data:image/png;base64,AA==']) {
+        assert.equal(check(url, type), false, `${type} ${url}`)
+      }
+    }
+    assert.equal(check('data:image/png;base64,AA==', 'image', 99), false)
+    let untyped
+    beforeRequestHandler({ url: 'data:image/png;base64,AA==', webContentsId: 1 }, (res) => { untyped = res })
+    assert.equal(untyped.cancel, true, 'a request of unknown type is refused')
+
     await app.review.closeReview()
     assert.equal(check(`${origin}/assets/app.js`), false)
-    assert.equal(check('data:image/png;base64,AA=='), false)
+    assert.equal(check('data:image/png;base64,AA==', 'image'), false)
+    assert.equal(check(`${cdn}/gsap@3.15.0/dist/gsap.min.js`, 'script'), false)
   } finally {
     await app.review.closeReview()
     globalThis.fetch = prevFetch

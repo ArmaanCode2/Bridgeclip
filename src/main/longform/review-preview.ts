@@ -127,14 +127,26 @@ async function waitForPlayer(origin: string, server: CliRun, output: () => strin
 let sessionReady = false
 const allowedOrigins = new Map<number, string>()
 
-function isAllowedRequest(rawUrl: string, allowed: string | null): boolean {
+/**
+ * The libraries chapters load from jsDelivr (docs/LONGFORM_3D_RECIPE.md), pinned to an exact version.
+ * Blocking them leaves a chapter that never moves in Review.
+ */
+const CDN_SCRIPT = /^https:\/\/cdn\.jsdelivr\.net\/npm\/(?:gsap|three)@\d+\.\d+\.\d+\/[A-Za-z0-9._+/-]+$/
+/** Where a data: URL would become a page of its own instead of a part of the chapter. */
+const PAGE_TYPES = new Set(['mainFrame', 'subFrame', 'object'])
+
+/**
+ * What the review player may load: its own origin, the chapter's pinned CDN scripts (as scripts only), and
+ * data: and blob: parts of the page, which never reach the network. Anything else is refused.
+ */
+function isAllowedRequest(rawUrl: string, allowed: string | null, resourceType: string | undefined): boolean {
   if (!allowed) return false
-  if (/^data:/i.test(rawUrl)) {
-    return /^data:(?:image\/(?:png|jpe?g|webp|gif|avif|bmp|x-icon|vnd\.microsoft\.icon)|font\/(?:woff2?|ttf|otf)|audio\/[a-z0-9.+-]+|video\/[a-z0-9.+-]+|text\/(?:css|plain)|application\/(?:font-woff2?|vnd\.ms-fontobject|octet-stream))(?:;[a-z0-9.=+-]+)*(?:;base64)?,/i.test(rawUrl)
-  }
+  if (/^data:/i.test(rawUrl)) return resourceType !== undefined && !PAGE_TYPES.has(resourceType)
   if (/^blob:/i.test(rawUrl)) return rawUrl.toLowerCase().startsWith(`blob:${allowed.toLowerCase()}/`)
   try {
     const parsed = new URL(rawUrl)
+    // The parsed form, so a path that climbs out of the package is judged by where it lands.
+    if (resourceType === 'script' && CDN_SCRIPT.test(parsed.href)) return true
     const allowedUrl = new URL(allowed)
     return (parsed.protocol === 'http:' || parsed.protocol === 'ws:')
       && parsed.host === allowedUrl.host
@@ -153,7 +165,7 @@ function reviewSession(): Electron.Session {
     ses.on('will-download', (event) => event.preventDefault())
     ses.webRequest.onBeforeRequest((details, callback) => {
       const allowed = allowedOrigins.get(details.webContentsId ?? -1) ?? null
-      callback({ cancel: !isAllowedRequest(details.url, allowed) })
+      callback({ cancel: !isAllowedRequest(details.url, allowed, details.resourceType) })
     })
     sessionReady = true
   }
