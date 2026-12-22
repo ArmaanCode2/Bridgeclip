@@ -56,7 +56,7 @@ export interface PhaseState {
   earlyPauses?: number
   /** Pauses in a row on agy's limit with no reset time, each an hour's guess (BUG-090). Six block the phase. */
   blindRetries?: number
-  /** A phase it was made from was redone or edited since: its next run makes its work again instead of skipping what exists (BUG-085). */
+  /** A phase it was made from was redone or edited since: its runs make its work again instead of skipping what exists, until that is done (BUG-085, BUG-050). */
   inputsChanged?: boolean
   /**
    * A run refused before it started (BUG-084) would have been a redo: whichever retry runs it marks later

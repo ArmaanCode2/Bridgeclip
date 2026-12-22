@@ -510,21 +510,17 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
 
   const now = new Date().toISOString()
   let restarted: string[] = []
-  // Only this run's first task, when it starts afresh after a redo, is told to remake the phase's work
-  // (BUG-085): a later continue carries on from what that run made.
-  let remake = false
-  // Wait to clear redoPending / inputsChanged until the first task actually passes pre-task checks (BUG-050).
+  // A run that starts the phase afresh; otherwise it carries on with one already begun.
+  let fresh = false
+  // Wait to clear redoPending until the first task actually passes pre-task checks (BUG-050).
   let clearRedoPending = false
-  let clearInputsChanged = false
   project = await updateProject(video, (file) => {
     restarted = []
-    remake = false
     clearRedoPending = false
-    clearInputsChanged = false
     const phase = phaseState(file, def.id)
     // A chapter whose animate task already finished continues with the frame scan alone.
     const scanOnly = !redoPending && entry.mode === 'continue' && def.kind === 'chapter' && phase.rendered === true && !fixing
-    const fresh = !scanOnly && (redoPending || entry.mode === 'start' || entry.mode === 'fix' || !phase.task || !def.tasks.includes(phase.task))
+    fresh = !scanOnly && (redoPending || entry.mode === 'start' || entry.mode === 'fix' || !phase.task || !def.tasks.includes(phase.task))
     if (fresh) {
       // A redo, or Start over on a stopped phase whose later phases finished on its earlier output:
       // later phases are marked, and part-way ones start again (BUG-085).
@@ -534,10 +530,6 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
       }
       // A refused redo is done once a run carries it out; a fix run doesn't, so the mark stays.
       if (redoPending) clearRedoPending = true
-      if (!fixing && phase.inputsChanged === true) {
-        remake = true
-        clearInputsChanged = true
-      }
       Object.assign(phase, { task: def.tasks[0] ?? null, session: null, rounds: 0, tokens: null, startedAt: now })
       // Once a fresh Review re-run actually starts, captions must lock again even if it later stops mid-way (BUG-056).
       if (def.id === 'review' && !fixing) phase.outOfDate = false
@@ -590,17 +582,17 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
         delete phase.redoPending
         clearRedoPending = false
       }
-      if (clearInputsChanged) {
-        delete phase.inputsChanged
-        clearInputsChanged = false
-      }
       Object.assign(phase, { task: current, model: choice.model, effort: choice.effort })
       setTaskStatus(file, defs, def, current, 'running')
     })
     const context = taskContext(video, def, current, run, resume, project, fixing)
     context.resumeLost = lostSession
-    context.inputsChanged = remake
-    remake = false
+    // The task that makes the phase's work is told to make it again, in every run until it finishes (BUG-085,
+    // BUG-050): a run that stopped before doing anything, or whose session is gone, must not use that up.
+    // Past the first run, only what is older than the phase's start is old, so nothing is made twice.
+    const state = phaseState(project, def.id)
+    context.inputsChanged = state.inputsChanged === true && !fixing && current === def.tasks[0]
+    context.remakeSince = context.inputsChanged && !fresh ? state.startedAt ?? null : null
     const local = current === 'voice'
     const runStartedAt = phaseState(project, def.id).startedAt
     if (note?.hasNote && def.chapter && runStartedAt) {
@@ -637,8 +629,6 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
       // in a new session that picks up from the files (BUG-021). `resume` is null from here, so only once.
       logActivity(video, def.id, 'blocked', { task: current, provider: context.choice.provider, durationMs: Date.now() - startedAt, detail: `${result.reason} Starting a new session.` })
       await updateProject(video, (file) => { phaseState(file, def.id).session = null })
-      // Keep remake instructions if a resumed run ever retries in a new session (BUG-050).
-      remake = context.inputsChanged
       resume = null
       lostSession = true
       continue
@@ -666,6 +656,9 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
     const next = nextTask(def, current, rounds, readFactcheck(video.folder))
     await updateProject(video, (file) => {
       setTaskStatus(file, defs, def, current, 'done')
+      // The phase's work is made again from the current files, unless this run made no new render (checkNewRender counted it).
+      const made = phaseState(file, def.id)
+      if (current === def.tasks[0] && !fixing && !(guarded && made.noRenderRuns)) delete made.inputsChanged
       if (def.id === 'script') taskState(file, 'script').rounds = next?.rounds ?? rounds
       Object.assign(phaseState(file, def.id), { task: next?.task ?? null, session: null, rounds: next?.rounds ?? rounds })
     })
@@ -1219,6 +1212,11 @@ export function continuePhase(id: unknown, phaseId: unknown): VideoDetail {
   // A rendered chapter's Continue only scans that render again, so a note saved since would be silently ignored.
   if (def.kind === 'chapter' && saved?.rendered === true && saved.noteUpdatedAt && Date.parse(saved.noteUpdatedAt) > Date.parse(saved.startedAt ?? '')) {
     throw new Error('You changed this chapter’s note after its render was made, and Continue only scans that render again. Redo the chapter to use the note, or Keep this render.')
+  }
+  // The same for one an earlier phase changed under: no run has made a new render since (BUG-050). After a
+  // refused redo, Continue is that redo and makes one.
+  if (def.kind === 'chapter' && saved?.rendered === true && saved.inputsChanged === true && saved.redoPending !== 'run') {
+    throw new Error('An earlier phase changed since this chapter’s render was made, and Continue only scans that render again. Redo the chapter to make it from the current files, or Keep this render.')
   }
   enqueue(video, project, def, 'continue', 'user')
   return getVideo(video.id)

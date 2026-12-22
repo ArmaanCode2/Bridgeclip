@@ -15,7 +15,9 @@ const NEW_SESSION = '11111111-2222-4333-8444-555555555522'
 /**
  * A fake Claude Code first on PATH. Every run is recorded in runs.jsonl. In mode `stale` a run given
  * --resume fails the way Claude Code does for a session it no longer has; in mode `error` it fails for
- * another reason. A run without --resume writes logs/storyboard.json as done.
+ * another reason. A run without --resume writes logs/storyboard.json as done, except in mode `no-start`
+ * (it fails before a session exists) and `limit` (the plan's usage limit, before any work).
+ * A fake agy sits beside it: the Images phase checks agy's account first, and must never start the real one.
  */
 function fakeClaude(dir) {
   const bin = path.join(dir, 'bin')
@@ -28,6 +30,7 @@ if (!args.includes('-p')) { console.log('2.9.0 (Claude Code)'); process.exit(0) 
 fs.appendFileSync(path.join(__dirname, 'runs.jsonl'), JSON.stringify(args) + '\\n')
 const mode = fs.readFileSync(path.join(__dirname, 'mode.txt'), 'utf8').trim()
 const resume = args.indexOf('--resume')
+if (mode === 'no-start') { process.stderr.write('Invalid API key. Please run /login\\n'); process.exit(1) }
 if (resume >= 0) {
   if (mode === 'stale') { process.stderr.write('No conversation found with session ID: ' + args[resume + 1] + '\\n'); process.exit(1) }
   if (mode === 'error') { process.stderr.write('API Error: 529 overloaded\\n'); process.exit(1) }
@@ -38,6 +41,10 @@ if (resume >= 0) {
   }
 }
 console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: '${NEW_SESSION}' }))
+if (mode === 'limit') {
+  console.log(JSON.stringify({ type: 'result', subtype: 'error', is_error: true, result: 'Claude usage limit reached', session_id: '${NEW_SESSION}' }))
+  process.exit(1)
+}
 // The task's log: done, unless log.json says otherwise. The task comes from the prompt's task=.
 const prompt = args[args.indexOf('-p') + 1] || ''
 const task = (prompt.match(/task=(\\w+)/) || [])[1] || 'storyboard'
@@ -57,10 +64,14 @@ if (task === 'factcheck') {
 }
 console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, session_id: '${NEW_SESSION}', usage: {} }))
 `)
-  if (process.platform === 'win32') fs.writeFileSync(path.join(bin, 'claude.cmd'), '@echo off\r\nnode "%~dp0\\fake-claude.js" %*\r\n')
-  else {
-    fs.writeFileSync(path.join(bin, 'claude'), `#!/usr/bin/env node\nrequire(${JSON.stringify(path.join(bin, 'fake-claude.js'))})\n`)
-    fs.chmodSync(path.join(bin, 'claude'), 0o755)
+  // Installed, and it lists no models: BridgeClip reads that as not signed in.
+  fs.writeFileSync(path.join(bin, 'fake-agy.js'), "if (process.argv.includes('--version')) console.log('1.0.0')\n")
+  for (const name of ['claude', 'agy']) {
+    if (process.platform === 'win32') fs.writeFileSync(path.join(bin, `${name}.cmd`), `@echo off\r\nnode "%~dp0\\fake-${name}.js" %*\r\n`)
+    else {
+      fs.writeFileSync(path.join(bin, name), `#!/usr/bin/env node\nrequire(${JSON.stringify(path.join(bin, `fake-${name}.js`))})\n`)
+      fs.chmodSync(path.join(bin, name), 0o755)
+    }
   }
   const pathBefore = process.env.PATH
   process.env.PATH = `${bin}${path.delimiter}${pathBefore}`
@@ -122,12 +133,14 @@ function resumeVideo(storyboard, later = {}) {
   }
 }
 
-/** Never starts the runner unless the claude it would run is this test's fake. */
+/** Never starts the runner unless the claude and the agy it would run are this test's fakes. */
 async function assertFakeClaude(app, claude) {
-  const cli = await app.resolveCli('claude')
-  assert.ok(cli, 'no claude found')
-  const runs = [cli.command, ...cli.prefixArgs].some((part) => path.resolve(part).startsWith(path.resolve(claude.bin)))
-  assert.ok(runs, `the claude found is not the test's fake: ${cli.command}`)
+  for (const name of ['claude', 'agy']) {
+    const cli = await app.resolveCli(name)
+    assert.ok(cli, `no ${name} found`)
+    const runs = [cli.command, ...cli.prefixArgs].some((part) => path.resolve(part).startsWith(path.resolve(claude.bin)))
+    assert.ok(runs, `the ${name} found is not the test's fake: ${cli.command}`)
+  }
 }
 
 async function until(what, check, timeout = 30000) {
@@ -347,11 +360,23 @@ test('a redo restarts a part-way later phase: it waits for the person, its next 
     assert.match(prompt(first), /An earlier phase changed/)
     assert.match(prompt(first), /not done/, 'and resets its progress, so a later continue redoes only what it hasn’t remade')
     assert.ok(!first.includes('--resume'), 'the old session is not resumed')
-    assert.equal(project().phases.images.inputsChanged, undefined)
-    // The next day's continue carries on with what this run made: no "remake everything" again.
+    // Not finished, so the phase still knows its earlier files are old.
+    const began = project().phases.images
+    assert.equal(began.inputsChanged, true)
+    // The next day's continue keeps what this run made and remakes only what is older: never everything again.
     app.continuePhase(VIDEO_ID, 'images')
     await until('the continue to pause again', () => claude.runs().length > 2 && imagesStatus() === 'paused')
-    assert.doesNotMatch(prompt(claude.runs()[2]), /An earlier phase changed/)
+    const second = prompt(claude.runs()[2])
+    assert.doesNotMatch(second, /mark everything this phase made before as not done/)
+    assert.ok(second.includes(began.startedAt), 'told when this phase began being made again')
+    assert.match(second, /Keep what was made since/)
+    assert.equal(project().phases.images.startedAt, began.startedAt, 'the cutoff stays put across continues')
+    // Finished: a later run has nothing old left to remake.
+    claude.log({ status: 'done' })
+    app.continuePhase(VIDEO_ID, 'images')
+    await until('the Images run to finish', () => claude.runs().length > 3 && SETTLED.includes(imagesStatus()) && imagesStatus() !== 'paused')
+    assert.equal(project().phases.images.status, 'done')
+    assert.equal(project().phases.images.inputsChanged, undefined)
   } finally { cleanup() }
 })
 
@@ -363,6 +388,64 @@ test('a redo waits until a later phase waiting for its reset is stopped (BUG-085
     app.startLongformRunner(() => null)
     assert.throws(() => app.startPhase(VIDEO_ID, 'storyboard'), /Stop Images first/)
     assert.equal(claude.runs().length, 0)
+  } finally { cleanup() }
+})
+
+// BUG-050: a run that never did any work must not use up the "make this again" instruction.
+const redoneImages = { status: 'interrupted', task: null, session: null, inputsChanged: true, outOfDate: true, reason: 'Storyboard was redone.' }
+
+/** Runs Images once in `mode` (it does no work), then Continues it. Resolves to the prompts and the saved phase. */
+async function imagesAfterNoWork(mode, then) {
+  const { app, claude, project, cleanup } = resumeVideo(storyboardDone, { images: redoneImages })
+  const status = () => app.getVideo(VIDEO_ID).phases.find((phase) => phase.id === 'images')?.status
+  const promptOf = (run) => run[run.indexOf('-p') + 1]
+  try {
+    await assertFakeClaude(app, claude)
+    claude.mode(mode)
+    app.startLongformRunner(() => null)
+    app.continuePhase(VIDEO_ID, 'images')
+    await until('the first Images run to stop', () => claude.runs().length > 0 && ['blocked', 'paused'].includes(status()))
+    const stopped = project().phases.images
+    const before = claude.runs().length
+    claude.mode(then)
+    app.continuePhase(VIDEO_ID, 'images')
+    await until('Images to finish', () => claude.runs().length > before && status() === 'done')
+    const runs = claude.runs()
+    return { first: promptOf(runs[0]), later: runs.slice(before).map((run) => ({ prompt: promptOf(run), resumed: run.includes('--resume') })), stopped, finished: project().phases.images }
+  } finally { cleanup() }
+}
+
+test('a first run that Claude Code never started keeps the instruction to remake for the next Continue (BUG-050)', async () => {
+  const { first, later, stopped, finished } = await imagesAfterNoWork('no-start', 'stale')
+  assert.match(first, /mark everything this phase made before as not done/)
+  assert.equal(stopped.status, 'blocked')
+  assert.equal(stopped.session, null)
+  assert.equal(stopped.inputsChanged, true)
+  assert.equal(later.length, 1)
+  assert.ok(later[0].prompt.includes(stopped.startedAt), 'everything from before the remake began is still old')
+  assert.match(later[0].prompt, /make it again/)
+  assert.equal(finished.inputsChanged, undefined)
+  assert.equal(finished.outOfDate, false)
+})
+
+test('a usage limit before any work, then a lost session: the new session is still told to remake (BUG-050)', async () => {
+  const { later, stopped } = await imagesAfterNoWork('limit', 'stale')
+  assert.equal(stopped.status, 'paused')
+  assert.equal(stopped.session, NEW_SESSION)
+  assert.deepEqual(later.map((run) => run.resumed), [true, false], 'the saved session is gone, so a new one runs')
+  for (const run of later) assert.ok(run.prompt.includes(stopped.startedAt) && /make it again/.test(run.prompt), run.prompt)
+})
+
+test('a phase marked changed whose saved session is gone passes the instruction to the new session (BUG-050)', async () => {
+  const { app, claude, project, status, cleanup } = resumeVideo({ ...interrupted, inputsChanged: true })
+  try {
+    await assertFakeClaude(app, claude)
+    app.startLongformRunner(() => null)
+    app.continuePhase(VIDEO_ID, 'storyboard')
+    await until('the phase to settle', () => claude.runs().length > 1 && SETTLED.includes(status()))
+    assert.deepEqual(claude.runs().map((run) => run.includes('--resume')), [true, false])
+    for (const run of claude.runs()) assert.match(run[run.indexOf('-p') + 1], /An earlier phase changed/)
+    assert.equal(project().phases.storyboard.inputsChanged, undefined)
   } finally { cleanup() }
 })
 
@@ -388,14 +471,18 @@ test('a chapter blocked by an unreadable note before starting keeps inputsChange
     assert.equal(project().phases.ch00.inputsChanged, true)
     assert.equal(project().phases.ch00.redoPending, 'run')
     assert.equal(project().phases.ch00.session, OLD_SESSION)
-    // Fixing the note lets the follow-up Continue carry out the redo, pass inputsChanged, and clear both flags.
+    // Fixing the note lets the follow-up Continue carry out the redo, pass inputsChanged, and clear both flags,
+    // also when the chapter has a render from before: this Continue makes a new one, it doesn't scan the old.
     fs.rmSync(notePath, { recursive: true, force: true })
+    const data = project()
+    data.phases.ch00.rendered = true
+    fs.writeFileSync(path.join(folder, 'project.json'), JSON.stringify(data))
     claude.log({ status: 'paused', reason: 'Stopped mid-chapter.', resumeAfter: new Date(Date.now() + 60 * 60 * 1000).toISOString() })
     app.continuePhase(VIDEO_ID, 'ch00')
     await until('ch00 follow-up run to settle', () => claude.runs().length > 0 && SETTLED.includes(chStatus()))
     const prompt = claude.runs()[0][claude.runs()[0].indexOf('-p') + 1]
-    assert.match(prompt, /An earlier phase changed/)
-    assert.equal(project().phases.ch00.inputsChanged, undefined)
+    assert.match(prompt, /mark everything this phase made before as not done/)
+    assert.equal(project().phases.ch00.inputsChanged, true, 'kept until the chapter is made again')
     assert.equal(project().phases.ch00.redoPending, undefined)
   } finally { cleanup() }
 })

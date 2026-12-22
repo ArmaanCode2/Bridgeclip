@@ -40,6 +40,8 @@ export interface TaskContext {
   styleRedo?: boolean
   /** A phase it was made from was redone since (BUG-085): make the work again, don't skip what exists. */
   inputsChanged?: boolean
+  /** With inputsChanged, when making the work again began: files older than this are old, newer ones are kept (BUG-050). Null in the run that begins it. */
+  remakeSince?: string | null
   /** Stop. A Claude task ends at once; an agy run finishes first (only its time limit or the quit dialog ends it), the waits around it end. */
   signal: AbortSignal
   /** How long an agy run may take before it is ended (BUG-026); AGY_RUN_LIMIT_MS when not set. */
@@ -95,6 +97,8 @@ const STYLE_REDO_DEFAULT = 'This video’s style was replaced since this phase l
 
 /** After a redo of an earlier phase (BUG-085): files from before were made from the old input. */
 const INPUTS_CHANGED = 'An earlier phase changed since this phase’s files were made: make this phase’s work again from the current files. Before anything else, mark everything this phase made before as not done in its progress files (for images, assets/manifest.json), then make it again; a later continue then carries on with only what this run hasn’t remade.'
+/** The same for a run that continues one. That run may have ended before it did anything, so the time decides, not the progress files. */
+const inputsChangedSince = (since: string): string => `An earlier phase changed, so this phase’s work is being made again from the current files since ${since} (UTC). Every file this phase made before that time is old, even if a progress file marks it done: make it again. Keep what was made since.`
 const STYLE_REDO: Partial<Record<SkillTask, string>> = {
   script: 'This video’s style was replaced since the script was written, and its characters changed: write for the characters in style/ now.',
   storyboard: 'This video’s style was replaced since the storyboard was made: plan it again for the style in style/ now (its characters and poses, palette and look). Nothing may name the old style’s characters, poses or colours.',
@@ -118,7 +122,7 @@ export function taskPrompt(context: TaskContext, account: string | null): string
   if (account) parts.push(`account=${account}`)
   let prompt = `Use the armaan-longform skill in task mode: ${parts.join(' ')}. Skill folder: ${skill}. Read ${join(skill, 'SKILL.md')} first.`
   if (context.styleRedo && !context.fix) prompt += ` ${STYLE_REDO[context.task] ?? STYLE_REDO_DEFAULT}`
-  if (context.inputsChanged && !context.fix) prompt += ` ${INPUTS_CHANGED}`
+  if (context.inputsChanged && !context.fix) prompt += ` ${context.remakeSince ? inputsChangedSince(context.remakeSince) : INPUTS_CHANGED}`
   if (context.resumeSession) prompt += ' You were stopped partway; continue from where the files show you got to.'
   else if (context.resumeLost) prompt += ' An earlier run of this task was stopped partway; continue from where the files show it got to.'
   if (context.resumeSession && note) prompt += ' Read the note again: it may have changed.'

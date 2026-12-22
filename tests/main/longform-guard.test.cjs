@@ -212,3 +212,38 @@ test('two runs in a row that leave no new render block the chapter; the earlier 
     cleanup()
   }
 })
+
+test('a run that makes no new render leaves the chapter marked for making again; a new render clears the mark (BUG-050)', async () => {
+  const { app, dir, folder, project, cleanup } = guardVideo({ status: 'interrupted', task: null, session: null, inputsChanged: true, outOfDate: true, reason: 'Storyboard was redone.' })
+  fs.mkdirSync(path.join(folder, 'renders', 'chapters'), { recursive: true })
+  const oldRender = path.join(folder, 'renders', 'chapters', 'ch01.mp4')
+  fs.writeFileSync(oldRender, 'made from the old storyboard')
+  fs.utimesSync(oldRender, new Date('2026-11-21T08:30:00Z'), new Date('2026-11-21T08:30:00Z'))
+  const claude = fakeClaude(dir)
+  const settled = () => ['blocked', 'done', 'interrupted', 'paused'].includes(app.getVideo(VIDEO_ID).phases.find((phase) => phase.id === 'ch01')?.status)
+  try {
+    app.startLongformRunner(() => null)
+    app.continuePhase(VIDEO_ID, 'ch01')
+    await until('the first run', () => claude.runs() === 1 && settled())
+    assert.equal(project().phases.ch01.noRenderRuns, 1)
+    assert.equal(project().phases.ch01.inputsChanged, true)
+    assert.throws(() => app.renderChapter(VIDEO_ID, 'ch01'), /An earlier phase changed/, 'the old sources are not rendered as current')
+
+    // Again nothing new: the old render is put back. Continue would only scan it and call the chapter current.
+    app.startPhase(VIDEO_ID, 'ch01')
+    await until('the second run', () => claude.runs() === 2 && settled())
+    assert.equal(project().phases.ch01.restoredRender, true)
+    assert.throws(() => app.continuePhase(VIDEO_ID, 'ch01'), /An earlier phase changed.*Redo the chapter.*Keep this render/)
+    assert.equal(project().phases.ch01.status, 'blocked')
+    assert.equal(project().phases.ch01.inputsChanged, true)
+
+    claude.mode('render')
+    app.startPhase(VIDEO_ID, 'ch01')
+    await until('the run that renders', () => claude.runs() === 3 && settled())
+    assert.equal(project().phases.ch01.inputsChanged, undefined)
+  } finally {
+    app.stopLongformForQuit()
+    claude.restore()
+    cleanup()
+  }
+})
