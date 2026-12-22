@@ -20,6 +20,9 @@ REPOS = {
 }
 # The files faster_whisper.utils.download_model asks for.
 FILES = ["config.json", "preprocessor_config.json", "model.bin", "tokenizer.json", "vocabulary.*"]
+# An empty file beside snapshots/, this name plus a commit: an install put that copy's files in place, or was about
+# to, and hasn't checked them yet. A copy marked so isn't installed. Settings knows the name too (whisper-models.ts).
+INSTALLING = ".bridgeclip-installing-"
 # Pinned Hugging Face commit SHAs and SHA-256 digests (fetched read-only from HF API on 2026-12-21).
 PINS = {
     "tiny.en": {

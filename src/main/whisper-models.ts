@@ -119,7 +119,10 @@ function usableSnapshot(folder: string, files: string[]): boolean {
   return needed.every((file) => files.includes(file)) && files.some((file) => file.startsWith('vocabulary.'))
 }
 
-/** A faster-whisper download is usable once one of its snapshots is whole. */
+/** Beside snapshots/, with a commit after it: that copy's files haven't been checked yet (INSTALLING in whisper_pins.py). */
+const INSTALLING = '.bridgeclip-installing-'
+
+/** A faster-whisper download is usable once one of its snapshots is whole, and its install finished checking it. */
 async function hubFolderComplete(fs: WhisperFs, folder: string): Promise<boolean> {
   let revisions: string[]
   try {
@@ -129,7 +132,7 @@ async function hubFolderComplete(fs: WhisperFs, folder: string): Promise<boolean
   }
   for (const revision of revisions.slice(0, 50)) {
     const snapshot = await exists(fs, join(folder, 'snapshots', revision))
-    if (!snapshot?.isDirectory()) continue
+    if (!snapshot?.isDirectory() || await exists(fs, join(folder, INSTALLING + revision))) continue
     if (usableSnapshot(folder, await fs.readdir(join(folder, 'snapshots', revision)).catch(() => []))) return true
   }
   return false

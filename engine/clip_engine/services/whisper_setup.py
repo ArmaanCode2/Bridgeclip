@@ -160,6 +160,14 @@ def download_faster_whisper(name: str) -> int:
     # finished files move on into the snapshot folder, so both are measured.
     measure = lambda: _regular_file_bytes(os.path.join(folder, "blobs")) + \
         _regular_file_bytes(os.path.join(folder, "snapshots", revision))
+    # The files are in place before their checksums are read, and the app can stop this process in between, so
+    # until then the copy is marked as not installed. A whole copy without the mark counts already and stays usable.
+    snapshot = os.path.join(folder, "snapshots", revision)
+    marker = os.path.join(folder, _pins.INSTALLING + revision)
+    if not all(os.path.isfile(os.path.join(snapshot, file)) for file in pin["files"]):
+        os.makedirs(folder, exist_ok=True)
+        with open(marker, "w", encoding="utf-8"):
+            pass
     emit("progress", done=min(total, measure()), total=total)
     finish = _watch(measure, total)
     try:
@@ -190,6 +198,7 @@ def download_faster_whisper(name: str) -> int:
         if not os.path.isfile(path) or _sha256(path) != expected_sha256:
             remove_bad(path)
             return fail("checksum")
+    _remove(marker)
     # Record refs/main atomically only after verification, so faster-whisper finds the pinned model offline.
     refs_dir = os.path.join(folder, "refs")
     os.makedirs(refs_dir, exist_ok=True)

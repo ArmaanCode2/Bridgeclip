@@ -173,6 +173,77 @@ class TestFasterWhisperDownload:
         assert not (repo_root / "refs" / "main").exists()
 
 
+class TestStoppedInstall:
+    """A copy whose files are all there but were never checked must not be used: an install can be stopped (the
+    app closed, the PC off) after the download put the files in place and before their checksums were read."""
+
+    SIZES = {"model.bin": 5, "config.json": 6, "tokenizer.json": 7, "vocabulary.txt": 8}
+
+    def prepare(self, monkeypatch, cache, **options):
+        from clip_engine.services import local_whisper
+        pin = {"revision": setup.FASTER_WHISPER_PINS["small"]["revision"], "files": {k: hashlib.sha256(b"x" * v).hexdigest() for k, v in self.SIZES.items()}}
+        monkeypatch.setitem(setup.FASTER_WHISPER_PINS, "small", pin)
+        monkeypatch.setitem(local_whisper.PINS.PINS, "small", pin)
+        TestFasterWhisperDownload().install_fake_hub(monkeypatch, cache, self.SIZES, **options)
+        repo = cache / "models--Systran--faster-whisper-small"
+        return local_whisper.installed_model, repo, str(repo / "snapshots" / pin["revision"])
+
+    def stop_during_the_checks(self, monkeypatch):
+        """Ends the install as the app does: nothing after this point runs."""
+        with monkeypatch.context() as patch:
+            def stopped(_path):
+                raise KeyboardInterrupt
+            patch.setattr(setup, "_sha256", stopped)
+            with pytest.raises(KeyboardInterrupt):
+                setup.download("small")
+
+    def test_a_copy_stopped_before_its_checks_is_not_used_until_an_install_finishes(self, tmp_path, monkeypatch):
+        installed, repo, pinned = self.prepare(monkeypatch, tmp_path)
+        self.stop_during_the_checks(monkeypatch)
+        assert sorted(os.listdir(pinned)) == sorted(self.SIZES), "every file is in place"
+        assert installed("small") is None
+        assert setup.download("small") == 0
+        assert installed("small") == pinned
+        assert sorted(os.listdir(repo)) == ["refs", "snapshots"], "nothing of the install is left"
+
+    def test_an_older_copy_still_works_beside_a_stopped_install(self, tmp_path, monkeypatch):
+        installed, repo, _pinned = self.prepare(monkeypatch, tmp_path)
+        older = repo / "snapshots" / ("a" * 40)
+        older.mkdir(parents=True)
+        for name in self.SIZES:
+            (older / name).write_bytes(b"older")
+        self.stop_during_the_checks(monkeypatch)
+        assert installed("small") == str(older)
+        # Also when "main" names the unchecked copy.
+        (repo / "refs").mkdir(exist_ok=True)
+        (repo / "refs" / "main").write_text(setup.FASTER_WHISPER_PINS["small"]["revision"])
+        assert installed("small") == str(older)
+
+    def test_a_copy_that_failed_its_checks_is_not_used(self, tmp_path, monkeypatch):
+        """With a file it should not have, every wanted file is still there, but none of them was checked."""
+        installed, _repo, _pinned = self.prepare(monkeypatch, tmp_path, content={"model.bin": b"wrong"})
+        sizes = {**self.SIZES, "vocabulary.extra": 3}
+        TestFasterWhisperDownload().install_fake_hub(monkeypatch, tmp_path, sizes, content={"model.bin": b"wrong"})
+        assert setup.download("small") == 1
+        assert installed("small") is None
+
+    def test_installing_again_over_a_good_copy_never_takes_it_away(self, tmp_path, monkeypatch):
+        installed, _repo, pinned = self.prepare(monkeypatch, tmp_path)
+        assert setup.download("small") == 0
+        self.stop_during_the_checks(monkeypatch)
+        assert installed("small") == pinned
+        self.prepare(monkeypatch, tmp_path, fail=ConnectionError("offline"))
+        assert setup.download("small") == 1
+        assert installed("small") == pinned
+
+    def test_an_install_that_cannot_be_marked_does_not_start(self, tmp_path, monkeypatch):
+        self.prepare(monkeypatch, tmp_path)
+        calls = TestFasterWhisperDownload().install_fake_hub(monkeypatch, tmp_path, self.SIZES)
+        (tmp_path / "models--Systran--faster-whisper-small").write_bytes(b"in the way")
+        assert setup.download("small") == 1
+        assert calls == []
+
+
 class TestOpenaiWhisperDownload:
     def install(self, monkeypatch, tmp_path, payload, digest=None):
         digest = digest or hashlib.sha256(payload).hexdigest()

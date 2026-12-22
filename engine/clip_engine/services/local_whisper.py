@@ -202,7 +202,8 @@ def installed_model(name: str) -> Optional[str]:
 
     That is the pinned copy; when it is missing or its download never finished, the cache's "main", which an
     earlier version of the app installed, or any other whole copy. A copy with a file missing doesn't count:
-    faster-whisper would fetch some of them itself. Settings lists models by the same files (whisper-models.ts).
+    faster-whisper would fetch some of them itself. Nor does one whose install stopped before its files were
+    checked. Settings lists models by the same rule (whisper-models.ts).
     """
     from huggingface_hub import constants
 
@@ -219,7 +220,7 @@ def installed_model(name: str) -> Optional[str]:
         main = ""
     for revision in dict.fromkeys([pin["revision"], main, *copies]):
         folder = os.path.join(repo, "snapshots", revision)
-        if revision in copies and all(
+        if revision in copies and not os.path.lexists(os.path.join(repo, PINS.INSTALLING + revision)) and all(
                 glob.glob(os.path.join(glob.escape(folder), "vocabulary.*")) if file.startswith("vocabulary.")
                 else os.path.isfile(os.path.join(folder, file)) for file in pin["files"]):
             return folder

@@ -233,6 +233,31 @@ test('a faster-whisper copy with a file missing is an unfinished download, as it
   } finally { l.cleanup() }
 })
 
+// An install stopped before its checksums were read leaves every file in place; jobs refuse that copy, so
+// Settings must show it as an unfinished download.
+test('a copy whose install never finished its checks is an unfinished download, as it is for the engine', async () => {
+  const pins = fs.readFileSync(path.join(__dirname, '../../engine/clip_engine/services/whisper_pins.py'), 'utf8')
+  const [, marker] = /^INSTALLING = "([^"]+)"$/m.exec(pins)
+  const l = layout()
+  try {
+    const folder = path.join(l.hub, 'models--Systran--faster-whisper-small')
+    const bytes = hubModel(l.hub, 'models--Systran--faster-whisper-small')
+    fs.writeFileSync(path.join(folder, `${marker}rev1`), '')
+    let entry = byName(await list(l)).small
+    assert.deepEqual([entry.installed, entry.partial?.bytes], [false, bytes])
+    // An older copy beside it still counts.
+    fs.cpSync(path.join(folder, 'snapshots', 'rev1'), path.join(folder, 'snapshots', 'rev0'), { recursive: true, dereference: true })
+    entry = byName(await list(l)).small
+    assert.equal(entry.installed, true)
+    fs.rmSync(path.join(folder, 'snapshots', 'rev0'), { recursive: true })
+    // Settings can remove it, mark and all.
+    assert.equal((await del(l, { name: 'small', backend: 'faster-whisper', partial: true })).ok, true)
+    assert.equal(fs.existsSync(folder), false)
+    hubModel(l.hub, 'models--Systran--faster-whisper-small')
+    assert.equal(byName(await list(l)).small.installed, true)
+  } finally { l.cleanup() }
+})
+
 test('a model present for both Whisper backends is reported for the one the engine uses', async () => {
   const l = layout()
   try {
