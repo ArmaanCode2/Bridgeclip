@@ -282,22 +282,28 @@ export function spawnCli(cli: ResolvedCli, args: string[], options: { cwd: strin
 }
 
 /**
- * Kill every running CLI and everything it started; called when BridgeClip quits. On Windows it waits
- * for taskkill: one still at work ends with BridgeClip, together with the CLI itself, and what the CLI
- * started through a cmd (HyperFrames' player, through npx) would run on with nothing left to trace it by.
+ * Ends these processes and everything they started, for a quit. On Windows it waits for taskkill: one still
+ * at work ends with BridgeClip, together with the processes themselves, and what those started through a cmd
+ * or a launcher (HyperFrames' player, through npx) would run on with nothing left to trace it by.
  */
-export function stopAllCliRuns(): void {
-  if (process.platform === 'win32') {
-    // A CLI that has exited is left out: its id may be another program's by now.
-    const running = [...liveRuns].map((run) => run.child).filter((child) => child.pid && child.exitCode === null && child.signalCode === null)
-    if (running.length) {
-      try {
-        execFileSync('taskkill', ['/T', '/F', ...running.flatMap((child) => ['/PID', String(child.pid)])], { timeout: QUIT_KILL_MS, windowsHide: true, stdio: 'ignore' })
-      } catch { /* one had already exited; the others are ended all the same */ }
-    }
-  } else {
-    for (const run of liveRuns) signalTree(run.child, 'SIGKILL')
+export function endTreesForQuit(children: Iterable<ChildProcess>): void {
+  if (process.platform !== 'win32') {
+    // What a process started stays in its group, also once the process itself has exited.
+    for (const child of children) signalTree(child, 'SIGKILL')
+    return
   }
+  // One that has exited is left out: its id may be another program's by now.
+  const running = [...children].filter((child) => child.pid && child.exitCode === null && child.signalCode === null)
+  if (running.length) {
+    try {
+      execFileSync('taskkill', ['/T', '/F', ...running.flatMap((child) => ['/PID', String(child.pid)])], { timeout: QUIT_KILL_MS, windowsHide: true, stdio: 'ignore' })
+    } catch { /* one had already exited; the others are ended all the same */ }
+  }
+}
+
+/** Kill every running CLI and everything it started; called when BridgeClip quits. */
+export function stopAllCliRuns(): void {
+  endTreesForQuit([...liveRuns].map((run) => run.child))
   liveRuns.clear()
 }
 

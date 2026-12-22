@@ -457,7 +457,7 @@ test('running only the fact-check again keeps the script’s "make this again" m
     await until('the fact-check to finish', () => claude.runs().length > 1 && scriptStatus() === 'done')
     assert.deepEqual([...new Set(tasks())], ['factcheck'], 'the script itself was not written again')
     let script = project().phases.script
-    assert.deepEqual([script.inputsChanged, script.styleRedo], [true, true])
+    assert.deepEqual([script.inputsChanged, script.styleRedo, script.outOfDate], [true, true, true])
     // The redo that follows is told why, and then nothing is left to remake.
     const before = claude.runs().length
     app.startPhase(VIDEO_ID, 'script')
@@ -467,7 +467,26 @@ test('running only the fact-check again keeps the script’s "make this again" m
     assert.match(prompt, /An earlier phase changed/)
     assert.match(prompt, /style was replaced since the script was written/)
     script = project().phases.script
-    assert.deepEqual([script.inputsChanged, script.styleRedo, script.recheck], [undefined, undefined, undefined])
+    assert.deepEqual([script.inputsChanged, script.styleRedo, script.recheck, script.outOfDate], [undefined, undefined, undefined, false])
+  } finally { cleanup() }
+})
+
+test('a script written again for a new style needs no more making again, also when only its fact-check is finished later', async () => {
+  const { app, claude, folder, project, cleanup } = resumeVideo({ status: 'pending' }, { script: { status: 'done', startedAt: '2026-11-21T09:10:00.000Z', outOfDate: true, styleRedo: true, choices: SCRIPT_CHOICES } })
+  const scriptStatus = () => app.getVideo(VIDEO_ID).phases.find((phase) => phase.id === 'script')?.status
+  try {
+    await assertFakeClaude(app, claude)
+    fs.mkdirSync(path.join(folder, 'script'), { recursive: true })
+    fs.writeFileSync(path.join(folder, 'script', 'claims.json'), '[]')
+    // The script is written, then its fact-check leaves nothing readable and the phase stops there.
+    claude.factcheck('none')
+    app.startLongformRunner(() => null)
+    app.startPhase(VIDEO_ID, 'script')
+    await until('the fact-check to block', () => claude.runs().length > 1 && scriptStatus() === 'blocked')
+    claude.factcheck('valid')
+    await app.recheckScript(VIDEO_ID)
+    await until('the repeated fact-check to finish', () => claude.runs().length > 2 && scriptStatus() === 'done')
+    assert.equal(project().phases.script.styleRedo, undefined)
   } finally { cleanup() }
 })
 

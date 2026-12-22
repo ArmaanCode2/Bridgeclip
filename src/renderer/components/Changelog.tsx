@@ -1,9 +1,10 @@
-import { useEffect, useId, useRef } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { ArrowUpRight, History, X } from 'lucide-react'
 import changelogMarkdown from '../../../CHANGELOG.md?raw'
 import { UNRELEASED, hasChanges, parseChangelog, parseChangelogText, type ChangelogRelease } from '../../shared/changelog'
 import { APP_NAME, APP_VERSION, RELEASES_URL } from '../config/brand'
 import { getApi } from '../lib/ipc'
+import { openOrTell } from '../lib/open-or-tell'
 import { Badge } from './ui/Badge'
 import { Button } from './ui/Button'
 import { Dialog, DialogFooter } from './ui/Dialog'
@@ -59,6 +60,7 @@ export function ChangelogDialog({ onClose }: { onClose: () => void }): React.JSX
   const titleId = useId()
   const panelRef = useRef<HTMLDivElement>(null)
   const bodyRef = useRef<HTMLDivElement>(null)
+  const [linkError, setLinkError] = useState<string | null>(null)
   useEffect(() => {
     const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
     // The scrolling list takes focus so arrow keys and Page Down read it right away.
@@ -106,10 +108,11 @@ export function ChangelogDialog({ onClose }: { onClose: () => void }): React.JSX
           size="sm"
           variant="ghost"
           trailingIcon={<ArrowUpRight className="h-3.5 w-3.5" />}
-          onClick={() => void getApi().shell.openPath(RELEASES_URL).catch(() => {})}
+          onClick={() => openOrTell(() => getApi().shell.openPath(RELEASES_URL), setLinkError, 'Could not open the page in your browser.')}
         >
           All releases on GitHub
         </Button>
+        {linkError && <p role="alert" className="mr-auto text-xs text-danger">{linkError}</p>}
         <Button onClick={onClose}>Done</Button>
       </DialogFooter>
     </Dialog>

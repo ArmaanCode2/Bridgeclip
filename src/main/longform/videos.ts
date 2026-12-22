@@ -282,7 +282,7 @@ export function revertWhereUnchanged(current: Record<string, unknown>, before: R
 }
 
 export function readFactcheck(folder: string): unknown {
-  return readJson(join(folder, 'script', 'factcheck.json'))
+  return readJson(join(folder, 'script', 'factcheck.json'), undefined, folder)
 }
 
 /**

@@ -1,4 +1,5 @@
-import { execFile, spawn } from 'child_process'
+import { execFile, spawn, type ChildProcess } from 'child_process'
+import { endTreesForQuit } from '../assistant/cli-process'
 import { closeSync, createWriteStream, existsSync, lstatSync, openSync, readFileSync, readSync, readdirSync, rmSync } from 'fs'
 import { dirname, join } from 'path'
 import type { Agent } from 'undici'
@@ -83,6 +84,14 @@ function stopTree(pid: number | undefined): Promise<void> {
   return new Promise((resolve) => { execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { timeout: 5000, windowsHide: true }, () => resolve()) })
 }
 
+/** Tools running now, with everything they started, for a quit. */
+const running = new Set<ChildProcess>()
+
+/** will-quit: an abort alone starts a taskkill that ends with BridgeClip, before it has reached the Python child. */
+export function stopVideoToolsForQuit(): void {
+  endTreesForQuit(running)
+}
+
 function namedError(name: string, message: string, stderr = ''): Error {
   return Object.assign(new Error(message), { name, stderr })
 }
@@ -95,6 +104,9 @@ export function runProcess(command: string, args: string[], { timeout, signal, e
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(namedError('AbortError', 'Stopped.'))
     const child = spawn(command, args, { env, windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] })
+    running.add(child)
+    child.once('close', () => running.delete(child))
+    child.once('error', () => running.delete(child))
     let stdout = ''
     let stderr = ''
     let closed = false

@@ -22,6 +22,7 @@ const bundled = buildSync({
       export { JobFailure } from './src/renderer/components/JobProgress';
       export { ClaudeCard } from './src/renderer/longform/ClaudeCard';
       export { openOrTell } from './src/renderer/lib/open-or-tell';
+      export { FreesoundSection } from './src/renderer/longform/FreesoundSection';
       export { SettingsLoadError, UnreadableKeysNotice } from './src/renderer/components/SettingsRecovery';
       export { AutomationAccountChips } from './src/renderer/components/AutomationAccountChips';
       export { PhaseRow, approveBlock } from './src/renderer/longform/PhaseRow';
@@ -993,8 +994,12 @@ test('a button that opens something says so when it doesn’t open', async () =>
   assert.deepEqual(told, [null, 'Could not open it.', null, 'It is gone.', null], 'each try clears the last message first')
 })
 
-test('no link, folder or log button leaves a refused call unhandled (BUG-062)', async () => {
-  const { ApiKeyInput, JobFailure, ClaudeCard } = mod.exports
+test('each link, folder and log button says so when its call is refused, and leaves nothing unhandled (BUG-062)', async () => {
+  const { ApiKeyInput, JobFailure, ClaudeCard, FreesoundSection } = mod.exports
+  // What each component is told to show: static rendering never draws it again.
+  const told = []
+  const useState = React.useState
+  React.useState = (initial) => [useState(initial)[0], (next) => { if (typeof next === 'string') told.push(next) }]
   const unhandled = []
   const onUnhandled = (error) => unhandled.push(error.message)
   const before = { ...window.bridgeclip }
@@ -1022,10 +1027,13 @@ test('no link, folder or log button leaves a refused call unhandled (BUG-062)', 
     press(React.createElement(ClipList, { output, outputDir: '/clips/run' }), ['Open folder'])
     press(React.createElement(LibraryPage, { onNavigate() {} }), ['Open folder'])
     press(React.createElement(ClaudeCard), ['Open sign-in page'])
+    press(React.createElement(FreesoundSection), ['Get a key'])
     await new Promise((resolve) => setTimeout(resolve, 20))
-    assert.equal(opened.length, 10)
+    assert.equal(opened.length, 11)
     assert.deepEqual(unhandled, [])
+    assert.equal(told.filter((text) => /^Could not (open|show) /.test(text)).length, 11, told.join(' | '))
   } finally {
+    React.useState = useState
     process.off('unhandledRejection', onUnhandled)
     Object.assign(window.bridgeclip, { shell: before.shell, diagnostics: before.diagnostics, assistant: before.assistant })
     useSettingsStore.setState(settings, true)

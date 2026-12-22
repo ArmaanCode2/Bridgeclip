@@ -593,7 +593,7 @@ async def export_clip(run, project, c, output, source, transcript):
     if path.exists() or path.is_symlink():
         raise ValueError('Export file already exists')
     # Commit complete renders only; failed/cancelled exports do not change the library.
-    with tempfile.TemporaryDirectory(prefix='.editor-export-', dir=run) as work, failure_code('render_failed'):
+    with tempfile.TemporaryDirectory(prefix='.editor-export-', dir=run, ignore_cleanup_errors=True) as work, failure_code('render_failed'):
         try:
             result = await renderer.render_clip(RenderRequest(video_path=source, output_path=str(Path(work) / 'clip.mp4'),
                 start_time_ms=a, end_time_ms=b, source_width=project['width'], source_height=project['height'],

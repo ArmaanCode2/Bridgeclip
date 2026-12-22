@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'crypto'
 import { cpSync, existsSync, lstatSync, readFileSync, readdirSync, renameSync, rmSync, statSync, type Stats } from 'fs'
-import { basename, dirname, join } from 'path'
+import { basename, join } from 'path'
 import { dialog, type BrowserWindow } from 'electron'
 import { spawnCli } from '../assistant/cli-process'
 import { getEnginePath, resolvePythonPath, runtimeEnvironment } from '../pipeline-runner'
@@ -48,11 +48,16 @@ const staged = new Map<string, Staged>()
 
 const stagingRoot = (): string => join(longformDataFolder(), 'skill-import')
 
-/** <storage>/skills, or an error when no storage folder is set. */
+/**
+ * <storage>/skills, or an error when no storage folder is set or it is a link: through one, installing and
+ * removing a skill would change another folder's, such as Claude Code's own (BUG-059).
+ */
 export function importedSkillsFolder(): string {
   const storage = loadLongformSettings().storageFolder
   if (!storage) throw new Error('Choose a storage folder in Long-form Settings first.')
-  return join(storage, 'skills')
+  const root = join(storage, 'skills')
+  if (lstatSync(root, { throwIfNoEntry: false }) && !isWithinDirectory(root, storage)) throw new Error('The skills folder in your storage folder is a link to somewhere else, so BridgeClip doesn’t use it. Make it a plain folder, then try again.')
+  return root
 }
 
 
@@ -248,8 +253,7 @@ export function installSkillImport(stagingId: unknown, replace: unknown): StyleS
   if (anyStyleChatRunning()) throw new Error('A style chat reply is being written and may be using skills. Install once it has finished.')
   const root = importedSkillsFolder()
   const target = join(root, entry.name)
-  // A link in either place would put the skill somewhere else, such as Claude Code's own skills, or lose the link.
-  if (lstatSync(root, { throwIfNoEntry: false }) && !isWithinDirectory(root, dirname(root))) throw new Error('The skills folder in your storage folder is a link to somewhere else, so nothing was installed. Make it a plain folder, then try again.')
+  // A link there is the person's own: it isn't listed as a skill, so nothing asked before replacing it.
   if (lstatSync(target, { throwIfNoEntry: false })?.isDirectory() === false) throw new Error(`skills/${entry.name} is a link or a file, not a skill’s folder, so nothing was installed. Move it away, then try again.`)
   // Names starting with "." aren't skill names, so the skills list never shows these two.
   const incoming = join(root, `.${entry.name}.new-${stagingId as string}`)

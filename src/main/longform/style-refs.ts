@@ -8,7 +8,7 @@ import { getEnginePath, resolvePythonPath, runtimeEnvironment } from '../pipelin
 import { authorizeImage, isWithinDirectory } from '../security'
 import { loadSettings } from '../settings-store'
 import { logger, errorSummary } from '../logger'
-import { videoFrames, frameTitle, videoLinkKind, type FileDownloader, type ToolRunner } from './board-video'
+import { stopVideoToolsForQuit, videoFrames, frameTitle, videoLinkKind, type FileDownloader, type ToolRunner } from './board-video'
 import { readJson, writeJsonAtomicAsync } from './json-file'
 import { downloadPicture, imageType } from './review-notes'
 import { longformDataFolder } from './settings'
@@ -357,6 +357,7 @@ export function stopBoardVideo(name: unknown): void {
 
 export function stopBoardVideosForQuit(): void {
   for (const run of videoRuns.values()) run.controller.abort()
+  stopVideoToolsForQuit()
 }
 
 export async function starBoardRef(name: unknown, id: unknown, starred: unknown): Promise<StyleBoardView> {

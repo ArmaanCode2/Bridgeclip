@@ -88,6 +88,27 @@ test('the player HyperFrames serves for Review listens on this computer only', {
   for (const [asked, address] of Object.entries(addresses)) assert.equal(address, '127.0.0.1', asked)
 })
 
+/** npm's npx-cli.js beside this Node, as its installers lay it out, or null. */
+function npxCli() {
+  const beside = path.dirname(process.execPath)
+  return [path.join(beside, 'node_modules'), path.join(beside, '..', 'lib', 'node_modules')].map((dir) => path.join(dir, 'npm', 'bin', 'npx-cli.js')).find((file) => fs.existsSync(file)) ?? null
+}
+
+// npm gives what npx starts its own NODE_OPTIONS when the person's .npmrc sets node-options, over the one BridgeClip set.
+test('the player stays on this computer also when the person’s .npmrc sets node-options', { timeout: 60_000, skip: !npxCli() && 'npx not found beside this Node' }, async () => {
+  const env = environmentOf(['play', '--no-open', '--port', '12345'])
+  const { dir, cleanup } = tempDir('bridgeclip npx ')
+  try {
+    fs.writeFileSync(path.join(dir, 'npmrc'), 'node-options=--max-old-space-size=4096\n')
+    fs.writeFileSync(path.join(dir, 'serve.cjs'), "const s = require('node:http').createServer(); s.listen(0, () => { console.log('ADDRESS ' + s.address().address); s.close() })")
+    const own = Object.fromEntries(Object.entries(env).filter(([name]) => /node_options/i.test(name)))
+    const stdout = await new Promise((resolve, reject) => execFile(process.execPath, [npxCli(), '-c', 'node serve.cjs'], {
+      cwd: dir, timeout: 50_000, env: { ...process.env, npm_config_userconfig: path.join(dir, 'npmrc'), npm_config_cache: path.join(dir, 'cache'), npm_config_offline: 'true', npm_config_update_notifier: 'false', ...own }
+    }, (error, out, err) => (error ? reject(new Error(err || error.message)) : resolve(out))))
+    assert.match(stdout, /ADDRESS 127\.0\.0\.1/)
+  } finally { cleanup() }
+})
+
 test('a render keeps HyperFrames’ own way of listening', () => {
   assert.equal(environmentOf(['render', '--fps', '30']).NODE_OPTIONS, undefined)
 })

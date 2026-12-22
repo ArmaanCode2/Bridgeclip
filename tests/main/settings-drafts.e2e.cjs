@@ -204,6 +204,17 @@ test('a failed Save on close says which Settings text it was, over an open dialo
   await settingsPage.waitFor()
   assert.equal(await notice.count(), 1, 'Settings lists it itself, once')
   assert.equal(await model.inputValue(), 'bad model')
+
+  // The changelog opened from Settings covers what Settings says, so the notice shows there too.
+  await page.getByRole('button', { name: 'Changelog', exact: true }).click()
+  await dialog.waitFor()
+  await closeWindow()
+  const overDialog = notice.filter({ has: page.getByRole('button', { name: 'Open Settings' }) })
+  await overDialog.waitFor()
+  await dialog.getByRole('button', { name: 'Done' }).click()
+  await overDialog.getByRole('button', { name: 'Open Settings' }).click()
+  await overDialog.waitFor({ state: 'detached' })
+  assert.equal(await notice.count(), 1, 'Settings says it at its top')
   await page.keyboard.press('Control+2')
   await settingsPage.waitFor({ state: 'detached' })
   assert.equal(await notice.count(), 0, 'read, so it goes')

@@ -660,6 +660,8 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
       // The phase's work is made again from the current files, unless this run made no new render (checkNewRender counted it).
       const made = phaseState(file, def.id)
       if (current === def.tasks[0] && !fixing && !(guarded && made.noRenderRuns)) delete made.inputsChanged
+      // The script is written for the style the video now has; its fact-check has nothing to do with it.
+      if (current === 'script') delete made.styleRedo
       if (def.id === 'script') taskState(file, 'script').rounds = next?.rounds ?? rounds
       Object.assign(phaseState(file, def.id), { task: next?.task ?? null, session: null, rounds: next?.rounds ?? rounds })
     })
@@ -1008,7 +1010,9 @@ async function finishPhase(
     if (options?.onlyIfBlocked && phase.status !== 'blocked') return
     if (options?.beforeFinish && !options.beforeFinish(file, phase)) return
     applied = true
-    Object.assign(phase, { status: 'done', finishedAt: now, outOfDate: false, reason: null, resumeAfter: null, task: null, session: null })
+    // A fact-check run on its own made nothing: what was out of date still is, and still says so.
+    const checkedOnly = phase.recheck === true
+    Object.assign(phase, { status: 'done', finishedAt: now, outOfDate: checkedOnly && phase.outOfDate, reason: null, resumeAfter: null, task: null, session: null })
     // A finished chapter (a new render, or one the person kept) starts the wasted-run count again.
     delete phase.noRenderRuns
     delete phase.earlyPauses
@@ -1016,8 +1020,8 @@ async function finishPhase(
     // No redo is waiting any more.
     delete phase.redoPending
     delete phase.restoredRender
-    // Made again from the current inputs, and for the style the video now has. A fact-check run on its own made nothing.
-    if (!phase.recheck) {
+    // Made again from the current inputs, and for the style the video now has.
+    if (!checkedOnly) {
       delete phase.inputsChanged
       delete phase.styleRedo
     }

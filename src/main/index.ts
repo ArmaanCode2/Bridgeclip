@@ -24,7 +24,7 @@ import { guardQuit, startLongformRunner, stopLongformForQuit } from './longform/
 import { reapLeftoverCliRuns } from './cli-reaper'
 import { setCliLedgerPath } from './assistant/cli-ledger'
 import { stopAllCliRuns } from './assistant/cli-process'
-import { stopReviewForQuit } from './longform/review-preview'
+import { closeReview } from './longform/review-preview'
 import { agyRunActive, holdAgyGateForQuit } from './longform/agy-gate'
 import { clipJobsHoldQuit, guardClipJobsQuit } from './clip-jobs-quit'
 
@@ -51,7 +51,6 @@ let stopAutomations: (() => void) | null = null
 function stopForCertainQuit(): void {
   stopAutomations?.()
   cancelZernioConnect()
-  stopReviewForQuit()
 }
 
 // Development-only: isolated settings (and single-instance lock) for
@@ -385,4 +384,10 @@ app.on('will-quit', () => {
 })
 // Restart to update: the installer closes BridgeClip about a second after it starts, often before
 // will-quit, and no prompt can keep it open, so this quit is already certain (BUG-051).
-app.on('before-quit', () => { if (installingUpdate()) stopForCertainQuit() })
+// Review's player would outlive it. Closed, not stopped for good: after an install that failed, a later quit comes
+// here too and can still be cancelled.
+app.on('before-quit', () => {
+  if (!installingUpdate()) return
+  stopForCertainQuit()
+  void closeReview()
+})

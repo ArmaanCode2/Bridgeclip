@@ -42,8 +42,10 @@ net.Server.prototype.listen = function (...args) {
   }
   return listen.apply(this, args)
 }`
-/** As NODE_OPTIONS, which npx hands down to HyperFrames. Inside the option itself: no file to write, quote or change. */
+/** Inside the option itself: no file to write, quote or change. */
 const LOOPBACK_ONLY_OPTION = `--import=data:text/javascript,${encodeURIComponent(LOOPBACK_ONLY)}`
+/** npx hands NODE_OPTIONS down to HyperFrames, but puts the person's own `node-options` from .npmrc in its place; the second name wins over that. */
+const LOOPBACK_ONLY_ENV = { NODE_OPTIONS: LOOPBACK_ONLY_OPTION, npm_config_node_options: LOOPBACK_ONLY_OPTION }
 
 /** The chapter's HyperFrames project folder (`video/<chapter>`), when it has an index.html of its own. */
 export function chapterSource(videoFolder: string, chapter: string): string | null {
@@ -102,7 +104,7 @@ export function startHyperframes(options: { videoFolder: string; storageFolder: 
   if (!npx) throw new Error('Node.js (npx) was not found. HyperFrames needs it; install Node.js, then try again.')
   const [command, ...rest] = options.args
   const env = taskEnvironment(npx.pathValue, { videoFolder: options.videoFolder, storageFolder: options.storageFolder },
-    command === 'play' ? { NODE_OPTIONS: LOOPBACK_ONLY_OPTION } : {})
+    command === 'play' ? LOOPBACK_ONLY_ENV : {})
   const cwd = join(longformDataFolder(), 'hyperframes')
   mkdirSync(cwd, { recursive: true })
   const run = spawnCli(npx, ['--yes', `hyperframes@${version}`, command, folder, ...rest], { cwd, env })

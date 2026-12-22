@@ -7,6 +7,7 @@ import { assertIdle, writeTextAtomic } from './research'
 import { voiceChanging } from './qwen-turn'
 import { findVideo, phaseState, readFactcheck, readProject, revertWhereUnchanged, updateProject, videoPhases, type VideoEntry } from './videos'
 import { readJson } from './json-file'
+import { isWithinDirectory } from '../security'
 import { wordsPerMinute } from '../../shared/longform-videos'
 import type {
   ClaimVerdict, ScriptChapter, ScriptClaim, ScriptParagraph, ScriptView
@@ -132,7 +133,10 @@ function spokenWords(text: string): number {
 
 /** The file as text and its revision (a sha1 of its bytes). A missing file is an empty script. */
 function readScript(video: VideoEntry): { text: string; revision: string; bom: boolean } {
-  const path = join(video.folder, 'script', 'script.md')
+  const folder = join(video.folder, 'script')
+  // Through a link the page would show, and save over, a script somewhere else (BUG-059).
+  if (lstatSync(folder, { throwIfNoEntry: false }) && !isWithinDirectory(folder, video.folder)) throw new Error('This video’s script folder is a link to somewhere else, so BridgeClip doesn’t open it. Make it a plain folder, then try again.')
+  const path = join(folder, 'script.md')
   let bytes = Buffer.alloc(0)
   try {
     const info = lstatSync(path)
@@ -154,7 +158,7 @@ function strings(value: unknown, max: number): string[] {
 }
 
 function loadClaims(video: VideoEntry, factcheck: Record<string, unknown> | null): ScriptClaim[] {
-  const raw = readJson(join(video.folder, 'script', 'claims.json'), MAX_SCRIPT_BYTES)
+  const raw = readJson(join(video.folder, 'script', 'claims.json'), MAX_SCRIPT_BYTES, video.folder)
   if (!Array.isArray(raw)) return []
   const checks = new Map<string, Record<string, unknown>>()
   if (Array.isArray(factcheck?.claims)) {

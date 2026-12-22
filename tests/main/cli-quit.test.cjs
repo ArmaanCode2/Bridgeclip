@@ -24,9 +24,12 @@ const CLI = `
 /** BridgeClip: starts the CLI, waits for the player, then quits as will-quit does. */
 const APP = `
   const { loadMain } = require('./tests/zernio/support/load-main.cjs')
-  const app = loadMain("export * from './src/main/assistant/cli-process'")
-  const run = app.spawnCli({ command: process.execPath, prefixArgs: [], pathValue: '' }, ['-e', ${JSON.stringify(CLI)}], { cwd: process.cwd(), env: process.env })
-  const quit = () => { app.stopAllCliRuns(); process.exit(0) }
+  const app = loadMain("export * from './src/main/assistant/cli-process'; export * from './src/main/longform/board-video'", { electron: { app: { isPackaged: false, getPath: () => process.cwd() } } })
+  const board = process.env.STARTED_BY === 'board'
+  const abort = new AbortController()
+  const run = board ? null : app.spawnCli({ command: process.execPath, prefixArgs: [], pathValue: '' }, ['-e', ${JSON.stringify(CLI)}], { cwd: process.cwd(), env: process.env })
+  if (board) app.runProcess(process.execPath, ['-e', ${JSON.stringify(CLI)}], { timeout: 60000, signal: abort.signal, env: process.env }).catch(() => {})
+  const quit = () => { if (board) { abort.abort(); app.stopVideoToolsForQuit() } else app.stopAllCliRuns(); process.exit(0) }
   const timer = setInterval(() => {
     let started = false
     try { started = require('fs').readFileSync(process.env.PID_FILE, 'utf8') !== '' } catch {}
@@ -39,11 +42,11 @@ const APP = `
   }, 20)`
 
 /** Runs APP; `stoppedBeforeMs`: how long before the quit the run was already told to stop, or -1 for not at all. */
-async function quitWith(dir, stoppedBeforeMs) {
-  const pidFile = path.join(dir, `player${stoppedBeforeMs}.pid`)
+async function quitWith(dir, stoppedBeforeMs, startedBy = 'cli') {
+  const pidFile = path.join(dir, `player${stoppedBeforeMs}${startedBy}.pid`)
   const playerFile = path.join(dir, 'player.cjs')
   fs.writeFileSync(playerFile, PLAYER)
-  const app = spawn(process.execPath, ['-e', APP], { cwd: ROOT, env: { ...process.env, PID_FILE: pidFile, PLAYER_FILE: playerFile, STOPPED_BEFORE_MS: String(stoppedBeforeMs) }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
+  const app = spawn(process.execPath, ['-e', APP], { cwd: ROOT, env: { ...process.env, PID_FILE: pidFile, PLAYER_FILE: playerFile, STOPPED_BEFORE_MS: String(stoppedBeforeMs), STARTED_BY: startedBy }, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
   let errors = ''
   app.stderr.on('data', (chunk) => { errors += chunk })
   let closed = false
@@ -66,5 +69,12 @@ test('quitting ends what a running CLI started, also when it was told to stop ju
     const gaps = [-1, 0, 50, 100, 200]
     const results = await Promise.all(gaps.map((gap) => quitWith(dir, gap)))
     gaps.forEach((gap, index) => assert.deepEqual(results[index], { playerLeft: false, outputHeldOpen: false }, gap < 0 ? 'still running at the quit' : `told to stop ${gap} ms before the quit`))
+  } finally { cleanup() }
+})
+
+test('quitting ends what a reference video’s download started (yt-dlp.exe is a launcher with a Python child)', { timeout: 40_000 }, async () => {
+  const { dir, cleanup } = tempDir('bridgeclip-board-quit-')
+  try {
+    assert.deepEqual(await quitWith(dir, -1, 'board'), { playerLeft: false, outputHeldOpen: false })
   } finally { cleanup() }
 })

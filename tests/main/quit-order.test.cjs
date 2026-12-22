@@ -122,11 +122,12 @@ test('will-quit ends every CLI run itself, after the parts that own them, even i
   assert.ok(ended > calls.indexOf('stopLongformForQuit'), 'Long-form marks its tasks as cut short first')
 })
 
-test('Restart to update closes Review on before-quit: the installer may end BridgeClip before will-quit', () => {
+test('Restart to update closes Review on before-quit, in a way a quit that is cancelled after all can undo', () => {
   const installing = launch({ installing: true })
   installing.emit('before-quit')
-  assert.ok(installing.calls.includes('./longform/review-preview stopReviewForQuit'))
+  assert.ok(installing.calls.includes('./longform/review-preview closeReview'), 'the installer may end BridgeClip before will-quit')
+  assert.equal(installing.calls.includes('./longform/review-preview stopReviewForQuit'), false, 'that refuses every later Review until a restart')
   const cancellable = launch()
   cancellable.emit('before-quit')
-  assert.equal(cancellable.calls.includes('./longform/review-preview stopReviewForQuit'), false, 'a quit that can still be cancelled leaves Review open')
+  assert.equal(cancellable.calls.includes('./longform/review-preview closeReview'), false, 'a quit that can still be cancelled leaves Review open')
 })

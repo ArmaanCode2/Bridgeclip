@@ -2,6 +2,7 @@ import { useId, useState } from 'react'
 import { ArrowUpRight, Check, Music2 } from 'lucide-react'
 import { FREESOUND_KEY_URL } from '../../shared/brand'
 import { getApi } from '../lib/ipc'
+import { openOrTell } from '../lib/open-or-tell'
 import { Panel, PanelHeader } from '../components/ui/Panel'
 import { IconTile } from '../components/ui/IconTile'
 import { Badge } from '../components/ui/Badge'
@@ -72,7 +73,7 @@ export function FreesoundSection(): React.JSX.Element {
               aside={
                 <button
                   type="button"
-                  onClick={() => { getApi().shell.openPath(FREESOUND_KEY_URL).catch(() => {}) }}
+                  onClick={() => openOrTell(() => getApi().shell.openPath(FREESOUND_KEY_URL), setError, 'Could not open the page in your browser.')}
                   className="inline-flex items-center gap-0.5 rounded-full px-2 py-1 text-xs text-ink-muted transition-colors hover:bg-accent/10 hover:text-accent"
                 >
                   Get a key

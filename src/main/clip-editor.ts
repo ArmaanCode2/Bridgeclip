@@ -9,6 +9,7 @@ import { claudePlanEnvironment } from './claude-plan/runner'
 import { agyPlanEnvironment } from './agy-plan/runner'
 import { agyPlanStartBlock } from './agy-plan/status'
 import { checkProvider } from './assistant/providers'
+import { endTreesForQuit } from './assistant/cli-process'
 import { AI_PROVIDER_LABELS, aiReady } from '../shared/providers'
 import { claudePlanBlock, setupInputFromSettings } from './job-gates'
 import { assertAbsolutePath, assertMediaPath, isWithinDirectory, openAuthorizedMedia } from './security'
@@ -185,7 +186,10 @@ function stop(child?: ChildProcess, force = false): void {
   if (!child?.pid) return
   try { if (process.platform === 'win32') execFile('taskkill', ['/PID', String(child.pid), '/T', '/F'], { timeout: 5000, windowsHide: true }, () => {}); else process.kill(-child.pid, force ? 'SIGKILL' : 'SIGTERM') } catch { /* Already exited. */ }
 }
-export function stopEditorsForQuit(): void { for (const op of operations.values()) { op.abort?.abort(); stop(op.child, true) } }
+export function stopEditorsForQuit(): void {
+  for (const op of operations.values()) op.abort?.abort()
+  endTreesForQuit([...operations.values()].flatMap((op) => op.child ?? []))
+}
 export function cancelEditor(path: unknown): void {
   const operation = operations.get(runPath(path))
   if (operation) operation.cancelled = true

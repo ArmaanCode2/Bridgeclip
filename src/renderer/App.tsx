@@ -126,7 +126,10 @@ export default function App(): React.JSX.Element {
 
   useEffect(() => { if (page !== 'library') setLibraryRun(null) }, [page])
   // Read once Settings is left, not before it is reached: an open dialog can keep it from opening.
-  useEffect(() => (page === 'settings' ? clearUnsavedProblems : undefined), [page])
+  const settingsOpen = mode === 'clips' && page === 'settings'
+  useEffect(() => (settingsOpen ? clearUnsavedProblems : undefined), [settingsOpen])
+  // Over Settings itself the notice shows only when a dialog hid what Settings says.
+  const [noticeOverDialog, setNoticeOverDialog] = useState(false)
 
   // Unsaved clip edits or typed Settings text block a close, quit or reload. Main then asks Save /
   // Discard / Cancel and, for Save, asks for all of it to be saved before the close goes on (BUG-062).
@@ -136,6 +139,7 @@ export default function App(): React.JSX.Element {
     window.addEventListener('beforeunload', prevent)
     const stop = getApi().editor.onSaveBeforeClose?.(() => {
       void saveAllUnsavedWork().then((saved) => {
+        setNoticeOverDialog(modalOpen())
         // Settings text that couldn't be saved may be on a page that isn't open: go where it is explained. With unsaved
         // clip edits, or a dialog open, that isn't possible, and UnsavedSettingsNotice explains it here.
         if (!saved && unsavedProblems().length > 0 && !unsavedKinds().includes('editor')) navigateRoot('settings')
@@ -290,7 +294,9 @@ export default function App(): React.JSX.Element {
         </div>
       )}
       {changelogOpen && <ChangelogDialog onClose={closeChangelog} />}
-      {!(mode === 'clips' && page === 'settings') && <UnsavedSettingsNotice onOpenSettings={() => navigateRoot('settings')} />}
+      {(!settingsOpen || noticeOverDialog) && (
+        <UnsavedSettingsNotice onOpenSettings={() => { if (!modalOpen()) setNoticeOverDialog(false); navigateRoot('settings') }} />
+      )}
     </>
   )
 }

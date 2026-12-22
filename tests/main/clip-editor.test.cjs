@@ -761,6 +761,29 @@ test('worker failures map fixed codes to specific messages and log only a redact
   } finally { f.cleanup() }
 })
 
+test('quitting waits until a running export and what it started are ended (Windows)', { skip: process.platform !== 'win32' && 'taskkill is Windows only' }, async () => {
+  const { EventEmitter } = require('node:events')
+  const { PassThrough } = require('node:stream')
+  const killed = []
+  let child
+  const real = require('node:child_process')
+  const f = setup({ child_process: { ...real, execFile: () => { throw new Error('not waited for: it ends with BridgeClip, half way through') }, execFileSync: (command, args, options) => { killed.push([command, args]); assert.ok(options.timeout > 0); return Buffer.alloc(0) },
+    spawn: () => { child = Object.assign(new EventEmitter(), { pid: 4242, exitCode: null, signalCode: null, stdout: new PassThrough(), stderr: new PassThrough(), stdin: new PassThrough() }); return child } } })
+  try {
+    const project = JSON.parse(fs.readFileSync(path.join(f.run, 'editor-project.json')))
+    project.candidates[0].status = 'ready'
+    fs.writeFileSync(path.join(f.run, 'editor-project.json'), JSON.stringify(project))
+    void f.main.runEditor(f.run, 0, 'candidate-1', 'export').catch(() => {})
+    for (let tries = 0; !child && tries < 200; tries++) await new Promise((resolve) => setTimeout(resolve, 10))
+    f.main.stopEditorsForQuit()
+    assert.equal(killed.length, 1)
+    assert.ok(killed[0][0] === 'taskkill' && killed[0][1].includes('4242') && killed[0][1].includes('/T'))
+  } finally {
+    child?.emit('close', 1, null)
+    f.cleanup()
+  }
+})
+
 test('progress summaries report counts without the project and refresh when the file changes', async () => {
   const f = setup()
   try {

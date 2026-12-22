@@ -605,6 +605,30 @@ def test_a_clip_whose_library_entry_cannot_be_saved_is_removed(monkeypatch, tmp_
     assert (tmp_path / 'clip_00.mp4').read_bytes() == b'final clip'
 
 
+def test_an_export_folder_that_cannot_be_removed_does_not_lose_the_clip(monkeypatch, tmp_path):
+    """Another program holding a file there open made the export fail after the clip was in place, unlisted."""
+    from clip_engine.services import manual_editor
+    from clip_engine.services.rendering_service import RenderResult
+    async def render(self, request):
+        Path(request.output_path).write_bytes(b'final clip')
+        return RenderResult(request.output_path, 10, 4000, layout_type='two_shot')
+    config = export_fixture(tmp_path, monkeypatch, render)
+    real = manual_editor.tempfile.TemporaryDirectory
+    class Held(real):
+        def __init__(self, *args, ignore_cleanup_errors=False, **kwargs):
+            super().__init__(*args, ignore_cleanup_errors=ignore_cleanup_errors, **kwargs)
+            self.tolerant = ignore_cleanup_errors
+        def cleanup(self):
+            super().cleanup()
+            if not self.tolerant:
+                raise PermissionError(13, 'The process cannot access the file because it is being used by another process')
+        def __exit__(self, *_):
+            self.cleanup()
+    monkeypatch.setattr(manual_editor.tempfile, 'TemporaryDirectory', Held)
+    asyncio.run(run_editor(config))
+    assert [x['clip_index'] for x in json.loads((tmp_path / 'job_output.json').read_text())['clips']] == [0]
+
+
 def test_an_export_closes_its_renderers_connections(monkeypatch, tmp_path):
     from clip_engine.services.rendering_service import RenderResult
     clients = []

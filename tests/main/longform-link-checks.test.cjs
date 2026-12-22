@@ -42,6 +42,7 @@ function workspace() {
     export * as voice from './src/main/longform/voice/view'
     export * as chat from './src/main/longform/style-chat'
     export * as skills from './src/main/longform/skill-import'
+    export * as script from './src/main/longform/script'
   `, { electron, '../assistant/cli-process': { spawnCli: unpack, resolveCli: async () => null, resolveCliNow: () => null, cliEnvironment: () => ({}), runCliCommand: async () => ({ code: 1, stdout: '', stderr: '' }) } })
   fs.writeFileSync(path.join(dir, 'userData', 'longform', 'videos.json'), JSON.stringify([{ id: VIDEO_ID, folder: video, title: 'Test', createdAt: '2026-12-01T00:00:00.000Z' }]))
   return {
@@ -103,6 +104,37 @@ test('a script reached through a linked folder is not read as the video’s own'
     fs.symlinkSync(outside, path.join(video, 'script'), DIR_LINK)
     assert.equal(app.videos.phaseInputs(video).chapters, null)
     assert.equal(app.voice.narrationView(VIDEO_ID).paragraphs.length, 0)
+  } finally { cleanup() }
+})
+
+test('the Script page neither shows nor saves a script through a linked folder', async () => {
+  const { app, video, outside, cleanup } = workspace()
+  try {
+    fs.writeFileSync(path.join(video, 'project.json'), JSON.stringify({ schema: 2, createdAt: '2026-12-01T00:00:00.000Z', topic: 'Test', slug: 'video', targetMinutes: 5, style: 'default', newStyle: false, autonomous: true, runMode: 'phases', youtube: { enabled: false }, models: {}, approvals: {}, tasks: {}, phases: { research: { status: 'done' }, script: { status: 'done' } } }))
+    fs.symlinkSync(outside, path.join(video, 'script'), DIR_LINK)
+    // Nothing there yet: a save would have made the file outside.
+    assert.throws(() => app.script.scriptView(VIDEO_ID), /script folder is a link/)
+    await assert.rejects(async () => app.script.saveScript(VIDEO_ID, { revision: 'da39a3ee5e6b4b0d3255bfef95601890afd80709', paragraphs: [{ id: 'p01', text: 'Mine', visuals: [] }] }), /script folder is a link/)
+    assert.deepEqual(fs.readdirSync(outside), [])
+    fs.writeFileSync(path.join(outside, 'script.md'), 'theirs')
+    assert.throws(() => app.script.scriptView(VIDEO_ID), /script folder is a link/)
+    fs.writeFileSync(path.join(outside, 'factcheck.json'), '{"summary":{}}')
+    assert.equal(app.videos.readFactcheck(video), null)
+    assert.equal(read(path.join(outside, 'script.md')), 'theirs')
+  } finally { cleanup() }
+})
+
+test('skills behind a linked skills folder are not listed, changed or removed', () => {
+  const { app, storage, outside, cleanup } = workspace()
+  try {
+    const real = path.join(outside, 'real-skill')
+    fs.mkdirSync(real)
+    fs.writeFileSync(path.join(real, 'SKILL.md'), '---\nname: real-skill\ndescription: Somebody else’s\n---\n')
+    fs.symlinkSync(outside, path.join(storage, 'skills'), DIR_LINK)
+    assert.deepEqual(app.skills.importedSkills(), [])
+    assert.throws(() => app.skills.setImportedSkillScripts('real-skill', true), /skills folder .* is a link/)
+    assert.throws(() => app.skills.removeImportedSkill('real-skill'), /skills folder .* is a link/)
+    assert.deepEqual(fs.readdirSync(real), ['SKILL.md'])
   } finally { cleanup() }
 })
 
