@@ -67,7 +67,7 @@ The phase list follows plan § 5a. Each phase keeps its state in `project.json` 
 
 ## Running a task
 
-The runner has one slot per `RunnerSlot` across all videos: `claude`, `agy`, `images` and `voice`. A phase waits in a FIFO queue until its slot is free. The queue is saved to `runner.json`.
+The runner has one slot each for `agy`, `images` and `voice` across all videos, and two for `claude`. Two Claude phases never belong to the same video (they share its files), and are never both chapters (a 3D render can fill the processor alone), both Sound (the task may edit the sound library's lists itself) or both Style (two videos may make a new style of the same name). A phase waits in a FIFO queue until its slot is free, and the pages say what it waits for (`slotWait` in `runner.ts`). The queue is saved to `runner.json`.
 
 **Claude task.** Spawn the CLI from `resolveCli('claude')` with `spawnCli`:
 - Working folder: the video folder.

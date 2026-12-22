@@ -41,8 +41,8 @@ import type {
 
 /**
  * The Long-form task runner (docs/LONGFORM_PHASE2.md § Running a task). One phase per slot
- * (`claude`, `agy`, `images`, `voice`) across every video; the rest wait in a FIFO queue saved to
- * `runner.json`. A phase runs its tasks in order and ends done, paused, blocked or interrupted.
+ * (`agy`, `images`, `voice`) across every video, and two for `claude` (see slotWait); the rest wait in
+ * a FIFO queue saved to `runner.json`. A phase runs its tasks in order and ends done, paused, blocked or interrupted.
  * Run in one go queues the next ready phases after each one; a paused phase with a reset time
  * continues by itself while BridgeClip is open.
  */
@@ -101,7 +101,7 @@ function runnerPath(): string {
 export function runnerSnapshot(): RunnerSnapshot {
   return {
     running: [...active.values()].map(({ videoId, phaseId, task, slot, startedAt }) => ({ videoId, phaseId, task, slot, startedAt })),
-    queued: queue.map(({ videoId, phaseId, slot }) => ({ videoId, phaseId, slot })),
+    queued: queue.map((entry) => ({ videoId: entry.videoId, phaseId: entry.phaseId, slot: entry.slot, waits: slotWait(entry) })),
     agy: agyPacingState()
   }
 }
@@ -296,6 +296,36 @@ function queueReady(video: VideoEntry, by: QueueEntry['by'], firstOnly = false):
   }
 }
 
+/** Claude phases that may run at once, each for a different video. */
+const CLAUDE_PHASES = 2
+/** Claude phases that never run for two videos at once, and what the second one says meanwhile. */
+const ONE_AT_A_TIME = [
+  // A chapter with 3D shots renders on the processor and can fill it alone.
+  { phase: /^ch\d{2}$/, waits: 'Waits for the other video’s animation: one is made at a time.' },
+  // The task may edit the library's lists itself, past the lock BridgeClip's own changes use.
+  { phase: /^sound$/, waits: 'Waits for the other video’s sound: both add to the sound library.' },
+  // Two videos can each be set to make a new style of the same name, in the same folder.
+  { phase: /^style$/, waits: 'Waits for the other video’s new style: one is made at a time.' }
+]
+
+/** Why a queued phase can't have its slot yet, as the page says it; null when it can. */
+function slotWait(entry: Pick<QueueEntry, 'videoId' | 'phaseId' | 'slot'>): string | null {
+  if (entry.slot === 'none') return null
+  const running = [...active.values()].filter((run) => run.slot === entry.slot)
+  if (entry.slot === 'claude') {
+    // A quick render is as heavy as a chapter's own render: Claude phases wait for it.
+    if (drafts.size > 0) return 'Waits for the quick render to finish.'
+    // One video's phases share its temp folder, motion kit and logs.
+    if (running.some((run) => run.videoId === entry.videoId)) return 'Waits for this video’s other phase to finish.'
+    const alone = ONE_AT_A_TIME.find(({ phase }) => phase.test(entry.phaseId))
+    if (alone && running.some((run) => alone.phase.test(run.phaseId))) return alone.waits
+    return running.length < CLAUDE_PHASES ? null : 'Waits for one of the two Claude phases running now.'
+  }
+  if (running.length > 0) return entry.slot === 'voice' ? 'Waits for the other video’s voice.' : entry.slot === 'images' ? 'Waits for the other video’s images.' : 'Waits for the other video’s agy phase.'
+  // Qwen runs one job at a time: a Voice phase waits while the voice lab makes a voice.
+  return entry.slot === 'voice' && voiceLabBusy() ? 'Waits for the voice being made in Styles.' : null
+}
+
 /** Starts every queued phase whose slot is free, first come first served. */
 function pump(): void {
   if (!started || quitting || holding) return
@@ -303,11 +333,7 @@ function pump(): void {
   for (const entry of [...queue]) {
     const key = keyOf(entry.videoId, entry.phaseId)
     if (active.has(key)) continue
-    if (entry.slot !== 'none' && [...active.values()].some((run) => run.slot === entry.slot)) continue
-    // A quick render is as heavy as a chapter's own render: Claude phases wait for it.
-    if (entry.slot === 'claude' && drafts.size > 0) continue
-    // Qwen runs one job at a time: a Voice phase waits while the voice lab makes a voice.
-    if (entry.slot === 'voice' && voiceLabBusy()) continue
+    if (slotWait(entry) !== null) continue
     // A video whose voice files are being swapped starts nothing until the swap is done.
     if (voiceChanging(`video:${entry.videoId}`)) continue
     // Wait when an upstream dependency on another slot is still live; drop loudly when it ended unsatisfied.

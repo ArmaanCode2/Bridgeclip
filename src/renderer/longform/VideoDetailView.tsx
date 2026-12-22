@@ -26,6 +26,7 @@ const BUSY: readonly PhaseStatus[] = ['running', 'queued', 'stopping']
 export function VideoDetailView({ videoId, onOpenStyle }: { videoId: string; onOpenStyle: (styleName: string) => void }): React.JSX.Element {
   const detail = useVideosStore((s) => (s.detail?.id === videoId ? s.detail : null))
   const loadError = useVideosStore((s) => s.detailError)
+  const queued = useVideosStore((s) => s.runner?.queued)
   const [modeBusy, setModeBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [deleting, setDeleting] = useState(false)
@@ -149,7 +150,7 @@ export function VideoDetailView({ videoId, onOpenStyle }: { videoId: string; onO
 
         <section aria-label="Phases">
           <ul className="space-y-2">
-            {detail.phases.map((phase) => <PhaseRow key={phase.id} video={detail} phase={phase} primary={phase.id === nextId} onOpenStyle={onOpenStyle} />)}
+            {detail.phases.map((phase) => <PhaseRow key={phase.id} video={detail} phase={phase} primary={phase.id === nextId} waits={queued?.find((entry) => entry.videoId === detail.id && entry.phaseId === phase.id)?.waits} onOpenStyle={onOpenStyle} />)}
           </ul>
         </section>
 

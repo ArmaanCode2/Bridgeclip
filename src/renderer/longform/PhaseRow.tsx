@@ -64,12 +64,14 @@ interface PhaseRowProps {
   phase: PhaseView
   /** The phase whose main action gets the one primary button. */
   primary: boolean
+  /** Why a queued phase hasn't started yet. */
+  waits?: string | null
   /** Opens a style on the Styles page. */
   onOpenStyle: (styleName: string) => void
 }
 
 /** One phase of a video: its state, what it used, its model choices and what you can do with it. */
-export function PhaseRow({ video, phase, primary, onOpenStyle }: PhaseRowProps): React.JSX.Element {
+export function PhaseRow({ video, phase, primary, waits = null, onOpenStyle }: PhaseRowProps): React.JSX.Element {
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [confirm, setConfirm] = useState<Confirm>(null)
@@ -256,6 +258,8 @@ export function PhaseRow({ video, phase, primary, onOpenStyle }: PhaseRowProps):
           <span className="text-ink-subtle">Note: </span>{firstLine(phase.note)}
         </p>
       )}
+
+      {phase.status === 'queued' && waits && <p className="mt-1 text-2xs text-ink-subtle">{waits}</p>}
 
       {stopsAfterRun && (phase.status === 'running' || phase.status === 'queued' || phase.status === 'stopping') && (
         <p className="mt-1 text-2xs text-ink-subtle">Stops after the current agy run. An agy run is never cut off partway.</p>

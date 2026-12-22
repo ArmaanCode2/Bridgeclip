@@ -183,8 +183,9 @@ function RunnerCard({ runner, titles, limits, onOpenVideo }: {
                   <li key={`${item.videoId}/${item.phaseId}`}>
                     <button type="button" onClick={() => onOpenVideo(item.videoId)} aria-label={`${title(item.videoId)}, ${phaseName(item.phaseId)}, queued. Open the video`} className="glass-tile glass-tile-hover flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left">
                       <StatusDot tone="idle" />
-                      <span className="min-w-0 flex-1 truncate text-sm text-ink-muted">
-                        {title(item.videoId)} · {phaseName(item.phaseId)}
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm text-ink-muted">{title(item.videoId)} · {phaseName(item.phaseId)}</span>
+                        {item.waits && <span className="block truncate text-2xs text-ink-subtle" title={item.waits}>{item.waits}</span>}
                       </span>
                       <span className="shrink-0 text-2xs text-ink-subtle">queued {index + 1} · {item.slot}</span>
                     </button>

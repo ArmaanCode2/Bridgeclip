@@ -238,7 +238,8 @@ export interface AgyPacingState {
 
 export interface RunnerSnapshot {
   running: { videoId: string; phaseId: string; task: SkillTask | null; slot: RunnerSlot; startedAt: string }[]
-  queued: { videoId: string; phaseId: string; slot: RunnerSlot }[]
+  /** `waits`: why it hasn't started, in words; null when it is about to, or waits for an earlier step of its video. */
+  queued: { videoId: string; phaseId: string; slot: RunnerSlot; waits: string | null }[]
   agy: AgyPacingState
 }
 

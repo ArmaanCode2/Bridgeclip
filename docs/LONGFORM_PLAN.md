@@ -45,7 +45,7 @@ BridgeClip gets a second, fully separate mode that starts these tasks, shows the
 | 2026-11-13 | **Phase 8's YouTube folder is kept**, optional per video and off by default. |
 | 2026-11-13 | **Tests:** no new tests unless asked. After each app phase, run `npm run typecheck`, `npm run lint` and `npm test` so Clips still works. Each phase's design can get a quick `armaan-think` pass at low usage. |
 | 2026-11-13 | **The skill is backed up before Phase 0b** to `E:\antigravity\bridgeclip\skill-backups\armaan-longform-1.0.0`, outside `~/.claude/skills` so it doesn't load as a second skill. The skill becomes v1.1.0. |
-| 2026-11-13 | **One Claude phase at a time** across the whole app; a second one waits in a queue. Images (`agy`) and Voice (CPU) can run beside it. |
+| 2026-11-13 | **One Claude phase at a time** across the whole app; a second one waits in a queue. Images (`agy`) and Voice (CPU) can run beside it. Changed on 2026-12-22: two at once, for two videos, with one chapter at a time. |
 | 2026-11-13 | **Download caches are shared** in one `.cache/` folder inside the storage folder, so npm packages and similar aren't downloaded again for every video. Temp files stay per video. |
 | 2026-11-13 | **The phase list in § 5a is confirmed.** |
 | 2026-11-14 | **Voices.** The user can make narrator voices in the app and save them: design one from a description, or copy one from their own audio file. A saved voice can be given to a style, picked for a new video, or changed on one video later. Qwen runs one job at a time, so making a voice and a Voice phase take turns (§ 12). |
@@ -282,7 +282,7 @@ So phases are the app's way of grouping and starting those tasks.
 
 - **Chapter count.** It comes from the script's chapters, about one per minute (the sample's 3 minutes had 5 chapters and 41 shots, so a 10-minute video has roughly 8–10). The chapter phases appear in the list once the Script phase is done. Before that, the list shows "Chapters (set by the script)".
 - **Sound doesn't block chapters.** Chapter renders carry only the narration, and music and sound effects are mixed in Review. So Sound can run any time before Review.
-- **Parallel phases.** Only one Claude phase runs at a time across the whole app; starting another puts it in a queue. Images (`agy`) and Voice (CPU) don't use Claude usage, so they can run beside it.
+- **Parallel phases.** Up to two Claude phases run at once, for two different videos, and chapters, Sound and Style each run for one video at a time (since 2026-12-22; before, one across the whole app). Starting another puts it in a queue. Images (`agy`) and Voice (CPU) don't use Claude usage, so they can run beside it.
 
 ### Run modes
 

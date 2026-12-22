@@ -379,7 +379,7 @@ test('an automation account that needs reconnecting or was disconnected can be r
 })
 
 /** A Long-form phase row as the video page shows it. */
-function phaseRow(status, fields = {}) {
+function phaseRow(status, fields = {}, waits = undefined) {
   const phase = {
     id: 'storyboard', kind: 'storyboard', label: 'Storyboard', chapter: null, status, needs: [], approval: 'storyboard', approved: false,
     outOfDate: false, tasks: ['storyboard'], choices: {}, slot: 'claude', startedAt: '2026-11-21T10:00:00.000Z', finishedAt: null, tokens: null,
@@ -387,9 +387,16 @@ function phaseRow(status, fields = {}) {
     ...fields
   }
   const video = { id: 'video-1', title: 'Test', style: 'default', newStyle: false, autonomous: false, youtube: false, models: {}, phases: [phase], accounts: {} }
-  const html = render(React.createElement(PhaseRow, { video, phase, primary: true, onOpenStyle: () => {} }))
+  const html = render(React.createElement(PhaseRow, { video, phase, primary: true, waits, onOpenStyle: () => {} }))
   return { html, has: (label) => new RegExp(`<button[^>]*>(?:(?!</button>).)*${label}(?:(?!</button>).)*</button>`).test(html) }
 }
+
+test('a queued phase says what it waits for, and only while it is queued', () => {
+  const why = 'Waits for one of the two Claude phases running now.'
+  assert.ok(phaseRow('queued', {}, why).html.includes(why))
+  assert.ok(!phaseRow('running', {}, why).html.includes(why))
+  assert.ok(!phaseRow('queued').html.includes('Waits for'))
+})
 
 test('a blocked, interrupted or paused phase can be started over, not only continued (BUG-021)', () => {
   for (const status of ['blocked', 'interrupted', 'paused']) {
