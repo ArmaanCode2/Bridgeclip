@@ -37,10 +37,12 @@ const mediaExtensions = new Set(['.mp4', '.m4v', '.mkv', '.webm', '.avi', '.mov'
 export function hasMediaExtension(path: string): boolean {
   return mediaExtensions.has(extname(path).toLowerCase())
 }
-const selectedMedia = new Map<string, { dev: number; ino: number }>()
+/** Which file a path named when it was picked. BigInts: a Windows file index does not fit a Number, so two files could seem to be one (BUG-060). */
+interface FileId { dev: bigint; ino: bigint }
+const selectedMedia = new Map<string, FileId>()
 export function authorizeMedia(path: string): string {
   const canonical = realpathSync(path)
-  const file = statSync(canonical)
+  const file = statSync(canonical, { bigint: true })
   if (!mediaExtensions.has(extname(canonical).toLowerCase()) || !file.isFile()) {
     throw new Error('Choose a supported media file')
   }
@@ -52,7 +54,7 @@ export function assertMediaPath(path: unknown, outputDirectory: string): asserts
     throw new Error('Invalid media path')
   }
   const canonical = realpathSync(path)
-  const file = statSync(canonical)
+  const file = statSync(canonical, { bigint: true })
   const selected = selectedMedia.get(canonical)
   const isSelectedFile = selected?.dev === file.dev && selected.ino === file.ino
   if (!mediaExtensions.has(extname(canonical).toLowerCase()) || !file.isFile() || (!isSelectedFile && !isWithinDirectory(canonical, outputDirectory))) {
@@ -63,11 +65,11 @@ export function assertMediaPath(path: unknown, outputDirectory: string): asserts
 const MAX_CHAT_FILE_BYTES = 2 * 1024 ** 3
 const RUN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const isChatFileName = (path: string): boolean => /\.json(\.gz)?$/i.test(path)
-const selectedChats = new Map<string, { dev: number; ino: number }>()
+const selectedChats = new Map<string, FileId>()
 /** A Twitch chat file chosen in the native picker; a renderer-supplied path cannot grant access. */
 export function authorizeChatFile(path: string): string {
   const canonical = realpathSync(path)
-  const file = statSync(canonical)
+  const file = statSync(canonical, { bigint: true })
   if (!isChatFileName(canonical) || !file.isFile() || file.size > MAX_CHAT_FILE_BYTES) {
     throw new Error('Choose a TwitchDownloader chat .json or .json.gz file of 2 GB or less')
   }
@@ -78,7 +80,7 @@ export function authorizeChatFile(path: string): string {
 export function assertChatFile(path: unknown, outputDirectory: string): string {
   if (typeof path !== 'string' || !isAbsolute(path) || !isChatFileName(path)) throw new Error('Invalid chat file')
   const canonical = realpathSync(path)
-  const file = statSync(canonical)
+  const file = statSync(canonical, { bigint: true })
   const selected = selectedChats.get(canonical)
   const isSelectedFile = selected?.dev === file.dev && selected.ino === file.ino
   // Only <library>/<run id>/chat.json(.gz), the copy job start makes.
@@ -95,14 +97,14 @@ export async function openAuthorizedMedia(path: string, outputDirectory: string)
   const canonical = realpathSync(path)
   const handle = await open(canonical, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
   try {
-    const opened = await handle.stat()
+    const opened = await handle.stat({ bigint: true })
     const currentPath = realpathSync(canonical)
-    const current = statSync(currentPath)
+    const current = statSync(currentPath, { bigint: true })
     assertMediaPath(currentPath, outputDirectory)
     if (!opened.isFile() || currentPath !== canonical || opened.dev !== current.dev || opened.ino !== current.ino) {
       throw new Error('Media changed while opening')
     }
-    return { handle, size: opened.size, canonical }
+    return { handle, size: Number(opened.size), canonical }
   } catch (error) {
     await handle.close()
     throw error
@@ -114,15 +116,14 @@ export async function openAuthorizedMedia(path: string, outputDirectory: string)
  * images (styles, generated pictures), for viewing only. They are never job inputs and never go
  * through openAuthorizedMedia: only the local-file handler calls openAuthorizedAudio, which serves
  * a file authorized here, still the same file and still inside the folder it was authorized for.
- * The map is its own and keeps the last MAX_AUDIO files. dev and ino are BigInts: a Windows file
- * index does not fit a Number.
+ * The map is its own and keeps the last MAX_AUDIO files.
  */
 const audioExtensions = new Set(['.wav', '.mp3', '.m4a', '.ogg', '.flac'])
 const longformImageExtensions = new Set(['.png', '.jpg', '.jpeg', '.webp'])
 const longformVideoExtensions = new Set(['.mp4', '.webm'])
 // Big enough for a whole library page (every style's images and voices) at once; each entry is tiny.
 const MAX_AUDIO = 5000
-const selectedAudio = new Map<string, { dev: bigint; ino: bigint; folders: string[] }>()
+const selectedAudio = new Map<string, FileId & { folders: string[] }>()
 export function isAudioPath(path: string): boolean {
   return audioExtensions.has(extname(path).toLowerCase())
 }
