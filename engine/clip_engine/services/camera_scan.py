@@ -34,7 +34,7 @@ def probe_frame_rate(source) -> Optional[float]:
     """The video stream's average frame rate, or None when unknown."""
     cmd = ['ffprobe', '-v', 'error', '-select_streams', 'v:0',
            '-show_entries', 'stream=avg_frame_rate,r_frame_rate', '-of', 'json',
-           *MEDIA_INPUT_OPTIONS, str(source)]
+           *MEDIA_INPUT_OPTIONS, '-i', str(source)]
     try:
         streams = json.loads(run_media(cmd, timeout=PROBE_TIMEOUT_SECONDS).stdout or b'{}').get('streams') or [{}]
     except (OSError, ValueError, subprocess.SubprocessError):

@@ -656,18 +656,22 @@ class RenderingService:
             video_speed=request.video_speed,
         )
         out_plan = remap_plan(plan, time_map)
-        caption_path = await self._generate_captions(
-            request, target_width, target_height, window_start_ms, time_map, out_plan, is_landscape, plan,
-        )
-        graph += self._caption_graph(caption_path, request.caption_suppression_ranges_ms, window_start_ms, time_map)
-        overlays = self._overlays(request, out_plan, target_width, target_height, is_landscape)
-        # Burn captions and animate framing/overlays on the edited source clock,
-        # then speed up the entire composited picture to match the tempo audio.
-        filter_complex, extra_inputs = self._compose_overlays(
-            graph, overlays, speed_video_filter(request.video_speed, fps),
-        )
-
-        try:
+        # The caption file and overlay images are for this encode only. A folder of their own, beside the
+        # clip, keeps another render of the same moment off them and takes them all away again (BUG-058).
+        with tempfile.TemporaryDirectory(
+            prefix="render-", dir=os.path.dirname(request.output_path) or ".", ignore_cleanup_errors=True,
+        ) as folder:
+            drawn = replace(request, output_path=os.path.join(folder, os.path.basename(request.output_path)))
+            caption_path = await self._generate_captions(
+                drawn, target_width, target_height, window_start_ms, time_map, out_plan, is_landscape, plan,
+            )
+            graph += self._caption_graph(caption_path, request.caption_suppression_ranges_ms, window_start_ms, time_map)
+            overlays = self._overlays(drawn, out_plan, target_width, target_height, is_landscape)
+            # Burn captions and animate framing/overlays on the edited source clock,
+            # then speed up the entire composited picture to match the tempo audio.
+            filter_complex, extra_inputs = self._compose_overlays(
+                graph, overlays, speed_video_filter(request.video_speed, fps),
+            )
             await self._run_ffmpeg_complex(
                 input_path=request.video_path,
                 output_path=request.output_path,
@@ -682,12 +686,6 @@ class RenderingService:
                 sdr_tags=bool(plan.source_hdr),
                 **({'progress': lambda percent: request.progress_callback('Rendering video', percent)} if request.progress_callback else {}),
             )
-        finally:
-            for path in extra_inputs:
-                try:
-                    os.remove(path)
-                except OSError:
-                    pass
 
         if not os.path.isfile(request.output_path):
             raise RenderingError("Render failed: output file not created")
@@ -975,7 +973,7 @@ class RenderingService:
         cmd = [
             "ffprobe", "-v", "error", "-select_streams", "v:0",
             "-show_entries", "stream=avg_frame_rate,r_frame_rate", "-of", "json",
-            "-protocol_whitelist", "file,pipe,fd", "-format_whitelist", "mov,matroska,webm,avi,flv,mpegts", video_path,
+            "-protocol_whitelist", "file,pipe,fd", "-format_whitelist", "mov,matroska,webm,avi,flv,mpegts", "-i", video_path,
         ]
         try:
             loop = asyncio.get_running_loop()
@@ -1046,7 +1044,7 @@ class RenderingService:
         cmd = [
             "ffprobe", "-v", "error", "-select_streams", "a",
             "-show_entries", "stream=index", "-of", "csv=p=0",
-            "-protocol_whitelist", "file,pipe,fd", "-format_whitelist", "mov,matroska,webm,avi,flv,mpegts", video_path,
+            "-protocol_whitelist", "file,pipe,fd", "-format_whitelist", "mov,matroska,webm,avi,flv,mpegts", "-i", video_path,
         ]
         loop = asyncio.get_running_loop()
         result = await loop.run_in_executor(None, lambda: run_media(cmd, timeout=PROBE_TIMEOUT_SECONDS))
@@ -1177,7 +1175,7 @@ class RenderingService:
             "ffprobe", "-v", "error", "-select_streams", "v:0",
             "-show_entries", "stream=color_transfer,color_primaries,color_space", "-of", "json",
             "-protocol_whitelist", "file,pipe,fd", "-format_whitelist", "mov,matroska,webm,avi,flv,mpegts",
-            video_path,
+            "-i", video_path,
         ]
         try:
             loop = asyncio.get_running_loop()
@@ -1223,7 +1221,7 @@ class RenderingService:
             "-show_entries", "stream=width,height:stream_side_data=rotation:stream_tags=rotate",
             "-of", "json",
             "-protocol_whitelist", "file,pipe,fd", "-format_whitelist", "mov,matroska,webm,avi,flv,mpegts",
-            video_path,
+            "-i", video_path,
         ]
         try:
             loop = asyncio.get_running_loop()
@@ -1370,7 +1368,7 @@ class RenderingService:
         """
         cmd = [
             "ffprobe", "-v", "error", *MEDIA_INPUT_OPTIONS,
-            "-show_entries", "stream=codec_type,start_time,duration", "-of", "json", output_path,
+            "-show_entries", "stream=codec_type,start_time,duration", "-of", "json", "-i", output_path,
         ]
         try:
             result = await asyncio.to_thread(run_media, cmd, timeout=PROBE_TIMEOUT_SECONDS)
@@ -1415,7 +1413,7 @@ class RenderingService:
             "ffprobe", "-v", "error", *MEDIA_INPUT_OPTIONS,
             "-select_streams", "a:0", "-show_entries",
             "packet=pts_time,duration_time:packet_side_data=",
-            "-of", "compact=p=0:nk=0", output_path,
+            "-of", "compact=p=0:nk=0", "-i", output_path,
         ]
         packet_seconds = 1024 / 48000
         tolerance = 1 / 48000 + 0.000002  # One sample plus probe rounding.

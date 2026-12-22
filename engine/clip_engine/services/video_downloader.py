@@ -887,7 +887,7 @@ class VideoDownloaderService:
             "-show_format",
             "-show_streams",
             "-protocol_whitelist", "file,pipe,fd", "-format_whitelist", "mov,matroska,webm,avi,flv,mpegts",
-            video_path,
+            "-i", video_path,
         ]
 
         try:

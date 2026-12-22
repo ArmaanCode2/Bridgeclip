@@ -74,7 +74,7 @@ def media_name(kind, source_id=None):
 def source_info(path):
     try:
         result = run_media(['ffprobe', '-v', 'error', *MEDIA_INPUT_OPTIONS, '-show_streams', '-show_format',
-                            '-of', 'json', str(path)], timeout=PROBE_TIMEOUT_SECONDS, check=True)
+                            '-of', 'json', '-i', str(path)], timeout=PROBE_TIMEOUT_SECONDS, check=True)
         data = json.loads(result.stdout)
         video = next(s for s in data['streams'] if s['codec_type'] == 'video')
         # As shown: a rotated phone video's stored width and height are swapped (FFmpeg turns its frames).

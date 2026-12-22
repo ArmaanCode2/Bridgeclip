@@ -738,7 +738,7 @@ class TranscriptionService:
             try:
                 streams = run_media(
                     ["ffprobe", "-v", "error", "-select_streams", "a",
-                     "-show_entries", "stream=index", "-of", "csv=p=0", *MEDIA_INPUT_OPTIONS, video_path],
+                     "-show_entries", "stream=index", "-of", "csv=p=0", *MEDIA_INPUT_OPTIONS, "-i", video_path],
                     timeout=10,
                 )
                 if streams.returncode == 0 and not streams.stdout.strip():
@@ -996,7 +996,7 @@ class TranscriptionService:
         try:
             result = run_media(
                 ["ffprobe", "-v", "error", *WAV_INPUT_OPTIONS,
-                 "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", path],
+                 "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", "-i", path],
                 timeout=10, check=True,
             )
             duration = float(result.stdout)
