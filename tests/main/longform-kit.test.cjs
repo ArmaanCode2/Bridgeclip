@@ -309,3 +309,193 @@ test('the copy waits while the Style workspace holds the style, and a video with
     cleanup()
   }
 })
+
+// ---- Engine folders beside kit.js (kit/<name>/, loaded as assets/js/<name>/) ----
+
+const KIT_ENGINE = KIT_CH00.replace('  // =====', `  // ---- toon: one shot in the 3D world ----
+  K.toon = function (id, o) { return import(new URL((o.base || "assets/js/toon3d/") + "world.js", document.baseURI).href); };
+
+  // =====`)
+
+/** A style whose kit draws with kit/toon3d, and a video that started from it. */
+function engineWorkspace() {
+  const space = workspace()
+  space.app.chat.createStyle('toon', 'Toon')
+  const folder = path.join(space.storage, 'styles', 'toon')
+  const engine = path.join(folder, 'kit', 'toon3d')
+  fs.mkdirSync(path.join(engine, 'lib'), { recursive: true })
+  fs.writeFileSync(path.join(folder, 'kit', 'kit.js'), KIT_ENGINE)
+  fs.writeFileSync(path.join(folder, 'kit', 'kit.md'), '# Motion kit\n')
+  fs.writeFileSync(path.join(engine, 'world.js'), 'world 1')
+  fs.writeFileSync(path.join(engine, 'lib', 'three.js'), 'three')
+  // A tool folder kit.js never loads: it stays the style's own business.
+  fs.mkdirSync(path.join(folder, 'kit', 'maptools'))
+  fs.writeFileSync(path.join(folder, 'kit', 'maptools', 'render.py'), 'tool 1')
+  const video = space.addVideo('toon', 'Sleep')
+  space.copyStyleInto('toon', video)
+  return { ...space, folder, engine, video, own: path.join(video.folder, 'style', 'kit', 'toon3d') }
+}
+
+test('an engine file a video added or changed comes into the style with its pieces, and can be undone', async () => {
+  const { app, folder, engine, own, video, cleanup } = engineWorkspace()
+  try {
+    await app.versions.ensureBaseline(folder)
+    assert.deepEqual(Object.keys(marker(video).engine).sort(), ['toon3d/lib/three.js', 'toon3d/world.js'])
+    assert.equal(app.kit.kitWaiting(video.folder), false)
+    addPiece(video, 'boat')
+    fs.writeFileSync(path.join(own, 'boat.js'), 'boat')
+    fs.writeFileSync(path.join(own, 'world.js'), 'world 1 and a boat')
+    fs.writeFileSync(path.join(video.folder, 'style', 'kit', 'maptools', 'render.py'), 'tool 2')
+    assert.equal(app.kit.kitWaiting(video.folder), true)
+    await app.kit.syncKitAfterChapter(video, 'ch01')
+    assert.equal(read(path.join(engine, 'boat.js')), 'boat')
+    assert.equal(read(path.join(engine, 'world.js')), 'world 1 and a boat')
+    assert.equal(read(path.join(folder, 'kit', 'maptools', 'render.py')), 'tool 1')
+    assert.match(read(path.join(folder, 'kit', 'kit.js')), /K\.boat/)
+    assert.equal(marker(video).pending, null)
+    assert.equal(app.kit.kitWaiting(video.folder), false)
+
+    // Only an engine file changed: it still comes over.
+    fs.writeFileSync(path.join(own, 'boat.js'), 'a better boat')
+    await app.kit.syncKitAfterChapter(video, 'ch02')
+    assert.equal(read(path.join(engine, 'boat.js')), 'a better boat')
+
+    const versions = app.versions.styleVersions(folder).versions
+    await app.versions.restoreVersion(folder, versions[0].n)
+    assert.equal(read(path.join(engine, 'world.js')), 'world 1')
+  } finally {
+    cleanup()
+  }
+})
+
+test('an older video’s engine never replaces the style’s newer one, by itself or by the person’s choice', async () => {
+  const { app, folder, engine, own, video, cleanup } = engineWorkspace()
+  try {
+    // The style's engine got better after the video started: a file changed, one is new, one is gone.
+    fs.writeFileSync(path.join(engine, 'world.js'), 'world 2 with sunlight')
+    fs.writeFileSync(path.join(engine, 'sunlight.js'), 'sun')
+    fs.rmSync(path.join(engine, 'lib', 'three.js'))
+    assert.equal(app.kit.kitWaiting(video.folder), false)
+    addPiece(video, 'badge')
+    await app.kit.syncKitAfterChapter(video, 'ch01')
+    const improved = () => {
+      assert.equal(read(path.join(engine, 'world.js')), 'world 2 with sunlight')
+      assert.equal(read(path.join(engine, 'sunlight.js')), 'sun')
+      assert.equal(fs.existsSync(path.join(engine, 'lib', 'three.js')), false)
+    }
+    assert.match(read(path.join(folder, 'kit', 'kit.js')), /K\.badge/)
+    improved()
+
+    // The style's kit.js changed too: the copy waits, and the button keeps the engine as well.
+    fs.appendFileSync(path.join(folder, 'kit', 'kit.js'), '// changed\n')
+    addPiece(video, 'card')
+    await app.kit.syncKitAfterChapter(video, 'ch02')
+    assert.equal(marker(video).pending.reason, 'changed')
+    assert.deepEqual(app.kit.styleKit('toon').pending[0].keeps, [])
+    await app.kit.addVideoKitToStyle('toon', video.id, false)
+    assert.match(read(path.join(folder, 'kit', 'kit.js')), /K\.card/)
+    improved()
+    assert.equal(read(path.join(own, 'world.js')), 'world 1', 'the video’s own copy is never touched')
+  } finally {
+    cleanup()
+  }
+})
+
+test('a video recorded before engines were kept doesn’t start waiting, and only fills what the style lacks', async () => {
+  const { app, folder, engine, own, video, cleanup } = engineWorkspace()
+  try {
+    const file = path.join(video.folder, 'runner', 'style-kit.json')
+    const old = marker(video)
+    delete old.engine
+    fs.writeFileSync(file, JSON.stringify(old))
+    fs.writeFileSync(path.join(engine, 'world.js'), 'world 2')
+    fs.writeFileSync(path.join(own, 'extra.js'), 'extra')
+    assert.equal(app.kit.kitWaiting(video.folder), false)
+    await app.kit.syncKitAfterChapter(video, 'ch01')
+    assert.deepEqual(marker(video), old)
+    assert.equal(fs.existsSync(path.join(engine, 'extra.js')), false)
+
+    addPiece(video, 'badge')
+    await app.kit.syncKitAfterChapter(video, 'ch02')
+    assert.match(read(path.join(folder, 'kit', 'kit.js')), /K\.badge/)
+    assert.equal(read(path.join(engine, 'world.js')), 'world 2')
+    assert.equal(read(path.join(engine, 'extra.js')), 'extra')
+    assert.equal(marker(video).pending, null)
+    assert.ok(marker(video).engine['toon3d/world.js'])
+  } finally {
+    cleanup()
+  }
+})
+
+test('an engine file both sides changed waits for the person, and the style keeps its own', async () => {
+  const { app, folder, engine, own, video, cleanup } = engineWorkspace()
+  try {
+    fs.writeFileSync(path.join(engine, 'world.js'), 'world 2')
+    fs.writeFileSync(path.join(own, 'world.js'), 'world 1 and a boat')
+    addPiece(video, 'boat')
+    await app.kit.syncKitAfterChapter(video, 'ch01')
+    assert.equal(marker(video).pending.reason, 'changed')
+    assert.doesNotMatch(read(path.join(folder, 'kit', 'kit.js')), /K\.boat/)
+    assert.deepEqual(app.kit.styleKit('toon').pending[0].keeps, ['toon3d/world.js'])
+    await app.kit.addVideoKitToStyle('toon', video.id, false)
+    assert.match(read(path.join(folder, 'kit', 'kit.js')), /K\.boat/)
+    assert.equal(read(path.join(engine, 'world.js')), 'world 2')
+    assert.equal(app.kit.kitWaiting(video.folder), false)
+    await app.kit.syncKitAfterChapter(video, 'ch02')
+    assert.equal(marker(video).pending, null)
+  } finally {
+    cleanup()
+  }
+})
+
+test('an engine folder that is a link is refused, and nothing is half copied', async () => {
+  const { app, storage, folder, engine, own, video, cleanup } = engineWorkspace()
+  try {
+    const outside = path.join(storage, 'outside')
+    fs.mkdirSync(outside)
+    fs.writeFileSync(path.join(outside, 'secret.js'), 'secret')
+    fs.symlinkSync(outside, path.join(own, 'more'), 'junction')
+    addPiece(video, 'badge')
+    const before = read(path.join(folder, 'kit', 'kit.js'))
+    await app.kit.syncKitAfterChapter(video, 'ch01')
+    await assert.rejects(app.kit.addVideoKitToStyle('toon', video.id, false), /plain file|link/)
+    assert.equal(read(path.join(folder, 'kit', 'kit.js')), before)
+    assert.equal(fs.existsSync(path.join(engine, 'more')), false)
+
+    // The style's own folder is a link: nothing is written through it.
+    fs.rmSync(path.join(own, 'more'))
+    fs.mkdirSync(path.join(own, 'more'))
+    fs.writeFileSync(path.join(own, 'more', 'secret.js'), 'from the video')
+    fs.symlinkSync(outside, path.join(engine, 'more'), 'junction')
+    await app.kit.syncKitAfterChapter(video, 'ch02')
+    assert.equal(read(path.join(outside, 'secret.js')), 'secret')
+    assert.equal(read(path.join(folder, 'kit', 'kit.js')), before)
+  } finally {
+    cleanup()
+  }
+})
+
+test('the first fill brings the engine folder the chapter’s kit loads', async () => {
+  const { app, storage, addVideo, cleanup } = workspace()
+  try {
+    app.chat.createStyle('fresh', 'Fresh')
+    const source = addVideo('fresh', 'Boats', { ch00: KIT_ENGINE })
+    const js = path.join(source.folder, 'video', 'ch00', 'assets', 'js')
+    for (const [name, text] of [['toon3d/world.js', 'world'], ['toon3d/lib/three.js', 'three'], ['other/x.js', 'x']]) {
+      fs.mkdirSync(path.dirname(path.join(js, name)), { recursive: true })
+      fs.writeFileSync(path.join(js, name), text)
+    }
+    await app.kit.fillStyleKit('fresh', source.id, false)
+    const kit = path.join(storage, 'styles', 'fresh', 'kit')
+    assert.equal(read(path.join(kit, 'toon3d', 'world.js')), 'world')
+    assert.equal(read(path.join(kit, 'toon3d', 'lib', 'three.js')), 'three')
+    assert.equal(fs.existsSync(path.join(kit, 'other')), false)
+
+    // Filling again from an older chapter keeps the style's own engine files.
+    fs.writeFileSync(path.join(kit, 'toon3d', 'world.js'), 'better world')
+    await app.kit.fillStyleKit('fresh', source.id, true)
+    assert.equal(read(path.join(kit, 'toon3d', 'world.js')), 'better world')
+  } finally {
+    cleanup()
+  }
+})

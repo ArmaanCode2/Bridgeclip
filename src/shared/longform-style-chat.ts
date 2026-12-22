@@ -216,6 +216,8 @@ export interface StyleKitPending {
   at: string
   /** The style's pieces the video's kit doesn't have: what using it would drop. */
   drops: string[]
+  /** Drawing files (kit/<engine>/…) both the video and the style changed: the style keeps its own. */
+  keeps: string[]
 }
 
 export interface StyleKitView {

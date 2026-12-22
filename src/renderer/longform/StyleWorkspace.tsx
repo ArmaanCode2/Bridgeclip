@@ -592,6 +592,11 @@ export function StyleKitPanel({ name, locked, refresh, onChanged }: { name: stri
               Using it would drop {entry.drops.length} of the style’s pieces: <span className="font-mono">{entry.drops.slice(0, 12).map((piece) => `K.${piece}`).join(', ')}{entry.drops.length > 12 ? ', …' : ''}</span>. You can go back to the earlier version afterwards.
             </span>
           )}
+          {entry.keeps.length > 0 && (
+            <span className="mt-1 block" data-selectable>
+              The style and this video both changed {entry.keeps.length === 1 ? 'a drawing file' : `${entry.keeps.length} drawing files`}: <span className="font-mono">{entry.keeps.slice(0, 6).join(', ')}{entry.keeps.length > 6 ? ', …' : ''}</span>. The style keeps its own, so check the new pieces before you use them.
+            </span>
+          )}
         </Callout>
       ))}
 
