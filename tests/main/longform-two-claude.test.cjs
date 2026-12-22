@@ -236,6 +236,39 @@ test('a third video’s phase is held after the plan’s limit, not used up on i
   } finally { await t.cleanup() }
 })
 
+test('the hold after a limit ends when Images, which also runs on Claude, is continued', async () => {
+  const t = await videos([{ ...READY_FOR_STORYBOARD, storyboard: DONE }, READY_FOR_STORYBOARD])
+  try {
+    t.release(0, 'limit')
+    t.app.startPhase(idOf(0), 'images')
+    await until('the pause', () => t.status(0, 'images') === 'paused')
+    fs.rmSync(path.join(t.bin, 'release-video0'))
+    // Queued by a chain or a timer, not by hand: a run in one go.
+    await t.app.setRunMode(idOf(1), 'one-go')
+    await until('the held phase', () => t.waits()['1 storyboard'] !== undefined)
+    assert.match(t.waits()['1 storyboard'], /Claude plan.*limit/i)
+    await t.app.continuePhase(idOf(0), 'images')
+    await until('the storyboard', () => t.started().includes('video1 storyboard'))
+  } finally { await t.cleanup() }
+})
+
+test('the hold after a limit ends by itself after an hour', async () => {
+  const real = global.setTimeout
+  global.setTimeout = (run, ms, ...rest) => real(run, ms === 60 * 60 * 1000 ? 1500 : ms, ...rest)
+  const t = await videos([READY_FOR_STORYBOARD, READY_FOR_STORYBOARD, READY_FOR_STORYBOARD])
+  try {
+    for (const n of [0, 1, 2]) t.app.startPhase(idOf(n), 'storyboard')
+    await until('two runs', () => t.started().length === 2)
+    t.release(0, 'limit')
+    await until('the pause', () => t.status(0, 'storyboard') === 'paused')
+    assert.equal(t.started().length, 2)
+    await until('the third to be tried', () => t.started().includes('video2 storyboard'))
+  } finally {
+    global.setTimeout = real
+    await t.cleanup()
+  }
+})
+
 test('agy, Images and Voice still take one video at a time, and each says so', async () => {
   const models = { research: { provider: 'antigravity', model: 'gemini-test', effort: 'medium' } }
   const ready = { ...READY_FOR_STORYBOARD, storyboard: DONE }
@@ -302,9 +335,9 @@ test('a quit with two runs going leaves both to continue, and the third still qu
   } finally { await t.cleanup() }
 })
 
-test('a chapter leaves its motion kit for later while another video makes the same style again', async () => {
+test('a chapter leaves its motion kit for later while another video’s Style phase for the same style runs or is unfinished', async () => {
   const kit = "window.KIT = (function () {\n  var K = {};\n\n  // ---- a door ----\n  K.door = function (mount) { return mount; };\n\n  return K;\n})();\n"
-  const t = await videos([{ research: DONE, style: DONE }, READY_FOR_CHAPTERS], { style: 'warm', newStyle: true })
+  const t = await videos([{ research: DONE, style: DONE }, { ...READY_FOR_CHAPTERS, style: DONE }], { style: 'warm', newStyle: true })
   try {
     const style = path.join(t.dir, 'storage', 'styles', 'warm')
     fs.mkdirSync(style, { recursive: true })
@@ -316,8 +349,14 @@ test('a chapter leaves its motion kit for later while another video makes the sa
     await until('the style run', () => t.started().includes('video0 style'))
     await t.app.syncKitAfterChapter(video, 'ch00')
     assert.equal(fs.existsSync(path.join(style, 'kit', 'kit.js')), false, 'nothing lands in a style being made')
+    // Stopped halfway, it is still half made.
+    await t.app.stopPhase(idOf(0), 'style')
+    await until('the stop', () => t.status(0, 'style') === 'interrupted')
+    await t.app.syncKitAfterChapter(video, 'ch00')
+    assert.equal(fs.existsSync(path.join(style, 'kit', 'kit.js')), false)
     t.release(0)
-    await until('the style to end', () => t.running().length === 0)
+    await t.app.continuePhase(idOf(0), 'style')
+    await until('the style to end', () => t.project(0).phases.style.status === 'done')
     await t.app.syncKitAfterChapter(video, 'ch00')
     assert.equal(fs.existsSync(path.join(style, 'kit', 'kit.js')), true, 'and it is copied afterwards')
   } finally { await t.cleanup() }
@@ -333,7 +372,7 @@ test('every run is told, and Claude Code is made, to leave the other video’s p
     assert.match(prompt, /hyperframes@/i)
     const args = t.app.claudeTaskArgs({ task: 'animate', prompt, model: 'opus', effort: 'high', storageFolder: t.dir, mcpConfig: 'x', resumeSession: null })
     // What earlier Animate runs really ran.
-    for (const rule of ['Bash(taskkill //F //IM:*)', 'Bash(taskkill //IM:*)', 'Bash(pkill:*)', 'Bash(killall:*)']) assert.ok(args.includes(rule), rule)
+    for (const rule of ['Bash(taskkill //F //IM:*)', 'Bash(taskkill //F //T //IM:*)', 'Bash(taskkill //IM:*)', 'Bash(pkill:*)', 'Bash(killall:*)']) assert.ok(args.includes(rule), rule)
     assert.ok(args.indexOf('Bash(pkill:*)') < args.indexOf('--setting-sources'))
   } finally { await t.cleanup() }
 })

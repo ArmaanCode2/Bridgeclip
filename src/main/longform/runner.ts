@@ -268,7 +268,7 @@ function clearTimer(videoId: string, phaseId: string): boolean {
 function enqueue(video: VideoEntry, project: ProjectFile, def: PhaseDef, mode: QueueEntry['mode'], by: QueueEntry['by']): void {
   if (active.has(keyOf(video.id, def.id)) || queue.some((entry) => entry.videoId === video.id && entry.phaseId === def.id)) return
   clearTimer(video.id, def.id)
-  if (by === 'user' && def.slot === 'claude') planLimited = false
+  if (by === 'user' && usesClaude({ slot: def.slot, mode })) holdForPlan(false)
   queue.push({ videoId: video.id, phaseId: def.id, slot: def.slot, mode, by, queuedAt: new Date().toISOString() })
   logActivity(video, def.id, 'queued', { provider: providerOf(project, def, null), detail: mode === 'continue' ? 'Continue' : null })
   changed()
@@ -310,17 +310,32 @@ const ONE_AT_A_TIME = [
 ]
 
 /**
- * The Claude plan reached its limit: a queued phase would start only to pause at once, so all of them wait
- * until the person starts or continues one. Two runs reach a limit about twice as fast.
+ * The Claude plan reached its limit: a queued phase would start only to pause at once, so those that run on
+ * Claude wait until the person starts or continues one, or an hour has passed. Claude Code gives no reset
+ * time. Two runs reach a limit about twice as fast.
  */
-let planLimited = false
+const PLAN_HOLD_MS = 60 * 60 * 1000
+let planHold: NodeJS.Timeout | null = null
+
+/** Images runs on Claude too, in a slot of its own; BridgeClip renders a chapter without it. */
+const usesClaude = ({ slot, mode }: Pick<QueueEntry, 'slot' | 'mode'>): boolean => (slot === 'claude' || slot === 'images') && mode !== 'render'
+
+function holdForPlan(on: boolean): void {
+  if (planHold) clearTimeout(planHold)
+  planHold = on ? setTimeout(() => {
+    planHold = null
+    changed()
+    pump()
+  }, PLAN_HOLD_MS) : null
+  planHold?.unref?.()
+}
 
 /** Why a queued phase can't have its slot yet, as the page says it; null when it can. */
-function slotWait(entry: Pick<QueueEntry, 'videoId' | 'phaseId' | 'slot'>): string | null {
+function slotWait(entry: Pick<QueueEntry, 'videoId' | 'phaseId' | 'slot' | 'mode'>): string | null {
   if (entry.slot === 'none') return null
+  if (planHold && usesClaude(entry)) return 'Waits: your Claude plan reached its usage limit. BridgeClip tries again within an hour, or sooner when you continue a phase.'
   const running = [...active.values()].filter((run) => run.slot === entry.slot)
   if (entry.slot === 'claude') {
-    if (planLimited) return 'Waits: your Claude plan reached its usage limit. Continue the paused phase after it resets.'
     // A quick render is as heavy as a chapter's own render: Claude phases wait for it.
     if (drafts.size > 0) return 'Waits for the quick render to finish.'
     // One video's phases share its temp folder, motion kit and logs.
@@ -995,7 +1010,7 @@ function afterRedo(video: VideoEntry, defs: PhaseDef[], def: PhaseDef, restarted
 
 async function endPhase(video: VideoEntry, defs: PhaseDef[], def: PhaseDef, task: SkillTask, result: TaskOutcome, startedAt: number): Promise<void> {
   setProgress(video.id, def.id, null)
-  if (result.planLimit) planLimited = true
+  if (result.planLimit) holdForPlan(true)
   // A pause continues by itself no sooner than 5 minutes, and a run of pauses that would loop
   // blocks the phase instead (BUG-090). The saved time and the timer always agree.
   let status: TaskOutcome['status'] = result.status
@@ -1877,6 +1892,7 @@ export function stopLongformForQuit(): void {
   }
   for (const timer of timers.values()) clearTimeout(timer)
   timers.clear()
+  holdForPlan(false)
   for (const run of active.values()) run.abort.abort()
   for (const abort of drafts.values()) abort.abort()
   cancelAgySignIn()

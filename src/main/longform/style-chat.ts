@@ -5,7 +5,7 @@ import { randomUUID } from 'crypto'
 import { cliEnvironment, resolveCli, spawnCli } from '../assistant/cli-process'
 import { createClaudeStreamParser, describeCliFailure } from '../assistant/stream-parsers'
 import { logger, errorSummary } from '../logger'
-import { claudeTaskTools, writeMcpConfigFile } from './claude-task'
+import { END_BY_NAME, claudeTaskTools, writeMcpConfigFile } from './claude-task'
 import { countUntrackedAgyRuns } from './agy-gate'
 import { sendToWindow } from './events'
 import { isWithinDirectory } from '../security'
@@ -439,7 +439,7 @@ async function runClaude(name: string, folder: string, conversation: Conversatio
       '--permission-mode', 'acceptEdits',
       // The style task's tools: no web search or fetch (capture_site and fetch_image are BridgeClip's own).
       '--allowedTools', claudeTaskTools('style').join(','),
-      '--disallowedTools', 'Bash(agy:*)', 'Bash(agy.exe:*)',
+      '--disallowedTools', 'Bash(agy:*)', 'Bash(agy.exe:*)', ...END_BY_NAME,
       '--setting-sources', 'user',
       '--strict-mcp-config',
       '--mcp-config', mcpConfig.path

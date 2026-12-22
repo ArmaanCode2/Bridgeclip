@@ -339,11 +339,15 @@ function announce(style: string): void {
   sendToWindow('longform:styleChat', { type: 'done', style })
 }
 
-/** Another video's Style phase is making this style now: a kit copied in would land halfway through it. */
+/** Another video's Style phase is making this style, or stopped partway: a kit copied in would land halfway through it. */
 function styleBeingMade(name: string): boolean {
-  return runnerSnapshot().running.some((run) => {
+  const running = runnerSnapshot().running.some((run) => {
     if (run.phaseId !== 'style') return false
     try { return tryReadProject(findVideo(run.videoId).folder)?.style === name } catch { return true }
+  })
+  return running || loadRegistry().some((video) => {
+    const project = tryReadProject(video.folder)
+    return project?.newStyle === true && project.style === name && project.phases.style?.status !== 'done'
   })
 }
 

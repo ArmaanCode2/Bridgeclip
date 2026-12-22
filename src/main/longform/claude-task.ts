@@ -57,8 +57,8 @@ export function writeMcpConfigFile(mcpUrl: string, token: string): { path: strin
 }
 
 /** Ending programs by name would end another video's too (OTHER_RUNS in task-common.ts says so in words). Git Bash doubles the slash. */
-const END_BY_NAME = [
-  ...['taskkill', 'taskkill.exe'].flatMap((name) => ['//F //IM', '//IM', '/F /IM', '/IM', '//f //im', '//im', '/f /im', '/im'].map((flags) => `Bash(${name} ${flags}:*)`)),
+export const END_BY_NAME = [
+  ...['taskkill', 'taskkill.exe'].flatMap((name) => ['//F //IM', '//F //T //IM', '//T //F //IM', '//IM', '/F /IM', '/F /T /IM', '/T /F /IM', '/IM', '//f //im', '//im', '/f /im', '/im'].map((flags) => `Bash(${name} ${flags}:*)`)),
   'Bash(pkill:*)', 'Bash(killall:*)'
 ]
 

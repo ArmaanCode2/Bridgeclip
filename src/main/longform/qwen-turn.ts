@@ -45,7 +45,7 @@ export async function whileVoiceChanges<T>(key: string, work: () => Promise<T>):
   }
 }
 
-/** Called each time the lab finishes a job or a voice change ends, so a waiting phase can start. */
+/** Called each time the lab starts or finishes a job, or a voice change ends, so a waiting phase can start or say why it waits. */
 export function onVoiceTurnFree(listener: () => void): () => void {
   listeners.add(listener)
   return () => { listeners.delete(listener) }
