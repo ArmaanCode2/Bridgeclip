@@ -157,6 +157,20 @@ def test_redacts_single_quoted_suffixed_spaced_and_bare_secrets_and_urls():
     ("{:password=>'hunter2xyzQ'}", "hunter2xyzQ"),
     ("[('Authorization', 'Bearer cut off tok123xyz", "tok123xyz"),
     ("id_eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcDEF1234567890", "eyJhbGciOi"),
+    # A numbered name: password2=, API_KEY_2:, token1_secret=, in each way a name is written.
+    ("password2=hunter2xyzQ", "hunter2xyzQ"),
+    ("PASSWORD_2: hunter2xyzQ", "hunter2xyzQ"),
+    ("api_key-02 = 'hunter2 xyzQ'", "xyzQ"),
+    ("openrouter_api_key3=hunter2xyzQ", "hunter2xyzQ"),
+    ("token1_secret=hunter2xyzQ", "hunter2xyzQ"),
+    ("password_hash2=hunter2xyzQ", "hunter2xyzQ"),
+    ("secret_key_2_value=hunter2xyzQ", "hunter2xyzQ"),
+    ("token20261222=Bearer hunter2xyzQ", "hunter2xyzQ"),
+    ('{"password2": "hunter2xyzQ", "n": 3}', "hunter2xyzQ"),
+    ("{'api_key_2': 'hunter2xyzQ'}", "hunter2xyzQ"),
+    ('{\\"token2\\":\\"hunter2xyzQ\\"}', "hunter2xyzQ"),
+    ("[('x-api-key-2', 'hunter2xyzQ')]", "hunter2xyzQ"),
+    ("password=ab&password2=hunter2xyzQ", "hunter2xyzQ"),
 ])
 def test_redacts_the_whole_credential(raw, needle):
     assert needle not in safe_log_text(raw)
@@ -169,6 +183,7 @@ def test_redacts_the_whole_credential(raw, needle):
     "the word 'tokens', 'captions' and 'clips'", "Missing 'api_key', 'model' and 'url' in the request",
     "KeyError: missing keys ['password', 'username']", "Basic H264 encoding failed", "Basic 1080 render",
     "Bearer openRouter key rejected", "Basic 12345678 frames rendered",
+    "password2 is too short", "Missing 'token1' and 'token2' in the request", "tokens2: 120", "h264: 30 fps",
 ])
 def test_ordinary_diagnostics_stay_readable(text):
     assert safe_log_text(text) == text
@@ -207,6 +222,7 @@ def test_an_authorization_line_ends_at_its_line():
     "('token', '" * 9000, "[[" * 50000, "('token','" + "\\'" * 50000, "password=" + "&" * 100000, "token=" + "=\"" * 50000,
     "password=" + "&a" * 50000, "token=" * 17000, "token='" * 14000, "token=\"" * 14000, "token=\\\"" * 12000, "token: " * 14000,
     "token='\\'" * 11000, "token==" * 14000, "Bearer aB" + "a" * 100000, "token" * 20000, "token_key" * 11000,
+    "token1" * 16000, "token_1" * 14000, "token" + "1" * 100000, "token" + "_1" * 50000, "token_key1_2" * 8000, "password2=" * 10000,
 ], ids=lambda text: text[:14])
 def test_long_input_takes_linear_time(nasty):
     start = time.monotonic()

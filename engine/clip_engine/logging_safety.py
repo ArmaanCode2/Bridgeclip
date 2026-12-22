@@ -9,9 +9,11 @@ _URL = re.compile(
     re.IGNORECASE,
 )
 _PATH = re.compile(r"(?<![\w])(?:/[\w. -]+){2,}|[A-Za-z]:\\\S+")
+# Numbered ones too: password2, api_key_2, token1_secret.
 _NAME = (
-    r"(?:authorization|api[_ -]?key|token|password|secret)"
-    r"(?:[_-](?:access|session|key|id|hash|value|secret|token|primary|secondary|master|private|public|auth|bearer|client)){0,3}"
+    r"(?:authorization|api[_ -]?key|token|password|secret)[0-9]{0,8}"
+    r"(?:[_-](?:(?:access|session|key|id|hash|value|secret|token|primary|secondary|master|private|public|auth|bearer|client)[0-9]{0,8}"
+    r"|[0-9]{1,8})){0,3}"
 )
 # A secret's name up to where its value starts: name=, name: or "name": and any scheme before the credential.
 _NAME_BEFORE_VALUE = re.compile(
