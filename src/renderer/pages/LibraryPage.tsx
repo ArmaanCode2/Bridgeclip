@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, Bookmark, Clapperboard, FolderOpen, ListVideo, Pencil, RefreshCw, Search, Sparkles, Trash2 } from 'lucide-react'
 import { getApi } from '../lib/ipc'
+import { openOrTell } from '../lib/open-or-tell'
 import { useDataVersion } from '../store/use-data-version-store'
 import { cn, errorMessage, formatRelativeDate, formatUsd, localFileUrl } from '../lib/utils'
 import { clipFilePath, loadThumbnail } from '../lib/thumbnails'
@@ -256,7 +257,7 @@ export function LibraryPage({ onNavigate, initialRun, initialClipIndex }: { onNa
               icon={<RefreshCw className={cn('h-4 w-4', refreshing && 'animate-spin')} />}
             />
             {outputDirectory && (
-              <Button icon={<FolderOpen className="h-4 w-4" />} onClick={() => getApi().shell.openPath(outputDirectory)}>
+              <Button icon={<FolderOpen className="h-4 w-4" />} onClick={() => openOrTell(() => getApi().shell.openPath(outputDirectory), setError, 'Could not open the output folder.')}>
                 Open folder
               </Button>
             )}

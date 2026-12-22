@@ -11,6 +11,7 @@ import {
 import { chosenProvider, useAssistantStore } from '../../store/use-assistant-store'
 import { useModelStore } from '../../store/use-model-store'
 import { getApi } from '../../lib/ipc'
+import { openOrTell } from '../../lib/open-or-tell'
 import { ProviderLogo } from '../brand/ProviderLogo'
 import { PanelHeader } from '../ui/Panel'
 import { Button } from '../ui/Button'
@@ -151,6 +152,7 @@ function ProviderRow({ id, status, signIn, preferred, model, onPrefer, onModel }
   const store = useAssistantStore()
   const [copied, setCopied] = useState<'install' | 'signIn' | null>(null)
   const [code, setCode] = useState('')
+  const [pageError, setPageError] = useState<string | null>(null)
   const waiting = signIn?.status === 'waiting'
   const copy = async (which: 'install' | 'signIn'): Promise<void> => {
     if (await getApi().assistant.copyCommand(id, which).catch(() => false)) {
@@ -207,10 +209,11 @@ function ProviderRow({ id, status, signIn, preferred, model, onPrefer, onModel }
           <p className="text-xs text-ink-muted">{signIn.message ?? 'Finish signing in in your browser.'}</p>
           <div className="flex flex-wrap gap-2">
             {signIn.url && (
-              <Button size="sm" icon={<ExternalLink className="h-3.5 w-3.5" />} onClick={() => void getApi().assistant.signIn.openPage(id)}>Open sign-in page</Button>
+              <Button size="sm" icon={<ExternalLink className="h-3.5 w-3.5" />} onClick={() => openOrTell(() => getApi().assistant.signIn.openPage(id), setPageError, 'Could not open the page in your browser.')}>Open sign-in page</Button>
             )}
             <Button size="sm" variant="ghost" onClick={() => void store.cancelSignIn(id)}>Cancel</Button>
           </div>
+          {pageError && <p role="alert" className="text-xs text-danger">{pageError}</p>}
           {signIn.acceptsCode && (
             <form
               className="flex items-center gap-2"

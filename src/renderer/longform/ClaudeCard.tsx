@@ -3,6 +3,7 @@ import { ExternalLink, LogIn, RefreshCw } from 'lucide-react'
 import type { AssistantProviderStatus } from '../../shared/assistant'
 import { useAssistantStore } from '../store/use-assistant-store'
 import { getApi } from '../lib/ipc'
+import { openOrTell } from '../lib/open-or-tell'
 import { cn, errorMessage } from '../lib/utils'
 import { ProviderLogo } from '../components/brand/ProviderLogo'
 import { Badge, type Tone } from '../components/ui/Badge'
@@ -99,7 +100,7 @@ export function ClaudeCard(): React.JSX.Element {
           <p className="text-xs text-ink-muted">{signIn.message ?? 'Finish signing in in your browser.'}</p>
           <div className="flex flex-wrap gap-2">
             {signIn.url && (
-              <Button size="sm" icon={<ExternalLink className="h-3.5 w-3.5" />} onClick={() => void getApi().assistant.signIn.openPage('claude')}>Open sign-in page</Button>
+              <Button size="sm" icon={<ExternalLink className="h-3.5 w-3.5" />} onClick={() => openOrTell(() => getApi().assistant.signIn.openPage('claude'), setStartError, 'Could not open the page in your browser.')}>Open sign-in page</Button>
             )}
             <Button size="sm" variant="ghost" onClick={() => void useAssistantStore.getState().cancelSignIn('claude')}>Cancel</Button>
           </div>

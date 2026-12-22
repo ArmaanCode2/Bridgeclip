@@ -115,9 +115,10 @@ async function oneRun(cli: ResolvedCli, context: TaskContext, prompt: string, se
     ], { cwd: context.videoFolder, env: taskEnvironment(cli.pathValue, context) })
     run.child.stdin?.on('error', () => {})
     run.child.stdin?.end()
+    // The end is kept: the result is the last thing agy prints (BUG-062).
     let stdout = ''
     let stderr = ''
-    run.child.stdout?.on('data', (chunk: Buffer) => { if (stdout.length < OUTPUT_LIMIT) stdout += chunk.toString('utf8') })
+    run.child.stdout?.on('data', (chunk: Buffer) => { stdout = (stdout + chunk.toString('utf8')).slice(-OUTPUT_LIMIT) })
     run.child.stderr?.on('data', (chunk: Buffer) => { stderr = (stderr + chunk.toString('utf8')).slice(-STDERR_LIMIT) })
     // Stop waits for this; only the time limit or the quit dialog ends it (BUG-026).
     const { code, ended } = await waitForAgyRun(run, context.agyRunLimitMs)

@@ -8,6 +8,7 @@ import { useApiKeyDrafts } from '../hooks/use-api-key-drafts'
 import { useSettingDraft } from '../hooks/use-setting-draft'
 import { useUnsavedProblems } from '../lib/unsaved-work'
 import { getApi } from '../lib/ipc'
+import { openOrTell } from '../lib/open-or-tell'
 import { cn, errorMessage, isMac } from '../lib/utils'
 import { APP_NAME, APP_VERSION, BRIDGEMIND_URL, ISSUES_URL, LICENSE_NAME, PROVIDER_LINKS, REPO_URL } from '../config/brand'
 import type { ClipSettings, ToolStatus } from '../../preload/index'
@@ -51,6 +52,7 @@ export function SettingsPage({ showUpdates = 0 }: { showUpdates?: number }): Rea
   const [isPackaged, setIsPackaged] = useState(true)
   const [savedAt, setSavedAt] = useState<number | null>(null)
   const [saveError, setSaveError] = useState<string | null>(null)
+  const [aboutError, setAboutError] = useState<string | null>(null)
 
   useEffect(() => {
     getApi().system.isPackaged().then(setIsPackaged).catch(() => {})
@@ -442,7 +444,7 @@ export function SettingsPage({ showUpdates = 0 }: { showUpdates?: number }): Rea
                 <p className="mt-1 text-xs leading-relaxed text-ink-muted">
                   Released under the {LICENSE_NAME} license. Built by{' '}
                   <button
-                    onClick={() => getApi().shell.openPath(BRIDGEMIND_URL)}
+                    onClick={() => openOrTell(() => getApi().shell.openPath(BRIDGEMIND_URL), setAboutError, 'Could not open the page in your browser.')}
                     className="text-ink underline decoration-white/25 underline-offset-2 transition-colors hover:decoration-ink"
                   >
                     BridgeMind
@@ -451,7 +453,7 @@ export function SettingsPage({ showUpdates = 0 }: { showUpdates?: number }): Rea
                 </p>
               </div>
               <div className="flex flex-wrap gap-1.5">
-                <Button size="sm" icon={<Github className="h-3.5 w-3.5" />} onClick={() => getApi().shell.openPath(REPO_URL)}>
+                <Button size="sm" icon={<Github className="h-3.5 w-3.5" />} onClick={() => openOrTell(() => getApi().shell.openPath(REPO_URL), setAboutError, 'Could not open the page in your browser.')}>
                   GitHub
                 </Button>
                 <Button
@@ -466,7 +468,7 @@ export function SettingsPage({ showUpdates = 0 }: { showUpdates?: number }): Rea
                   size="sm"
                   variant="ghost"
                   trailingIcon={<ArrowUpRight className="h-3.5 w-3.5" />}
-                  onClick={() => getApi().shell.openPath(ISSUES_URL)}
+                  onClick={() => openOrTell(() => getApi().shell.openPath(ISSUES_URL), setAboutError, 'Could not open the page in your browser.')}
                 >
                   Report an issue
                 </Button>
@@ -474,12 +476,13 @@ export function SettingsPage({ showUpdates = 0 }: { showUpdates?: number }): Rea
                   size="sm"
                   variant="ghost"
                   icon={<ScrollText className="h-3.5 w-3.5" />}
-                  onClick={() => getApi().diagnostics.openLogFolder()}
+                  onClick={() => openOrTell(() => getApi().diagnostics.openLogFolder(), setAboutError, 'Could not show the logs.')}
                 >
                   Show logs
                 </Button>
               </div>
             </div>
+            {aboutError && <p role="alert" className="mt-2 text-xs text-danger">{aboutError}</p>}
             <UpdatesRow />
             <OutputStorage outputDirectory={outputDirectory} />
           </Section>

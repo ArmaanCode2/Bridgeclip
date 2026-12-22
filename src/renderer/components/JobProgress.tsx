@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { AlertTriangle, Clapperboard, Clock3, Gauge, Github, RotateCcw, ScrollText, StepForward, TextSearch } from 'lucide-react'
 import { formatTimecode, sourceLabel } from '../lib/utils'
 import { getApi } from '../lib/ipc'
+import { openOrTell } from '../lib/open-or-tell'
 import { ISSUES_URL } from '../config/brand'
 import type { Job } from '../store/use-job-store'
 import { Page } from './ui/Page'
@@ -130,6 +131,7 @@ export function JobFailure({ job, onRetry, onContinue, busy, leading }: {
 }): React.JSX.Element {
   const error = job.error || 'The clipping engine stopped without an error message.'
   const structuredError = useMemo(() => inspectJsonValue(error).encoded, [error])
+  const [openError, setOpenError] = useState<string | null>(null)
   return (
     <Page width="focus">
       {leading && <div className="mb-3">{leading}</div>}
@@ -168,13 +170,14 @@ export function JobFailure({ job, onRetry, onContinue, busy, leading }: {
       </p>}
       <div className="mt-5 flex flex-wrap items-center gap-2">
         <RetryActions job={job} onRetry={onRetry} onContinue={onContinue} busy={busy} />
-        <Button icon={<ScrollText className="h-4 w-4" />} onClick={() => getApi().diagnostics.openLogFolder()}>
+        <Button icon={<ScrollText className="h-4 w-4" />} onClick={() => openOrTell(() => getApi().diagnostics.openLogFolder(), setOpenError, 'Could not show the logs.')}>
           Show logs
         </Button>
-        <Button variant="ghost" icon={<Github className="h-4 w-4" />} onClick={() => getApi().shell.openPath(ISSUES_URL)}>
+        <Button variant="ghost" icon={<Github className="h-4 w-4" />} onClick={() => openOrTell(() => getApi().shell.openPath(ISSUES_URL), setOpenError, 'Could not open the page in your browser.')}>
           Report an issue
         </Button>
       </div>
+      {openError && <p role="alert" className="mt-2 text-xs text-danger">{openError}</p>}
     </Page>
   )
 }

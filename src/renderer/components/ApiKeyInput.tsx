@@ -3,6 +3,7 @@ import { ArrowUpRight, Check, Eye, EyeOff, KeyRound } from 'lucide-react'
 import { Field, TextInput } from './ui/Field'
 import { Button } from './ui/Button'
 import { getApi } from '../lib/ipc'
+import { openOrTell } from '../lib/open-or-tell'
 
 interface ApiKeyInputProps {
   label: string
@@ -36,6 +37,7 @@ export function ApiKeyInput({
 }: ApiKeyInputProps): React.JSX.Element {
   const id = useId()
   const [visible, setVisible] = useState(false)
+  const [linkError, setLinkError] = useState<string | null>(null)
   const hasValue = value.trim().length > 0
   // A model card saves its key with its own button; only a field that saves on leaving says so.
   const savesOnLeave = Boolean(onBlur)
@@ -73,7 +75,7 @@ export function ApiKeyInput({
           {getKeyUrl && (
             <button
               type="button"
-              onClick={() => getApi().shell.openPath(getKeyUrl)}
+              onClick={() => openOrTell(() => getApi().shell.openPath(getKeyUrl), setLinkError, 'Could not open the page in your browser.')}
               className="inline-flex items-center gap-0.5 rounded-full px-2 py-1 text-xs text-ink-muted transition-colors hover:bg-accent/10 hover:text-accent"
             >
               Get a key
@@ -115,6 +117,7 @@ export function ApiKeyInput({
         }
       />
       {problem && <p role="alert" className="text-xs text-danger">{problem}</p>}
+      {linkError && <p role="alert" className="text-xs text-danger">{linkError}</p>}
     </Field>
   )
 }

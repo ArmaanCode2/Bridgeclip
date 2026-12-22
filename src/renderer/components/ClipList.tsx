@@ -7,6 +7,7 @@ import { ArrowLeft, Check, ChevronDown, Clapperboard, Download, FolderOpen, List
 import { basename, cn, errorMessage } from '../lib/utils'
 import { getApi } from '../lib/ipc'
 import { clipFilePath } from '../lib/thumbnails'
+import { openOrTell } from '../lib/open-or-tell'
 import type { ApiCosts, ClipArtifact, JobOutput } from '../store/use-job-store'
 import { ClipCard } from './ClipCard'
 import { EditInspector } from './EditInspector'
@@ -371,7 +372,7 @@ function GeneratedClipList({ output, outputDir: runDirectory, leading, onNewClip
             {sourceUrl && <Button iconOnly icon={<Youtube className="h-4 w-4" />} aria-label="Open original video on YouTube" title="Open original video on YouTube"
               onClick={() => { setExportError(null); void getApi().shell.openPath(sourceUrl).catch(() => setExportError('Could not open the original video in your browser.')) }} />}
             {outputDir && (
-              <Button icon={<FolderOpen className="h-3.5 w-3.5" />} onClick={() => getApi().shell.openPath(outputDir)}>
+              <Button icon={<FolderOpen className="h-3.5 w-3.5" />} onClick={() => openOrTell(() => getApi().shell.openPath(outputDir), setExportError, 'Could not open this run’s folder.')}>
                 Open folder
               </Button>
             )}

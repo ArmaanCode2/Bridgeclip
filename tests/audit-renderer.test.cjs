@@ -18,6 +18,10 @@ const bundled = buildSync({
       export { PostsPage } from './src/renderer/pages/PostsPage';
       export { AccountsPage } from './src/renderer/pages/AccountsPage';
       export { SettingsPage } from './src/renderer/pages/SettingsPage';
+      export { ApiKeyInput } from './src/renderer/components/ApiKeyInput';
+      export { JobFailure } from './src/renderer/components/JobProgress';
+      export { ClaudeCard } from './src/renderer/longform/ClaudeCard';
+      export { openOrTell } from './src/renderer/lib/open-or-tell';
       export { SettingsLoadError, UnreadableKeysNotice } from './src/renderer/components/SettingsRecovery';
       export { AutomationAccountChips } from './src/renderer/components/AutomationAccountChips';
       export { PhaseRow, approveBlock } from './src/renderer/longform/PhaseRow';
@@ -185,6 +189,10 @@ test('local-file URLs percent-encode the whole path, so a run file cannot smuggl
 test('clip paths from run files only drop the file:// prefix and are never decoded', () => {
   assert.equal(clipFilePath('file:///clips/run/clip.mp4'), '/clips/run/clip.mp4')
   assert.equal(clipFilePath('/clips/run/clip.mp4'), '/clips/run/clip.mp4')
+  // A Windows path in the standard three-slash form (BUG-062); two slashes is how the engine writes it.
+  assert.equal(clipFilePath('file:///C:/a/b.mp4'), 'C:/a/b.mp4')
+  assert.equal(clipFilePath('file:///d:\\a\\b.mp4'), 'd:\\a\\b.mp4')
+  assert.equal(clipFilePath('file://C:\\a\\100%20.mp4'), 'C:\\a\\100%20.mp4')
   assert.equal(clipFilePath('file:///clips/%2e%2e/secret.mp4'), '/clips/%2e%2e/secret.mp4')
   assert.equal(clipFilePath('https://evil.example/clip.mp4'), 'https://evil.example/clip.mp4')
 })
@@ -968,6 +976,60 @@ test('the Library Jobs button opens the jobs list, not the job last watched (BUG
     assert.equal(useJobStore.getState().focusedJobId, null)
   } finally {
     useJobStore.getState().focusJob(null)
+  }
+})
+
+// BUG-062: these buttons started a call and dropped it, so a failure was only an unhandled rejection.
+test('a button that opens something says so when it doesn’t open', async () => {
+  const { openOrTell } = mod.exports
+  const told = []
+  const settled = () => new Promise((resolve) => setImmediate(resolve))
+  openOrTell(async () => { throw new Error('refused') }, (problem) => told.push(problem), 'Could not open it.')
+  await settled()
+  openOrTell(async () => false, (problem) => told.push(problem), 'It is gone.')
+  await settled()
+  openOrTell(async () => true, (problem) => told.push(problem), 'Never shown.')
+  await settled()
+  assert.deepEqual(told, [null, 'Could not open it.', null, 'It is gone.', null], 'each try clears the last message first')
+})
+
+test('no link, folder or log button leaves a refused call unhandled (BUG-062)', async () => {
+  const { ApiKeyInput, JobFailure, ClaudeCard } = mod.exports
+  const unhandled = []
+  const onUnhandled = (error) => unhandled.push(error.message)
+  const before = { ...window.bridgeclip }
+  const settings = useSettingsStore.getState()
+  const assistant = useAssistantStore.getState()
+  const opened = []
+  const refuse = (name) => (...args) => { opened.push([name, ...args].join(' ')); return Promise.reject(new Error(`${name} refused`)) }
+  Object.assign(window.bridgeclip, { shell: { ...before.shell, openPath: refuse('open') }, diagnostics: { openLogFolder: refuse('logs') }, assistant: { ...before.assistant, signIn: { openPage: refuse('sign-in') } } })
+  process.on('unhandledRejection', onUnhandled)
+  try {
+    useSettingsStore.setState({ loaded: true, outputDirectory: '/clips' })
+    useAssistantStore.setState({ signIn: { claude: { provider: 'claude', status: 'waiting', url: 'https://claude.ai/x', message: null, acceptsCode: false } } })
+    const job = { id: 'j', request: { videoUrl: '/source.mp4' }, status: 'failed', error: 'It broke', errorHint: null }
+    const output = { clips: [], total_clips: 0, source_video_title: 'Run' }
+    const press = (element, labels) => {
+      const { found } = capture(element, (props) => typeof props.onClick === 'function' && labels.includes([props.children].flat().filter((child) => typeof child === 'string').join('').trim()))
+      // Button hands its onClick on to the element inside it: each counts once.
+      const clicks = new Set(found.map((props) => props.onClick))
+      assert.equal(clicks.size, labels.length, labels.join(', '))
+      for (const click of clicks) click()
+    }
+    press(React.createElement(SettingsPage), ['BridgeMind', 'GitHub', 'Report an issue', 'Show logs'])
+    press(React.createElement(ApiKeyInput, { label: 'Key', value: '', onChange() {}, getKeyUrl: 'https://openrouter.ai/keys' }), ['Get a key'])
+    press(React.createElement(JobFailure, { job, onRetry() {} }), ['Show logs', 'Report an issue'])
+    press(React.createElement(ClipList, { output, outputDir: '/clips/run' }), ['Open folder'])
+    press(React.createElement(LibraryPage, { onNavigate() {} }), ['Open folder'])
+    press(React.createElement(ClaudeCard), ['Open sign-in page'])
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    assert.equal(opened.length, 10)
+    assert.deepEqual(unhandled, [])
+  } finally {
+    process.off('unhandledRejection', onUnhandled)
+    Object.assign(window.bridgeclip, { shell: before.shell, diagnostics: before.diagnostics, assistant: before.assistant })
+    useSettingsStore.setState(settings, true)
+    useAssistantStore.setState(assistant, true)
   }
 })
 

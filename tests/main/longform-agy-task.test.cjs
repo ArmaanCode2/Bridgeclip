@@ -45,6 +45,7 @@ if (mode === 'done') {
   fs.mkdirSync(path.join(process.cwd(), 'logs'), { recursive: true })
   fs.writeFileSync(path.join(process.cwd(), 'logs', 'research.json'), JSON.stringify({ status: 'done' }))
 }
+if (fs.existsSync(path.join(__dirname, 'noisy'))) for (let i = 0; i < 50; i++) console.log(JSON.stringify({ progress: i, note: 'x'.repeat(100000) }))
 console.log(JSON.stringify({ conversation_id: '${CONVERSATION}', status: 'SUCCESS', usage: { total_tokens: 1200 } }))
 `)
   if (process.platform === 'win32') fs.writeFileSync(path.join(bin, 'agy.cmd'), '@echo off\r\nnode "%~dp0\\fake-agy.js" %*\r\n')
@@ -127,6 +128,21 @@ test('a research run that finished with a 429 in its transcript is done, and the
     assert.equal(gate().blockedUntil, null)
     assert.deepEqual(reports.map((report) => report.result), ['ok'])
     assert.match(reports[0].detail, /limit/i, 'Activity says agy got past a limit')
+  } finally { cleanup() }
+})
+
+test('a run that prints more than BridgeClip keeps still has its result read from the end (BUG-062)', async () => {
+  const { app, bin, context, reports, cleanup } = agyWorkspace(new Date(Date.now() + 2 * HOUR).toISOString())
+  try {
+    await assertFakeAgy(app, bin)
+    fs.writeFileSync(path.join(bin, 'noisy'), '')
+    const conversations = []
+    const tokens = []
+    const outcome = await app.task.runAgyTask({ ...context, onConversation: (id) => conversations.push(id), onTokens: (count) => tokens.push(count) })
+    assert.equal(outcome.status, 'done')
+    assert.deepEqual(conversations, [CONVERSATION])
+    assert.deepEqual(tokens, [1200])
+    assert.equal(reports.at(-1).result, 'ok')
   } finally { cleanup() }
 })
 
