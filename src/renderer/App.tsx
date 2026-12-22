@@ -34,6 +34,7 @@ import { requestSettingsSection } from './lib/settings-focus'
 import { ChangelogDialog } from './components/Changelog'
 import { SettingsLoadError, UnreadableKeysNotice, type SettingsFileProblem } from './components/SettingsRecovery'
 import { GeminiLimitNotice } from './components/GeminiLimitNotice'
+import { UnsavedSettingsNotice } from './components/UnsavedSettingsNotice'
 import { getApi } from './lib/ipc'
 
 export default function App(): React.JSX.Element {
@@ -135,7 +136,8 @@ export default function App(): React.JSX.Element {
     window.addEventListener('beforeunload', prevent)
     const stop = getApi().editor.onSaveBeforeClose?.(() => {
       void saveAllUnsavedWork().then((saved) => {
-        // Settings text that couldn't be saved may be on a page that isn't open: go where it is explained.
+        // Settings text that couldn't be saved may be on a page that isn't open: go where it is explained. With unsaved
+        // clip edits, or a dialog open, that isn't possible, and UnsavedSettingsNotice explains it here.
         if (!saved && unsavedProblems().length > 0 && !unsavedKinds().includes('editor')) navigateRoot('settings')
         return getApi().editor.closeReady(saved)
       }, () => getApi().editor.closeReady(false)).catch(() => {})
@@ -288,6 +290,7 @@ export default function App(): React.JSX.Element {
         </div>
       )}
       {changelogOpen && <ChangelogDialog onClose={closeChangelog} />}
+      {!(mode === 'clips' && page === 'settings') && <UnsavedSettingsNotice onOpenSettings={() => navigateRoot('settings')} />}
     </>
   )
 }
