@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'crypto'
-import { cpSync, existsSync, lstatSync, readFileSync, readdirSync, renameSync, rmSync, statSync } from 'fs'
-import { basename, join } from 'path'
+import { cpSync, existsSync, lstatSync, readFileSync, readdirSync, renameSync, rmSync, statSync, type Stats } from 'fs'
+import { basename, dirname, join } from 'path'
 import { dialog, type BrowserWindow } from 'electron'
 import { spawnCli } from '../assistant/cli-process'
 import { getEnginePath, resolvePythonPath, runtimeEnvironment } from '../pipeline-runner'
@@ -164,7 +164,9 @@ export async function stageSkillZip(zip: string): Promise<SkillImportReview> {
     stagingId: null, zipName, name: null, description: '', skillMd: '', files: [], licence: null, scripts: [], conflict: null, problems,
     fixes: [], generatedSkillMd: false, nameSource: 'default', leftOut: []
   })
-  const info = statSync(zip)
+  const unreadable = 'The zip can’t be read. It may have been moved or deleted, or another program is using it.'
+  let info: Stats
+  try { info = statSync(zip) } catch { return refused([unreadable]) }
   if (!info.isFile()) return refused(['That isn’t a file.'])
   if (info.size > ZIP_MAX) return refused([`The zip is over ${ZIP_MAX / 1024 / 1024} MB.`])
   clearSkillImportStaging()
@@ -187,7 +189,14 @@ export async function stageSkillZip(zip: string): Promise<SkillImportReview> {
   const skillMd = readFileSync(skillFile, 'utf8').replace(/^\uFEFF/, '')
   const originalName = typeof result.originalName === 'string' ? result.originalName.slice(0, 200) : ''
   const nameSource = NAME_SOURCES.find((source) => source === result.nameSource) ?? 'default'
-  staged.set(id, { dir, name, originalName, nameSource, zipName, sha256: sha256Of(zip), skillMdSha: sha256Of(skillFile) })
+  let sha256: string
+  try {
+    sha256 = sha256Of(zip)
+  } catch {
+    rmSync(dir, { recursive: true, force: true })
+    return refused([unreadable])
+  }
+  staged.set(id, { dir, name, originalName, nameSource, zipName, sha256, skillMdSha: sha256Of(skillFile) })
   // 501: the checker's 500 files, plus a SKILL.md it wrote.
   const files = Array.isArray(result.files)
     ? result.files.filter((entry): entry is { path: string; size: number } => !!entry && typeof (entry as { path?: unknown }).path === 'string' && typeof (entry as { size?: unknown }).size === 'number').slice(0, 501)
@@ -239,6 +248,9 @@ export function installSkillImport(stagingId: unknown, replace: unknown): StyleS
   if (anyStyleChatRunning()) throw new Error('A style chat reply is being written and may be using skills. Install once it has finished.')
   const root = importedSkillsFolder()
   const target = join(root, entry.name)
+  // A link in either place would put the skill somewhere else, such as Claude Code's own skills, or lose the link.
+  if (lstatSync(root, { throwIfNoEntry: false }) && !isWithinDirectory(root, dirname(root))) throw new Error('The skills folder in your storage folder is a link to somewhere else, so nothing was installed. Make it a plain folder, then try again.')
+  if (lstatSync(target, { throwIfNoEntry: false })?.isDirectory() === false) throw new Error(`skills/${entry.name} is a link or a file, not a skill’s folder, so nothing was installed. Move it away, then try again.`)
   // Names starting with "." aren't skill names, so the skills list never shows these two.
   const incoming = join(root, `.${entry.name}.new-${stagingId as string}`)
   const outgoing = join(root, `.${entry.name}.old-${stagingId as string}`)

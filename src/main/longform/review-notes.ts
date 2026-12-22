@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'fs'
+import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'fs'
 import { extname, join } from 'path'
 import { randomUUID } from 'crypto'
 import { dialog, type BrowserWindow } from 'electron'
@@ -157,8 +157,9 @@ function filesFolder(folder: string, chapter: string): string {
 /** `review/notes/` and `review/notes/<chapter>/`, made when missing; refused when either is a link or reaches outside. */
 function ensureFolders(folder: string, chapter: string): string {
   const files = filesFolder(folder, chapter)
-  mkdirSync(files, { recursive: true })
-  for (const dir of [join(folder, 'review', 'notes'), files]) {
+  // Each one checked before anything is made inside it.
+  for (const dir of [join(folder, 'review'), join(folder, 'review', 'notes'), files]) {
+    mkdirSync(dir, { recursive: true })
     if (!lstatSync(dir).isDirectory() || !isWithinDirectory(dir, folder)) throw new Error('The review notes folder is not a plain folder inside the video folder.')
   }
   return files
@@ -493,7 +494,18 @@ export function notesProblem(folder: string, chapter: string): string | null {
 /** Before a fix run edits the file: a copy to go back to (`<chapter>.before-fix.json`). */
 export function backUpNotes(folder: string, chapter: string): void {
   const file = notesPath(folder, chapter)
-  if (existsSync(file)) copyFileSync(file, join(folder, 'review', 'notes', `${chapter}.before-fix.json`))
+  if (!existsSync(file)) return
+  ensureFolders(folder, chapter)
+  const copy = join(folder, 'review', 'notes', `${chapter}.before-fix.json`)
+  if (lstatSync(copy, { throwIfNoEntry: false })?.isFile() === false) throw new Error(`review/notes/${chapter}.before-fix.json is not a plain file. Move it away, then try again.`)
+  // Renamed into place, as every other write here: copying onto it would write into whatever it is linked to.
+  const temp = `${copy}.${randomUUID()}.tmp`
+  try {
+    copyFileSync(file, temp, constants.COPYFILE_EXCL)
+    renameSync(temp, copy)
+  } finally {
+    rmSync(temp, { force: true })
+  }
 }
 
 /** After a fix run: each note it handled records the run; the count of those. A file it left unreadable is left for the person. */

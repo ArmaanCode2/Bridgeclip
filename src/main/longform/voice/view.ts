@@ -1,7 +1,7 @@
 import { readFileSync, statSync } from 'fs'
 import { join } from 'path'
 import { authorizeAudio } from '../../security'
-import { readJson } from '../json-file'
+import { readJson, readPlainText } from '../json-file'
 import { loadLongformSettings } from '../settings'
 import { findVideo } from '../videos'
 import { videoVoice } from '../voices'
@@ -54,11 +54,8 @@ export function narrationView(id: unknown): NarrationView {
   const audioFolders = [folder]
   // The narrator's reference clip may also be read from the shared style library.
   const refFolders = storage ? [folder, join(storage, 'styles')] : audioFolders
-  let script: VoiceScript | null = null
-  try {
-    const file = join(folder, 'script', 'script.md')
-    if (statSync(file).size <= MAX_SCRIPT_BYTES) script = parseScript(readFileSync(file, 'utf8'))
-  } catch { /* no script yet */ }
+  const scriptText = readPlainText(join(folder, 'script', 'script.md'), MAX_SCRIPT_BYTES, folder)
+  const script: VoiceScript | null = scriptText === null ? null : parseScript(scriptText)
 
   const manifest = readManifest(folder)
   const ranges = readJson(join(folder, 'audio', 'paragraphs.json'))

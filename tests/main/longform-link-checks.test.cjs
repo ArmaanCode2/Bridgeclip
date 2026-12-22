@@ -1,0 +1,168 @@
+'use strict'
+// BUG-059: Long-form reads and writes only inside its own folders, also when a task (or anything else) left
+// a link there. Folder links are junctions and the file link is a hard link, which Windows lets anyone make.
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
+const { loadMain, tempDir, fakeElectron } = require('../zernio/support/load-main.cjs')
+
+const VIDEO_ID = '00000000-0000-4000-8000-000000000059'
+const DIR_LINK = process.platform === 'win32' ? 'junction' : 'dir'
+const read = (file) => fs.readFileSync(file, 'utf8')
+
+/** A storage folder with one video and one style, an outside folder, and the modules in one bundle. */
+function workspace() {
+  const { dir, cleanup } = tempDir('bridgeclip-link-checks-')
+  const storage = path.join(dir, 'storage')
+  const video = path.join(storage, 'projects', 'video')
+  const outside = path.join(dir, 'outside')
+  const claude = path.join(dir, 'claude')
+  for (const folder of [path.join(video, 'review', 'notes'), path.join(storage, 'styles'), outside, path.join(claude, 'skills', 'armaan-longform', 'tasks'), path.join(dir, 'userData', 'longform')]) {
+    fs.mkdirSync(folder, { recursive: true })
+  }
+  fs.writeFileSync(path.join(claude, 'skills', 'armaan-longform', 'SKILL.md'), '---\nname: armaan-longform\n---\n')
+  fs.writeFileSync(path.join(claude, 'skills', 'armaan-longform', 'tasks', 'style-chat.md'), '# Task: style-chat\n')
+  const before = { ARMAAN_LONGFORM_ROOT: process.env.ARMAAN_LONGFORM_ROOT, CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR }
+  Object.assign(process.env, { ARMAAN_LONGFORM_ROOT: storage, CLAUDE_CONFIG_DIR: claude })
+  const { electron } = fakeElectron(dir)
+  electron.app.getVersion = () => '0.1.19'
+  /** What the engine's zip checker does: unpack a good skill, without Python. */
+  const unpack = (_cli, args) => {
+    const out = args[args.length - 1]
+    fs.mkdirSync(out, { recursive: true })
+    fs.writeFileSync(path.join(out, 'SKILL.md'), '---\nname: brand-colors\ndescription: Picks colours\n---\n# New\n')
+    unpack.after?.()
+    const answer = Buffer.from(JSON.stringify({ ok: true, name: 'brand-colors', originalName: 'brand-colors', nameSource: 'skillmd', files: [] }))
+    return { child: { stdin: { end: () => {} }, stdout: { on: (_event, listener) => listener(answer) } }, exited: Promise.resolve({ code: 0, signal: null }), stop: () => {} }
+  }
+  const app = loadMain(`
+    export * as notes from './src/main/longform/review-notes'
+    export * as videos from './src/main/longform/videos'
+    export * as voice from './src/main/longform/voice/view'
+    export * as chat from './src/main/longform/style-chat'
+    export * as skills from './src/main/longform/skill-import'
+  `, { electron, '../assistant/cli-process': { spawnCli: unpack, resolveCli: async () => null, resolveCliNow: () => null, cliEnvironment: () => ({}), runCliCommand: async () => ({ code: 1, stdout: '', stderr: '' }) } })
+  fs.writeFileSync(path.join(dir, 'userData', 'longform', 'videos.json'), JSON.stringify([{ id: VIDEO_ID, folder: video, title: 'Test', createdAt: '2026-12-01T00:00:00.000Z' }]))
+  return {
+    app, dir, storage, video, outside, unpack,
+    cleanup: () => {
+      for (const [key, value] of Object.entries(before)) {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
+      cleanup()
+    }
+  }
+}
+
+test('the notes copy made before a fix run never writes into a file linked in its place', () => {
+  const { app, video, outside, cleanup } = workspace()
+  try {
+    const notes = path.join(video, 'review', 'notes')
+    const copy = path.join(notes, 'ch01.before-fix.json')
+    fs.writeFileSync(path.join(notes, 'ch01.json'), '["the notes"]')
+    fs.writeFileSync(path.join(outside, 'theirs.txt'), 'KEEP ME')
+    fs.linkSync(path.join(outside, 'theirs.txt'), copy)
+    app.notes.backUpNotes(video, 'ch01')
+    assert.equal(read(path.join(outside, 'theirs.txt')), 'KEEP ME')
+    assert.equal(read(copy), '["the notes"]')
+    // Again, over its own copy; and nothing half-written stays behind.
+    fs.writeFileSync(path.join(notes, 'ch01.json'), '["later notes"]')
+    app.notes.backUpNotes(video, 'ch01')
+    assert.equal(read(copy), '["later notes"]')
+    assert.deepEqual(fs.readdirSync(notes).filter((name) => name.endsWith('.tmp')), [])
+  } finally { cleanup() }
+})
+
+test('the notes copy is refused, in words, when the notes folder or the copy is a link to somewhere else', () => {
+  const { app, video, outside, cleanup } = workspace()
+  try {
+    const notes = path.join(video, 'review', 'notes')
+    fs.writeFileSync(path.join(notes, 'ch01.json'), '["the notes"]')
+    fs.symlinkSync(outside, path.join(notes, 'ch01.before-fix.json'), DIR_LINK)
+    assert.throws(() => app.notes.backUpNotes(video, 'ch01'), /ch01\.before-fix\.json is not a plain file/)
+    fs.rmSync(notes, { recursive: true })
+    fs.writeFileSync(path.join(outside, 'ch01.json'), '["theirs"]')
+    fs.symlinkSync(outside, notes, DIR_LINK)
+    assert.throws(() => app.notes.backUpNotes(video, 'ch01'), /not a plain folder inside the video folder/)
+    assert.deepEqual(fs.readdirSync(outside), ['ch01.json'])
+  } finally { cleanup() }
+})
+
+test('a script reached through a linked folder is not read as the video’s own', () => {
+  const { app, video, outside, cleanup } = workspace()
+  try {
+    const script = '# Title\n\n## Somewhere else\n\n<!-- p01 -->\nSome words.\n'
+    fs.mkdirSync(path.join(video, 'script'))
+    fs.writeFileSync(path.join(video, 'script', 'script.md'), script)
+    assert.ok(app.videos.phaseInputs(video).chapters.length > 0, 'its own script gives the chapters')
+    assert.ok(app.voice.narrationView(VIDEO_ID).paragraphs.length > 0)
+    fs.rmSync(path.join(video, 'script'), { recursive: true })
+    fs.writeFileSync(path.join(outside, 'script.md'), script)
+    fs.symlinkSync(outside, path.join(video, 'script'), DIR_LINK)
+    assert.equal(app.videos.phaseInputs(video).chapters, null)
+    assert.equal(app.voice.narrationView(VIDEO_ID).paragraphs.length, 0)
+  } finally { cleanup() }
+})
+
+test('a style whose .chat folder is a link saves nothing through it and says so', () => {
+  const { app, storage, outside, cleanup } = workspace()
+  try {
+    app.chat.createStyle('one', 'One')
+    const chat = path.join(storage, 'styles', 'one', '.chat')
+    fs.rmSync(chat, { recursive: true })
+    fs.writeFileSync(path.join(outside, 'conversation.json'), '{"messages":[]}')
+    fs.symlinkSync(outside, chat, DIR_LINK)
+    assert.match(app.chat.styleChatView('one').notice, /\.chat folder is a link/)
+    assert.throws(() => app.chat.setStyleSkills('one', []), /\.chat folder is a link/)
+    assert.throws(() => app.chat.sendStyleMessage('one', { text: 'Hello', model: 'sonnet', effort: 'high' }), /\.chat folder is a link/)
+    assert.deepEqual(fs.readdirSync(outside), ['conversation.json'])
+    assert.equal(read(path.join(outside, 'conversation.json')), '{"messages":[]}')
+    // With the link gone it works again.
+    fs.unlinkSync(chat)
+    app.chat.setStyleSkills('one', [])
+    assert.ok(fs.lstatSync(path.join(chat, 'conversation.json')).isFile())
+  } finally { cleanup() }
+})
+
+test('a zip that is gone is refused with a reason, before or while it is checked', async () => {
+  const { app, dir, unpack, cleanup } = workspace()
+  try {
+    const gone = await app.skills.stageSkillZip(path.join(dir, 'nonexistent.zip'))
+    assert.equal(gone.stagingId, null)
+    assert.equal(gone.zipName, 'nonexistent.zip')
+    assert.match(gone.problems.join(' '), /can’t be read/)
+    const zip = path.join(dir, 'brand.zip')
+    fs.writeFileSync(zip, 'zip')
+    unpack.after = () => fs.rmSync(zip)
+    const later = await app.skills.stageSkillZip(zip)
+    assert.equal(later.stagingId, null)
+    assert.match(later.problems.join(' '), /can’t be read/)
+    assert.deepEqual(fs.readdirSync(path.join(dir, 'userData', 'longform', 'skill-import')), [])
+  } finally { cleanup() }
+})
+
+test('installing a skill never replaces a link or goes through a linked skills folder', async () => {
+  const { app, dir, storage, outside, cleanup } = workspace()
+  try {
+    const zip = path.join(dir, 'brand.zip')
+    fs.writeFileSync(zip, 'zip')
+    const skills = path.join(storage, 'skills')
+    fs.writeFileSync(path.join(outside, 'SKILL.md'), 'theirs')
+    fs.mkdirSync(skills)
+    fs.symlinkSync(outside, path.join(skills, 'brand-colors'), DIR_LINK)
+    let review = await app.skills.stageSkillZip(zip)
+    assert.throws(() => app.skills.installSkillImport(review.stagingId, true), /skills\/brand-colors is a link/)
+    assert.ok(fs.lstatSync(path.join(skills, 'brand-colors')).isSymbolicLink(), 'the person’s link stays')
+    fs.rmSync(skills, { recursive: true })
+    fs.symlinkSync(outside, skills, DIR_LINK)
+    assert.throws(() => app.skills.installSkillImport(review.stagingId, true), /skills folder .* is a link/)
+    assert.deepEqual(fs.readdirSync(outside), ['SKILL.md'])
+    assert.equal(read(path.join(outside, 'SKILL.md')), 'theirs')
+    // A plain folder installs as before, with the same review.
+    fs.unlinkSync(skills)
+    app.skills.installSkillImport(review.stagingId, false)
+    assert.match(read(path.join(skills, 'brand-colors', 'SKILL.md')), /# New/)
+  } finally { cleanup() }
+})

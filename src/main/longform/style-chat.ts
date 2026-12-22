@@ -8,6 +8,7 @@ import { logger, errorSummary } from '../logger'
 import { claudeTaskTools, writeMcpConfigFile } from './claude-task'
 import { countUntrackedAgyRuns } from './agy-gate'
 import { sendToWindow } from './events'
+import { isWithinDirectory } from '../security'
 import { readJson, writeJsonAtomic, writeJsonAtomicAsync } from './json-file'
 import { openStyleTools } from './mcp-tools'
 import { loadLongformSettings, longformDataFolder } from './settings'
@@ -64,6 +65,23 @@ const turns = new Map<string, Turn>()
 
 const conversationPath = (folder: string): string => join(folder, '.chat', 'conversation.json')
 
+/** Why nothing may be saved in the style's .chat folder: it is a link, or no folder at all (BUG-059). Null when it is fine or not there yet. */
+function chatFolderProblem(folder: string): string | null {
+  const chat = join(folder, '.chat')
+  const info = lstatSync(chat, { throwIfNoEntry: false })
+  if (!info || (info.isDirectory() && isWithinDirectory(chat, folder))) return null
+  return 'This style’s .chat folder is a link or a file, not a folder of its own, so BridgeClip saves no chat there. Move it away, then try again.'
+}
+
+/** The style's .chat folder, made when missing; an error when saving there would write somewhere else. */
+function ownChatFolder(folder: string): string {
+  const problem = chatFolderProblem(folder)
+  if (problem) throw new Error(problem)
+  const chat = join(folder, '.chat')
+  mkdirSync(chat, { recursive: true })
+  return chat
+}
+
 function checkedModel(raw: unknown): string {
   if (typeof raw !== 'string' || !((CLAUDE_MODEL_ALIASES as readonly string[]).includes(raw) || MODEL_NAME.test(raw))) throw new Error('Choose a Claude model.')
   return raw
@@ -103,6 +121,8 @@ function checkedMessage(raw: unknown): StyleChatMessage | null {
  * parsed is never taken for an empty chat. The next change keeps it aside (keepDamagedChat).
  */
 function conversationProblem(folder: string, raw: unknown): string | null {
+  const linked = chatFolderProblem(folder)
+  if (linked) return linked
   const record = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : null
   if (record && (record.messages === undefined || Array.isArray(record.messages))) return null
   try {
@@ -116,7 +136,7 @@ function conversationProblem(folder: string, raw: unknown): string | null {
 /** Before a chat that couldn't be read is replaced: keep the old file aside, or refuse (BUG-099). */
 function keepDamagedChat(folder: string, conversation: Conversation): void {
   if (!conversation.problem) return
-  const aside = join(folder, '.chat', `conversation.damaged-${new Date().toISOString().replace(/[:.]/g, '-')}.json`)
+  const aside = join(ownChatFolder(folder), `conversation.damaged-${new Date().toISOString().replace(/[:.]/g, '-')}.json`)
   try {
     renameSync(conversationPath(folder), aside)
   } catch (error) {
@@ -149,7 +169,7 @@ function conversationFile(conversation: Conversation): Record<string, unknown> {
 }
 
 function saveConversation(folder: string, conversation: Conversation): void {
-  mkdirSync(join(folder, '.chat'), { recursive: true })
+  ownChatFolder(folder)
   writeJsonAtomic(conversationPath(folder), conversationFile(conversation))
 }
 
@@ -163,7 +183,7 @@ const saving = new Map<string, Promise<void>>()
 function saveConversationSoon(folder: string, conversation: Conversation): Promise<void> {
   const snapshot = conversationFile(conversation)
   const next = (saving.get(folder) ?? Promise.resolve()).catch(() => {}).then(async () => {
-    mkdirSync(join(folder, '.chat'), { recursive: true })
+    ownChatFolder(folder)
     await writeJsonAtomicAsync(conversationPath(folder), snapshot)
   })
   saving.set(folder, next)
@@ -342,7 +362,7 @@ function skillsLine(conversation: Conversation, notes: SkillNotes): string | nul
 
 /** A fresh copy of each ticked imported skill in .chat/skills/, so edits the chat makes never stick. */
 function syncChatSkills(folder: string, ticked: string[]): void {
-  const target = join(folder, '.chat', 'skills')
+  const target = join(ownChatFolder(folder), 'skills')
   rmSync(target, { recursive: true, force: true })
   // A name Claude Code also has is Claude Code's: no imported copy for it.
   const usable = new Set(usableImported().map((skill) => skill.name))

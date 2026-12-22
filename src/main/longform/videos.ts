@@ -1,9 +1,9 @@
-import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'fs'
+import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'fs'
 import { isDeepStrictEqual } from 'util'
 import { basename, isAbsolute, join, relative, sep } from 'path'
 import { randomUUID } from 'crypto'
 import { shell } from 'electron'
-import { readJson, writeJsonAtomic, writeJsonAtomicAsync } from './json-file'
+import { readJson, readPlainText, writeJsonAtomic, writeJsonAtomicAsync } from './json-file'
 import { checkedChoice, loadLongformSettings, longformDataFolder } from './settings'
 import { shortsSkillProblem, skillInfo } from './skill'
 import { sendToWindow } from './events'
@@ -239,10 +239,8 @@ export function updateProject(video: VideoEntry, change: (project: ProjectFile) 
 export function phaseInputs(folder: string): PhaseInputs {
   let chapters = chaptersFromJson(readJson(join(folder, 'video', 'chapters.json')))
   if (!chapters) {
-    try {
-      const script = join(folder, 'script', 'script.md')
-      if (statSync(script).size <= MAX_SCRIPT_BYTES) chapters = chaptersFromScript(readFileSync(script, 'utf8'))
-    } catch { /* no script yet */ }
+    const script = readPlainText(join(folder, 'script', 'script.md'), MAX_SCRIPT_BYTES, folder)
+    if (script !== null) chapters = chaptersFromScript(script)
   }
   let files: { storyboard: unknown; assets: unknown; manifest: unknown } | null = null
   return {

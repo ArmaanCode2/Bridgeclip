@@ -9,16 +9,24 @@ import { isWithinDirectory } from '../security'
  */
 
 /**
- * The parsed file, or null when it is missing, too big, not a plain file or not JSON. With `within`,
- * also null unless the file's real path is inside that folder (a linked parent folder is refused).
+ * The file's text, or null when it is missing, too big or not a plain file. With `within`, also null
+ * unless the file's real path is inside that folder (a linked parent folder is refused).
  */
-export function readJson(path: string, maxBytes = 4 * 1024 * 1024, within?: string): unknown {
+export function readPlainText(path: string, maxBytes: number, within?: string): string | null {
   try {
     if (within && !isWithinDirectory(path, within)) return null
     const info = lstatSync(path)
-    if (!info.isFile() || info.size > maxBytes) return null
+    return info.isFile() && info.size <= maxBytes ? readFileSync(path, 'utf8') : null
+  } catch {
+    return null
+  }
+}
+
+/** The parsed file, or null when readPlainText has nothing to give or it isn't JSON. */
+export function readJson(path: string, maxBytes = 4 * 1024 * 1024, within?: string): unknown {
+  try {
     // \s also matches a byte-order mark, which JSON.parse refuses.
-    return JSON.parse(readFileSync(path, 'utf8').replace(/^\s+/, ''))
+    return JSON.parse((readPlainText(path, maxBytes, within) ?? '').replace(/^\s+/, ''))
   } catch {
     return null
   }

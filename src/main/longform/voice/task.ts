@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'crypto'
 import { constants, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'fs'
 import { copyFile } from 'fs/promises'
 import { basename, isAbsolute, join, resolve } from 'path'
+import { isWithinDirectory } from '../../security'
 import { readJson, writeJsonAtomic, writeJsonAtomicAsync } from '../json-file'
 import { loadLongformSettings } from '../settings'
 import { checkQwen } from '../qwen'
@@ -180,6 +181,7 @@ export async function runVoiceTask(context: TaskContext, onProgress: (progress: 
     const style = record(record(readJson(join(folder, 'style', 'style.json'))).voice)
     const scriptFile = join(folder, 'script', 'script.md')
     if (!existsSync(scriptFile)) return blocked('The script is missing (script/script.md). Finish the Script phase first.')
+    if (!isWithinDirectory(scriptFile, folder)) return blocked('script/script.md is reached through a link to outside the video folder. Put the file itself there, then try again.')
     const script: VoiceScript = parseScript(readFileSync(scriptFile, 'utf8'))
     for (const skipped of script.skipped) report.notes.push(`Left out of the narration: ${skipped}.`)
     if (!script.paragraphs.length) return blocked('The script has no narration paragraphs (<!-- p01 --> markers).')
