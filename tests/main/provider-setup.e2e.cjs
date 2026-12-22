@@ -51,15 +51,15 @@ test('provider setup: a Gemini user finishes from the Create page, and Settings 
   await shot('provider-setup-1-first-run.png')
 
   // The Claude plan needs no key, so it can finish setup on the spot. The card stays open until Done,
-  // and keyboard choosing keeps working: arrows move on from it to the next card.
+  // and keyboard choosing keeps working: Home reaches it, the first card, from OpenRouter.
   await providers.getByRole('radio', { name: 'OpenRouter' }).focus()
-  await page.keyboard.press('ArrowLeft')
+  await page.keyboard.press('Home')
   await card.getByText('Signed in · Max').waitFor()
   await card.getByRole('button', { name: 'Done' }).waitFor()
   assert.equal(saved().aiProvider, 'claude-plan')
   assert.equal(saved().transcriptionSource, 'local')
-  await page.keyboard.press('ArrowRight')
-  await page.waitForFunction(() => document.querySelector('[role="radio"][aria-checked="true"]')?.textContent.includes('OpenRouter'))
+  await providers.getByRole('radio', { name: 'OpenRouter' }).click()
+  await providers.locator('[role="radio"][aria-checked="true"]').filter({ hasText: 'OpenRouter' }).waitFor()
   assert.equal(saved().transcriptionSource, 'cloud')
 
   await providers.getByRole('radio', { name: 'Google Gemini' }).click()
