@@ -39,6 +39,8 @@ BUILTIN_MODELS = (
     "large", "large-v1", "large-v2", "large-v3", "turbo", "large-v3-turbo",
 )
 DEFAULT_MODEL = "small"
+# Two names for one model: the app lists the second.
+MODEL_ALIASES = {"large": "large-v3", "large-v3-turbo": "turbo"}
 
 MAX_SERVER_AUDIO_BYTES = 64 * 1024 * 1024
 MAX_SERVER_RESPONSE_BYTES = 8 * 1024 * 1024
@@ -69,6 +71,17 @@ class LocalWhisperError(Exception):
         super().__init__(message)
         self.reason = reason
 
+
+def _load_pins() -> Any:
+    """whisper_pins.py from this folder, by path: the desktop app runs this file outside the engine package."""
+    path = Path(__file__).with_name("whisper_pins.py")
+    spec = importlib.util.spec_from_file_location("bridgeclip_whisper_pins", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+PINS = _load_pins()
 
 _dll_directories: list[Any] = []
 
@@ -184,6 +197,35 @@ def _read_wav(path: str) -> Any:
     return np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
 
 
+def installed_model(name: str) -> Optional[str]:
+    """The folder of the installed faster-whisper copy of a listed model, or None. Never goes online.
+
+    That is the pinned copy; when it is missing or its download never finished, the cache's "main", which an
+    earlier version of the app installed, or any other whole copy. A copy with a file missing doesn't count:
+    faster-whisper would fetch some of them itself. Settings lists models by the same files (whisper-models.ts).
+    """
+    from huggingface_hub import constants
+
+    listed = MODEL_ALIASES.get(name, name)
+    pin = PINS.PINS[listed]
+    repo = os.path.join(constants.HF_HUB_CACHE, "models--" + PINS.REPOS[listed].replace("/", "--"))
+    try:
+        copies = sorted(os.listdir(os.path.join(repo, "snapshots")))
+    except OSError:
+        return None
+    try:
+        main = Path(repo, "refs", "main").read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        main = ""
+    for revision in dict.fromkeys([pin["revision"], main, *copies]):
+        folder = os.path.join(repo, "snapshots", revision)
+        if revision in copies and all(
+                glob.glob(os.path.join(glob.escape(folder), "vocabulary.*")) if file.startswith("vocabulary.")
+                else os.path.isfile(os.path.join(folder, file)) for file in pin["files"]):
+            return folder
+    return None
+
+
 def _load_model(backend: str, name: str, progress: Optional[Callable[[str], None]], use_cuda: bool) -> Any:
     key = (backend, name, use_cuda)
     with _lock:
@@ -191,14 +233,23 @@ def _load_model(backend: str, name: str, progress: Optional[Callable[[str], None
         if cached is not None:
             return cached
         if progress:
-            progress(f"Loading Whisper {name} (the first run downloads the model)...")
+            # Only openai-whisper fetches a missing model by itself.
+            progress(f"Loading Whisper {name}..." if backend == "faster-whisper"
+                     else f"Loading Whisper {name} (the first run downloads the model)...")
         try:
             if backend == "faster-whisper":
                 from faster_whisper import WhisperModel
-                # faster-whisper names the turbo model in full.
-                model_id = "large-v3-turbo" if name == "turbo" else name
-                model = WhisperModel(model_id, device="cuda" if use_cuda else "cpu",
-                                     compute_type="float16" if use_cuda else "int8")
+                options = {"device": "cuda" if use_cuda else "cpu", "compute_type": "float16" if use_cuda else "int8"}
+                if MODEL_ALIASES.get(name, name) in PINS.REPOS:
+                    # A folder, not a name: given a name, faster-whisper asks Hugging Face for the newest
+                    # version, which nobody checked, and makes it the installed one (BUG-044).
+                    folder = installed_model(name)
+                    if folder is None:
+                        raise LocalWhisperError("Whisper model is not installed. Install it in Settings", "local_whisper_model")
+                    model = WhisperModel(folder, **options)
+                else:
+                    # The app doesn't offer the oldest large models; a copy already on this computer still works.
+                    model = WhisperModel(name, local_files_only=True, **options)
             else:
                 import whisper
                 model = whisper.load_model(name, device="cuda" if use_cuda else "cpu")

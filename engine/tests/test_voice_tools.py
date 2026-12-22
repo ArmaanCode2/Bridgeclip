@@ -6,6 +6,11 @@ skipped such words as "only symbols". Both now say what happened: the paragraph 
 its words were not matched. English lines, and lines in accented Latin letters, are scored as before.
 """
 
+import sys
+from types import SimpleNamespace
+
+import pytest
+
 from longform import voice_tools
 
 HINDI = "नमस्ते दुनिया"  # "namaste duniya"
@@ -177,3 +182,32 @@ def test_read_wav_rejects_bad_headers_tiny_resample_and_resamples_in_blocks(tmp_
     for bad_rate in (1, True, float("nan")):
         with pytest.raises(SystemExit):
             voice_tools.read_wav(str(p_alias), rate=bad_rate)
+
+
+def test_voice_checks_load_the_same_installed_copy_as_clip_jobs(tmp_path, monkeypatch, capsys):
+    """BUG-044: loading by name followed the cache's "main", and could fetch a missing tokenizer."""
+    constants = pytest.importorskip("huggingface_hub.constants")
+    monkeypatch.setattr(constants, "HF_HUB_CACHE", str(tmp_path))
+    loaded = []
+
+    class FakeWhisperModel:
+        def __init__(self, model, **options):
+            loaded.append((model, options))
+
+    monkeypatch.setitem(sys.modules, "faster_whisper", SimpleNamespace(WhisperModel=FakeWhisperModel))
+    from clip_engine.services import local_whisper
+    pin = local_whisper.PINS.PINS["small.en"]
+    repo = tmp_path / "models--Systran--faster-whisper-small.en"
+    for revision in (pin["revision"], "f" * 40):
+        (repo / "snapshots" / revision).mkdir(parents=True)
+        for file in pin["files"]:
+            (repo / "snapshots" / revision / file).write_bytes(b"x")
+    (repo / "refs").mkdir()
+    (repo / "refs" / "main").write_text("f" * 40)
+
+    voice_tools.load_model("small.en", 2)
+    assert loaded == [(str(repo / "snapshots" / pin["revision"]), {"device": "cpu", "compute_type": "int8", "cpu_threads": 2})]
+    with pytest.raises(SystemExit):
+        voice_tools.load_model("tiny")
+    assert "Whisper tiny is not in the local model cache" in capsys.readouterr().out
+    assert len(loaded) == 1

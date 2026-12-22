@@ -52,7 +52,7 @@ function hubModel(hub, folder, { bytes = 1000, withModel = true } = {}) {
   writeBytes(path.join(root, 'blobs', 'sha-config'), 10)
   const snapshot = path.join(root, 'snapshots', 'rev1')
   fs.mkdirSync(snapshot, { recursive: true })
-  fs.writeFileSync(path.join(snapshot, 'config.json'), '{}')
+  for (const file of ['config.json', 'tokenizer.json', 'vocabulary.txt', 'preprocessor_config.json']) fs.writeFileSync(path.join(snapshot, file), '{}')
   if (withModel) {
     const link = path.join(snapshot, 'model.bin')
     if (!trySymlink(path.join('..', '..', 'blobs', 'sha-model'), link, 'file')) fs.copyFileSync(path.join(root, 'blobs', 'sha-model'), link)
@@ -200,8 +200,36 @@ test('without symlinks (Windows default) the snapshot holds real files and those
     const root = path.join(l.hub, 'models--Systran--faster-whisper-small')
     writeBytes(path.join(root, 'snapshots', 'rev1', 'model.bin'), 800)
     writeBytes(path.join(root, 'snapshots', 'rev1', 'tokenizer.json'), 50)
+    writeBytes(path.join(root, 'snapshots', 'rev1', 'config.json'), 7)
+    writeBytes(path.join(root, 'snapshots', 'rev1', 'vocabulary.txt'), 3)
     const small = byName(await list(l)).small
-    assert.deepEqual([small.installed, small.sizeOnDisk], [true, 850])
+    assert.deepEqual([small.installed, small.sizeOnDisk], [true, 860])
+  } finally { l.cleanup() }
+})
+
+// BUG-044: a job loads only a whole copy, so Settings must not call anything less installed.
+test('a faster-whisper copy with a file missing is an unfinished download, as it is for the engine', async () => {
+  for (const [folder, name, missing] of [
+    ['models--Systran--faster-whisper-small', 'small', 'tokenizer.json'], ['models--Systran--faster-whisper-small', 'small', 'config.json'],
+    ['models--Systran--faster-whisper-small', 'small', 'vocabulary.txt'], ['models--Systran--faster-whisper-large-v3', 'large-v3', 'preprocessor_config.json'],
+    ['models--mobiuslabsgmbh--faster-whisper-large-v3-turbo', 'turbo', 'preprocessor_config.json']
+  ]) {
+    const l = layout()
+    try {
+      const bytes = hubModel(l.hub, folder)
+      assert.equal(byName(await list(l))[name].installed, true)
+      fs.rmSync(path.join(l.hub, folder, 'snapshots', 'rev1', missing))
+      const entry = byName(await list(l))[name]
+      assert.deepEqual([entry.installed, entry.partial?.bytes], [false, bytes], `${name} without ${missing}`)
+      assert.equal((await del(l, { name, backend: 'faster-whisper', partial: true })).ok, true, 'and Settings can remove it')
+    } finally { l.cleanup() }
+  }
+  // The smaller models never had this file.
+  const l = layout()
+  try {
+    hubModel(l.hub, 'models--Systran--faster-whisper-small')
+    fs.rmSync(path.join(l.hub, 'models--Systran--faster-whisper-small', 'snapshots', 'rev1', 'preprocessor_config.json'))
+    assert.equal(byName(await list(l)).small.installed, true)
   } finally { l.cleanup() }
 })
 
@@ -652,7 +680,7 @@ test('fake fs: a normal Hugging Face folder is removed recursively, only after i
     [hubDir]: { kind: 'dir' }, [folder]: { kind: 'dir' },
     [path.join(folder, 'blobs')]: { kind: 'dir' }, [path.join(folder, 'blobs', 'sha')]: { kind: 'file', size: 900 },
     [path.join(folder, 'snapshots')]: { kind: 'dir' }, [path.join(folder, 'snapshots', 'r1')]: { kind: 'dir' },
-    [path.join(folder, 'snapshots', 'r1', 'model.bin')]: { kind: 'link' }
+    ...Object.fromEntries(['model.bin', 'config.json', 'tokenizer.json', 'vocabulary.txt'].map((file) => [path.join(folder, 'snapshots', 'r1', file), { kind: 'link' }]))
   })
   assert.deepEqual(await deleteWhisperModel({ name: 'small', backend: 'faster-whisper' }, fakeDeps(memory)), { ok: true, freedBytes: 900 })
   assert.deepEqual(memory.rmCalls, [{ path: folder, recursive: true, force: false }])

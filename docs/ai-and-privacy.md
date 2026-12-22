@@ -12,7 +12,7 @@ BridgeClip renders on your computer and calls providers directly with your keys.
 | Planning with Gemini or an OpenAI-compatible endpoint | Transcript text, plus sampled frames for visual-only planning and AI framing checks when the model can read images | Google Gemini, or the endpoint you entered |
 | Planning with the Google plan | Transcript text only (agy reads no images) | Google, through the Antigravity CLI on your computer and under your Google plan's terms |
 | Planning with the Claude plan | Transcript text, plus sampled frames for visual-only planning, AI framing checks and the review when **Read images** is on | Anthropic, through Claude Code on your computer and under your plan's terms |
-| Local transcription | Nothing. Whisper runs on your computer. The first run downloads the model you chose (Hugging Face for faster-whisper, OpenAI's model host for openai-whisper) | None. With a Whisper server, audio goes only to the server URL you entered |
+| Local transcription | Nothing. Whisper runs on your computer. Installing a model in Settings downloads it (Hugging Face for faster-whisper, OpenAI's model host for openai-whisper) | None. With a Whisper server, audio goes only to the server URL you entered |
 | Visual-only planning or enabled AI framing checks | Sampled source frames | OpenRouter |
 | Jev review | Bounded transcript excerpts, titles and diagnostic text | TypeSafe Jev through OpenRouter, or your Gemini, OpenAI-compatible or Claude plan model |
 | Optional source research | Public video title, description and channel | OpenRouter web search and brief generation |

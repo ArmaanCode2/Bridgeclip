@@ -108,7 +108,18 @@ async function safeRealpath(fs: WhisperFs, path: string): Promise<string | null>
   }
 }
 
-/** A faster-whisper download is usable once a snapshot has its model.bin (a file, or a link into blobs/). */
+/**
+ * Whether a snapshot (files, or links into blobs/) has every file faster-whisper reads. Without one a job
+ * won't load it: the engine looks for the same files (installed_model in local_whisper.py, BUG-044).
+ */
+function usableSnapshot(folder: string, files: string[]): boolean {
+  const needed = ['config.json', 'model.bin', 'tokenizer.json']
+  // The two models with 128 mel bands say so in this file.
+  if (/faster-whisper-large-v3(-turbo)?$/.test(folder)) needed.push('preprocessor_config.json')
+  return needed.every((file) => files.includes(file)) && files.some((file) => file.startsWith('vocabulary.'))
+}
+
+/** A faster-whisper download is usable once one of its snapshots is whole. */
 async function hubFolderComplete(fs: WhisperFs, folder: string): Promise<boolean> {
   let revisions: string[]
   try {
@@ -119,7 +130,7 @@ async function hubFolderComplete(fs: WhisperFs, folder: string): Promise<boolean
   for (const revision of revisions.slice(0, 50)) {
     const snapshot = await exists(fs, join(folder, 'snapshots', revision))
     if (!snapshot?.isDirectory()) continue
-    if (await exists(fs, join(folder, 'snapshots', revision, 'model.bin'))) return true
+    if (usableSnapshot(folder, await fs.readdir(join(folder, 'snapshots', revision)).catch(() => []))) return true
   }
   return false
 }
@@ -329,7 +340,7 @@ export async function listWhisperModels(deps: ListDeps): Promise<WhisperListing>
   ])
   const engineBackend = engine.backend === 'faster-whisper' || engine.backend === 'openai-whisper' ? engine.backend : null
   // When the engine's Whisper is known, only its own files count: the other Whisper's copy of a
-  // model is useless to it, and a job would download the model again. Otherwise whichever exists.
+  // model is useless to it, so a job would not start with it. Otherwise whichever exists.
   const pick = (found: (Found | undefined)[]): Found | null => {
     const candidates = found.filter((entry): entry is Found => Boolean(entry))
     return engineBackend ? candidates.find((entry) => entry.backend === engineBackend) ?? null : candidates[0] ?? null

@@ -367,21 +367,87 @@ class TestDeviceModes:
         assert calls == ["cpu", "cuda"]
         local_whisper._models.clear()
 
-    def test_real_backend_constructor_arguments(self, monkeypatch):
-        seen = {}
+    def fake_faster_whisper(self, monkeypatch):
+        """Records what the engine loads. Given a folder, the real one never goes online."""
+        loaded = []
 
         class FakeWhisperModel:
-            def __init__(self, model_id, device, compute_type):
-                seen.update(model_id=model_id, device=device, compute_type=compute_type)
+            def __init__(self, model, device, compute_type):
+                loaded.append((model, device, compute_type))
 
         monkeypatch.setitem(__import__("sys").modules, "faster_whisper", SimpleNamespace(WhisperModel=FakeWhisperModel))
-        local_whisper._models.clear()
-        local_whisper._load_model("faster-whisper", "turbo", None, False)
-        assert seen == {"model_id": "large-v3-turbo", "device": "cpu", "compute_type": "int8"}
-        local_whisper._models.clear()
+        monkeypatch.setattr(local_whisper, "_models", {})
+        return loaded
+
+    def hub_cache(self, tmp_path, monkeypatch):
+        constants = pytest.importorskip("huggingface_hub.constants")
+        monkeypatch.setattr(constants, "HF_HUB_CACHE", str(tmp_path))
+        return tmp_path
+
+    def install(self, cache, name, revision, main=None, leave_out=()):
+        repo = cache / ("models--" + local_whisper.PINS.REPOS[name].replace("/", "--"))
+        folder = repo / "snapshots" / revision
+        folder.mkdir(parents=True)
+        for file in local_whisper.PINS.PINS[name]["files"]:
+            if file not in leave_out:
+                (folder / file).write_bytes(b"x")
+        if main:
+            (repo / "refs").mkdir(exist_ok=True)
+            (repo / "refs" / "main").write_text(main)
+        return str(folder)
+
+    def test_a_job_loads_the_pinned_model_even_when_main_has_moved_on(self, tmp_path, monkeypatch):
+        loaded, cache = self.fake_faster_whisper(monkeypatch), self.hub_cache(tmp_path, monkeypatch)
+        pinned = self.install(cache, "small", local_whisper.PINS.PINS["small"]["revision"])
+        self.install(cache, "small", "f" * 40, main="f" * 40)
+        turbo = self.install(cache, "turbo", local_whisper.PINS.PINS["turbo"]["revision"])
         local_whisper._load_model("faster-whisper", "small", None, True)
-        assert seen == {"model_id": "small", "device": "cuda", "compute_type": "float16"}
-        local_whisper._models.clear()
+        local_whisper._load_model("faster-whisper", "turbo", None, False)
+        local_whisper._load_model("faster-whisper", "large-v3-turbo", None, False)
+        assert loaded == [(pinned, "cuda", "float16"), (turbo, "cpu", "int8"), (turbo, "cpu", "int8")]
+
+    def test_an_older_copy_is_used_when_the_pinned_one_is_missing_or_half_downloaded(self, tmp_path, monkeypatch):
+        loaded, cache = self.fake_faster_whisper(monkeypatch), self.hub_cache(tmp_path, monkeypatch)
+        older = self.install(cache, "small", "a" * 40, main="a" * 40)
+        assert local_whisper.installed_model("small") == older
+        self.install(cache, "small", local_whisper.PINS.PINS["small"]["revision"], leave_out=("model.bin",))
+        local_whisper._load_model("faster-whisper", "small", None, False)
+        assert loaded == [(older, "cpu", "int8")]
+
+    def test_any_whole_older_copy_is_used_when_main_points_at_a_half_downloaded_one(self, tmp_path, monkeypatch):
+        cache = self.hub_cache(tmp_path, monkeypatch)
+        older = self.install(cache, "small", "a" * 40)
+        self.install(cache, "small", "b" * 40, main="b" * 40, leave_out=("model.bin",))
+        assert local_whisper.installed_model("small") == older
+
+    def test_a_large_model_without_its_audio_settings_does_not_count(self, tmp_path, monkeypatch):
+        # large-v3 and turbo use 128 mel bands; without this file faster-whisper would prepare 80.
+        cache = self.hub_cache(tmp_path, monkeypatch)
+        self.install(cache, "turbo", "a" * 40, main="a" * 40, leave_out=("preprocessor_config.json",))
+        assert local_whisper.installed_model("turbo") is None
+
+    def test_main_naming_a_folder_outside_the_cache_is_ignored(self, tmp_path, monkeypatch):
+        cache = self.hub_cache(tmp_path, monkeypatch)
+        inside = self.install(cache, "small", "a" * 40, main="../../elsewhere")
+        assert local_whisper.installed_model("small") == inside
+
+    def test_a_model_that_is_not_installed_says_so_and_loads_nothing(self, tmp_path, monkeypatch):
+        loaded, cache = self.fake_faster_whisper(monkeypatch), self.hub_cache(tmp_path, monkeypatch)
+        # Without its tokenizer faster-whisper would fetch one, so that copy doesn't count either.
+        self.install(cache, "small", "a" * 40, main="a" * 40, leave_out=("tokenizer.json",))
+        for name in ("small", "tiny"):
+            with pytest.raises(local_whisper.LocalWhisperError, match="not installed") as caught:
+                local_whisper._load_model("faster-whisper", name, None, False)
+            assert caught.value.reason == "local_whisper_model"
+        assert loaded == []
+
+    def test_the_file_works_loaded_by_path_with_nothing_else_on_the_path(self, tmp_path):
+        # The desktop app's check and whisper_setup.py load it this way, outside the engine package.
+        import subprocess, sys
+        code = ("import importlib.util, sys; s = importlib.util.spec_from_file_location('lw', sys.argv[1]); "
+                "m = importlib.util.module_from_spec(s); s.loader.exec_module(m); print(sorted(m.PINS.REPOS) == sorted(m.PINS.PINS))")
+        done = subprocess.run([sys.executable, "-I", "-c", code, local_whisper.__file__], capture_output=True, text=True, cwd=tmp_path)
+        assert done.stdout.strip() == "True", done.stderr
 
     def test_openai_whisper_decodes_in_fp32_on_cpu(self, tmp_path, monkeypatch):
         write_wav(tmp_path / "a.wav", 2)

@@ -18,6 +18,7 @@ CPU, int8, local files only: nothing is downloaded. Standard library, faster-whi
 
 import argparse
 import difflib
+import importlib.util
 import json
 import os
 import re
@@ -283,6 +284,16 @@ def read_wav(path, rate=16000):
     return np.ascontiguousarray(samples, dtype=np.float32)
 
 
+def installed_model(name):
+    """The folder clip jobs load this model from, or None. The engine's local_whisper.py knows the pinned
+    versions; it is loaded by path because this script runs outside the engine package."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "clip_engine", "services", "local_whisper.py")
+    spec = importlib.util.spec_from_file_location("bridgeclip_local_whisper", os.path.normpath(path))
+    local_whisper = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(local_whisper)
+    return local_whisper.installed_model(name)
+
+
 def load_model(name, threads=0):
     try:
         from faster_whisper import WhisperModel
@@ -290,7 +301,10 @@ def load_model(name, threads=0):
         fail(f"faster-whisper could not be imported: {error}")
     threads = threads or max(1, (os.cpu_count() or 2) // 2)
     try:
-        return WhisperModel(name, device="cpu", compute_type="int8", local_files_only=True, cpu_threads=threads)
+        folder = installed_model(name)
+        if folder is None:
+            raise FileNotFoundError(name)
+        return WhisperModel(folder, device="cpu", compute_type="int8", cpu_threads=threads)
     except Exception as error:  # noqa: BLE001
         fail(f"Whisper {name} is not in the local model cache ({error.__class__.__name__}).")
 

@@ -269,6 +269,26 @@ class TestGpuTest:
         assert setup.gpu_test("small", run=run) == 1
         assert events(capsys)[-1]["reason"] == reason
 
+    def test_it_tests_the_installed_copy_and_never_downloads(self, capsys, monkeypatch):
+        pytest.importorskip("numpy")
+        loaded = []
+
+        class FakeWhisperModel:
+            def __init__(self, model, device, compute_type):
+                loaded.append((model, device, compute_type))
+
+            def transcribe(self, audio, **options):
+                return iter(()), None
+
+        monkeypatch.setitem(sys.modules, "faster_whisper", SimpleNamespace(WhisperModel=FakeWhisperModel))
+        whisper = fake_local_whisper()
+        whisper.installed_model = {"small": "/cache/pinned"}.get
+        monkeypatch.setattr(setup, "load_local_whisper", lambda: whisper)
+        assert setup.gpu_test("small") == 0
+        assert loaded == [("/cache/pinned", "cuda", "float16")]
+        assert setup.gpu_test("tiny") == 1
+        assert events(capsys)[-1]["reason"] == "not_installed" and len(loaded) == 1
+
     def test_no_cuda_device_is_reported_before_loading_anything(self, capsys, monkeypatch):
         monkeypatch.setattr(setup, "load_local_whisper", lambda: fake_local_whisper(cuda=False))
         assert setup.gpu_test("small", run=lambda *a: pytest.fail("should not run")) == 1
@@ -276,6 +296,12 @@ class TestGpuTest:
 
 
 class TestTranscribe:
+    def test_installed_means_the_copy_a_job_would_load(self):
+        whisper = fake_local_whisper()
+        whisper.installed_model = {"small": "/cache/pinned"}.get
+        assert setup.model_installed(whisper, "small") is True
+        assert setup.model_installed(whisper, "tiny") is False
+
     def test_each_file_gets_its_text_and_english_only_models_get_english(self, capsys, monkeypatch):
         monkeypatch.setattr(setup, "load_local_whisper", lambda: fake_local_whisper())
         seen = []

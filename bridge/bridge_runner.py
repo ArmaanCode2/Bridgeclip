@@ -52,7 +52,7 @@ FAILURES = (
      "Install faster-whisper (fastest) or openai-whisper for the Python that runs BridgeClip, then check Settings → AI & transcription. Or choose a Whisper server or cloud transcription."),
     (("local whisper model could not be loaded",),
      "Whisper could not load the selected model.",
-     "The first run downloads the model, so check your internet connection and free disk space, or choose a smaller model in Settings → AI & transcription."),
+     "Install the model in Settings → AI & transcription. If it is listed as installed, delete it there and install it again, or choose a smaller model."),
     (("local whisper server could not be reached",),
      "BridgeClip could not reach your local Whisper server.",
      "Check that the server is running and that the URL in Settings → AI & transcription is correct."),

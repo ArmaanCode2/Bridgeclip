@@ -156,7 +156,7 @@ export function ModelRow({ entry, selected, tabbable, device, listing, anyJobRun
         <div className="flex shrink-0 flex-wrap items-center gap-2 sm:justify-end">
           {asking ? (
             <>
-              <span className="text-xs text-ink-muted">Delete {entry.name}? It will download again if you use it.</span>
+              <span className="text-xs text-ink-muted">Delete {entry.name}? To use it again, install it here.</span>
               <Button size="sm" variant="ghost" onClick={onCancel} disabled={confirm.busy}>Cancel</Button>
               <Button size="sm" variant="danger" onClick={onDelete} loading={confirm.busy} icon={<Trash2 className="h-3.5 w-3.5" />}>
                 Delete
