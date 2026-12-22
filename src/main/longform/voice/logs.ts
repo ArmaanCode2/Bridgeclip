@@ -1,6 +1,6 @@
+import { lstatSync, unlinkSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import { readJson, readPlainText, writeJsonAtomic } from '../json-file'
-import { writeTextAtomic } from '../research'
 import { landsInside } from '../style-versions'
 import type { ChaptersFile } from './chapters'
 import type { ManifestEntry } from './manifest'
@@ -209,13 +209,16 @@ export function writeVoiceLogs(folder: string, report: VoiceRunReport): void {
   lines.push('## Not verified', '')
   for (const item of notVerified) lines.push(`- ${item}`)
   lines.push('')
-  writeTextAtomic(join(folder, 'logs', 'voice.md'), lines.join('\n'))
+  const file = join(folder, 'logs', 'voice.md')
+  // A second link to a file somewhere else is taken away, not written into (BUG-059). Otherwise written in place:
+  // a program that has the log open may keep it from being replaced, and the finished voice would count as failed.
+  if ((lstatSync(file, { throwIfNoEntry: false })?.nlink ?? 1) > 1) unlinkSync(file)
+  writeFileSync(file, lines.join('\n'), 'utf8')
 }
 
 /** logs/voice.md and the narration's loudness from logs/voice.json, for the narration view. */
 export function readVoiceLog(folder: string): { markdown: string | null; lufs: number | null } {
-  let markdown: string | null = null
-  markdown = readPlainText(join(folder, 'logs', 'voice.md'), MAX_LOG_BYTES, folder)?.slice(0, 512 * 1024) ?? null
+  const markdown = readPlainText(join(folder, 'logs', 'voice.md'), MAX_LOG_BYTES, folder)?.slice(0, 512 * 1024) ?? null
   const json = readJson(join(folder, 'logs', 'voice.json'), undefined, folder)
   const narration = json && typeof json === 'object' ? (json as { narration?: { lufsIntegrated?: unknown } }).narration : null
   const lufs = narration && typeof narration.lufsIntegrated === 'number' ? narration.lufsIntegrated : null

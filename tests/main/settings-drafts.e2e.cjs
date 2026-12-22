@@ -219,6 +219,20 @@ test('a failed Save on close says which Settings text it was, over an open dialo
   await settingsPage.waitFor({ state: 'detached' })
   assert.equal(await notice.count(), 0, 'read, so it goes')
 
+  // Said over a dialog, then Settings opened with its shortcut: Settings says it, and nothing covers it.
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send('changelog:show'))
+  await dialog.waitFor()
+  await closeWindow()
+  await notice.waitFor()
+  await dialog.getByRole('button', { name: 'Done' }).click()
+  await dialog.waitFor({ state: 'detached' })
+  await page.keyboard.press('Control+,')
+  await settingsPage.waitFor()
+  await overDialog.waitFor({ state: 'detached' })
+  assert.equal(await notice.count(), 1)
+  await page.keyboard.press('Control+2')
+  await settingsPage.waitFor({ state: 'detached' })
+
   // Clip edits fail as well: the editor stays, with both reasons on the screen.
   await page.getByRole('button', { name: `Open ${project.title}`, exact: true }).click()
   const title = page.getByLabel('Title', { exact: true })

@@ -267,6 +267,8 @@ async function start(): Promise<void> {
     publish({ ...base(), status: 'ready', version: info.version })
   })
   autoUpdater.on('error', (error) => {
+    // Nothing is installing then, so a later quit asks again and can be cancelled.
+    installing = false
     const httpStatus = error && typeof error === 'object' && 'statusCode' in error ? Number((error as { statusCode: unknown }).statusCode) : null
     logger.warn('update.failed', { code: errorCode(error), httpStatus, during: state.status })
     // Checks don't run once an update is ready, so an error then comes from

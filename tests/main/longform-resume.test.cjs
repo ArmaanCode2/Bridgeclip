@@ -486,7 +486,8 @@ test('a script written again for a new style needs no more making again, also wh
     claude.factcheck('valid')
     await app.recheckScript(VIDEO_ID)
     await until('the repeated fact-check to finish', () => claude.runs().length > 2 && scriptStatus() === 'done')
-    assert.equal(project().phases.script.styleRedo, undefined)
+    const script = project().phases.script
+    assert.deepEqual([script.styleRedo, script.outOfDate], [undefined, false])
   } finally { cleanup() }
 })
 

@@ -660,8 +660,11 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
       // The phase's work is made again from the current files, unless this run made no new render (checkNewRender counted it).
       const made = phaseState(file, def.id)
       if (current === def.tasks[0] && !fixing && !(guarded && made.noRenderRuns)) delete made.inputsChanged
-      // The script is written for the style the video now has; its fact-check has nothing to do with it.
-      if (current === 'script') delete made.styleRedo
+      // The script is written now, for the style the video has; what happens to its fact-check doesn't change that.
+      if (current === 'script') {
+        delete made.styleRedo
+        made.outOfDate = false
+      }
       if (def.id === 'script') taskState(file, 'script').rounds = next?.rounds ?? rounds
       Object.assign(phaseState(file, def.id), { task: next?.task ?? null, session: null, rounds: next?.rounds ?? rounds })
     })

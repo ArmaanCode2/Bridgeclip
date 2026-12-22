@@ -152,7 +152,9 @@ async function forward(request: IncomingMessage, response: ServerResponse, looku
     answer.pipe(response)
   })
   upstream.on('error', () => {
-    if (!response.headersSent) response.writeHead(502)
+    // Part of an answer must not look like all of it.
+    if (response.headersSent) return response.destroy()
+    response.writeHead(502)
     response.end()
   })
   request.pipe(upstream)

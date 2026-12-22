@@ -238,6 +238,7 @@ function SkillsPicker({ name, disabled }: { name: string; disabled: boolean }): 
         {view === null ? (error ? <Button size="sm" onClick={retry}>Try again</Button> : <p className="text-xs text-ink-subtle">Loading…</p>) : (
           <div className="space-y-2">
             <p className="text-2xs text-ink-subtle">The chat loads ticked skills when a message calls for them, below the style rules. Each one adds tokens. At most {STYLE_SKILLS_MAX}.</p>
+            {view.importedProblem && <p className="text-2xs text-warning">{view.importedProblem}</p>}
             {view.missing.length > 0 && <p className="text-2xs text-warning">Not installed any more: {view.missing.join(', ')}</p>}
             {(view.shadowed ?? []).map((name) => (
               <div key={`shadowed-${name}`} className="flex flex-wrap items-center gap-2 text-2xs text-warning">

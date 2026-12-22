@@ -24,12 +24,12 @@ const CLI = `
 /** BridgeClip: starts the CLI, waits for the player, then quits as will-quit does. */
 const APP = `
   const { loadMain } = require('./tests/zernio/support/load-main.cjs')
-  const app = loadMain("export * from './src/main/assistant/cli-process'; export * from './src/main/longform/board-video'", { electron: { app: { isPackaged: false, getPath: () => process.cwd() } } })
+  const app = loadMain("export * from './src/main/assistant/cli-process'; export * from './src/main/longform/board-video'; export * from './src/main/longform/style-refs'", { electron: { app: { isPackaged: false, getPath: () => process.cwd() } } })
   const board = process.env.STARTED_BY === 'board'
   const abort = new AbortController()
   const run = board ? null : app.spawnCli({ command: process.execPath, prefixArgs: [], pathValue: '' }, ['-e', ${JSON.stringify(CLI)}], { cwd: process.cwd(), env: process.env })
   if (board) app.runProcess(process.execPath, ['-e', ${JSON.stringify(CLI)}], { timeout: 60000, signal: abort.signal, env: process.env }).catch(() => {})
-  const quit = () => { if (board) { abort.abort(); app.stopVideoToolsForQuit() } else app.stopAllCliRuns(); process.exit(0) }
+  const quit = () => { if (board) { abort.abort(); app.stopBoardVideosForQuit() } else app.stopAllCliRuns(); process.exit(0) }
   const timer = setInterval(() => {
     let started = false
     try { started = require('fs').readFileSync(process.env.PID_FILE, 'utf8') !== '' } catch {}

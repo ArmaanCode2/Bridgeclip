@@ -132,6 +132,8 @@ export interface StyleSkillsView {
   missing: string[]
   /** Imported skills hidden by a Claude Code skill of the same name, which is the one used (BUG-124). They can still be removed. */
   shadowed: string[]
+  /** Why no imported skill is listed: the skills folder in the storage folder can't be used. */
+  importedProblem?: string | null
 }
 
 export interface StyleVersion {

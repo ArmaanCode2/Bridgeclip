@@ -77,6 +77,12 @@ function readRecord(folder: string): SkillRecord | null {
   }
 }
 
+/** Why the skills folder isn't used, so no imported skill is listed; null when it is fine or not there yet. */
+export function importedSkillsProblem(): string | null {
+  if (!loadLongformSettings().storageFolder) return null
+  try { importedSkillsFolder(); return null } catch (error) { return error instanceof Error ? error.message : String(error) }
+}
+
 /** The installed imported skills, for every style's Skills list. */
 export function importedSkills(): StyleSkill[] {
   let root: string

@@ -203,6 +203,7 @@ function setup({ platform = 'darwin', dev = false, packaged = true, env = {}, co
     updater, timers, delays, sent, opened, window, execs, logs, answers,
     init: async () => { moduleExports.initAutoUpdater(() => window, checks); await flush() },
     invoke: (channel, ...args) => handlers[channel]({}, ...args),
+    installing: () => moduleExports.installingUpdate(),
     menu: () => moduleExports.checkForUpdatesFromMenu(),
     releaseCodesign: (result) => releaseCodesign(result),
     last: () => sent.filter((message) => message.channel === 'update:state').at(-1)?.state
@@ -425,6 +426,10 @@ test('Restart to update waits for an agy run, and asks before stopping other wor
   assert.deepEqual(t.updater.installs, [])
   assert.deepEqual(plain(await t.invoke('update:install', { confirmed: true })), { started: true })
   assert.deepEqual(t.updater.installs, [[false, true]])
+  // The installer couldn't start: later quits are ordinary ones again, which ask and can be cancelled.
+  assert.equal(t.installing(), true)
+  t.updater.emit('error', new Error('spawn EACCES'))
+  assert.equal(t.installing(), false)
 })
 
 test('an install failure after "ready" (Squirrel rejecting the signature) is reported and can be retried', async () => {

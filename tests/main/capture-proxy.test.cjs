@@ -1,6 +1,7 @@
 'use strict'
 const test = require('node:test')
 const assert = require('node:assert/strict')
+const http = require('node:http')
 const net = require('node:net')
 const { loadMain, tempDir, fakeElectron } = require('../zernio/support/load-main.cjs')
 
@@ -72,7 +73,6 @@ test('the capture proxy connects only to the address it checked: a name that reb
 
 test('a plain http page is fetched from the address the proxy checked, never from this computer', async () => {
   const { dir, cleanup } = tempDir('bridgeclip-proxy-http-')
-  const http = require('node:http')
   const site = http.createServer((request, response) => { response.end(`checked site ${request.url} for ${request.headers.host}`) })
   await new Promise((resolve) => site.listen(0, '127.0.0.1', resolve))
   let proxy
@@ -171,7 +171,14 @@ test('a site that breaks off in the middle of its answer ends the client’s too
   const { dir, cleanup } = tempDir('bridgeclip-proxy-broken-')
   const { electron } = fakeElectron(dir)
   const app = loadMain("export { startCaptureProxy } from './src/main/longform/capture-proxy'", { electron })
-  const site = net.createServer((socket) => { socket.on('error', () => {}); socket.once('data', () => { socket.write('HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\nthe first part'); setTimeout(() => socket.destroy(), 50) }) })
+  const site = net.createServer((socket) => {
+    socket.on('error', () => {})
+    socket.once('data', (request) => {
+      if (String(request).includes('/bad-chunk')) return socket.end('HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\nnot a length\r\n')
+      socket.write('HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\nthe first part')
+      setTimeout(() => socket.destroy(), 50)
+    })
+  })
   await new Promise((resolve) => site.listen(0, '127.0.0.1', resolve))
   const proxy = await app.startCaptureProxy({ lookup: async () => [{ address: '93.184.216.34', family: 4 }], connect: () => net.connect(site.address().port, '127.0.0.1') })
   const client = net.connect(proxy.port, '127.0.0.1')
@@ -180,6 +187,12 @@ test('a site that breaks off in the middle of its answer ends the client’s too
     client.on('error', () => {}).resume()
     client.write('GET http://site.test/big HTTP/1.1\r\nHost: site.test\r\n\r\n')
     assert.equal(await Promise.race([ended, new Promise((resolve) => setTimeout(() => resolve('still waiting'), 3000))]), 'ended')
+    // A chunk that makes no sense: the answer must not look whole.
+    const whole = await new Promise((resolve) => {
+      const request = http.get({ host: '127.0.0.1', port: proxy.port, path: 'http://site.test/bad-chunk', agent: false }, (answer) => answer.on('error', () => {}).on('close', () => resolve(answer.complete)).resume())
+      request.on('error', () => resolve(false))
+    })
+    assert.equal(whole, false)
   } finally {
     client.destroy()
     await proxy.close()

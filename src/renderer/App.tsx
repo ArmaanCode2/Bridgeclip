@@ -127,9 +127,13 @@ export default function App(): React.JSX.Element {
   useEffect(() => { if (page !== 'library') setLibraryRun(null) }, [page])
   // Read once Settings is left, not before it is reached: an open dialog can keep it from opening.
   const settingsOpen = mode === 'clips' && page === 'settings'
-  useEffect(() => (settingsOpen ? clearUnsavedProblems : undefined), [settingsOpen])
-  // Over Settings itself the notice shows only when a dialog hid what Settings says.
+  // Over Settings itself the notice shows only when a dialog opened from there hid what Settings says.
   const [noticeOverDialog, setNoticeOverDialog] = useState(false)
+  useEffect(() => {
+    if (!settingsOpen) return undefined
+    setNoticeOverDialog(false)
+    return clearUnsavedProblems
+  }, [settingsOpen])
 
   // Unsaved clip edits or typed Settings text block a close, quit or reload. Main then asks Save /
   // Discard / Cancel and, for Save, asks for all of it to be saved before the close goes on (BUG-062).

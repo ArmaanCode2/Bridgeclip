@@ -14,7 +14,7 @@ import { openStyleTools } from './mcp-tools'
 import { loadLongformSettings, longformDataFolder } from './settings'
 import { skillFolder } from './skill'
 import { assertStyleWritable, holdStyle, markStyleChatting } from './style-busy'
-import { importedSkillFolder, importedSkills } from './skill-import'
+import { importedSkillFolder, importedSkills, importedSkillsProblem } from './skill-import'
 import { stopBoardVideosForQuit } from './style-refs'
 import { installedSkills, isSkillName } from './style-skills'
 import { ensureBaseline, recordVersion, restoreVersion, styleVersions } from './style-versions'
@@ -284,7 +284,7 @@ export function styleSkills(name: unknown): StyleSkillsView {
   const available = availableSkills()
   const ticked = loadConversation(folder).skills
   const shadowed = importedSkills().filter((skill) => available.some((entry) => entry.name === skill.name && entry.source !== 'imported')).map((skill) => skill.name)
-  return { available, ticked, missing: ticked.filter((skill) => !available.some((entry) => entry.name === skill)), shadowed }
+  return { available, ticked, missing: ticked.filter((skill) => !available.some((entry) => entry.name === skill)), shadowed, importedProblem: importedSkillsProblem() }
 }
 
 export function setStyleSkills(name: unknown, raw: unknown): StyleSkillsView {

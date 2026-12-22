@@ -126,6 +126,12 @@ test('the voice task writes nothing through a linked folder or a linked log, and
     assert.equal((await run()).status, 'blocked')
     assert.equal(read(path.join(outside, 'theirs.txt')), 'KEEP ME')
     assert.match(read(path.join(video, 'logs', 'voice.md')), /^# Voice/)
+    // An ordinary log is written in place: another program that has it open may let it be written, not replaced.
+    const reader = fs.openSync(path.join(video, 'logs', 'voice.md'), 'r+')
+    try {
+      app.voiceLogs.writeVoiceLogs(video, { startedAt: '', status: 'blocked', reason: 'second run', setup: null, refNote: null, designed: null, notes: [], paragraphs: [], join: null, words: null, chapters: null, targetSeconds: null, rtf: null, outputs: [] })
+      assert.match(fs.readFileSync(reader, 'utf8'), /second run/)
+    } finally { fs.closeSync(reader) }
     for (const folder of ['logs', 'audio', 'video', '.work']) {
       fs.rmSync(path.join(video, folder), { recursive: true, force: true })
       fs.symlinkSync(outside, path.join(video, folder), DIR_LINK)
@@ -192,6 +198,7 @@ test('skills behind a linked skills folder are not listed, changed or removed', 
     fs.writeFileSync(path.join(real, 'SKILL.md'), '---\nname: real-skill\ndescription: Somebody else’s\n---\n')
     fs.symlinkSync(outside, path.join(storage, 'skills'), DIR_LINK)
     assert.deepEqual(app.skills.importedSkills(), [])
+    assert.match(app.skills.importedSkillsProblem(), /skills folder .* is a link/, 'the Skills list says why they are gone')
     assert.throws(() => app.skills.setImportedSkillScripts('real-skill', true), /skills folder .* is a link/)
     assert.throws(() => app.skills.removeImportedSkill('real-skill'), /skills folder .* is a link/)
     assert.deepEqual(fs.readdirSync(real), ['SKILL.md'])
