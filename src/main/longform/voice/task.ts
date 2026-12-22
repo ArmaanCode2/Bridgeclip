@@ -1,12 +1,13 @@
 import { createHash, randomUUID } from 'crypto'
 import { constants, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'fs'
 import { copyFile } from 'fs/promises'
-import { basename, isAbsolute, join, resolve } from 'path'
+import { basename, isAbsolute, join, relative, resolve, sep } from 'path'
 import { isWithinDirectory } from '../../security'
 import { readJson, writeJsonAtomic, writeJsonAtomicAsync } from '../json-file'
 import { loadLongformSettings } from '../settings'
 import { checkQwen } from '../qwen'
 import { STYLE_NAME } from '../videos'
+import { landsInside } from '../style-versions'
 import { videoVoice } from '../voices'
 import { interruptedOutcome, outcome, taskEnvironment, type TaskContext, type TaskOutcome } from '../task-common'
 import { getEnginePath, resolvePythonPath, runtimeEnvironment } from '../../pipeline-runner'
@@ -173,12 +174,15 @@ export async function runVoiceTask(context: TaskContext, onProgress: (progress: 
   }
 
   try {
-    for (const dir of [work, takesFolder, temp, join(folder, 'audio', 'narration'), join(folder, 'logs'), join(folder, 'video')]) mkdirSync(dir, { recursive: true })
+    for (const dir of [work, takesFolder, temp, join(folder, 'audio', 'narration'), join(folder, 'logs'), join(folder, 'video')]) {
+      if (!landsInside(dir, folder)) return blocked(`The video’s ${relative(folder, dir).split(sep)[0]} folder, or one inside it, is a link. The voice is only written inside the video’s own folder: make it a plain folder, then try again.`)
+      mkdirSync(dir, { recursive: true })
+    }
 
     // ---- Inputs ----------------------------------------------------------------------------------
     const project = record(readJson(join(folder, 'project.json')))
     const projectVoice = record(project.voice)
-    const style = record(record(readJson(join(folder, 'style', 'style.json'))).voice)
+    const style = record(record(readJson(join(folder, 'style', 'style.json'), undefined, folder)).voice)
     const scriptFile = join(folder, 'script', 'script.md')
     if (!existsSync(scriptFile)) return blocked('The script is missing (script/script.md). Finish the Script phase first.')
     if (!isWithinDirectory(scriptFile, folder)) return blocked('script/script.md is reached through a link to outside the video folder. Put the file itself there, then try again.')

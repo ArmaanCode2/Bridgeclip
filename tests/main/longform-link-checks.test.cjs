@@ -27,6 +27,9 @@ function workspace() {
   Object.assign(process.env, { ARMAAN_LONGFORM_ROOT: storage, CLAUDE_CONFIG_DIR: claude })
   const { electron } = fakeElectron(dir)
   electron.app.getVersion = () => '0.1.19'
+  // The file picker answers with whatever the test put here.
+  const picked = []
+  electron.dialog = { showOpenDialog: async () => ({ canceled: false, filePaths: picked }) }
   /** What the engine's zip checker does: unpack a good skill, without Python. */
   const unpack = (_cli, args) => {
     const out = args[args.length - 1]
@@ -43,10 +46,12 @@ function workspace() {
     export * as chat from './src/main/longform/style-chat'
     export * as skills from './src/main/longform/skill-import'
     export * as script from './src/main/longform/script'
+    export * as voiceTask from './src/main/longform/voice/task'
+    export * as voiceLogs from './src/main/longform/voice/logs'
   `, { electron, '../assistant/cli-process': { spawnCli: unpack, resolveCli: async () => null, resolveCliNow: () => null, cliEnvironment: () => ({}), runCliCommand: async () => ({ code: 1, stdout: '', stderr: '' }) } })
   fs.writeFileSync(path.join(dir, 'userData', 'longform', 'videos.json'), JSON.stringify([{ id: VIDEO_ID, folder: video, title: 'Test', createdAt: '2026-12-01T00:00:00.000Z' }]))
   return {
-    app, dir, storage, video, outside, unpack,
+    app, dir, storage, video, outside, unpack, picked,
     cleanup: () => {
       for (const [key, value] of Object.entries(before)) {
         if (value === undefined) delete process.env[key]
@@ -88,6 +93,61 @@ test('the notes copy is refused, in words, when the notes folder or the copy is 
     fs.symlinkSync(outside, notes, DIR_LINK)
     assert.throws(() => app.notes.backUpNotes(video, 'ch01'), /not a plain folder inside the video folder/)
     assert.deepEqual(fs.readdirSync(outside), ['ch01.json'])
+  } finally { cleanup() }
+})
+
+test('a picture added to a review note never writes into a file linked where it goes', async () => {
+  const { app, dir, video, outside, picked, cleanup } = workspace()
+  try {
+    const picture = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex')
+    fs.writeFileSync(path.join(dir, 'mine.png'), picture)
+    picked.push(path.join(dir, 'mine.png'))
+    fs.mkdirSync(path.join(video, 'video', 'ch01'), { recursive: true })
+    fs.writeFileSync(path.join(video, 'video', 'ch01', 'index.html'), '<!doctype html>')
+    const id = app.notes.saveReviewNote(VIDEO_ID, 'ch01', { pointingId: null, targets: [], time: 1, text: 'Brighter.' }).notes[0].id
+    fs.writeFileSync(path.join(outside, 'theirs.txt'), 'KEEP ME')
+    const place = path.join(video, 'review', 'notes', 'ch01', `${id}-ref-1.png`)
+    fs.mkdirSync(path.dirname(place), { recursive: true })
+    fs.linkSync(path.join(outside, 'theirs.txt'), place)
+    await app.notes.addReviewImage({}, VIDEO_ID, 'ch01', id)
+    assert.equal(read(path.join(outside, 'theirs.txt')), 'KEEP ME')
+    assert.deepEqual(fs.readFileSync(place), picture)
+  } finally { cleanup() }
+})
+
+test('the voice task writes nothing through a linked folder or a linked log, and says so', async () => {
+  const { app, video, outside, cleanup } = workspace()
+  const run = () => app.voiceTask.runVoiceTask({ task: 'voice', videoFolder: video, storageFolder: path.join(video, '..'), chapter: null, signal: new AbortController().signal }, () => {})
+  try {
+    // The log, as a hard link: a stopped run writes it, whatever stopped it.
+    fs.mkdirSync(path.join(video, 'logs'))
+    fs.writeFileSync(path.join(outside, 'theirs.txt'), 'KEEP ME')
+    fs.linkSync(path.join(outside, 'theirs.txt'), path.join(video, 'logs', 'voice.md'))
+    assert.equal((await run()).status, 'blocked')
+    assert.equal(read(path.join(outside, 'theirs.txt')), 'KEEP ME')
+    assert.match(read(path.join(video, 'logs', 'voice.md')), /^# Voice/)
+    for (const folder of ['logs', 'audio', 'video', '.work']) {
+      fs.rmSync(path.join(video, folder), { recursive: true, force: true })
+      fs.symlinkSync(outside, path.join(video, folder), DIR_LINK)
+      const outcome = await run()
+      assert.equal(outcome.status, 'blocked', folder)
+      assert.match(outcome.reason, new RegExp(`${folder.replace('.', '\\.')}.* is a link`), folder)
+      assert.deepEqual(fs.readdirSync(outside), ['theirs.txt'], folder)
+      fs.unlinkSync(path.join(video, folder))
+    }
+  } finally { cleanup() }
+})
+
+test('the phases and the Narration page read no project file through a linked folder', () => {
+  const { app, video, outside, cleanup } = workspace()
+  try {
+    fs.writeFileSync(path.join(outside, 'chapters.json'), JSON.stringify({ chapters: [{ id: 'ch00', title: 'Theirs' }] }))
+    fs.writeFileSync(path.join(outside, 'voice.md'), 'their log')
+    for (const folder of ['video', 'logs']) fs.symlinkSync(outside, path.join(video, folder), DIR_LINK)
+    assert.equal(app.videos.phaseInputs(video).chapters, null)
+    const view = app.voice.narrationView(VIDEO_ID)
+    assert.equal(view.chapters, null)
+    assert.equal(app.voiceLogs.readVoiceLog(video).markdown, null)
   } finally { cleanup() }
 })
 

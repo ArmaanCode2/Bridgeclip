@@ -58,12 +58,12 @@ export function narrationView(id: unknown): NarrationView {
   const script: VoiceScript | null = scriptText === null ? null : parseScript(scriptText)
 
   const manifest = readManifest(folder)
-  const ranges = readJson(join(folder, 'audio', 'paragraphs.json'))
+  const ranges = readJson(join(folder, 'audio', 'paragraphs.json'), undefined, folder)
   const rangeList = Array.isArray(ranges) ? ranges.filter((entry): entry is { id: string; chapter: string; start: number; end: number } =>
     !!entry && typeof entry === 'object' && typeof entry.id === 'string') : []
   const log = readVoiceLog(folder)
   // A hand-run project has no manifest; its log still has each paragraph's pace and retries.
-  const logged = readJson(join(folder, 'logs', 'voice.json'))
+  const logged = readJson(join(folder, 'logs', 'voice.json'), undefined, folder)
   const loggedParagraphs = new Map<string, Record<string, unknown>>()
   const loggedList = logged && typeof logged === 'object' ? (logged as { paragraphs?: unknown }).paragraphs : null
   if (Array.isArray(loggedList)) {
@@ -98,7 +98,7 @@ export function narrationView(id: unknown): NarrationView {
   })
 
   const styleVoice = (() => {
-    const style = readJson(join(folder, 'style', 'style.json'))
+    const style = readJson(join(folder, 'style', 'style.json'), undefined, folder)
     const voice = style && typeof style === 'object' ? (style as { voice?: unknown }).voice : null
     return voice && typeof voice === 'object' ? voice as Record<string, unknown> : {}
   })()
@@ -113,7 +113,7 @@ export function narrationView(id: unknown): NarrationView {
     : typeof styleVoice.instruct === 'string' ? styleVoice.instruct : typeof projectVoice.voiceDescription === 'string' ? projectVoice.voiceDescription : null
 
   const narrationFile = playable(join(folder, 'audio', 'narration.wav'), audioFolders)
-  const chaptersRaw = readJson(join(folder, 'video', 'chapters.json'))
+  const chaptersRaw = readJson(join(folder, 'video', 'chapters.json'), undefined, folder)
   const chapterList = chaptersRaw && typeof chaptersRaw === 'object' ? (chaptersRaw as { chapters?: unknown }).chapters : null
   const chapters = Array.isArray(chapterList)
     ? chapterList.filter((entry): entry is Record<string, unknown> => !!entry && typeof entry === 'object').map((entry) => ({

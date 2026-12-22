@@ -171,6 +171,13 @@ def test_redacts_single_quoted_suffixed_spaced_and_bare_secrets_and_urls():
     ('{\\"token2\\":\\"hunter2xyzQ\\"}', "hunter2xyzQ"),
     ("[('x-api-key-2', 'hunter2xyzQ')]", "hunter2xyzQ"),
     ("password=ab&password2=hunter2xyzQ", "hunter2xyzQ"),
+    # An empty value before an aligned "token =" or "api-key :" line: that name is no scheme of the first one.
+    ("password:\ntoken     = hunter2xyzQ", "hunter2xyzQ"),
+    ("api_key_1 =\ntoken     = hunter2xyzQ", "hunter2xyzQ"),
+    ("password2:\napi-key   : hunter2xyzQ", "hunter2xyzQ"),
+    ("password2: Token  = hunter2xyzQ", "hunter2xyzQ"),
+    # A numbered name must not take away what a plain one inside its value hides.
+    ("(\"token2\", \"x ('token', \")hunter2xyzQ\")", "hunter2xyzQ"),
 ])
 def test_redacts_the_whole_credential(raw, needle):
     assert needle not in safe_log_text(raw)

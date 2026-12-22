@@ -60,6 +60,7 @@ function addressesWith(nodeOptions) {
       'listen()': (s, done) => { s.once('listening', done); s.listen() },
       'listen(callback)': (s, done) => s.listen(done),
       'listen({ port })': (s, done) => s.listen({ port: 0 }, done),
+      'listen({ port }) from a prototype': (s, done) => s.listen(Object.create({ port: 0 }), done),
       'listen({ port, host: "0.0.0.0" })': (s, done) => s.listen({ port: 0, host: '0.0.0.0' }, done),
       'listen(port, "0.0.0.0")': (s, done) => s.listen(0, '0.0.0.0', done),
       'listen(port, "::")': (s, done) => s.listen(0, '::', done),
@@ -84,7 +85,7 @@ test('the player HyperFrames serves for Review listens on this computer only', {
   const env = environmentOf(['play', '--no-open', '--port', '12345'])
   assert.ok(env.NODE_OPTIONS, 'the player gets the setting that keeps it on 127.0.0.1')
   const addresses = await addressesWith(env.NODE_OPTIONS)
-  assert.equal(Object.keys(addresses).length, 11)
+  assert.equal(Object.keys(addresses).length, 12)
   for (const [asked, address] of Object.entries(addresses)) assert.equal(address, '127.0.0.1', asked)
 })
 

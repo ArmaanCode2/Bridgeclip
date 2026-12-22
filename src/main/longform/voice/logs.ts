@@ -1,11 +1,14 @@
-import { readFileSync, writeFileSync } from 'fs'
 import { join } from 'path'
-import { readJson, writeJsonAtomic } from '../json-file'
+import { readJson, readPlainText, writeJsonAtomic } from '../json-file'
+import { writeTextAtomic } from '../research'
+import { landsInside } from '../style-versions'
 import type { ChaptersFile } from './chapters'
 import type { ManifestEntry } from './manifest'
 import type { VoiceParagraph } from './script-text'
 
 /** logs/voice.json (project-contract.md § 2) and logs/voice.md, for people. */
+
+const MAX_LOG_BYTES = 4 * 1024 * 1024
 
 export interface VoiceRunReport {
   startedAt: string
@@ -66,6 +69,7 @@ function takeLine(take: ManifestEntry['takes'][number], index: number): string {
 }
 
 export function writeVoiceLogs(folder: string, report: VoiceRunReport): void {
+  if (!landsInside(join(folder, 'logs', 'voice.md'), folder)) throw new Error('The logs folder is a link.')
   const finishedAt = new Date().toISOString()
   const setup = report.setup
   const retries = report.paragraphs.reduce((sum, { entry }) => sum + Math.max(0, entry.takes.length - 1), 0)
@@ -205,14 +209,14 @@ export function writeVoiceLogs(folder: string, report: VoiceRunReport): void {
   lines.push('## Not verified', '')
   for (const item of notVerified) lines.push(`- ${item}`)
   lines.push('')
-  writeFileSync(join(folder, 'logs', 'voice.md'), lines.join('\n'), 'utf8')
+  writeTextAtomic(join(folder, 'logs', 'voice.md'), lines.join('\n'))
 }
 
 /** logs/voice.md and the narration's loudness from logs/voice.json, for the narration view. */
 export function readVoiceLog(folder: string): { markdown: string | null; lufs: number | null } {
   let markdown: string | null = null
-  try { markdown = readFileSync(join(folder, 'logs', 'voice.md'), 'utf8').slice(0, 512 * 1024) } catch { /* no log yet */ }
-  const json = readJson(join(folder, 'logs', 'voice.json'))
+  markdown = readPlainText(join(folder, 'logs', 'voice.md'), MAX_LOG_BYTES, folder)?.slice(0, 512 * 1024) ?? null
+  const json = readJson(join(folder, 'logs', 'voice.json'), undefined, folder)
   const narration = json && typeof json === 'object' ? (json as { narration?: { lufsIntegrated?: unknown } }).narration : null
   const lufs = narration && typeof narration.lufsIntegrated === 'number' ? narration.lufsIntegrated : null
   return { markdown, lufs }

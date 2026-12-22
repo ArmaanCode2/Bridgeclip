@@ -24,7 +24,8 @@ const ANSI = new RegExp(`${String.fromCharCode(27)}\\[[0-9;?]*[ -/]*[@-~]`, 'g')
 /**
  * Run by Node before HyperFrames itself: its servers listen on this computer only. `hyperframes play`
  * calls `server.listen(port)`, which listens on every address, and has no option for it, so other
- * devices on the network could open the chapter while Review is open.
+ * devices on the network could open the chapter while Review is open. It covers child processes and
+ * workers started from a file; a worker started from source text (`eval`) isn't covered, and `play` has none.
  */
 const LOOPBACK_ONLY = `
 import net from 'node:net'
@@ -34,7 +35,7 @@ net.Server.prototype.listen = function (...args) {
   if (args.length === 0 || typeof args[0] === 'function') args.unshift(0)
   const [first, second] = args
   if (first !== null && typeof first === 'object') {
-    if ('port' in first) args[0] = { ...first, host: local(first.host) }
+    if ('port' in first) args[0] = { ...first, port: first.port, host: local(first.host) }
   } else if (typeof first !== 'string' || Number(first) >= 0) {
     // A port. Any other string is a pipe's name.
     if (typeof second === 'function') args.splice(1, 0, local())

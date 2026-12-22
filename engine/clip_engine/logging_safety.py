@@ -9,16 +9,22 @@ _URL = re.compile(
     re.IGNORECASE,
 )
 _PATH = re.compile(r"(?<![\w])(?:/[\w. -]+){2,}|[A-Za-z]:\\\S+")
-# Numbered ones too: password2, api_key_2, token1_secret.
 _NAME = (
+    r"(?:authorization|api[_ -]?key|token|password|secret)"
+    r"(?:[_-](?:access|session|key|id|hash|value|secret|token|primary|secondary|master|private|public|auth|bearer|client)){0,3}"
+)
+# The same with numbers: password2, api_key_2, token1_secret. Looked for besides the plain names, never in their
+# place: a longer match could take in the start of a plain one inside its value, and show what that one hides.
+_NUMBERED_NAME = (
     r"(?:authorization|api[_ -]?key|token|password|secret)[0-9]{0,8}"
     r"(?:[_-](?:(?:access|session|key|id|hash|value|secret|token|primary|secondary|master|private|public|auth|bearer|client)[0-9]{0,8}"
     r"|[0-9]{1,8})){0,3}"
 )
 # A secret's name up to where its value starts: name=, name: or "name": and any scheme before the credential.
-_NAME_BEFORE_VALUE = re.compile(
-    r"(?i)" + _NAME + r"(?:\\?['\"])?\s*[:=]{1,3}>?\s*(?:(?:Bearer|Basic|Digest)\s+|(?:Token|Api-Key)\s+(?![:=]))?"
-)
+# "token   =" on the next line is a name of its own, not a scheme.
+_NAMES_BEFORE_VALUE = tuple(re.compile(
+    r"(?i)" + name + r"(?:\\?['\"])?\s*[:=]{1,3}>?\s*(?:(?:Bearer|Basic|Digest)\s+|(?:Token|Api-Key)\s+(?![\s:=]))?"
+) for name in (_NAME, _NUMBERED_NAME))
 # A quoted value, which may be escaped JSON or Python bytes, and may be cut off.
 _QUOTED_VALUE = re.compile(
     r"\\\"(?:\\\\|\\[^\"]|[^\"\\])*(?:\\\")?|[bBrRuU]{0,2}'(?:\\.|[^'\\])*'?|[bBrRuU]{0,2}\"(?:\\.|[^\"\\])*\"?"
@@ -32,11 +38,11 @@ _AUTHORIZATION_LINE = re.compile(
     r"|=[ \t]*(?:Digest|NTLM|Negotiate|OAuth|Hawk|AWS4-HMAC-SHA256)[ \t])[^\r\n]*"
 )
 # A header as a pair: ("name", "value"), or ["name", "value"] inside a list.
-_CREDENTIAL_PAIR = re.compile(
-    r"(?i)(?:\(|(?<=[\[(,])\s{0,20}\[)\s{0,20}[bru]{0,2}\\?['\"][A-Za-z0-9_.-]{0,80}" + _NAME + r"\\?['\"]\s{0,20},\s{0,20}"
+_CREDENTIAL_PAIRS = tuple(re.compile(
+    r"(?i)(?:\(|(?<=[\[(,])\s{0,20}\[)\s{0,20}[bru]{0,2}\\?['\"][A-Za-z0-9_.-]{0,80}" + name + r"\\?['\"]\s{0,20},\s{0,20}"
     r"(?:\\\"(?:\\\\|\\[^\"]|[^\"\\])*(?:\\\"|\Z)|[bru]{0,2}'(?:\\.|[^'\\])*(?:'|\Z)|[bru]{0,2}\"(?:\\.|[^\"\\])*(?:\"|\Z))"
     r"(?=\s{0,20},?\s{0,20}(?:[)\]]|\Z))"
-)
+) for name in (_NAME, _NUMBERED_NAME))
 # A scheme and its credential with no header name. The credential must look like one, so "Bearer
 # authentication failed" and "Basic setup" stay readable. Case-sensitive apart from the scheme.
 _BARE_SCHEME = re.compile(
@@ -60,11 +66,11 @@ _BARE_SECRET = re.compile(
 )
 
 
-def _named_secrets(text: str) -> Iterator[tuple[int, int]]:
+def _named_secrets(text: str, names: re.Pattern[str]) -> Iterator[tuple[int, int]]:
     """Where each secret's name and value are. Every name is looked at by itself, inside values too, so one
     match can never swallow the place where the next secret starts."""
     unquoted = (0, -1)
-    for name in _NAME_BEFORE_VALUE.finditer(text):
+    for name in names.finditer(text):
         quoted = _QUOTED_VALUE.match(text, name.end())
         # Text run on after a closing quote is still part of the value.
         end = quoted.end() if quoted else name.end()
@@ -83,8 +89,10 @@ def safe_log_text(value: object) -> str:
     # A path takes the words after it too, so the path inside an address is not looked at.
     without_addresses = _URL.sub(lambda match: "\0" * len(match[0]), text)
     found.extend((*match.span(), "[redacted path]") for match in _PATH.finditer(without_addresses))
-    found.extend((*span, "[redacted credential]") for span in _named_secrets(text))
-    for pattern in (_AUTHORIZATION_LINE, _CREDENTIAL_PAIR, _BARE_SCHEME, _JWT, _BARE_SECRET):
+    # Without a digit the numbered names find what the plain ones do.
+    kinds = 2 if re.search(r"[0-9]", text) else 1
+    found.extend((*span, "[redacted credential]") for names in _NAMES_BEFORE_VALUE[:kinds] for span in _named_secrets(text, names))
+    for pattern in (_AUTHORIZATION_LINE, *_CREDENTIAL_PAIRS[:kinds], _BARE_SCHEME, _JWT, _BARE_SECRET):
         found.extend((*match.span(), "[redacted credential]") for match in pattern.finditer(text))
     parts, shown_from = [], 0
     for start, end, label in sorted(found):

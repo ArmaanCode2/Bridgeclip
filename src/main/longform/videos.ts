@@ -238,7 +238,7 @@ export function updateProject(video: VideoEntry, change: (project: ProjectFile) 
 // ---- Files the phase rules read ---------------------------------------------------------------------
 
 export function phaseInputs(folder: string): PhaseInputs {
-  let chapters = chaptersFromJson(readJson(join(folder, 'video', 'chapters.json')))
+  let chapters = chaptersFromJson(readJson(join(folder, 'video', 'chapters.json'), undefined, folder))
   if (!chapters) {
     const script = readPlainText(join(folder, 'script', 'script.md'), MAX_SCRIPT_BYTES, folder)
     if (script !== null) chapters = chaptersFromScript(script)
@@ -248,9 +248,9 @@ export function phaseInputs(folder: string): PhaseInputs {
     chapters,
     chapterAssetsReady: (chapterId) => {
       files ??= {
-        storyboard: readJson(join(folder, 'storyboard', 'storyboard.json')),
-        assets: readJson(join(folder, 'storyboard', 'assets.json')),
-        manifest: readJson(join(folder, 'assets', 'manifest.json'))
+        storyboard: readJson(join(folder, 'storyboard', 'storyboard.json'), undefined, folder),
+        assets: readJson(join(folder, 'storyboard', 'assets.json'), undefined, folder),
+        manifest: readJson(join(folder, 'assets', 'manifest.json'), undefined, folder)
       }
       return chapterAssetsReady(chapterId, files.storyboard, files.assets, files.manifest)
     },

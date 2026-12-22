@@ -73,7 +73,7 @@ function spokenTake(raw: unknown): ManifestEntry['spoken'] {
 }
 
 export function readManifest(videoFolder: string): VoiceManifest {
-  const raw = readJson(manifestPath(videoFolder))
+  const raw = readJson(manifestPath(videoFolder), undefined, videoFolder)
   const manifest: VoiceManifest = { version: 1, model: null, settings: null, entries: {} }
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return manifest
   const value = raw as Record<string, unknown>

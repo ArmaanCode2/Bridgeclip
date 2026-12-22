@@ -284,7 +284,8 @@ export function spawnCli(cli: ResolvedCli, args: string[], options: { cwd: strin
 /**
  * Ends these processes and everything they started, for a quit. On Windows it waits for taskkill: one still
  * at work ends with BridgeClip, together with the processes themselves, and what those started through a cmd
- * or a launcher (HyperFrames' player, through npx) would run on with nothing left to trace it by.
+ * or a launcher (HyperFrames' player, through npx) would run on with nothing left to trace it by. What a
+ * process that has already exited left behind can't be reached from here; the next start ends it (cli-reaper.ts).
  */
 export function endTreesForQuit(children: Iterable<ChildProcess>): void {
   if (process.platform !== 'win32') {

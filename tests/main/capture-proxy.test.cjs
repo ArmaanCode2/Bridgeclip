@@ -167,6 +167,27 @@ test('a client that leaves ends the request going out, before or in the middle o
   } finally { cleanup() }
 })
 
+test('a site that breaks off in the middle of its answer ends the client’s too, instead of leaving it waiting', async () => {
+  const { dir, cleanup } = tempDir('bridgeclip-proxy-broken-')
+  const { electron } = fakeElectron(dir)
+  const app = loadMain("export { startCaptureProxy } from './src/main/longform/capture-proxy'", { electron })
+  const site = net.createServer((socket) => { socket.on('error', () => {}); socket.once('data', () => { socket.write('HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\nthe first part'); setTimeout(() => socket.destroy(), 50) }) })
+  await new Promise((resolve) => site.listen(0, '127.0.0.1', resolve))
+  const proxy = await app.startCaptureProxy({ lookup: async () => [{ address: '93.184.216.34', family: 4 }], connect: () => net.connect(site.address().port, '127.0.0.1') })
+  const client = net.connect(proxy.port, '127.0.0.1')
+  try {
+    const ended = new Promise((resolve) => client.once('close', () => resolve('ended')))
+    client.on('error', () => {}).resume()
+    client.write('GET http://site.test/big HTTP/1.1\r\nHost: site.test\r\n\r\n')
+    assert.equal(await Promise.race([ended, new Promise((resolve) => setTimeout(() => resolve('still waiting'), 3000))]), 'ended')
+  } finally {
+    client.destroy()
+    await proxy.close()
+    await new Promise((resolve) => site.close(resolve))
+    cleanup()
+  }
+})
+
 test('a client that leaves while the connection out is being made leaves no connection behind (BUG-061)', async () => {
   const { dir, cleanup } = tempDir('bridgeclip-proxy-early-')
   const { electron } = fakeElectron(dir)

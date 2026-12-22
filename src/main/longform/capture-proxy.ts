@@ -147,6 +147,8 @@ async function forward(request: IncomingMessage, response: ServerResponse, looku
   response.on('close', () => { if (!response.writableFinished) upstream.destroy() })
   upstream.on('response', (answer) => {
     response.writeHead(answer.statusCode ?? 502, answer.headers)
+    // A site that breaks off leaves the answer without an end, and the window would wait for it.
+    answer.on('close', () => { if (!answer.complete) response.destroy() })
     answer.pipe(response)
   })
   upstream.on('error', () => {

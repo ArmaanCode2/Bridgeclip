@@ -378,7 +378,15 @@ function addRef(video: VideoEntry, chapter: string, noteId: unknown, bytes: Buff
   let index = 1
   while (used.has(`${note.id}-ref-${index}.${type}`) || note.refs.some((ref) => ref.name.startsWith(`${note.id}-ref-${index}.`))) index++
   const name = `${note.id}-ref-${index}.${type}`
-  writeFileSync(join(ensureFolders(video.folder, chapter), name), bytes)
+  const file = join(ensureFolders(video.folder, chapter), name)
+  // Renamed into place: a file already there may be linked to one somewhere else (BUG-059).
+  const temp = `${file}.${randomUUID()}.tmp`
+  try {
+    writeFileSync(temp, bytes, { flag: 'wx' })
+    renameSync(temp, file)
+  } finally {
+    rmSync(temp, { force: true })
+  }
   note.refs = [...note.refs, { name, kind, source }]
   note.updatedAt = new Date().toISOString()
   saveNotes(video.folder, chapter, notes)
