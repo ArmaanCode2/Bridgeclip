@@ -66,6 +66,8 @@ export interface TaskOutcome {
   sessionLost?: boolean
   /** resumeAfter is BridgeClip's guess (agy gave no reset time), not a time the provider gave (BUG-090). */
   resumeGuessed?: boolean
+  /** The Claude plan's usage limit stopped it: other Claude phases would only hit it too. */
+  planLimit?: boolean
 }
 
 export const NO_LOG = 'The task ended without writing its log.'
@@ -107,6 +109,13 @@ const STYLE_REDO: Partial<Record<SkillTask, string>> = {
 }
 
 /**
+ * Two videos may each have a run going. Earlier runs ended every headless Chrome by name after a check, and
+ * one served its pages on a fixed port. A bare `npx hyperframes` installs an update into the folder another
+ * run may be rendering from; an exact version has a folder of its own.
+ */
+const OTHER_RUNS = 'Another video may be made on this computer at the same time. End only processes this run started, each by its process id, never by program name (no taskkill /IM, no Stop-Process on every Chrome, node or ffmpeg). Give a local server a free port, never a fixed one. Name HyperFrames’ exact version in every command, as in npx --yes hyperframes@<version>: the one in the chapter’s package.json, or the newest one when there is none yet.'
+
+/**
  * The skill's task mode, exactly as the skill takes it. A chapter with a note gets
  * `note=notes/<chapter>.md`; a note that can't be read stops the task here, so it never runs without it.
  * A fix run gets `fix=review/notes/<chapter>.json`.
@@ -120,7 +129,7 @@ export function taskPrompt(context: TaskContext, account: string | null): string
   if (note) parts.push(`note=${note}`)
   if (context.fix && context.task === 'animate' && context.chapter) parts.push(`fix=review/notes/${context.chapter}.json`)
   if (account) parts.push(`account=${account}`)
-  let prompt = `Use the armaan-longform skill in task mode: ${parts.join(' ')}. Skill folder: ${skill}. Read ${join(skill, 'SKILL.md')} first.`
+  let prompt = `Use the armaan-longform skill in task mode: ${parts.join(' ')}. Skill folder: ${skill}. Read ${join(skill, 'SKILL.md')} first. ${OTHER_RUNS}`
   if (context.styleRedo && !context.fix) prompt += ` ${STYLE_REDO[context.task] ?? STYLE_REDO_DEFAULT}`
   if (context.inputsChanged && !context.fix) prompt += ` ${context.remakeSince ? inputsChangedSince(context.remakeSince) : INPUTS_CHANGED}`
   if (context.resumeSession) prompt += ' You were stopped partway; continue from where the files show you got to.'

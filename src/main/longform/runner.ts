@@ -268,6 +268,7 @@ function clearTimer(videoId: string, phaseId: string): boolean {
 function enqueue(video: VideoEntry, project: ProjectFile, def: PhaseDef, mode: QueueEntry['mode'], by: QueueEntry['by']): void {
   if (active.has(keyOf(video.id, def.id)) || queue.some((entry) => entry.videoId === video.id && entry.phaseId === def.id)) return
   clearTimer(video.id, def.id)
+  if (by === 'user' && def.slot === 'claude') planLimited = false
   queue.push({ videoId: video.id, phaseId: def.id, slot: def.slot, mode, by, queuedAt: new Date().toISOString() })
   logActivity(video, def.id, 'queued', { provider: providerOf(project, def, null), detail: mode === 'continue' ? 'Continue' : null })
   changed()
@@ -308,11 +309,18 @@ const ONE_AT_A_TIME = [
   { phase: /^style$/, waits: 'Waits for the other video’s new style: one is made at a time.' }
 ]
 
+/**
+ * The Claude plan reached its limit: a queued phase would start only to pause at once, so all of them wait
+ * until the person starts or continues one. Two runs reach a limit about twice as fast.
+ */
+let planLimited = false
+
 /** Why a queued phase can't have its slot yet, as the page says it; null when it can. */
 function slotWait(entry: Pick<QueueEntry, 'videoId' | 'phaseId' | 'slot'>): string | null {
   if (entry.slot === 'none') return null
   const running = [...active.values()].filter((run) => run.slot === entry.slot)
   if (entry.slot === 'claude') {
+    if (planLimited) return 'Waits: your Claude plan reached its usage limit. Continue the paused phase after it resets.'
     // A quick render is as heavy as a chapter's own render: Claude phases wait for it.
     if (drafts.size > 0) return 'Waits for the quick render to finish.'
     // One video's phases share its temp folder, motion kit and logs.
@@ -987,6 +995,7 @@ function afterRedo(video: VideoEntry, defs: PhaseDef[], def: PhaseDef, restarted
 
 async function endPhase(video: VideoEntry, defs: PhaseDef[], def: PhaseDef, task: SkillTask, result: TaskOutcome, startedAt: number): Promise<void> {
   setProgress(video.id, def.id, null)
+  if (result.planLimit) planLimited = true
   // A pause continues by itself no sooner than 5 minutes, and a run of pauses that would loop
   // blocks the phase instead (BUG-090). The saved time and the timer always agree.
   let status: TaskOutcome['status'] = result.status
@@ -1724,7 +1733,10 @@ export function startLongformRunner(getWindow: Parameters<typeof setLongformWind
     // A record that can't be saved only leaves an old run counted as running; start-up goes on.
     try { recoverAgyGate() } catch (error) { logger.warn('longform.agy_gate.recover_failed', errorSummary(error)) }
     onAgyGateChange(() => sendToWindow('longform:runner', runnerSnapshot()))
-    onVoiceTurnFree(() => pump())
+    onVoiceTurnFree(() => {
+      changed()
+      pump()
+    })
   }
   if (ready) {
     void ready.catch(() => {}).finally(() => startLongformRunner(getWindow))

@@ -56,6 +56,12 @@ export function writeMcpConfigFile(mcpUrl: string, token: string): { path: strin
   return { path, remove: () => { try { rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }) } catch { /* The system cleans its temp folder. */ } } }
 }
 
+/** Ending programs by name would end another video's too (OTHER_RUNS in task-common.ts says so in words). Git Bash doubles the slash. */
+const END_BY_NAME = [
+  ...['taskkill', 'taskkill.exe'].flatMap((name) => ['//F //IM', '//IM', '/F /IM', '/IM', '//f //im', '//im', '/f /im', '/im'].map((flags) => `Bash(${name} ${flags}:*)`)),
+  'Bash(pkill:*)', 'Bash(killall:*)'
+]
+
 /** `mcpConfig`: the path writeMcpConfigFile returned. */
 export function claudeTaskArgs(options: { task: SkillTask; prompt: string; model: string; effort: string; storageFolder: string; mcpConfig: string; resumeSession: string | null }): string[] {
   const args = [
@@ -68,7 +74,7 @@ export function claudeTaskArgs(options: { task: SkillTask; prompt: string; model
     '--add-dir', options.storageFolder,
     '--allowedTools', claudeTaskTools(options.task).join(','),
     // A prefix rule: it stops `agy …`, not a full path, a shell or a script. runClaudeTask counts those afterwards.
-    '--disallowedTools', 'Bash(agy:*)', 'Bash(agy.exe:*)',
+    '--disallowedTools', 'Bash(agy:*)', 'Bash(agy.exe:*)', ...END_BY_NAME,
     '--setting-sources', 'user',
     '--strict-mcp-config',
     '--mcp-config', options.mcpConfig
@@ -192,7 +198,7 @@ export async function runClaudeTask(context: TaskContext): Promise<TaskOutcome> 
 
     if (context.signal.aborted) return interruptedOutcome(context)
     if (usageLimited || (!resultError && code !== 0 && USAGE_LIMIT.test(stderr))) {
-      return outcome('paused', 'Your Claude plan reached its usage limit. Continue this phase after it resets.', null, true)
+      return { ...outcome('paused', 'Your Claude plan reached its usage limit. Continue this phase after it resets.', null, true), planLimit: true }
     }
     // The saved session is gone (Claude Code cleaned it up, or it was deleted): resuming it fails the same
     // way every time, so the runner runs the task once more in a new session (BUG-021).

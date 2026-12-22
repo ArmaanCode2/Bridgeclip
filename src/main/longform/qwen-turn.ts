@@ -25,7 +25,8 @@ export function voiceLabBusy(): boolean {
 
 export function setVoiceLabBusy(busy: boolean): void {
   labBusy = busy
-  if (!busy) notify()
+  // Also when it starts: a waiting Voice phase then says why.
+  notify()
 }
 
 export function voiceChanging(key: string): boolean {

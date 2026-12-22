@@ -5,6 +5,7 @@ import { logger, errorSummary } from '../logger'
 import { authorizeImage, isWithinDirectory } from '../security'
 import { sendToWindow } from './events'
 import { readJson, writeJsonAtomic } from './json-file'
+import { runnerSnapshot } from './runner'
 import { holdStyle, holdStyleForVideo } from './style-busy'
 import { asVersion } from './style-versions'
 import { styleFolder, workspaceStyleFolder } from './styles'
@@ -338,6 +339,14 @@ function announce(style: string): void {
   sendToWindow('longform:styleChat', { type: 'done', style })
 }
 
+/** Another video's Style phase is making this style now: a kit copied in would land halfway through it. */
+function styleBeingMade(name: string): boolean {
+  return runnerSnapshot().running.some((run) => {
+    if (run.phaseId !== 'style') return false
+    try { return tryReadProject(findVideo(run.videoId).folder)?.style === name } catch { return true }
+  })
+}
+
 /**
  * After a chapter of a video finished: its kit into the style, when the style's kit is still the one
  * the video knows (or the style has none) and the copy keeps every piece the style has. Otherwise the
@@ -373,6 +382,7 @@ export async function syncKitAfterChapter(video: VideoEntry, chapter: string): P
     }
     if (styleHash !== null && !(known && styleHash === marker.base)) return wait(known ? 'changed' : 'unknown')
     if (styleHash !== null && droppedPieces(styleKitFolder, videoKit).length) return wait('missing')
+    if (styleBeingMade(project.style)) return wait('busy')
     const copied = await holdStyleForVideo(project.style, () => asVersion(folder, `Kit from “${video.title.slice(0, 80)}” ${chapter}`, () => copyKit(videoKit, video.folder, styleKitFolder, folder)))
     if (copied === null) return wait('busy')
     writeMarker(video.folder, { base: kitHash(styleKitFolder), copied: videoHash, pending: null })
