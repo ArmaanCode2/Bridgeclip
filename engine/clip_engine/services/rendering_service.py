@@ -207,6 +207,13 @@ class RenderingService:
         self._font_path = self._resolve_font()
         self._fonts_dir = self._resolve_fonts_dir()
 
+    async def close(self) -> None:
+        """Close the framing model's connections; a later render opens new ones. Never fails: the render is done by now."""
+        try:
+            await self.layout_analyzer.close()
+        except Exception as e:
+            logger.warning(f"Failed to close the framing connections: {type(e).__name__}")
+
     def _resolve_font(self) -> str:
         """Find Montserrat Black font, falling back to ExtraBold then Liberation Sans Bold."""
         candidates = [

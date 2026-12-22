@@ -580,6 +580,50 @@ def test_export_killed_between_library_and_project_commits_finishes_without_a_du
     assert render.await_count == 2 and json.loads((tmp_path / 'editor-project.json').read_text())['candidates'][0]['exports'] == [0, 1]
 
 
+def test_a_clip_whose_library_entry_cannot_be_saved_is_removed(monkeypatch, tmp_path):
+    """BUG-061: with the disk full, the finished clip stayed in the run folder, listed nowhere."""
+    from clip_engine.services import manual_editor
+    from clip_engine.services.rendering_service import RenderResult
+    async def render(self, request):
+        Path(request.output_path).write_bytes(b'final clip')
+        return RenderResult(request.output_path, 10, 4000, layout_type='two_shot')
+    config = export_fixture(tmp_path, monkeypatch, render)
+    (tmp_path / 'clip_07.mp4').write_bytes(b'not ours')
+    before = (tmp_path / 'job_output.json').read_text()
+    real = manual_editor.atomic_json
+    def disk_full(path, value):
+        assert path.name != 'job_output.json' or (tmp_path / 'clip_00.mp4').exists(), 'the clip is in place by now'
+        raise OSError(28, 'No space left on device')
+    monkeypatch.setattr(manual_editor, 'atomic_json', disk_full)
+    with pytest.raises(OSError, match='No space left'):
+        asyncio.run(run_editor(config))
+    assert sorted(p.name for p in tmp_path.glob('clip_*.mp4')) == ['clip_07.mp4']
+    assert (tmp_path / 'job_output.json').read_text() == before
+    # With room again, the same edit exports as the first clip.
+    monkeypatch.setattr(manual_editor, 'atomic_json', real)
+    asyncio.run(run_editor(config))
+    assert (tmp_path / 'clip_00.mp4').read_bytes() == b'final clip'
+
+
+def test_an_export_closes_its_renderers_connections(monkeypatch, tmp_path):
+    from clip_engine.services.rendering_service import RenderResult
+    clients = []
+    async def render(self, request):
+        clients.append(await self.layout_analyzer._get_client())
+        if len(clients) == 2:
+            raise RenderingError('fixture failure')
+        Path(request.output_path).write_bytes(b'final clip')
+        return RenderResult(request.output_path, 10, 4000, layout_type='two_shot')
+    config = export_fixture(tmp_path, monkeypatch, render)
+    asyncio.run(run_editor(config))
+    project = json.loads((tmp_path / 'editor-project.json').read_text())
+    project['candidates'][0]['status'] = 'ready'
+    (tmp_path / 'editor-project.json').write_text(json.dumps(project))
+    with pytest.raises(RenderingError):
+        asyncio.run(run_editor({**config, 'revision': project['revision']}))
+    assert [client.is_closed for client in clients] == [True, True]
+
+
 def test_failures_carry_fixed_editor_codes(monkeypatch, tmp_path):
     config = export_fixture(tmp_path, monkeypatch, AsyncMock(side_effect=RenderingError('FFmpeg failed: /private/path')))
     def code(**patch):

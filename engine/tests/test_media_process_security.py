@@ -44,6 +44,36 @@ def test_deadline_kills_and_reaps_tool(tmp_path):
             os.kill(pid, 0)
 
 
+def test_a_tool_that_is_just_ending_when_it_is_killed_is_no_error(monkeypatch):
+    """BUG-061: Windows refuses to end a process that is already ending, with PermissionError."""
+    kill = subprocess.Popen.kill
+
+    def ending(process):
+        kill(process)
+        raise PermissionError(13, "Access is denied")
+    monkeypatch.setattr(subprocess.Popen, "kill", ending)
+    with pytest.raises(MediaProcessError, match="size limit"):
+        run_media([sys.executable, "-c", "import sys,time; sys.stdout.write('x'*100000); sys.stdout.flush(); time.sleep(30)"], max_output=1024, timeout=10)
+
+
+def test_a_tool_that_cannot_be_killed_is_still_an_error(monkeypatch):
+    from clip_engine.services import media_process
+    kill, started = subprocess.Popen.kill, []
+
+    def refused(process):
+        started.append(process)
+        raise PermissionError(13, "Access is denied")
+    monkeypatch.setattr(subprocess.Popen, "kill", refused)
+    monkeypatch.setattr(media_process, "KILL_WAIT_SECONDS", .2)
+    try:
+        with pytest.raises(PermissionError):
+            run_media([sys.executable, "-c", "import sys,time; sys.stdout.write('x'*100000); sys.stdout.flush(); time.sleep(30)"], max_output=1024, timeout=10)
+    finally:
+        for process in started[:1]:
+            kill(process)
+            process.wait()
+
+
 def test_media_child_does_not_inherit_provider_keys(monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "dummy-test-secret")
     result = run_media([sys.executable, "-c", "import os; print('OPENROUTER_API_KEY' in os.environ)"])

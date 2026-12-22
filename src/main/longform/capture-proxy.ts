@@ -132,12 +132,19 @@ async function forward(request: IncomingMessage, response: ServerResponse, looku
     response.writeHead(502).end()
     return
   }
+  // The window gave up while the connection was being made.
+  if (response.destroyed) {
+    socket.destroy()
+    return
+  }
   const headers = { ...request.headers }
   delete headers['proxy-connection']
   delete headers['proxy-authorization']
   // The request goes over the socket to the checked address. No `agent`: with one, Node opens its own
   // connection and ignores createConnection; host and port name the checked address all the same.
   const upstream = httpRequest({ createConnection: () => socket, host: socket.remoteAddress ?? addresses[0], port, method: request.method, path: `${url.pathname}${url.search}`, headers, setHost: false })
+  // The window gave up before the whole answer was in: nothing is left to fetch it for (BUG-061).
+  response.on('close', () => { if (!response.writableFinished) upstream.destroy() })
   upstream.on('response', (answer) => {
     response.writeHead(answer.statusCode ?? 502, answer.headers)
     answer.pipe(response)

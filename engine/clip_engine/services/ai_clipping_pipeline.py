@@ -1410,6 +1410,7 @@ class AIClippingPipeline:
             heartbeat.cancel()
             await asyncio.gather(heartbeat, return_exceptions=True)
             CURRENT.reset(diagnostics_token)
+            await self.rendering_service.close()
             # Completed local clips and JSON have already been copied to the
             # output directory. The work directory can contain a downloaded
             # source and intermediate audio/video, so remove it in both modes.

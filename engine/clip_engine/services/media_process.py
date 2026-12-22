@@ -16,6 +16,8 @@ MEDIA_INPUT_OPTIONS = [
     "-format_whitelist", "mov,matroska,webm,avi,flv,mpegts",
 ]
 PROBE_TIMEOUT_SECONDS = 30
+# How long a tool that refused to be killed may take to end by itself.
+KILL_WAIT_SECONDS = 5
 MEDIA_TIMEOUT_SECONDS = 2 * 60 * 60
 MAX_TOOL_OUTPUT_BYTES = 1024 * 1024
 MAX_VIDEO_EDGE = 16384
@@ -91,6 +93,12 @@ def media_process(cmd: list[str], *, timeout: float = MEDIA_TIMEOUT_SECONDS,
                 process.kill()
             except ProcessLookupError:
                 pass
+            except PermissionError as error:
+                # Windows refuses for a process that is already ending (BUG-061). One that doesn't end is an error.
+                try:
+                    process.wait(timeout=KILL_WAIT_SECONDS)
+                except subprocess.TimeoutExpired:
+                    raise error from None
 
     def expire() -> None:
         timed_out.set()

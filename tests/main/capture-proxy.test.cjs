@@ -128,3 +128,69 @@ test('a site capture sends its window through the checking proxy before it loads
     assert.match(calls.find(([name]) => name === 'setProxy')[1].proxyRules, /^http:\/\/127\.0\.0\.1:\d+$/)
   } finally { cleanup() }
 })
+/** A site that answers with `reply` and then keeps the connection open; `closed` resolves when the other side ends it. */
+async function slowSite(reply) {
+  let reached
+  let gone
+  const asked = new Promise((resolve) => { reached = resolve })
+  const closed = new Promise((resolve) => { gone = resolve })
+  const srv = net.createServer((socket) => {
+    socket.on('error', () => {})
+    socket.once('data', () => { if (reply) socket.write(reply); reached() })
+    socket.on('close', () => gone('closed'))
+  })
+  await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve))
+  return { port: srv.address().port, asked, closed, close: () => new Promise((resolve) => srv.close(resolve)) }
+}
+
+test('a client that leaves ends the request going out, before or in the middle of the answer (BUG-061)', async () => {
+  const { dir, cleanup } = tempDir('bridgeclip-proxy-leave-')
+  const { electron } = fakeElectron(dir)
+  const app = loadMain("export { startCaptureProxy } from './src/main/longform/capture-proxy'", { electron })
+  try {
+    for (const [when, reply] of [['before the answer', ''], ['in the middle of it', 'HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\nthe first part']]) {
+      const site = await slowSite(reply)
+      const proxy = await app.startCaptureProxy({ lookup: async () => [{ address: '93.184.216.34', family: 4 }], connect: () => net.connect(site.port, '127.0.0.1') })
+      try {
+        const client = net.connect(proxy.port, '127.0.0.1')
+        client.on('error', () => {})
+        client.write('GET http://site.test/big HTTP/1.1\r\nHost: site.test\r\n\r\n')
+        await site.asked
+        if (reply) await new Promise((resolve) => client.once('data', resolve))
+        client.destroy()
+        assert.equal(await Promise.race([site.closed, new Promise((resolve) => setTimeout(() => resolve('still going'), 2000))]), 'closed', when)
+      } finally {
+        await proxy.close()
+        await site.close()
+      }
+    }
+  } finally { cleanup() }
+})
+
+test('a client that leaves while the connection out is being made leaves no connection behind (BUG-061)', async () => {
+  const { dir, cleanup } = tempDir('bridgeclip-proxy-early-')
+  const { electron } = fakeElectron(dir)
+  const app = loadMain("export { startCaptureProxy } from './src/main/longform/capture-proxy'", { electron })
+  const site = await slowSite('')
+  let lookedUp
+  const looking = new Promise((resolve) => { lookedUp = resolve })
+  let answerLookup
+  const proxy = await app.startCaptureProxy({
+    lookup: () => { lookedUp(); return new Promise((resolve) => { answerLookup = () => resolve([{ address: '93.184.216.34', family: 4 }]) }) },
+    connect: () => net.connect(site.port, '127.0.0.1')
+  })
+  try {
+    const client = net.connect(proxy.port, '127.0.0.1')
+    client.on('error', () => {})
+    client.write('GET http://site.test/ HTTP/1.1\r\nHost: site.test\r\n\r\n')
+    await looking
+    client.destroy()
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    answerLookup()
+    assert.equal(await Promise.race([site.closed, site.asked.then(() => 'the request was sent'), new Promise((resolve) => setTimeout(() => resolve('still open'), 2000))]), 'closed')
+  } finally {
+    await proxy.close()
+    await site.close()
+    cleanup()
+  }
+})

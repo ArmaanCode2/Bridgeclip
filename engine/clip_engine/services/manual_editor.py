@@ -594,13 +594,16 @@ async def export_clip(run, project, c, output, source, transcript):
         raise ValueError('Export file already exists')
     # Commit complete renders only; failed/cancelled exports do not change the library.
     with tempfile.TemporaryDirectory(prefix='.editor-export-', dir=run) as work, failure_code('render_failed'):
-        result = await renderer.render_clip(RenderRequest(video_path=source, output_path=str(Path(work) / 'clip.mp4'),
-            start_time_ms=a, end_time_ms=b, source_width=project['width'], source_height=project['height'],
-            transcript_segments=render_transcript, include_captions=c['captions'], caption_style=get_caption_preset(c['caption_preset']),
-            caption_suppression_ranges_ms=[tuple(interval) for interval in c.get('caption_suppression_ranges', [])],
-            caption_y=c.get('caption_y'),
-            apply_padding=False, aspect_ratio=project['aspect_ratio'], pacing='natural', video_speed=c['video_speed'],
-            manual_ranges_ms=[tuple(interval) for interval in c['ranges']], manual_plan=manual_plan(project, c)))
+        try:
+            result = await renderer.render_clip(RenderRequest(video_path=source, output_path=str(Path(work) / 'clip.mp4'),
+                start_time_ms=a, end_time_ms=b, source_width=project['width'], source_height=project['height'],
+                transcript_segments=render_transcript, include_captions=c['captions'], caption_style=get_caption_preset(c['caption_preset']),
+                caption_suppression_ranges_ms=[tuple(interval) for interval in c.get('caption_suppression_ranges', [])],
+                caption_y=c.get('caption_y'),
+                apply_padding=False, aspect_ratio=project['aspect_ratio'], pacing='natural', video_speed=c['video_speed'],
+                manual_ranges_ms=[tuple(interval) for interval in c['ranges']], manual_plan=manual_plan(project, c)))
+        finally:
+            await renderer.close()
         os.replace(result.output_path, path)
     output['clips'].append({'clip_index': index, 's3_url': str(path), 'duration_ms': result.duration_ms,
         'start_time_ms': a, 'end_time_ms': b, 'virality_score': c['score'], 'layout_type': result.layout_type,
@@ -608,5 +611,10 @@ async def export_clip(run, project, c, output, source, transcript):
         'editor_candidate': c['id'], 'editor_revision': project['revision'],
         **({'chat': c['chat']} if c.get('chat') else {})})
     output['total_clips'] = len(output['clips'])
-    atomic_json(run / 'job_output.json', output)
+    try:
+        atomic_json(run / 'job_output.json', output)
+    except Exception:
+        # Not in the library, so the clip would lie there unlisted (BUG-061). The name was free before this export.
+        path.unlink(missing_ok=True)
+        raise
     return index
