@@ -847,9 +847,11 @@ test('a key typed with pauses is saved once, whole, when the field is left', asy
   assert.equal(drafts.openrouterApiKey, '', 'the field empties once the whole key is stored')
 })
 
-test('the key drafts hook saves when the field is left or the form closes, never on a timer', () => {
-  const hook = fs.readFileSync(path.join(__dirname, '../src/renderer/hooks/use-api-key-drafts.ts'), 'utf8')
-  assert.doesNotMatch(hook, /setTimeout|setInterval/)
+test('the key drafts are saved when the field is left or the form closes, never on a timer', () => {
+  for (const file of ['hooks/use-api-key-drafts.ts', 'lib/kept-key-drafts.ts']) {
+    const source = fs.readFileSync(path.join(__dirname, '../src/renderer', file), 'utf8')
+    assert.doesNotMatch(source, /setTimeout|setInterval/)
+  }
 })
 
 test('a hosted key with a space inside is refused at its own field and stays there; a custom server key is not checked', async () => {

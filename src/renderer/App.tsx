@@ -1,5 +1,5 @@
 import { commitBeforeNavigation, modalOpen } from './lib/navigation'
-import { reportUnsavedWork, saveAllUnsavedWork, unsavedKinds } from './lib/unsaved-work'
+import { clearUnsavedProblems, reportUnsavedWork, saveAllUnsavedWork, unsavedKinds, unsavedProblems } from './lib/unsaved-work'
 import { Fragment, useCallback, useEffect, useState } from 'react'
 import { Layout } from './components/Layout'
 import { NAV_ITEMS, SIDEBAR_SHORTCUT_KEY, type AppPage, type Page } from './components/Sidebar'
@@ -124,6 +124,8 @@ export default function App(): React.JSX.Element {
   }, [])
 
   useEffect(() => { if (page !== 'library') setLibraryRun(null) }, [page])
+  // Read once Settings is left, not before it is reached: an open dialog can keep it from opening.
+  useEffect(() => (page === 'settings' ? clearUnsavedProblems : undefined), [page])
 
   // Unsaved clip edits or typed Settings text block a close, quit or reload. Main then asks Save /
   // Discard / Cancel and, for Save, asks for all of it to be saved before the close goes on (BUG-062).
@@ -132,10 +134,14 @@ export default function App(): React.JSX.Element {
     const prevent = (event: BeforeUnloadEvent): void => { if (unsavedKinds().length > 0) event.preventDefault() }
     window.addEventListener('beforeunload', prevent)
     const stop = getApi().editor.onSaveBeforeClose?.(() => {
-      void saveAllUnsavedWork().then((saved) => getApi().editor.closeReady(saved), () => getApi().editor.closeReady(false)).catch(() => {})
+      void saveAllUnsavedWork().then((saved) => {
+        // Settings text that couldn't be saved may be on a page that isn't open: go where it is explained.
+        if (!saved && unsavedProblems().length > 0 && !unsavedKinds().includes('editor')) navigateRoot('settings')
+        return getApi().editor.closeReady(saved)
+      }, () => getApi().editor.closeReady(false)).catch(() => {})
     })
     return () => { window.removeEventListener('beforeunload', prevent); stop?.() }
-  }, [])
+  }, [navigateRoot])
   const viewLibraryRun = useCallback((outputDir: string, clipIndex?: number): void => {
     useModeStore.getState().setMode('clips')
     setLibraryRun({ outputDir, clipIndex })

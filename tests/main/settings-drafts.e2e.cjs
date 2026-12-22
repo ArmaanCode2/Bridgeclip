@@ -88,3 +88,63 @@ test('typed Settings text survives a page shortcut; closing asks first: Cancel k
   assert.equal(savedVocabulary(), 'Saved on close')
   await quit()
 })
+
+// BUG-052: text that could not be saved vanished with its field, without a word.
+test('Settings text that can’t be saved is still there on return, and a failed Save on close says what it was', { timeout: 240000 }, async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bridgeclip-settings-kept-'))
+  const userDataDir = path.join(root, 'user-data')
+  const appDir = buildApp(path.join(root, 'app'))
+  fs.mkdirSync(userDataDir, { recursive: true })
+  fs.writeFileSync(path.join(userDataDir, 'settings.json'), JSON.stringify({
+    version: 6, openrouterApiKey: '', zernioApiKey: '', outputDirectory: path.join(userDataDir, 'BridgeClip'), pythonPath: 'python3', aiProvider: 'gemini', geminiModel: 'gemini-saved'
+  }))
+  const { app, page, close } = await launchApp({ appDir, userDataDir, env: { BRIDGECLIP_E2E_UNLOAD_CHOICE: 'save' } })
+  t.after(async () => {
+    await app.evaluate(() => { process.env.BRIDGECLIP_E2E_UNLOAD_CHOICE = 'discard' }).catch(() => {})
+    await close()
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+  })
+  page.setDefaultTimeout(10000)
+  page.on('dialog', () => {})
+  const savedModel = () => JSON.parse(fs.readFileSync(path.join(userDataDir, 'settings.json'), 'utf8')).geminiModel
+  const model = page.getByLabel('Gemini model', { exact: true })
+  const zernio = page.getByPlaceholder('sk_…')
+  const refusal = page.getByText('Use only letters, numbers')
+  // Create (Ctrl+1) shows the Gemini fields too until a key is set, so leave for a page without them.
+  const leave = async () => { await page.keyboard.press('Control+2'); await page.getByLabel('Custom vocabulary', { exact: true }).waitFor({ state: 'detached' }) }
+
+  await page.keyboard.press('Control+,')
+  await model.fill('bad model')
+  await zernio.fill('sk_part two')
+  await leave()
+  assert.equal(await model.count(), 0)
+  await page.keyboard.press('Control+,')
+  await model.waitFor()
+  assert.equal(await model.inputValue(), 'bad model')
+  await refusal.waitFor()
+  assert.equal(await zernio.inputValue(), 'sk_part two')
+  await page.getByText('That isn’t a whole Zernio key').waitFor()
+  assert.equal(savedModel(), 'gemini-saved')
+
+  // Closing from another page: Save can't work, so the window stays and Settings says why, even with the field hidden.
+  await zernio.fill('')
+  await page.getByRole('radio', { name: /OpenRouter/ }).first().click()
+  await model.waitFor({ state: 'detached' })
+  await leave()
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close())
+  const why = page.getByRole('alert').filter({ hasText: 'BridgeClip stayed open' })
+  await why.waitFor()
+  assert.match(await why.innerText(), /Gemini model: Use only letters, numbers/)
+
+  // Fixed: the notice goes, the value is saved and the window closes.
+  await page.getByRole('radio', { name: /Gemini/ }).first().click()
+  await model.fill('gemini-fixed')
+  await model.press('Enter')
+  await why.waitFor({ state: 'detached' })
+  assert.equal(savedModel(), 'gemini-fixed')
+  const closed = page.waitForEvent('close')
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close())
+  await closed
+  const everything = fs.readdirSync(userDataDir, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile() && /\.(json|log|jsonl)$/.test(entry.name))
+  for (const entry of everything) assert.doesNotMatch(fs.readFileSync(path.join(entry.parentPath, entry.name), 'utf8'), /sk_part/, `${entry.name} has the typed key`)
+})

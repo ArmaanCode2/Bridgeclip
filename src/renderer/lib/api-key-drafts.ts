@@ -24,12 +24,14 @@ export type KeyProblems = Partial<Record<KeyName, string>>
 
 export interface KeyDraftHandlers {
   replaceApiKey: (key: KeyName, value: string) => Promise<void>
+  /** Why a key can't be saved as things are, or null. Asked just before saving it. */
+  refuse?: (key: KeyName) => Promise<string | null>
   onChange: (drafts: Drafts) => void
-  /** The refused drafts, each shown at its own field until the key is edited or saved. */
+  /** Why drafts weren't saved (refused or failed), each shown at its own field until the key is edited or saved. */
   onProblems: (problems: KeyProblems) => void
   /** At least one key was stored (or removed). */
   onSaved: () => void
-  /** A save that failed in main, or null. */
+  /** A removal that failed in main, or null. */
   onError: (message: string | null) => void
 }
 
@@ -37,9 +39,14 @@ export interface KeyDrafts {
   setDraft: (key: KeyName, value: string) => void
   /** True when at least one edited key field has non-whitespace text waiting to save. */
   dirty: () => boolean
-  /** Saves the edited keys; resolves to why one wasn't saved (refused or failed), or null. */
-  persist: () => Promise<string | null>
+  /**
+   * Saves every edited key; resolves to why one wasn't saved (refused or failed), or null. `needed` limits the
+   * answer to the keys the caller uses, since another page's key may be waiting here too.
+   */
+  persist: (needed?: readonly KeyName[]) => Promise<string | null>
   remove: (key: KeyName) => Promise<void>
+  /** Forgets every typed key and refusal. */
+  clear: () => void
 }
 
 /**
@@ -52,7 +59,7 @@ export function createKeyDrafts(handlers: KeyDraftHandlers): KeyDrafts {
   let drafts: Drafts = { ...EMPTY_DRAFTS }
   let problems: KeyProblems = {}
   const dirty = new Set<KeyName>()
-  let queue: Promise<string | null> = Promise.resolve(null)
+  let queue: Promise<KeyProblems> = Promise.resolve({})
   const update = (next: Drafts): void => {
     drafts = next
     handlers.onChange(drafts)
@@ -66,40 +73,41 @@ export function createKeyDrafts(handlers: KeyDraftHandlers): KeyDrafts {
     handlers.onProblems(problems)
   }
 
-  const saveDirty = async (): Promise<string | null> => {
+  /** One key that can't be saved doesn't hold up the others. */
+  const saveDirty = async (): Promise<KeyProblems> => {
     const pending = [...dirty].filter((key) => drafts[key].trim())
-    let first: string | null = null
+    const unsaved: KeyProblems = {}
     let savedAny = false
-    try {
-      for (const key of pending) {
-        const value = drafts[key].trim()
-        const refused = keyDraftProblem(key, value)
-        setProblem(key, refused)
-        if (refused) {
-          first ??= refused
-          continue
-        }
-        await handlers.replaceApiKey(key, value)
-        savedAny = true
-        // Typing that went on during the save stays in the field, to be saved next time.
-        if (drafts[key].trim() === value) {
-          dirty.delete(key)
-          update({ ...drafts, [key]: '' })
-        }
+    for (const key of pending) {
+      const value = drafts[key].trim()
+      let problem = keyDraftProblem(key, value)
+      try {
+        problem ??= await handlers.refuse?.(key) ?? null
+        if (!problem) await handlers.replaceApiKey(key, value)
+      } catch (err) {
+        problem = errorMessage(err, 'Could not save this API key')
       }
-      if (savedAny) {
-        handlers.onError(null)
-        handlers.onSaved()
-      }
-      return first
-    } catch (err) {
-      const message = errorMessage(err, 'Could not save your API keys')
-      handlers.onError(message)
-      return message
+      if (problem) unsaved[key] = problem
+      else savedAny = true
+      // Typing that went on during the save stays in the field, to be saved next time.
+      if (drafts[key].trim() !== value) continue
+      setProblem(key, problem)
+      if (problem) continue
+      dirty.delete(key)
+      update({ ...drafts, [key]: '' })
     }
+    if (savedAny) {
+      handlers.onError(null)
+      handlers.onSaved()
+    }
+    return unsaved
   }
 
-  const persist = (): Promise<string | null> => (queue = queue.then(saveDirty))
+  const persist = async (needed?: readonly KeyName[]): Promise<string | null> => {
+    queue = queue.then(saveDirty)
+    const unsaved = await queue
+    return (needed ?? Object.keys(unsaved) as KeyName[]).map((key) => unsaved[key]).find(Boolean) ?? null
+  }
 
   return {
     setDraft: (key, value) => {
@@ -121,6 +129,11 @@ export function createKeyDrafts(handlers: KeyDraftHandlers): KeyDrafts {
       } catch (err) {
         handlers.onError(errorMessage(err, 'Could not remove the API key'))
       }
+    },
+    clear: () => {
+      dirty.clear()
+      for (const key of Object.keys(problems) as KeyName[]) setProblem(key, null)
+      update({ ...EMPTY_DRAFTS })
     }
   }
 }

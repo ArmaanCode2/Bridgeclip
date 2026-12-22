@@ -13,7 +13,7 @@ import {
   checkEndpointUrl, checkLocalWhisperUrl, isLocalEndpoint, isSafeModelName, localWhisperModeChange, looksLikeOllama,
   type AiProvider, type OpenaiCompatibleTimeout, type ProviderCheck, type TranscriptionSource
 } from '../../shared/providers'
-import type { LocalWhisperStatus, ProviderTestResult, PublicModelPreset, TranscriptionTestResult } from '../../preload/index'
+import type { ClipSettings, LocalWhisperStatus, ProviderTestResult, PublicModelPreset, TranscriptionTestResult } from '../../preload/index'
 import { ApiKeyInput } from './ApiKeyInput'
 import { ClaudePlanFields } from './ClaudePlanFields'
 import { AgyPlanFields } from './AgyPlanFields'
@@ -242,7 +242,9 @@ export function ProviderPicker({ commit, compact = false }: { commit: CommitSett
  * A text setting that checks itself, then saves when you leave the field, on a page shortcut and
  * before the window closes (BUG-062). Errors show under it.
  */
-export function TextSetting({ label, hint, value, placeholder, mono = true, validate, commit, suggestions }: {
+export function TextSetting({ name, label, hint, value, placeholder, mono = true, validate, commit, suggestions }: {
+  /** The setting it saves. Text that can't be saved is kept under it until the field is shown again. */
+  name: keyof ClipSettings
   label: string
   hint?: string
   value: string
@@ -254,7 +256,7 @@ export function TextSetting({ label, hint, value, placeholder, mono = true, vali
   commit: (value: string) => Promise<string | null>
   suggestions?: string[]
 }): React.JSX.Element {
-  const { text, setText, error, save } = useSettingDraft(value, { normalize: (typed) => typed.trim(), validate, commit })
+  const { text, setText, error, save } = useSettingDraft(name, value, { label, normalize: (typed) => typed.trim(), validate, commit })
   const listId = useId()
   const inputId = useId()
 
@@ -362,7 +364,7 @@ function TestConnection({ provider, keys, onModels, preset }: {
     setTesting(true)
     try {
       // A key that wasn't saved (refused or failed) would test the old one, or none.
-      const problem = await keys?.persist()
+      const problem = await keys?.persist(provider === 'gemini' ? ['geminiApiKey'] : ['openrouterApiKey'])
       if (problem) {
         setResult({ ok: false, message: problem, models: [], checks: [], readsImages: null, subject: '' })
         return
@@ -483,6 +485,7 @@ export function ProviderFields({ commit, keys, compact = false }: { commit: Comm
           />
         </div>
         <TextSetting
+          name="geminiModel"
           label="Gemini model"
           hint={`Default: ${DEFAULT_GEMINI_MODEL}. Use Test connection to list the models your key can use.`}
           value={geminiModel}
@@ -671,7 +674,7 @@ function TestTranscription({ keys }: { keys: Keys }): React.JSX.Element {
     setTesting(true)
     try {
       // A key that wasn't saved (refused or failed) would test the old one, or none.
-      const problem = await keys.persist()
+      const problem = await keys.persist([gemini ? 'geminiApiKey' : 'transcriptionEndpointApiKey'])
       if (problem) {
         setResult({ ok: false, message: problem, checks: [], words: [], subject: '' })
         return
@@ -725,6 +728,7 @@ function TranscriptionEndpointFields({ commit, keys }: { commit: CommitSettings;
         It must send back a start and end time for every word, which Test transcription checks.
       </p>
       <TextSetting
+        name="transcriptionEndpointUrl"
         label="Endpoint URL"
         hint="Usually ends in /v1, such as https://api.openai.com/v1 or https://api.groq.com/openai/v1."
         value={url}
@@ -746,6 +750,7 @@ function TranscriptionEndpointFields({ commit, keys }: { commit: CommitSettings;
         />
       </div>
       <TextSetting
+        name="transcriptionEndpointModel"
         label="Model name"
         hint="The service’s name for a model that gives word timestamps, such as whisper-1 or whisper-large-v3-turbo."
         value={model}
@@ -789,6 +794,7 @@ function GeminiTranscriptionFields({ commit, keys }: { commit: CommitSettings; k
         />
       </div>
       <TextSetting
+        name="geminiTranscriptionModel"
         label="Transcription model"
         hint={`Default: ${DEFAULT_GEMINI_TRANSCRIPTION_MODEL}. It must give word timestamps, which Test transcription checks.`}
         value={model}
@@ -910,6 +916,7 @@ export function TranscriptionSettings({ commit, keys, compact = false }: { commi
           ) : (
             <>
               <TextSetting
+                name="localWhisperUrl"
                 label="Whisper server URL"
                 hint="An OpenAI-compatible server on this computer or your own network, such as faster-whisper-server or LocalAI. Usually ends in /v1."
                 value={localWhisperUrl}
@@ -919,6 +926,7 @@ export function TranscriptionSettings({ commit, keys, compact = false }: { commi
               />
               {!compact && (
                 <TextSetting
+                  name="localWhisperModel"
                   label="Model name sent to the server"
                   hint="Many servers accept whisper-1; others want a name such as large-v3."
                   value={localWhisperModel}
@@ -1018,9 +1026,9 @@ export function GeminiLimitFields({ model, keys, free, commit }: {
           : 'Your Gemini limits for this model, from Google AI Studio. BridgeClip waits to stay under the per-minute limits, and stops a job when today’s requests run out, keeping its transcript so it can continue after the reset. Leave a box empty for no limit.'}
       </p>
       <div className="grid gap-2 sm:grid-cols-3">
-        <TextSetting label="Requests per minute" hint={`Free tier: ${number(free.rpm)}.`} value={rpm} placeholder={String(free.rpm)} validate={validLimit} commit={(value) => commit({ [keys.rpm]: value })} />
-        <TextSetting label="Tokens per minute" hint={`Free tier: ${number(free.tpm)}.`} value={tpm} placeholder={String(free.tpm)} validate={validLimit} commit={(value) => commit({ [keys.tpm]: value })} />
-        <TextSetting label="Requests per day" hint={`Free tier: ${number(free.rpd)}. Resets at midnight Pacific time.`} value={rpd} placeholder={String(free.rpd)} validate={validLimit} commit={(value) => commit({ [keys.rpd]: value })} />
+        <TextSetting name={keys.rpm} label="Requests per minute" hint={`Free tier: ${number(free.rpm)}.`} value={rpm} placeholder={String(free.rpm)} validate={validLimit} commit={(value) => commit({ [keys.rpm]: value })} />
+        <TextSetting name={keys.tpm} label="Tokens per minute" hint={`Free tier: ${number(free.tpm)}.`} value={tpm} placeholder={String(free.tpm)} validate={validLimit} commit={(value) => commit({ [keys.tpm]: value })} />
+        <TextSetting name={keys.rpd} label="Requests per day" hint={`Free tier: ${number(free.rpd)}. Resets at midnight Pacific time.`} value={rpd} placeholder={String(free.rpd)} validate={validLimit} commit={(value) => commit({ [keys.rpd]: value })} />
       </div>
       {usage && (
         <p role="status" className="text-2xs text-ink-subtle">

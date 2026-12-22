@@ -31,8 +31,11 @@ const bundled = buildSync({
       export { formatScheduled } from './src/renderer/components/PostDialog';
       export { postSendingStage } from './src/renderer/lib/post-progress';
       export { rebaseDraft, changedElsewhere, withEnabled } from './src/renderer/lib/automation-draft';
-      export { registerUnsavedWork, unsavedKinds, saveAllUnsavedWork } from './src/renderer/lib/unsaved-work';
+      export { registerUnsavedWork, unsavedKinds, saveAllUnsavedWork, unsavedProblems } from './src/renderer/lib/unsaved-work';
+      export { keptDraft, showDraft } from './src/renderer/lib/kept-drafts';
+      export { keyDrafts, keyDraftState, showKeyDrafts } from './src/renderer/lib/kept-key-drafts';
       export { SettingDraft } from './src/renderer/lib/setting-draft';
+      export { checkEndpointUrl } from './src/shared/providers';
       export { createKeyDrafts } from './src/renderer/lib/api-key-drafts';
       export { OutputStorage } from './src/renderer/components/OutputStorage';
       export { ApprovalCard, UserMessage, AssistantReply } from './src/renderer/components/assistant/MessageView';
@@ -77,7 +80,7 @@ const {
   localFileUrl, youtubeId, sourceLabel, errorMessage, clipFilePath, SourcePicker, chooseLocalVideo, ClipList, PostsPage, AccountsPage, SettingsPage,
   SettingsLoadError, UnreadableKeysNotice, AutomationAccountChips, PhaseRow, approveBlock, ModelRow, canDeleteRun, restartRequestFor,
   usePostsStore, useAccountsStore, useSettingsStore, parseJobOutput, formatScheduled, postSendingStage, rebaseDraft, changedElsewhere, withEnabled,
-  registerUnsavedWork, unsavedKinds, saveAllUnsavedWork, SettingDraft, createKeyDrafts, OutputStorage, ApprovalCard, modalOpen, useAssistantStore, AssistantSettings, DeleteResultView, playFile, LibraryPage, useJobStore,
+  registerUnsavedWork, unsavedKinds, saveAllUnsavedWork, unsavedProblems, keptDraft, showDraft, keyDrafts, keyDraftState, showKeyDrafts, checkEndpointUrl, SettingDraft, createKeyDrafts, OutputStorage, ApprovalCard, modalOpen, useAssistantStore, AssistantSettings, DeleteResultView, playFile, LibraryPage, useJobStore,
   UserMessage, AssistantReply, AssistantMarkdown, AgyCard, useLongformStore
 } = mod.exports
 
@@ -845,7 +848,6 @@ test('a typed Settings value saves once, reads clean the moment it is saved, and
 
   // An invalid value is never sent.
   draft.type('http://bad host')
-  assert.equal(draft.valid(), false)
   await assert.rejects(draft.save(), /without spaces/)
   assert.equal(commits.length, 2)
   assert.equal(draft.dirty(), true)
@@ -1082,9 +1084,9 @@ test('BUG-052: OutputStorage stops loading on empty path, SettingDraft.sync pres
   draft.type('typing')
   assert.equal(draft.sync('unrelated reload'), false)
   assert.equal(draft.value, 'typing')
-  // While saving "typing", a stale echo of "from main" is ignored, while canonical "TYPING" still syncs.
+  // While saving "typing", an echo of the value saved before it is ignored, while canonical "TYPING" still syncs.
   const saving = draft.save()
-  assert.equal(draft.sync('from main'), false)
+  assert.equal(draft.sync('unrelated reload'), false)
   assert.equal(draft.value, 'typing')
   assert.equal(draft.sync('TYPING'), true)
   assert.equal(draft.value, 'TYPING')
@@ -1113,12 +1115,340 @@ test('BUG-052: OutputStorage stops loading on empty path, SettingDraft.sync pres
   keys.setDraft('openrouterApiKey', '   ')
   assert.equal(keys.dirty(), false)
 
-  const settingHook = fs.readFileSync(path.join(__dirname, '../src/renderer/hooks/use-setting-draft.ts'), 'utf8')
-  assert.match(settingHook, /draft\.sync\(value\)/)
-  const keyHook = fs.readFileSync(path.join(__dirname, '../src/renderer/hooks/use-api-key-drafts.ts'), 'utf8')
-  assert.match(keyHook, /registerUnsavedWork\(/)
-  assert.match(keyHook, /reportUnsavedWork\(\)/)
-  assert.match(keyHook, /if \(keys\.dirty\(\)\)/)
+})
+
+const settled = () => new Promise((resolve) => setImmediate(resolve))
+
+test('BUG-052: text typed over a value that changed elsewhere is compared with the new value, so typing the old one back saves it', async () => {
+  const commits = []
+  const draft = new SettingDraft('A', { commit: async (value) => { commits.push(value); return null }, onError: () => {} })
+  draft.type('typing')
+  assert.equal(draft.sync('B'), false, 'what is being typed stays')
+  assert.equal(draft.value, 'typing')
+  draft.type('A')
+  assert.equal(draft.dirty(), true, 'the saved value is B now')
+  await draft.save()
+  assert.deepEqual(commits, ['A'])
+  assert.equal(draft.dirty(), false)
+})
+
+test('BUG-052: typing the old value back while the new one is still saving saves the old value again', async () => {
+  const commits = []
+  const release = []
+  const draft = new SettingDraft('A', { commit: async (value) => { commits.push(value); await new Promise((resolve) => release.push(resolve)); return null }, onError: () => {} })
+  draft.type('B')
+  const first = draft.save()
+  draft.type('A')
+  assert.equal(draft.dirty(), true, 'B is about to be the saved value')
+  const second = draft.save()
+  assert.deepEqual(commits, ['B'], 'one save at a time')
+  assert.equal(draft.sync('B'), false, 'B coming back does not replace what was typed since')
+  release[0]()
+  await first
+  await settled()
+  assert.deepEqual(commits, ['B', 'A'])
+  release[1]()
+  await second
+  assert.equal(draft.value, 'A')
+  assert.equal(draft.dirty(), false)
+})
+
+/** A Settings field as React runs it: made during render, shown by an effect, whose cleanup is leaving the page. */
+function field(key, value, options = {}) {
+  const errors = []
+  const kept = keptDraft(key, value, { label: key, commit: async () => null, ...options, onError: (error) => errors.push(error) })
+  return { draft: kept.draft, errors, leave: showDraft(key, kept) }
+}
+
+test('BUG-052: an invalid value is still there, with its error, when its field is shown again', async () => {
+  const commits = []
+  const options = { validate: (value) => (/\s/.test(value) ? 'No spaces.' : null), commit: async (value) => { commits.push(value); return null } }
+  const first = field('geminiModel', 'saved-model', options)
+  first.draft.type('bad model')
+  first.leave()
+  await settled()
+  assert.deepEqual(commits, [], 'an invalid value is never sent')
+  assert.deepEqual(unsavedKinds(), ['settings'], 'closing the window still asks')
+  assert.equal(await saveAllUnsavedWork(), false)
+  assert.deepEqual(unsavedProblems(), ['geminiModel: No spaces.'], 'Settings can say what kept the window open')
+
+  const second = field('geminiModel', 'saved-model', options)
+  assert.equal(second.draft.value, 'bad model')
+  assert.equal(second.draft.error, 'No spaces.')
+  second.draft.type('good-model')
+  assert.equal(second.draft.error, null)
+  second.leave()
+  await settled()
+  assert.deepEqual(commits, ['good-model'])
+  assert.deepEqual(unsavedKinds(), [])
+  assert.deepEqual(unsavedProblems(), [])
+  const third = field('geminiModel', 'good-model', options)
+  assert.equal(third.draft.value, 'good-model', 'nothing is kept once it is saved')
+  third.leave()
+})
+
+test('BUG-052: a value main refused is kept; typing the saved value back drops it; other fields are untouched', async () => {
+  const options = { commit: async () => 'Could not save this setting' }
+  const first = field('geminiDecisionRpm', '5', options)
+  first.draft.type('10')
+  first.leave()
+  await settled()
+  const other = field('geminiTranscriptionRpm', '7')
+  assert.equal(other.draft.value, '7', 'each field keeps its own text')
+  other.leave()
+  const second = field('geminiDecisionRpm', '5', options)
+  assert.equal(second.draft.value, '10')
+  assert.equal(second.draft.error, 'Could not save this setting')
+  second.draft.type('5')
+  second.leave()
+  assert.deepEqual(unsavedKinds(), [])
+  const third = field('geminiDecisionRpm', '6')
+  assert.equal(third.draft.value, '6')
+  third.leave()
+})
+
+test('BUG-052: a field shown again before its save ends, or mounted twice by StrictMode, is one draft', async () => {
+  let release
+  const commits = []
+  const options = { commit: async (value) => { commits.push(value); await new Promise((resolve) => { release = resolve }); return null } }
+  const kept = keptDraft('localWhisperUrl', 'old', { label: 'x', ...options, onError: () => {} })
+  showDraft('localWhisperUrl', kept)()
+  const leave = showDraft('localWhisperUrl', kept)
+  kept.draft.type('new')
+  // The next page renders its field before this one is cleaned up.
+  const next = keptDraft('localWhisperUrl', 'old', { label: 'x', ...options, onError: () => {} })
+  assert.equal(next, kept)
+  leave()
+  const leaveNext = showDraft('localWhisperUrl', next)
+  assert.equal(next.draft.sync('old'), false)
+  release()
+  await settled()
+  assert.deepEqual(commits, ['new'])
+  next.draft.type('newer')
+  assert.deepEqual(unsavedKinds(), ['settings'], 'the field on screen is still watched')
+  next.draft.type('new')
+  leaveNext()
+  assert.deepEqual(unsavedKinds(), [])
+})
+
+/** The key forms with a settings store whose saves the test controls. */
+async function withKeys(run) {
+  const before = useSettingsStore.getState()
+  const saved = []
+  const refuse = new Map()
+  useSettingsStore.setState({
+    transcriptionEndpointUrl: 'https://one.example/v1',
+    replaceApiKey: async (key, value) => { if (refuse.has(key)) throw new Error(refuse.get(key)); saved.push([key, value]) }
+  })
+  const leave = showKeyDrafts()
+  try {
+    await run({ saved, refuse, state: () => keyDraftState.getState() })
+  } finally {
+    refuse.clear()
+    for (const key of Object.keys(keyDraftState.getState().drafts)) keyDrafts.setDraft(key, '')
+    leave()
+    await settled()
+    useSettingsStore.setState(before, true)
+  }
+  assert.deepEqual(unsavedKinds(), [])
+}
+
+test('BUG-052: an API key that could not be saved is still in its field, with the reason, on return', () => withKeys(async ({ saved, refuse, state }) => {
+  let leave = showKeyDrafts()
+  refuse.set('openrouterApiKey', 'The keychain is locked')
+  keyDrafts.setDraft('openrouterApiKey', 'sk-or-typed')
+  leave()
+  await settled()
+  assert.deepEqual(unsavedKinds(), ['settings'])
+  leave = showKeyDrafts()
+  assert.equal(state().drafts.openrouterApiKey, 'sk-or-typed')
+  assert.match(state().problems.openrouterApiKey, /keychain is locked/)
+  refuse.clear()
+  assert.equal(await keyDrafts.persist(), null)
+  assert.deepEqual(saved, [['openrouterApiKey', 'sk-or-typed']])
+  assert.equal(state().drafts.openrouterApiKey, '')
+  assert.deepEqual(state().problems, {})
+
+  // Cleared: nothing is left to greet the next visit.
+  keyDrafts.setDraft('zernioApiKey', 'sk_part two')
+  await keyDrafts.persist()
+  keyDrafts.setDraft('zernioApiKey', '  ')
+  leave()
+  assert.equal(state().drafts.zernioApiKey, '')
+  assert.deepEqual(state().problems, {})
+}))
+
+test('BUG-052: a key that can’t be saved holds up neither the other keys nor a test that doesn’t use it', () => withKeys(async ({ saved, refuse }) => {
+  keyDrafts.setDraft('zernioApiKey', 'sk_part two')
+  refuse.set('geminiApiKey', 'Invalid API key update')
+  keyDrafts.setDraft('geminiApiKey', 'too-long')
+  keyDrafts.setDraft('openrouterApiKey', 'sk-or-good')
+  assert.equal(await keyDrafts.persist(['openrouterApiKey']), null, 'Test connection for OpenRouter goes ahead')
+  assert.deepEqual(saved, [['openrouterApiKey', 'sk-or-good']])
+  assert.match(await keyDrafts.persist(['geminiApiKey']), /Invalid API key update/)
+  assert.match(await keyDrafts.persist(), /whole Zernio key/)
+  assert.equal(await saveAllUnsavedWork(), false)
+}))
+
+test('BUG-052: a transcription key is saved only for the server whose address was shown when it was typed', () => withKeys(async ({ saved, refuse, state }) => {
+  const key = 'transcriptionEndpointApiKey'
+  const otherServer = /typed for a different server address/
+  // Its save fails, then the address changes in the same form.
+  refuse.set(key, 'busy')
+  keyDrafts.setDraft(key, 'key-for-one')
+  await keyDrafts.persist()
+  refuse.clear()
+  useSettingsStore.setState({ transcriptionEndpointUrl: 'https://two.example/v1' })
+  assert.match(await keyDrafts.persist([key]), otherServer)
+  assert.deepEqual(saved, [])
+  assert.equal(state().drafts[key], 'key-for-one', 'still there, never sent')
+  assert.match(state().problems[key], otherServer)
+  assert.equal(await saveAllUnsavedWork(), false)
+  assert.match(unsavedProblems().join(' '), otherServer)
+
+  // Another path on the same server is the same server.
+  keyDrafts.setDraft(key, 'key-for-two')
+  useSettingsStore.setState({ transcriptionEndpointUrl: 'https://two.example/openai/v1' })
+  assert.equal(await keyDrafts.persist(), null)
+  assert.deepEqual(saved.at(-1), [key, 'key-for-two'])
+
+  // The new address could not be saved: the key typed beside it isn't stored for the old one.
+  let answer = 'Could not save this setting'
+  const url = field('transcriptionEndpointUrl', 'https://two.example/openai/v1', {
+    commit: async (value) => { await settled(); if (!answer) useSettingsStore.setState({ transcriptionEndpointUrl: value }); return answer }
+  })
+  url.draft.type('https://three.example/v1')
+  void url.draft.save().catch(() => {})
+  keyDrafts.setDraft(key, 'key-for-three')
+  assert.match(await keyDrafts.persist(), addressFirst)
+  // Now it can be: the key waits for the address on its way, and its old problem goes.
+  answer = null
+  void url.draft.save()
+  assert.equal(await keyDrafts.persist(), null)
+  assert.deepEqual(saved.at(-1), [key, 'key-for-three'])
+  assert.deepEqual(state().problems, {})
+  url.leave()
+}))
+
+const addressFirst = /address isn’t saved yet/
+
+/** The address field beside the key, as main saves it: an address without http(s) is refused. */
+const addressField = (saved) => field('transcriptionEndpointUrl', saved, {
+  validate: (value) => { const checked = value ? checkEndpointUrl(value) : { ok: true }; return checked.ok ? null : checked.error },
+  commit: async (value) => { await settled(); useSettingsStore.setState({ transcriptionEndpointUrl: value }); return null }
+})
+
+test('BUG-052: a key typed while no address is shown belongs to the next address saved, and to no other', () => withKeys(async ({ saved, refuse, state }) => {
+  const key = 'transcriptionEndpointApiKey'
+  // Typed before there is any address, as on first setup: main keeps it for the first one.
+  useSettingsStore.setState({ transcriptionEndpointUrl: '' })
+  refuse.set(key, 'busy')
+  keyDrafts.setDraft(key, 'first-key')
+  await keyDrafts.persist()
+  useSettingsStore.setState({ transcriptionEndpointUrl: 'https://one.example/v1' })
+  useSettingsStore.setState({ transcriptionEndpointUrl: 'https://two.example/v1' })
+  refuse.clear()
+  assert.match(await keyDrafts.persist(), /typed for a different server address/, 'it was for the first')
+  useSettingsStore.setState({ transcriptionEndpointUrl: 'https://one.example/v1' })
+  assert.equal(await keyDrafts.persist(), null)
+  assert.deepEqual(saved, [[key, 'first-key']])
+
+  // The address was cleared but that isn't saved: the key isn't for the server still saved.
+  const url = addressField('https://one.example/v1')
+  url.draft.type('')
+  keyDrafts.setDraft(key, 'key-for-the-next')
+  assert.match(await keyDrafts.persist(), addressFirst)
+  assert.equal(saved.length, 1)
+  url.draft.type('https://two.example/v1')
+  await url.draft.save()
+  assert.deepEqual(state().problems, {}, 'the address is saved, so its message goes')
+  assert.equal(await keyDrafts.persist(), null)
+  assert.deepEqual(saved.at(-1), [key, 'key-for-the-next'])
+  url.leave()
+}))
+
+test('BUG-052: a key typed beside a mistyped address is saved once the address is corrected', () => withKeys(async ({ saved }) => {
+  const key = 'transcriptionEndpointApiKey'
+  useSettingsStore.setState({ transcriptionEndpointUrl: '' })
+  const url = addressField('')
+  for (const [typed, corrected] of [['api.groq.com/openai/v1', 'https://api.groq.com/openai/v1'], ['localhost:8000/v1', 'http://localhost:8000/v1'], ['http://api.groq.com/v1', 'https://api.groq.com/v1']]) {
+    url.draft.type(typed)
+    await url.draft.save().catch(() => {})
+    keyDrafts.setDraft(key, `key for ${typed}`)
+    assert.match(await keyDrafts.persist(), addressFirst)
+    url.draft.type(corrected)
+    await url.draft.save()
+    assert.equal(await keyDrafts.persist(), null)
+    assert.deepEqual(saved.at(-1), [key, `key for ${typed}`])
+  }
+  url.leave()
+}))
+
+test('BUG-052: a key typed beside an address that never got saved does not go to the one saved before', () => withKeys(async ({ saved, state }) => {
+  const key = 'transcriptionEndpointApiKey'
+  const url = addressField('https://one.example/v1')
+  for (const shown of ['api.two.example/v1', 'http://two.example/v1', '']) {
+    url.draft.type(shown)
+    keyDrafts.setDraft(key, 'key-for-two')
+    assert.match(await keyDrafts.persist(), addressFirst)
+    // Changed elsewhere meanwhile: that isn't the address shown beside the key either.
+    useSettingsStore.setState({ transcriptionEndpointUrl: 'https://three.example/v1' })
+    assert.match(await keyDrafts.persist(), addressFirst)
+    useSettingsStore.setState({ transcriptionEndpointUrl: 'https://one.example/v1' })
+    url.draft.type('https://one.example/v1')
+    assert.match(await keyDrafts.persist(), /typed for a different server address/, `beside "${shown}"`)
+    assert.equal(await saveAllUnsavedWork(), false)
+  }
+  assert.deepEqual(saved, [])
+  assert.equal(state().drafts[key], 'key-for-two')
+  // Pasted again, now that the address is right.
+  keyDrafts.setDraft(key, 'key-for-one')
+  assert.equal(await keyDrafts.persist(), null)
+  assert.deepEqual(saved, [[key, 'key-for-one']])
+  url.leave()
+}))
+
+test('BUG-052: a key waits for every address save under way, not only the first', () => withKeys(async ({ saved }) => {
+  const key = 'transcriptionEndpointApiKey'
+  const order = []
+  const replaceApiKey = useSettingsStore.getState().replaceApiKey
+  useSettingsStore.setState({ replaceApiKey: async (...args) => { order.push(`key at ${useSettingsStore.getState().transcriptionEndpointUrl}`); return replaceApiKey(...args) } })
+  const url = addressField('https://one.example/v1')
+  url.draft.type('https://two.example/v1')
+  void url.draft.save()
+  keyDrafts.setDraft(key, 'key-for-two')
+  const saving = keyDrafts.persist()
+  url.draft.type('https://three.example/v1')
+  void url.draft.save()
+  assert.match(await saving, /typed for a different server address/)
+  assert.equal(useSettingsStore.getState().transcriptionEndpointUrl, 'https://three.example/v1')
+  assert.deepEqual([order, saved], [[], []])
+  url.leave()
+}))
+
+test('BUG-052: saving a key never saves an address that is still being typed', () => withKeys(async ({ saved }) => {
+  const url = addressField('https://one.example/v1')
+  keyDrafts.setDraft('transcriptionEndpointApiKey', 'key-for-one')
+  const saving = keyDrafts.persist()
+  url.draft.type('https://one.exam')
+  assert.equal(await saving, null, 'the saved address is still the one it was typed for')
+  assert.deepEqual(saved, [['transcriptionEndpointApiKey', 'key-for-one']])
+  assert.equal(useSettingsStore.getState().transcriptionEndpointUrl, 'https://one.example/v1')
+  url.draft.type('https://one.example/v1')
+  url.leave()
+}))
+
+test('BUG-052: text whose save fails comes back when the value changed elsewhere meanwhile', async () => {
+  let release
+  const draft = new SettingDraft('A', { commit: async () => { await new Promise((resolve) => { release = resolve }); return 'Could not save this setting' }, onError: () => {} })
+  draft.type('typed')
+  const saving = draft.save()
+  assert.equal(draft.sync('elsewhere'), true)
+  release()
+  await assert.rejects(saving, /Could not save/)
+  assert.equal(draft.value, 'typed')
+  assert.equal(draft.error, 'Could not save this setting')
+  assert.equal(draft.dirty(), true)
 })
 
 test('BUG-053: SkillImportDialog guards close/unmount mid-install and StyleBoardPanel checks sizes before arrayBuffer', () => {

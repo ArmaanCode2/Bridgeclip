@@ -6,6 +6,7 @@ import { useSettingsStore } from '../store/use-settings-store'
 import { useChangelogStore } from '../store/use-changelog-store'
 import { useApiKeyDrafts } from '../hooks/use-api-key-drafts'
 import { useSettingDraft } from '../hooks/use-setting-draft'
+import { useUnsavedProblems } from '../lib/unsaved-work'
 import { getApi } from '../lib/ipc'
 import { cn, errorMessage, isMac } from '../lib/utils'
 import { APP_NAME, APP_VERSION, BRIDGEMIND_URL, ISSUES_URL, LICENSE_NAME, PROVIDER_LINKS, REPO_URL } from '../config/brand'
@@ -46,6 +47,7 @@ export function SettingsPage({ showUpdates = 0 }: { showUpdates?: number }): Rea
     saving, save, toolStatus, toolError, checkTools, checkingTools
   } = useSettingsStore()
   const keys = useApiKeyDrafts()
+  const unsaved = useUnsavedProblems((state) => state.problems)
   const [isPackaged, setIsPackaged] = useState(true)
   const [savedAt, setSavedAt] = useState<number | null>(null)
   const [saveError, setSaveError] = useState<string | null>(null)
@@ -55,12 +57,11 @@ export function SettingsPage({ showUpdates = 0 }: { showUpdates?: number }): Rea
   }, [])
 
   /** Saves; the error shows in the header and comes back, so a close waiting on the save stays open. */
-  const commit = async (patch: Partial<ClipSettings>, recheck = false): Promise<string | null> => {
+  const commit = async (patch: Partial<ClipSettings>): Promise<string | null> => {
     try {
       await save(patch)
       setSaveError(null)
       setSavedAt(Date.now())
-      if (recheck) checkTools()
       return null
     } catch (err) {
       const message = errorMessage(err, 'Could not save settings')
@@ -156,6 +157,13 @@ export function SettingsPage({ showUpdates = 0 }: { showUpdates?: number }): Rea
         description="Changes save automatically. Jev thresholds use Apply."
         actions={<SaveIndicator saving={saving} savedAt={lastSaved || null} error={error} />}
       />
+
+      {unsaved.length > 0 && (
+        <Callout tone="danger" role="alert" className="mt-5">
+          BridgeClip stayed open because this couldn’t be saved. Fix it here, or close again and choose Discard.
+          {unsaved.map((problem) => <span key={problem} className="mt-1 block">{problem}</span>)}
+        </Callout>
+      )}
 
       <div className="mt-5 grid items-start gap-4 lg:grid-cols-[184px_minmax(0,1fr)]">
         <nav aria-label="Settings sections" className="hidden space-y-0.5 lg:sticky lg:top-12 lg:block">
@@ -262,7 +270,7 @@ export function SettingsPage({ showUpdates = 0 }: { showUpdates?: number }): Rea
               description="Names, products and jargon that transcription should spell exactly, one per line. Used for captions and generated post metadata."
               action={vocabularyTerms > 0 && <Badge className="font-mono tabular">{vocabularyTerms} term{vocabularyTerms === 1 ? '' : 's'}</Badge>}
             />
-            <VocabularyField value={customVocabulary} onCommit={(value) => commit({ customVocabulary: value })} />
+            <VocabularyField value={customVocabulary} onCommit={(value) => commitProvider({ customVocabulary: value })} />
           </Section>
 
           <Section id="picking">
@@ -413,7 +421,11 @@ export function SettingsPage({ showUpdates = 0 }: { showUpdates?: number }): Rea
                   label="Python path"
                   value={pythonPath}
                   placeholder={toolStatus?.pythonPath || (isPackaged ? "python" : "python3")}
-                  onCommit={(v) => commit({ pythonPath: v }, true)}
+                  onCommit={async (v) => {
+                    const problem = await commitProvider({ pythonPath: v })
+                    if (!problem) checkTools()
+                    return problem
+                  }}
                 />
               </div>
             )}
@@ -609,7 +621,7 @@ function OutputFolder({ value, onCommit }: { value: string; onCommit: (dir: stri
 
 function VocabularyField({ value, onCommit }: { value: string; onCommit: (value: string) => Promise<string | null> }): React.JSX.Element {
   // Saves on blur, on a page shortcut and before the window closes (BUG-062).
-  const { text, setText, save } = useSettingDraft(value, { commit: onCommit })
+  const { text, setText, error, save } = useSettingDraft('customVocabulary', value, { label: 'Custom vocabulary', commit: onCommit })
   return (
     <div className="mt-4">
       <TextArea
@@ -617,10 +629,12 @@ function VocabularyField({ value, onCommit }: { value: string; onCommit: (value:
         value={text}
         placeholder={'GPT 6 Sol\nOpus 5.5\nBridgeMind'}
         aria-label="Custom vocabulary"
+        aria-invalid={error ? true : undefined}
         onChange={(e) => setText(e.target.value)}
         onBlur={() => void save().catch(() => {})}
       />
       <p className="mt-2 px-1 text-xs text-ink-subtle">Up to five words per term. Applies to new transcriptions; generated metadata uses it right away.</p>
+      {error && <p role="alert" className="mt-1 px-1 text-xs text-danger">{error}</p>}
     </div>
   )
 }
@@ -636,17 +650,19 @@ function DevPathField({
   placeholder: string
   onCommit: (value: string) => Promise<string | null>
 }): React.JSX.Element {
-  const { text, setText, save } = useSettingDraft(value, { normalize: (typed) => typed.trim(), commit: onCommit })
+  const { text, setText, error, save } = useSettingDraft('pythonPath', value, { label, normalize: (typed) => typed.trim(), commit: onCommit })
   return (
     <Field label={label} hint="Developer builds only">
       <TextInput
         mono
         value={text}
         placeholder={placeholder}
+        aria-invalid={error ? true : undefined}
         onChange={(e) => setText(e.target.value)}
         onBlur={() => void save().catch(() => {})}
         onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
       />
+      {error && <p role="alert" className="text-xs text-danger">{error}</p>}
     </Field>
   )
 }
