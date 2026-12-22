@@ -436,6 +436,41 @@ test('a usage limit before any work, then a lost session: the new session is sti
   for (const run of later) assert.ok(run.prompt.includes(stopped.startedAt) && /make it again/.test(run.prompt), run.prompt)
 })
 
+test('running only the fact-check again keeps the script’s "make this again" marks until the script is written again', async () => {
+  const { app, claude, folder, project, cleanup } = resumeVideo({ status: 'pending' }, { script: { status: 'done', startedAt: '2026-11-21T09:10:00.000Z', outOfDate: true, inputsChanged: true, styleRedo: true, choices: SCRIPT_CHOICES } })
+  const scriptStatus = () => app.getVideo(VIDEO_ID).phases.find((phase) => phase.id === 'script')?.status
+  const tasks = () => claude.runs().map((run) => /task=(\w+)/.exec(run[run.indexOf('-p') + 1])[1])
+  const settled = (runs) => until(`${runs} runs to settle`, () => claude.runs().length >= runs && SETTLED.includes(scriptStatus()))
+  try {
+    await assertFakeClaude(app, claude)
+    fs.mkdirSync(path.join(folder, 'script'), { recursive: true })
+    fs.writeFileSync(path.join(folder, 'script', 'claims.json'), '[]')
+    claude.factcheck('valid')
+    app.startLongformRunner(() => null)
+    // Stopped by a limit part-way, then continued: still only a fact-check.
+    claude.mode('limit')
+    await app.recheckScript(VIDEO_ID)
+    await settled(1)
+    assert.equal(scriptStatus(), 'paused')
+    claude.mode('stale')
+    app.continuePhase(VIDEO_ID, 'script')
+    await until('the fact-check to finish', () => claude.runs().length > 1 && scriptStatus() === 'done')
+    assert.deepEqual([...new Set(tasks())], ['factcheck'], 'the script itself was not written again')
+    let script = project().phases.script
+    assert.deepEqual([script.inputsChanged, script.styleRedo], [true, true])
+    // The redo that follows is told why, and then nothing is left to remake.
+    const before = claude.runs().length
+    app.startPhase(VIDEO_ID, 'script')
+    await until('the redo to finish', () => claude.runs().length > before + 1 && scriptStatus() === 'done')
+    assert.deepEqual(tasks().slice(before), ['script', 'factcheck'])
+    const prompt = claude.runs()[before][claude.runs()[before].indexOf('-p') + 1]
+    assert.match(prompt, /An earlier phase changed/)
+    assert.match(prompt, /style was replaced since the script was written/)
+    script = project().phases.script
+    assert.deepEqual([script.inputsChanged, script.styleRedo, script.recheck], [undefined, undefined, undefined])
+  } finally { cleanup() }
+})
+
 test('a phase marked changed whose saved session is gone passes the instruction to the new session (BUG-050)', async () => {
   const { app, claude, project, status, cleanup } = resumeVideo({ ...interrupted, inputsChanged: true })
   try {

@@ -537,6 +537,7 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
       // sources, so the render it leaves in place is out of date too.
       delete phase.scan
       delete phase.restoredRender
+      delete phase.recheck
       phase.rendered = false
       // From the first edit on, the render no longer matches the sources, however the fix run ends.
       if (fixing) Object.assign(phase, { fixRun: true, renderPending: true })
@@ -1012,12 +1013,15 @@ async function finishPhase(
     delete phase.noRenderRuns
     delete phase.earlyPauses
     delete phase.blindRetries
-    // Made again from the current inputs, and no redo is waiting any more.
-    delete phase.inputsChanged
+    // No redo is waiting any more.
     delete phase.redoPending
     delete phase.restoredRender
-    // Made again for the style the video now has.
-    delete phase.styleRedo
+    // Made again from the current inputs, and for the style the video now has. A fact-check run on its own made nothing.
+    if (!phase.recheck) {
+      delete phase.inputsChanged
+      delete phase.styleRedo
+    }
+    delete phase.recheck
     if (def.approval && file.autonomous && !file.approvals[def.approval]) file.approvals[def.approval] = { at: now, by: 'autonomous', note: '' }
   })
   if (!applied) return false
@@ -1184,7 +1188,7 @@ export async function recheckScript(id: unknown): Promise<VideoDetail> {
     if (freshBusy.length) throw new Error(`Stop ${freshBusy.join(', ')} first, then run the fact-check again.`)
     freshDefs = fresh.defs
     restarted = redoMarks(file, fresh.defs, 'script')
-    Object.assign(phaseState(file, 'script'), { task: 'factcheck', session: null, rounds: MAX_REWRITE_ROUNDS })
+    Object.assign(phaseState(file, 'script'), { task: 'factcheck', session: null, rounds: MAX_REWRITE_ROUNDS, recheck: true })
     file.approvals.script = null
   })
   afterRedo(video, freshDefs, def, restarted)
