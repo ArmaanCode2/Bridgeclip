@@ -92,10 +92,11 @@ export function checkedLook3d(raw: unknown, palette: { key: string; shadow: bool
       outline: { color: colour(outline.color, LOOK3D_DEFAULTS.outline.color, 'outline.color'), width: number(outline.width, 0.005, 0.3, LOOK3D_DEFAULTS.outline.width, 'outline.width', problems) },
       light: { direction, key: number(light.key, 0, 10, LOOK3D_DEFAULTS.light.key, 'light.key', problems), ambient: number(light.ambient, 0, 5, LOOK3D_DEFAULTS.light.ambient, 'light.ambient', problems) },
       roles,
+      // The ceilings leave room for a style whose own 3D engine draws every shot (kit/ricks3d, kit/fern3d).
       limits: {
-        shotsPerChapter: whole(limits.shotsPerChapter, 0, 10, LOOK3D_DEFAULTS.limits.shotsPerChapter, 'shotsPerChapter'),
+        shotsPerChapter: whole(limits.shotsPerChapter, 0, 20, LOOK3D_DEFAULTS.limits.shotsPerChapter, 'shotsPerChapter'),
         maxSeconds: whole(limits.maxSeconds, 1, 60, LOOK3D_DEFAULTS.limits.maxSeconds, 'maxSeconds'),
-        maxBodies: whole(limits.maxBodies, 1, 100, LOOK3D_DEFAULTS.limits.maxBodies, 'maxBodies'),
+        maxBodies: whole(limits.maxBodies, 1, 500, LOOK3D_DEFAULTS.limits.maxBodies, 'maxBodies'),
         maxPieces: whole(limits.maxPieces, 0, 2000, LOOK3D_DEFAULTS.limits.maxPieces, 'maxPieces')
       }
     },

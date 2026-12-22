@@ -89,6 +89,21 @@ test('look3d: missing parts take the defaults, wrong ones are reported, and colo
   }
 })
 
+// A style with its own 3D engine (kit/ricks3d, kit/fern3d) builds every shot in 3D, from hundreds of meshes.
+test('limits a style with its own 3D engine needs are kept, and absurd ones are still reported', () => {
+  const { app, cleanup } = workspace()
+  try {
+    const own = app.look.checkedLook3d({ limits: { shotsPerChapter: 12, maxSeconds: 30, maxBodies: 400, maxPieces: 300 } }, [])
+    assert.deepEqual(own.look.limits, { shotsPerChapter: 12, maxSeconds: 30, maxBodies: 400, maxPieces: 300 })
+    assert.deepEqual(own.problems.filter((problem) => problem.includes('limits.')), [])
+    const absurd = app.look.checkedLook3d({ limits: { shotsPerChapter: 21, maxBodies: 501 } }, [])
+    assert.equal(absurd.look.limits.shotsPerChapter, app.look.LOOK3D_DEFAULTS.limits.shotsPerChapter)
+    assert.equal(absurd.problems.filter((problem) => problem.includes('limits.')).length, 2)
+  } finally {
+    cleanup()
+  }
+})
+
 test('a starting look maps the default roles to the palette, by name, then by what each colour is for', () => {
   const { app, cleanup } = workspace()
   try {
