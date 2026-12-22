@@ -113,3 +113,20 @@ test('Restart to update stops them on before-quit: the installer closes BridgeCl
   assert.ok(calls.includes('stopAutomations'), 'no scheduled post starts an upload the installer then cuts off')
   assert.ok(calls.includes('cancelZernioConnect'))
 })
+
+test('will-quit ends every CLI run itself, after the parts that own them, even if the assistant never started', () => {
+  const { calls, emit } = launch()
+  emit('will-quit')
+  const ended = calls.indexOf('./assistant/cli-process stopAllCliRuns')
+  assert.ok(ended >= 0, 'a run nothing else stopped would outlive BridgeClip on Windows')
+  assert.ok(ended > calls.indexOf('stopLongformForQuit'), 'Long-form marks its tasks as cut short first')
+})
+
+test('Restart to update closes Review on before-quit: the installer may end BridgeClip before will-quit', () => {
+  const installing = launch({ installing: true })
+  installing.emit('before-quit')
+  assert.ok(installing.calls.includes('./longform/review-preview stopReviewForQuit'))
+  const cancellable = launch()
+  cancellable.emit('before-quit')
+  assert.equal(cancellable.calls.includes('./longform/review-preview stopReviewForQuit'), false, 'a quit that can still be cancelled leaves Review open')
+})

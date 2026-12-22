@@ -1,4 +1,4 @@
-import { execFile, spawn, type ChildProcess } from 'child_process'
+import { execFile, execFileSync, spawn, type ChildProcess } from 'child_process'
 import { accessSync, constants, existsSync, readdirSync, readFileSync, statSync } from 'fs'
 import { homedir, userInfo } from 'os'
 import { delimiter, dirname, isAbsolute, join } from 'path'
@@ -218,6 +218,8 @@ export interface CliRun {
 
 const STOP_GRACE_MS = 1500
 const TERMINATE_GRACE_MS = 750
+/** The longest a quit waits for Windows to end the running CLIs. */
+const QUIT_KILL_MS = 5000
 
 function signalTree(child: ChildProcess, signal: NodeJS.Signals): void {
   if (!child.pid) return
@@ -279,10 +281,22 @@ export function spawnCli(cli: ResolvedCli, args: string[], options: { cwd: strin
   return run
 }
 
-/** Kill every running assistant CLI; called when BridgeClip quits. */
+/**
+ * Kill every running CLI and everything it started; called when BridgeClip quits. On Windows it waits
+ * for taskkill: one still at work ends with BridgeClip, together with the CLI itself, and what the CLI
+ * started through a cmd (HyperFrames' player, through npx) would run on with nothing left to trace it by.
+ */
 export function stopAllCliRuns(): void {
-  for (const run of liveRuns) {
-    signalTree(run.child, 'SIGKILL')
+  if (process.platform === 'win32') {
+    // A CLI that has exited is left out: its id may be another program's by now.
+    const running = [...liveRuns].map((run) => run.child).filter((child) => child.pid && child.exitCode === null && child.signalCode === null)
+    if (running.length) {
+      try {
+        execFileSync('taskkill', ['/T', '/F', ...running.flatMap((child) => ['/PID', String(child.pid)])], { timeout: QUIT_KILL_MS, windowsHide: true, stdio: 'ignore' })
+      } catch { /* one had already exited; the others are ended all the same */ }
+    }
+  } else {
+    for (const run of liveRuns) signalTree(run.child, 'SIGKILL')
   }
   liveRuns.clear()
 }

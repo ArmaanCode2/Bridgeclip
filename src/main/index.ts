@@ -23,6 +23,8 @@ import { registerAssistant, type AssistantRuntime } from './assistant/ipc'
 import { guardQuit, startLongformRunner, stopLongformForQuit } from './longform/runner'
 import { reapLeftoverCliRuns } from './cli-reaper'
 import { setCliLedgerPath } from './assistant/cli-ledger'
+import { stopAllCliRuns } from './assistant/cli-process'
+import { stopReviewForQuit } from './longform/review-preview'
 import { agyRunActive, holdAgyGateForQuit } from './longform/agy-gate'
 import { clipJobsHoldQuit, guardClipJobsQuit } from './clip-jobs-quit'
 
@@ -49,6 +51,7 @@ let stopAutomations: (() => void) | null = null
 function stopForCertainQuit(): void {
   stopAutomations?.()
   cancelZernioConnect()
+  stopReviewForQuit()
 }
 
 // Development-only: isolated settings (and single-instance lock) for
@@ -377,6 +380,8 @@ app.on('will-quit', () => {
   stopLocalTranscriptions()
   // Long-form's Claude and voice tasks stop; they show Interrupted on the next start.
   stopLongformForQuit()
+  // Whatever is still running of those, and of the assistant's runs above, must be gone before BridgeClip is.
+  stopAllCliRuns()
 })
 // Restart to update: the installer closes BridgeClip about a second after it starts, often before
 // will-quit, and no prompt can keep it open, so this quit is already certain (BUG-051).
