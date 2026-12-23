@@ -361,7 +361,8 @@ app.whenReady().then(() => {
   initAutoUpdater(() => mainWindow, { blocker: restartBlocker, stops: () => restartStops(assistant?.replying() ?? 0) })
   // The quit guards come before Long-form starts, so a start-up failure can't leave quitting unguarded (BUG-088).
   // With an agy run going, quitting asks first: wait for it, end it, or stay open (BUG-026).
-  app.on('before-quit', (event) => guardQuit(event, () => { if (!mainWindow) createWindow() }))
+  // Staying open also forgets the close that asked: a later reload must not close the window (BUG-237).
+  app.on('before-quit', (event) => guardQuit(event, () => { closeIntent = null; if (!mainWindow) createWindow() }))
   // Clip jobs, exports, uploads and the like are stopped by a quit, so it asks first. An agy run asks on its own
   // first; its quit, once the run ends, comes back here.
   app.on('before-quit', (event) => {
