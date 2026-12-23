@@ -33,6 +33,8 @@ FILLER_WORDS = frozenset({"um", "uh", "uhm", "umm", "uhh", "erm", "hmm", "hm", "
 # Real words in other languages: German "um" and "er", Portuguese "um", Norwegian "er".
 ENGLISH_FILLER_WORDS = frozenset({"um", "er"})
 ENGLISH = frozenset({"en", "eng", "english"})
+# Common in every English text, and in no other language that has "um" or "er" as a word.
+ENGLISH_MARKS = frozenset({"the", "and", "you", "that", "of", "it", "this", "with", "they", "what", "are", "have"})
 
 # Longest pause kept as-is, per layout. Silence on a talking head is dead air;
 # on a screen recording it is usually something happening on screen.
@@ -57,6 +59,16 @@ FRAME_MS = 1000 / 30
 # of jump cuts. Pauses up to this stay, and a cut one keeps more of its air.
 LONGFORM_MIN_PAUSE_MS = 1300
 LONGFORM_KEEP_PAUSE_MS = 450
+
+
+def language_for_fillers(language: Optional[str], segments: list[TranscriptSegment]) -> Optional[str]:
+    """The transcript's language for `is_filler`. When the service names none, a text without common English words is
+    taken as another language: its "um" and "er" can be words (BUG-206)."""
+    if (language or "").strip().lower() not in ("", "auto"):
+        return language
+    words = [re.sub(r"[\W_]+", "", word) for segment in segments for word in segment.text.lower().split()][:5000]
+    # A few words tell nothing: English, as most sources that name none are.
+    return language if len(words) < 40 or sum(word in ENGLISH_MARKS for word in words) >= len(words) * 0.04 else "und"
 
 
 def is_filler(word: str, language: Optional[str] = None) -> bool:

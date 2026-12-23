@@ -77,6 +77,7 @@ from clip_engine.services.rendering_service import (
     RenderingService,
 )
 from clip_engine.services import claude_plan
+from clip_engine.services.clip_editor import language_for_fillers
 from clip_engine.services.claude_plan import raise_if_stopped
 from clip_engine.services.s3_upload_service import (
     ClipArtifact,
@@ -925,6 +926,7 @@ class AIClippingPipeline:
                 clips_completed=0, total_clips=total_clips, stage_percent=0,
             )
 
+            filler_language = language_for_fillers(transcription_result.language, transcription_result.segments)
             grow_review_allowance(coherence_service, total_clips)
             render_semaphore = asyncio.Semaphore(self.settings.max_concurrent_renders)
             longform = is_longform(request.aspect_ratio, resolve_clip_duration_bounds(
@@ -998,7 +1000,7 @@ class AIClippingPipeline:
                         source_height=download_result.metadata.height,
                         # Always passed: tight pacing needs word timings even without captions.
                         transcript_segments=clip_transcript,
-                        language=transcription_result.language,
+                        language=filler_language,
                         include_captions=request.include_captions and transcription_status == "available",
                         caption_style=request.caption_style,
                         title_text=segment.summary,

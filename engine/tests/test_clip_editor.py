@@ -17,6 +17,7 @@ from clip_engine.services.clip_editor import (
     WindowWord,
     compute_keep_intervals,
     is_filler,
+    language_for_fillers,
     reaction_intervals,
     remap_segments,
 )
@@ -148,6 +149,17 @@ class TestFillers:
     @pytest.mark.parametrize("language", [None, "", "auto", "en", "en-US", "English"])
     def test_um_and_er_are_fillers_in_english_and_when_no_language_is_given(self, language):
         assert is_filler("um,", language) and is_filler("Er", language)
+
+    def test_without_a_language_the_words_tell_whether_um_is_a_filler(self):
+        def spoken(text):
+            return [TranscriptSegment(0, 1000, text)]
+        german = "wir gehen heute um acht in die stadt und er kommt mit dem zug dann essen wir etwas " * 4
+        english = "so this is the part of the video that you have to see and um it is really good " * 4
+        assert language_for_fillers(None, spoken(german)) == "und"
+        assert not is_filler("um", "und") and not is_filler("er", "und") and is_filler("uh", "und")
+        assert language_for_fillers(None, spoken(english)) is None and is_filler("um", None)
+        assert language_for_fillers("auto", spoken("um ja")) == "auto", "a few words tell nothing"
+        assert language_for_fillers("de", spoken(english)) == "de", "a named language stays"
 
     def test_a_length_and_a_german_sentence_are_not_cut(self):
         plan = plan_of((0, 4000, LayoutType.TALKING_HEAD), window_ms=4000)
