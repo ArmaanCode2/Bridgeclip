@@ -72,8 +72,10 @@ test('review editor refines candidates, restores discards, edits captions and ba
     const [a, b] = project.candidates[0].ranges[index]
     const piece = page.locator('.editor-timeline-piece').nth(index)
     const box = await piece.boundingBox()
-    await page.mouse.click(box.x + box.width * fraction, box.y + box.height / 2)
-    const expected = a + (b - a) * fraction
+    // On a whole pixel, as a mouse is: zoomed out, one pixel is more than the 40 ms allowed below.
+    const x = Math.round(box.x + box.width * fraction)
+    await page.mouse.click(x, box.y + box.height / 2)
+    const expected = a + (b - a) * (x - box.x) / box.width
     await page.waitForFunction(t => Math.abs(document.querySelector('.editor-source-frame video').currentTime * 1000 - t) < 40, expected)
     assert.equal(await page.locator('.editor-source-frame video').evaluate(v => v.paused), true)
   }
