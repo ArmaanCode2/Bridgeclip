@@ -91,7 +91,7 @@ const {
   localFileUrl, youtubeId, sourceLabel, errorMessage, clipFilePath, SourcePicker, chooseLocalVideo, ClipList, PostsPage, AccountsPage, SettingsPage,
   SettingsLoadError, UnreadableKeysNotice, AutomationAccountChips, PhaseRow, approveBlock, ModelRow, canDeleteRun, restartRequestFor,
   usePostsStore, useAccountsStore, useSettingsStore, parseJobOutput, formatScheduled, postSendingStage, rebaseDraft, changedElsewhere, withEnabled,
-  registerUnsavedWork, unsavedKinds, saveAllUnsavedWork, unsavedProblems, keptDraft, showDraft, keyDrafts, keyDraftState, showKeyDrafts, checkEndpointUrl, SettingDraft, createKeyDrafts, OutputStorage, ApprovalCard, modalOpen, useAssistantStore, AssistantSettings, DeleteResultView, playFile, LibraryPage, useJobStore,
+  registerUnsavedWork, unsavedKinds, saveAllUnsavedWork, unsavedProblems, keptDraft, showDraft, keyDrafts, keyDraftState, showKeyDrafts, checkEndpointUrl, SettingDraft, createKeyDrafts, OutputStorage, ApprovalCard, modalOpen, modelOptions, useAssistantStore, AssistantSettings, DeleteResultView, playFile, LibraryPage, useJobStore,
   UserMessage, AssistantReply, AssistantMarkdown, AgyCard, useLongformStore, VideoDetailView, useVideosStore
 } = mod.exports
 
@@ -1651,7 +1651,7 @@ test('the chat stays with the saved choice, whatever its state, and never moves 
 })
 
 test('the style chat’s picker shows a model name set by hand, beside the usual ones (BUG-276)', () => {
-  const values = (...used) => app.modelOptions(...used).map((option) => option.value)
+  const values = (...used) => modelOptions(...used).map((option) => option.value)
   const usual = values('sonnet')
   assert.ok(usual.includes('sonnet') && usual.includes('opus'))
   assert.deepEqual(values('claude-x', 'claude-x'), [...usual, 'claude-x'])
