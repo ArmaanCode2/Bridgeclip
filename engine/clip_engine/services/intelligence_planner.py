@@ -922,17 +922,19 @@ class IntelligencePlannerService:
             """Picture strips over one part, when the model can read images (docs/CLIP_PICKING_PLAN.md Phase 2),
             and close-ups of the job's strongest reactions inside it (Phase 3), which take the place of regular
             strips so a request never carries more than MAX_STRIPS_PER_REQUEST pictures."""
-            if not self._strips:
+            # Its own reference: another part's refusal sets self._strips to None while this one waits for its close-ups.
+            maker = self._strips
+            if not maker:
                 return None
             begin, finish = part_bounds(part)
             # Each close-up goes with one part only (parts overlap), the strongest first when a part holds more.
             moments = sorted((m for m in self._closeups if closeup_part.get(m['at']) == part), key=lambda m: m['order'])[:CLOSEUPS_PER_REQUEST]
             closeups = []
             for moment in moments:
-                strip = await self._strips.moment_strip(moment['at'], moment['before'], moment['after'])
+                strip = await maker.moment_strip(moment['at'], moment['before'], moment['after'])
                 if strip:
                     closeups.append({**strip, 'closeup': moment})
-            regular = await self._strips.strips(begin, finish, max_strips=MAX_STRIPS_PER_REQUEST - len(closeups))
+            regular = await maker.strips(begin, finish, max_strips=MAX_STRIPS_PER_REQUEST - len(closeups))
             return (regular + closeups) or None
 
         # The part each close-up is sent with: the first whose bounds hold it.

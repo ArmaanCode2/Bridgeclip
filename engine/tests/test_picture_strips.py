@@ -364,3 +364,35 @@ def test_real_frames_from_a_small_video(tmp_path):
         frame = image[row * 200 + 20:row * 200 + 200, column * 320:column * 320 + 320]
         assert frame.mean() > 60
     assert os.path.isdir(tmp_path / 'work' / 'picture_strips')
+
+
+def test_pictures_refused_for_one_part_never_crash_another_that_is_still_making_its_own(monkeypatch):
+    # BUG-282: part two waited for a close-up while part one's refusal took the picture maker away.
+    from clip_engine.services.transcription_service import TranscriptionResult, TranscriptSegment, TranscriptWord
+    lines = [TranscriptSegment(t * 1000, t * 1000 + 4500, f'word{t} end.', words=[
+        TranscriptWord(f'word{t}', t * 1000, t * 1000 + 2000), TranscriptWord('end.', t * 1000 + 2000, t * 1000 + 4500)]) for t in range(0, 4200, 5)]
+    planner = make_planner()
+    refused = asyncio.Event()
+
+    class SlowCloseUps(FakeStrips):
+        async def moment_strip(self, at, before, after):
+            await asyncio.wait_for(refused.wait(), 5)
+            for _ in range(20):  # until the refusal has been dealt with
+                await asyncio.sleep(0)
+            return {'base64': self.picture, 'mime_type': 'image/jpeg', 'start': at - before, 'end': at + after, 'frames': 9, 'spacing': 1.0}
+
+    def answer(payload):
+        if is_judge(payload):
+            return 200, completion(judge_answer(payload))
+        if images_in(payload):
+            refused.set()
+            return 400, {'error': {'message': 'This model does not support image input'}}
+        return 200, completion(json.dumps({'insights': 'x', 'clips': [clip(10, 40), clip(4000, 4040)]}))
+
+    planner._http_client = RoutingClient(answer)
+    monkeypatch.setattr(planner, 'sees_images', lambda: True)
+    result = asyncio.run(planner.plan_clips(
+        TranscriptionResult(segments=lines, full_text=''), video_metadata=type('M', (), {'duration_seconds': 4200})(),
+        max_clips=4, auto_clip_count=False, min_duration_seconds=15, max_duration_seconds=60, picture_strips=SlowCloseUps(),
+        sound_reactions=[{'at_seconds': 4000, 'kind': 'laugh', 'confidence': 0.9, 'louder_db': 1.0}]))
+    assert refused.is_set() and result.segments
