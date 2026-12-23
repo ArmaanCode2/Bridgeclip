@@ -1579,13 +1579,20 @@ export function startPhase(id: unknown, phaseId: unknown): VideoDetail {
   const { defs, views, inputs } = videoPhases(video, project, liveFor(video.id))
   const busy = laterPhasesBusy(video, defs, views, def)
   if (busy.length) throw new Error(`Stop ${busy.join(', ')} first, then redo this phase.`)
-  // A phase it needs is unfinished and not on its way: the run would stop at once with nothing to show.
-  // One that is queued or running still lets this phase wait its turn behind it.
-  const unfinished = missingNeeds(project, def, defs, inputs).filter((label) => !views.some((view) => view.label === label && LIVE_STATUSES.includes(view.status)))
-  if (unfinished.length) throw new Error(`${def.label} needs ${unfinished.join(', ')} finished first.`)
+  assertNeedsMet(video, project, def)
   assertInputsCurrent(video, project, def, 'start')
   enqueue(video, project, def, 'start', 'user')
   return getVideo(video.id)
+}
+
+/**
+ * Throws when a step it needs is unfinished and not on its way: the run would stop at once with nothing to show
+ * (BUG-270). One that is queued or running still lets this step wait its turn behind it.
+ */
+function assertNeedsMet(video: VideoEntry, project: ProjectFile, def: PhaseDef): void {
+  const { defs, views, inputs } = videoPhases(video, project, liveFor(video.id))
+  const unfinished = missingNeeds(project, def, defs, inputs).filter((label) => !views.some((view) => view.label === label && LIVE_STATUSES.includes(view.status)))
+  if (unfinished.length) throw new Error(`${def.label} needs ${unfinished.join(', ')} finished first.`)
 }
 
 /**
@@ -1718,6 +1725,7 @@ export function continuePhase(id: unknown, phaseId: unknown): VideoDetail {
   if (def.kind === 'chapter' && saved?.rendered === true && saved.inputsChanged === true && saved.kept !== true && saved.redoPending !== 'run') {
     throw new Error('An earlier phase changed since this chapter’s render was made, and Continue only scans that render again. Redo the chapter to make it from the current files, or Keep this render.')
   }
+  assertNeedsMet(video, project, def)
   assertInputsCurrent(video, project, def, 'continue')
   enqueue(video, project, def, 'continue', 'user')
   return getVideo(video.id)
