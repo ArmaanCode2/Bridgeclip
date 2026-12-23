@@ -2,7 +2,7 @@ import { cpSync, existsSync, lstatSync, mkdirSync, renameSync, rmSync, statSync 
 import { createInterface } from 'readline'
 import { join } from 'path'
 import { randomUUID } from 'crypto'
-import { cliEnvironment, resolveCli, spawnCli } from '../assistant/cli-process'
+import { cliEnvironment, resolveCli, runEnd, spawnCli } from '../assistant/cli-process'
 import { createClaudeStreamParser, describeCliFailure } from '../assistant/stream-parsers'
 import { logger, errorSummary } from '../logger'
 import { END_BY_NAME, claudeTaskTools, writeMcpConfigFile } from './claude-task'
@@ -514,7 +514,7 @@ async function runClaude(name: string, folder: string, conversation: Conversatio
         }
       }
     })
-    const exit = await run.exited
+    const code = await runEnd(run, signal)
     // agy run past the Bash(agy:*) rule (BUG-019): counted against the pacing limits and said in the chat.
     const outside = countUntrackedAgyRuns(turnStartedAt, null).length
     if (outside) note(`agy ran ${outside} time${outside === 1 ? '' : 's'} outside BridgeClip’s pacing while this reply ran; counted against your agy limits`)

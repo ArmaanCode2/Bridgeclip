@@ -3,7 +3,7 @@ import { once } from 'events'
 import { mkdtempSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { resolveCli, spawnCli } from '../assistant/cli-process'
+import { resolveCli, runEnd, spawnCli } from '../assistant/cli-process'
 import { MCP_SERVER_NAME } from '../assistant/providers'
 import { CLAUDE_LIMIT, describeCliFailure } from '../assistant/stream-parsers'
 import { checkAgy, lastAgyStatus } from './agy'
@@ -211,8 +211,8 @@ export async function runClaudeTask(context: TaskContext): Promise<TaskOutcome> 
       }
     })
     const linesDone = lines ? once(lines, 'close').catch(() => undefined) : Promise.resolve()
-    const { code } = await run.exited
-    // The last line may still be in the reader; a spawn failure may never close it.
+    const code = await runEnd(run, context.signal)
+    // The last line may still be in the reader; a spawn failure, or a program left behind, may never close it.
     await Promise.race([linesDone, new Promise((resolve) => setTimeout(resolve, 2000))])
     context.signal.removeEventListener('abort', stop)
     countUntrackedAgy(context, startedAt)

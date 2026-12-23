@@ -281,6 +281,32 @@ export function spawnCli(cli: ResolvedCli, args: string[], options: { cwd: strin
   return run
 }
 
+/** How long output may stay open after its program ended, and how long a stopped program has to end (BUG-268). */
+const LEFT_OPEN_MS = 5000
+const STOP_SEEN_MS = 30_000
+
+/**
+ * The end of a run, also when `exited` never comes: that one waits until the output closes, and a program the run
+ * started and left behind can hold it open for good. What is left behind stays in the ledger, so the next start ends it.
+ */
+export function runEnd(run: CliRun, signal: AbortSignal, leftOpenMs = LEFT_OPEN_MS, stopSeenMs = STOP_SEEN_MS): Promise<number | null> {
+  return new Promise((resolve) => {
+    const timers: NodeJS.Timeout[] = []
+    const done = (code: number | null): void => {
+      for (const timer of timers) clearTimeout(timer)
+      signal.removeEventListener('abort', onAbort)
+      resolve(code)
+    }
+    const onExit = (code: number | null): void => { timers.push(setTimeout(() => done(code), leftOpenMs)) }
+    const onAbort = (): void => { timers.push(setTimeout(() => done(null), stopSeenMs)) }
+    void run.exited.then(({ code }) => done(code))
+    if (run.child.exitCode !== null || run.child.signalCode !== null) onExit(run.child.exitCode)
+    else run.child.once('exit', onExit)
+    if (signal.aborted) onAbort()
+    else signal.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
 /**
  * Ends these processes and everything they started, for a quit. On Windows it waits for taskkill: one still
  * at work ends with BridgeClip, together with the processes themselves, and what those started through a cmd
