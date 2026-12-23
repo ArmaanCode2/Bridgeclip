@@ -13,6 +13,7 @@ import { Field, TextArea, TextInput } from '../components/ui/Field'
 import { TaskChoiceEditor } from './TaskChoiceEditor'
 import { clockWithDate, elapsed, tokenCount } from './format'
 import { heldHint, keepRequest } from './old-steps'
+import { noteDraftName, useDraftsStore } from './use-drafts-store'
 import { useLongformStore } from './use-longform-store'
 import { useNow } from './use-now'
 import { useVideosStore, type VideoView } from './use-videos-store'
@@ -106,6 +107,17 @@ export function PhaseRow({ video, phase, primary, waits = null, planHeld = false
   const running = phase.status === 'running' || phase.status === 'stopping'
   const now = useNow(running)
   const api = getApi().longform
+
+  // The same draft as the Chapter view's Note box: kept as it is typed, and gone once it is saved (BUG-209).
+  const draftName = isChapter ? noteDraftName(video.id, phase.id) : null
+  const keptNote = (): string | null => {
+    const kept = draftName ? useDraftsStore.getState().drafts[draftName] : null
+    return typeof kept === 'string' ? kept : null
+  }
+  const typeNote = (text: string): void => {
+    setNote(text)
+    if (draftName && confirm !== 'approve') useDraftsStore.getState().keep(draftName, text === (phase.note ?? '') ? undefined : text)
+  }
 
   const run = async (name: string, call: () => Promise<VideoDetail>): Promise<boolean> => {
     setBusy(name)
@@ -293,7 +305,7 @@ export function PhaseRow({ video, phase, primary, waits = null, planHeld = false
           {(phase.status === 'done' || phase.status === 'waiting-approval') && (
             <Button size="sm" icon={<RotateCcw className="h-3.5 w-3.5" />} disabled={busy !== null || confirm === 'redo' || heldBy !== null}
               tooltip={heldBy ?? undefined}
-              onClick={() => { setConfirm('redo'); setError(null); if (isChapter) setNote(phase.note ?? '') }}>
+              onClick={() => { setConfirm('redo'); setError(null); if (isChapter) setNote(keptNote() ?? phase.note ?? '') }}>
               Redo
             </Button>
           )}
@@ -403,7 +415,7 @@ export function PhaseRow({ video, phase, primary, waits = null, planHeld = false
               </p>
               {isChapter && (
                 <Field className="mt-2" label="What should change?" htmlFor={noteId} hint="Saved as this chapter’s note, then the chapter runs again. Leave it empty for no note.">
-                  <TextArea id={noteId} rows={3} maxLength={CHAPTER_NOTE_MAX} value={note} disabled={busy !== null} onChange={(event) => setNote(event.target.value)} />
+                  <TextArea id={noteId} rows={3} maxLength={CHAPTER_NOTE_MAX} value={note} disabled={busy !== null} onChange={(event) => typeNote(event.target.value)} />
                 </Field>
               )}
             </>
@@ -421,6 +433,7 @@ export function PhaseRow({ video, phase, primary, waits = null, planHeld = false
                   : async () => {
                     // A chapter's redo carries its note: saved first, so the new run reads it.
                     if (isChapter && note.trim() !== (phase.note ?? '')) useVideosStore.getState().applyDetail(await api.setChapterNote(video.id, phase.id, note))
+                    if (draftName) useDraftsStore.getState().keep(draftName, undefined)
                     return api.startPhase(video.id, phase.id)
                   }
                 void run(confirm, call).then((ok) => { if (ok) { setConfirm(null); setNote('') } })
