@@ -164,11 +164,14 @@ def test_a_project_from_before_pixel_shapes_takes_a_better_copy_of_its_video(pro
         return {'width': width, 'height': height, 'stored': (stored_width, stored_height), 'duration': 2000.0, 'rotation': 0,
                 'sar': '4:3', 'audio': True}
 
+    sizes = []
+
     async def no_preview(self, *args, **options):
-        return None
+        sizes.append(options.get('size'))
 
     monkeypatch.setattr(editor, 'source_info', info)
     monkeypatch.setattr(editor.RenderingService, 'capture_framing_source', no_preview)
     replace(run)
     saved = editor.read_json(run, 'editor-project.json')
     assert (saved['width'], saved['height']) == (2880, 2160), 'its crops are made for the stored shape'
+    assert sizes == [(2880, 2160)], 'and the preview has that shape, so the crop boxes lie on the picture'

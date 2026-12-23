@@ -306,9 +306,13 @@ class RenderingService:
         return ["-c:v", "libx264", "-preset", self.settings.ffmpeg_preset,
                 "-crf", str(self.settings.ffmpeg_crf), *gop]
 
-    async def capture_framing_source(self, video_path: str, output_path: str, *, progress=None, duration_ms=None) -> None:
-        """One uncropped preview per captured run, on the original source clock."""
-        width, height = await self._get_video_dimensions(video_path)
+    async def capture_framing_source(self, video_path: str, output_path: str, *, progress=None, duration_ms=None, size=None) -> None:
+        """One uncropped preview per captured run, on the original source clock.
+
+        `size`: the shape an editor project keeps its crops in, when it has one already. One from before BUG-288 has
+        the stored size of a video whose pixels aren't square, and its export is made in that shape too.
+        """
+        width, height = size or await self._get_video_dimensions(video_path)
         scale = min(1, 1280 / width, 720 / height)
         out_w, out_h = max(2, int(width * scale / 2) * 2), max(2, int(height * scale / 2) * 2)
         fps = await self._probe_fps(video_path)

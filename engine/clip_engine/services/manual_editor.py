@@ -131,7 +131,7 @@ async def replace_source(run, project, source_id):
     if preview.exists() or preview.is_symlink():
         raise ValueError('Replacement preview already exists')
     with failure_code('render_failed'):
-        await RenderingService().capture_framing_source(str(source), str(preview), duration_ms=new['duration'] or project.get('duration_ms'))
+        await RenderingService().capture_framing_source(str(source), str(preview), duration_ms=new['duration'] or project.get('duration_ms'), size=size)
     # Recheck immediately before committing. Failed/cancelled generation never touches the project.
     assert_unchanged(run, project)
     project.pop('preview_id', None)
@@ -567,7 +567,8 @@ async def run_editor(config, progress=None):
                 preview = run / media_name('preview', preview_id)
                 with failure_code('render_failed'):
                     await RenderingService().capture_framing_source(source, str(preview),
-                        progress=lambda percent: report('preview', percent), duration_ms=project['duration_ms'])
+                        progress=lambda percent: report('preview', percent), duration_ms=project['duration_ms'],
+                        size=(project['width'], project['height']))
                 project.update(preview_id=preview_id, frame_preview=True)
             assert_unchanged(run, project)
             c['camera_scan'] = scan
