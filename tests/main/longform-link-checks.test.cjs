@@ -280,10 +280,11 @@ test('the voice log counts words the sound placed apart, and names the tail that
     fs.mkdirSync(path.join(video, 'logs'), { recursive: true })
     app.voiceLogs.writeVoiceLogs(video, report({}, 0.5))
     let [summary, markdown] = logs()
-    assert.match(summary, /95 of 100 script words matched the transcript; 5 more were written another way/)
+    assert.match(summary, /95 of 100 script words matched the transcript; 5 more are not in it as written/)
     assert.doesNotMatch(summary, /100 of 100/)
     assert.match(markdown, /plus its 0\.5 s tail/)
-    app.voiceLogs.writeVoiceLogs(video, report({ exact: 93, placed: 0, unmatched: 2 }, 2))
+    // Two dashes standing on their own are in none of the counts.
+    app.voiceLogs.writeVoiceLogs(video, report({ exact: 93, placed: 0, unmatched: 0 }, 2))
     ;[summary, markdown] = logs()
     assert.match(summary, /98 of 100 script words matched the transcript\./)
     assert.match(markdown, /plus its 2 s tail/)

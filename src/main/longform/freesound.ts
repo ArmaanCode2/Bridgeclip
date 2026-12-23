@@ -150,7 +150,7 @@ function saveFailure(what: string, error: unknown): FreesoundError {
   if (code === 'EPERM' || code === 'EACCES' || code === 'EBUSY') {
     return new FreesoundError(`${what[0].toUpperCase()}${what.slice(1)} could not be saved: another program has the file open, or its folder can’t be written to (${code}). Close that program, then try again.`)
   }
-  return new FreesoundError(`${what[0].toUpperCase()}${what.slice(1)} could not be saved on this PC (${code}). Check the storage folder, then try again.`)
+  return new FreesoundError(`${what[0].toUpperCase()}${what.slice(1)} could not be saved on this PC (${code}).`)
 }
 
 function saveSound(target: string, bytes: Buffer): void {

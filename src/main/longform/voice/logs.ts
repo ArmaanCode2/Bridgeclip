@@ -43,7 +43,7 @@ export interface VoiceRunReport {
     fuzzyWords: string[][]
     missed: string[][]
     lastWordEnd: number | null
-    /** Words Whisper wrote another way ("$750 billion"); the sound gave their times. */
+    /** Words that are not in the transcript as written ("$750 billion", or not heard); the sound gave their times. */
     placed: number
     /** Paragraphs whose times come from the transcript, because the words could not be lined up with the sound. */
     byTranscript: string[]
@@ -90,9 +90,10 @@ export function writeVoiceLogs(folder: string, report: VoiceRunReport): void {
     ...failed.map(({ paragraph, entry }) => `${paragraph.id} still fails a check after two retries (${entry.note ?? ''}). Listen to it.`)
   ]
 
-  // A word the sound placed was not in the transcript as written, so it is no match (BUG-320).
+  // Only the words found in the transcript: not those the sound placed, nor signs such as a dash, which nobody says (BUG-320).
   const words = report.words
-  const matched = words ? `${words.total - (words.unmatched ?? 0) - words.placed} of ${words.total} script words matched the transcript${words.placed ? `; ${words.placed} more were written another way there and got their time from the sound` : ''}.` : ''
+  const found = words ? (words.exact !== null && words.fuzzy !== null ? words.exact + words.fuzzy : words.total - (words.unmatched ?? 0) - words.placed) : 0
+  const matched = words ? `${found} of ${words.total} script words matched the transcript${words.placed ? `; ${words.placed} more are not in it as written and got their time from the sound` : ''}.` : ''
   const summary = report.status === 'done'
     ? `${report.paragraphs.length} paragraphs narrated${setup?.designOnly ? ' with VoiceDesign' : ' with the cloned voice'}. narration.wav is ${narrationSeconds ?? '?'} s${report.targetSeconds ? ` against a ${duration(report.targetSeconds)} target` : ''}, ${report.join?.lufs ?? '?'} LUFS, ${report.join?.truePeak ?? '?'} dBTP. ${matched}${failed.length ? ` ${failed.length} paragraph(s) still fail a check.` : ''}`
     : `Stopped: ${report.reason ?? 'blocked'}`
@@ -204,7 +205,7 @@ export function writeVoiceLogs(folder: string, report: VoiceRunReport): void {
     lines.push('## Word timings', '')
     lines.push(`- Lined the script's own words up with \`narration.wav\` (faster-whisper ${setup?.whisper ?? ''}), paragraph by paragraph, and moved each word's start to where its sound begins after a pause. Whisper's transcript was the check that the right words were said.`)
     if (report.words.byTranscript.length) lines.push(`- From the transcript's times instead: ${report.words.byTranscript.join(', ')}.`)
-    lines.push(`- ${report.words.total} words: ${report.words.exact ?? '?'} exact, ${report.words.fuzzy ?? '?'} near, ${report.words.placed} written another way by Whisper (numbers, symbols) and placed by the sound, ${report.words.unmatched ?? '?'} unmatched (${Math.round(report.words.unmatchedShare * 1000) / 10}%), whose times were shared out between their neighbours.`)
+    lines.push(`- ${report.words.total} words: ${report.words.exact ?? '?'} exact, ${report.words.fuzzy ?? '?'} near, ${report.words.placed} not in the transcript as written (a number, a symbol, or a word Whisper didn't hear) and placed by the sound, ${report.words.unmatched ?? '?'} unmatched (${Math.round(report.words.unmatchedShare * 1000) / 10}%), whose times were shared out between their neighbours.`)
     if (report.words.missed.length) lines.push(`- Unmatched: ${report.words.missed.map(([word, id]) => `“${word}” (${id})`).join(', ')}.`)
     lines.push('- Checked: every script word once, in order, inside its paragraph, with no overlaps.', '')
   }
