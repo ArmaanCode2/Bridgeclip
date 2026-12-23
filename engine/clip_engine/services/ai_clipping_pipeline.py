@@ -789,6 +789,8 @@ class AIClippingPipeline:
                 edit_audit['discovery'] = {'status': 'searching' if feedback['search_intervals'] else 'exhausted', **feedback}
                 if not feedback['search_intervals']:
                     break
+                audit_before = getattr(self.intelligence_planner, 'audit', None)
+                first_request = len(audit_before['requests']) if audit_before else 0
                 try:
                     extra = await self.intelligence_planner.plan_clips(**{**planning_args,
                         'max_clips': min(SECOND_PASS_CLIPS, limit - len(accepted)), 'auto_clip_count': False,
@@ -804,6 +806,10 @@ class AIClippingPipeline:
                 except Exception:
                     # A failed optional search must not discard already approved clips.
                     edit_audit['discovery']['status'] = 'unavailable'
+                    # What was billed before it failed still cost money (BUG-255).
+                    audit = getattr(self.intelligence_planner, 'audit', None)
+                    if audit:
+                        self._add_failed_request_costs(clip_plan, audit['requests'][first_request if audit is audit_before else 0:])
                     self._mark_unpriced(clip_plan)
                     pending = []
                 edit_audit['planner'] = getattr(self.intelligence_planner, 'audit', {'requests': []})

@@ -109,6 +109,8 @@ def test_pipeline_rediscovery_is_bounded_and_preserves_approved_clips(monkeypatc
             assert kwargs['max_clips'] == 1 and kwargs['auto_clip_count'] is False
             assert len(kwargs['discovery_feedback']['previous_candidates']) == 2
             if search_fails:
+                # Billed, but its answer could not be read.
+                pipeline.intelligence_planner.audit = {'requests': [{'usage': {'prompt_tokens': 10, 'completion_tokens': 5, 'total_tokens': 15, 'cost': .03}}]}
                 raise RuntimeError('Fixture outage')
             segments = [ClipPlanSegment(100000, 111000, .9), ClipPlanSegment(0, 11000, .8)]
         else:
@@ -128,10 +130,10 @@ def test_pipeline_rediscovery_is_bounded_and_preserves_approved_clips(monkeypatc
     assert len(audit['candidates']) == (2 if search_fails else 3)
     assert audit['discovery']['status'] == ('unavailable' if search_fails else 'completed')
     assert sum(c['status'] == 'rendered' for c in audit['candidates']) == (1 if search_fails else 2)
+    output = json.loads((tmp_path / 'out/fixture/job_output.json').read_text())
+    assert output['metrics']['api_costs']['planning']['estimated_cost_usd'] == pytest.approx(.04 if search_fails else .02)
     if not search_fails:
         assert audit['candidates'][-1]['discovery_pass'] == 2
-        output = json.loads((tmp_path / 'out/fixture/job_output.json').read_text())
-        assert output['metrics']['api_costs']['planning']['estimated_cost_usd'] == .02
 
 
 def test_a_candidate_turned_down_during_a_review_outage_is_reviewed_again_once_jev_answers(monkeypatch, tmp_path):
