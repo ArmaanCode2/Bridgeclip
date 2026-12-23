@@ -370,7 +370,8 @@ def test_letters_the_title_font_lacks_are_never_drawn_as_boxes(tmp_path, monkeyp
     from clip_engine.services import rendering_service, title_text
     service = title_service()
     font = ImageFont.truetype(service._font_path, 42)
-    assert title_text.has_letters(font, "Привет, Ελλάδα, Việt Nam!")
+    assert title_text.has_letters(font, "Привет, Việt Nam, ñçøß “—” €!")
+    assert not title_text.has_letters(font, "Ελλάδα")
     hindi = "\u0909\u0938\u0928\u0947 \u0928\u094c\u0915\u0930\u0940 \u091b\u094b\u0921\u093c \u0926\u0940"
     assert not title_text.has_letters(font, hindi)
 

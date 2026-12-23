@@ -56,11 +56,16 @@ class TranscriptionTests(unittest.TestCase):
             self.service._parse_openrouter_response({"text": "hello"}, 2)
 
     def test_rejects_invalid_word_timestamps(self):
-        for start, end in [(float("nan"), 1), (True, 1), (-1, 1), (2, 1), (0, 100)]:
+        for start, end in [(float("nan"), 1), (True, 1), (-1, 1), (2, 1)]:
             with self.subTest(start=start, end=end), self.assertRaises(stt.TranscriptionProviderError):
                 self.service._parse_openrouter_response({"text": "hello", "words": [
                     {"word": "hello", "start": start, "end": end}
                 ]}, 2)
+
+    def test_a_word_that_ends_long_after_the_sound_is_cut_at_its_end(self):
+        # BUG-222: one late end used to refuse the whole reply, which was paid for.
+        result = self.service._parse_openrouter_response({"text": "hello", "words": [{"word": "hello", "start": 0, "end": 100}]}, 2)
+        self.assertEqual((result.segments[0].start_time_ms, result.segments[0].end_time_ms), (0, 2000))
 
     def test_zero_cost_is_not_replaced_by_an_estimate(self):
         result = self.service._parse_openrouter_response({"text": "", "usage": {"cost": 0, "seconds": 2}}, 2)

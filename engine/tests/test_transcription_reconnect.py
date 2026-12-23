@@ -174,7 +174,7 @@ def test_a_partial_transcript_gives_its_words_and_where_to_continue(tmp_path):
 
 def test_a_segment_crossing_the_stop_point_is_kept_and_a_partial_may_start_earlier(tmp_path):
     # The last word of the saved chunk was given to it by its midpoint (299.5 s) but ends after 300 s.
-    crossing = TranscriptSegment(280_000, 300_200, "Long sentence", words=[TranscriptWord("Long", 280_000, 281_000),
+    crossing = TranscriptSegment(290_000, 300_200, "Long sentence", words=[TranscriptWord("Long", 290_000, 291_000),
                                                                           TranscriptWord("sentence", 299_000, 300_200)])
     path = write_partial(tmp_path / stt.PARTIAL_TRANSCRIPT_NAME, 300.0, [segment(1000, "Early."), crossing])
     rows, _, _ = stt.load_partial_transcript(path, (None, None), 900.0)

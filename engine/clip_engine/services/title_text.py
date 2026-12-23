@@ -1,7 +1,7 @@
 """
 Title Text - fits a title or banner to the frame, in any script.
 
-The bundled title font has Latin, Greek and Cyrillic letters. Pillow draws a box
+The bundled title font has Latin and Cyrillic letters. Pillow draws a box
 for any other letter, and it can't join Hindi or Arabic letters at all, so such a
 text is drawn by FFmpeg's caption renderer (libass), which uses the computer's own
 fonts and shapes them (BUG-224). A title that fits and has only known letters
