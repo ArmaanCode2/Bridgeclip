@@ -210,6 +210,7 @@ def test_capture_framing_source_scales_timeout_for_long_videos(tmp_path, monkeyp
     monkeypatch.setattr(svc, '_get_video_dimensions', lambda _p: asyncio.sleep(0, result=(1280, 720)))
     monkeypatch.setattr(svc, '_probe_fps', lambda _p: asyncio.sleep(0, result='30/1'))
     monkeypatch.setattr(svc, '_hdr_conversion', lambda _p: asyncio.sleep(0, result=''))
+    monkeypatch.setattr(svc, '_picture_fix', lambda *_: asyncio.sleep(0, result=('', '')))
     monkeypatch.setattr(rs.os, 'replace', lambda a, b: None)
     monkeypatch.setattr(rs.os, 'chmod', lambda a, b: None)
     out = tmp_path / 'preview.mp4'

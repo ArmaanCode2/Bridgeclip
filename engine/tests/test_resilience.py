@@ -337,7 +337,7 @@ def test_a_full_output_drive_stops_the_job_before_anything_is_paid_for(monkeypat
     # The same drive: clips are linked, so nothing is asked.
     pipeline._check_output_space(str(work))
     real_stat = os.stat
-    monkeypatch.setattr(pipeline_module.os, "stat", lambda path, *a, **k: SimpleNamespace(st_dev=1 if str(path) == str(work) else 2)
+    monkeypatch.setattr(pipeline_module.os, "stat", lambda path, *a, **k: SimpleNamespace(st_dev=1 if str(path) == str(work) else 2, st_mode=real_stat(path).st_mode)
                         if str(path) in (str(work), str(tmp_path / "out")) else real_stat(path, *a, **k))
     with pytest.raises(OSError) as error:
         pipeline._check_output_space(str(work))

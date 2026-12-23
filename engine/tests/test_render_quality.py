@@ -283,6 +283,7 @@ class TestReviewFindings:
         if kind == "edited":
             request.manual_plan = ClipLayoutPlan([ShotLayout(0, request.end_time_ms - request.start_time_ms, LayoutType.TALKING_HEAD,
                                                              source="manual", manual_crops=[[.3, 0, .31640625, 1]])], 1920, 1080)
+            request.manual_ranges_ms = [(request.start_time_ms, request.end_time_ms)]
         render(service, request)
         assert seen[-1][5] == ("30" if kind == "vertical" else expected)
 
