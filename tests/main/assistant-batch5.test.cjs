@@ -257,3 +257,26 @@ test('BUG-019: signInAgy serializes concurrent start, keeps first URL past 32KB,
     cleanup()
   }
 })
+
+test('the 15 minutes of a reply count only the model’s own time (BUG-291)', async (t) => {
+  const { dir, cleanup } = tempDir('bridgeclip-bug291-')
+  t.after(cleanup)
+  const app = loadMain(`export { runOpenRouterTurn } from './src/main/assistant/openrouter-agent'`, { electron: fakeElectron(dir).electron })
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  const call = 'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c","type":"function","function":{"name":"wait_for_job","arguments":"{}"}}]}}]}\n\n'
+  const run = (thinking) => {
+    let step = 0
+    return app.runOpenRouterTurn({
+      apiKey: 'k', model: 'm', systemPrompt: 's', history: [], prompt: 'hi', tools: [], signal: new AbortController().signal,
+      fetch: async (_url, init) => {
+        t.mock.timers.tick(thinking * 60_000)
+        if (init.signal?.aborted) throw new Error('aborted')
+        return sseResponse([step++ < 2 ? call : 'data: {"choices":[{"delta":{"content":"Done"}}]}\n\n', 'data: [DONE]\n\n'])
+      },
+      onText: () => {}, onActivity: () => {},
+      callTool: async () => { t.mock.timers.tick(16 * 60_000); return { text: 'ok' } }
+    })
+  }
+  assert.equal(await run(1), null, 'two waits of 16 minutes')
+  assert.match(await run(6), /took too long/, 'three times six minutes of its own')
+})

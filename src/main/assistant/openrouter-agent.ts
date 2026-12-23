@@ -12,7 +12,8 @@ const MAX_ARGUMENT_CHARS = 100_000
 const MAX_TOOL_NAME_CHARS = 256
 const MAX_REPLY_CHARS = 200_000
 const MAX_TOKENS = 8192
-const MAX_TURN_MS = 15 * 60 * 1000
+/** The model's own time in one reply. Waiting for a tool, a clip job or the user's answer doesn't count (BUG-291). */
+const MAX_MODEL_MS = 15 * 60 * 1000
 const ERROR_BODY_BYTES = 16 * 1024
 
 export interface OpenRouterTool {
@@ -218,7 +219,18 @@ async function complete(options: OpenRouterTurnOptions, messages: OpenRouterMess
 /** Run one user message to completion. Resolves with an error message, or null when the model finished. */
 export async function runOpenRouterTurn(options: OpenRouterTurnOptions): Promise<string | null> {
   const deadline = new AbortController()
-  const deadlineTimer = setTimeout(() => deadline.abort(), MAX_TURN_MS)
+  let spent = 0
+  let since = 0
+  let deadlineTimer: ReturnType<typeof setTimeout> | undefined
+  const startClock = (): void => {
+    since = Date.now()
+    deadlineTimer = setTimeout(() => deadline.abort(), Math.max(0, MAX_MODEL_MS - spent))
+  }
+  const stopClock = (): void => {
+    clearTimeout(deadlineTimer)
+    spent += Date.now() - since
+  }
+  startClock()
   const scoped: OpenRouterTurnOptions = { ...options, signal: AbortSignal.any([options.signal, deadline.signal]) }
   const messages: OpenRouterMessage[] = [
     { role: 'system', content: options.systemPrompt },
@@ -242,6 +254,7 @@ export async function runOpenRouterTurn(options: OpenRouterTurnOptions): Promise
         function: { name: call.name, arguments: call.arguments || '{}' }
       }))
       messages.push({ role: 'assistant', content: text || null, tool_calls: toolCalls })
+      stopClock()
       for (const call of toolCalls) {
         // Stop ends the step: the calls after it neither run nor ask (BUG-015).
         if (scoped.signal.aborted) return deadline.signal.aborted && !options.signal.aborted ? 'The reply took too long and was stopped.' : null
@@ -252,6 +265,7 @@ export async function runOpenRouterTurn(options: OpenRouterTurnOptions): Promise
           : { text: 'The tool input was not a JSON object. Send the arguments again as a JSON object.', isError: true }
         messages.push({ role: 'tool', tool_call_id: call.id, content: result.isError ? `Error: ${result.text}` : result.text })
       }
+      startClock()
     }
     return `The model took more than ${MAX_STEPS} steps without finishing, so it was stopped. Ask again with a narrower request.`
   } catch (error) {
