@@ -53,6 +53,16 @@ test('review editor refines candidates, restores discards, edits captions and ba
   await editor.waitFor()
   assert.equal(await page.locator('button[aria-current="page"]').getAttribute('aria-label'), 'Library')
   await page.waitForFunction(() => document.querySelector('.editor-source-frame video')?.readyState >= 2)
+  // The crop boxes are placed on this frame: it keeps the video's shape when the window is low (BUG-286).
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1500, 640))
+  await page.waitForFunction(() => window.innerHeight < 660)
+  const shape = await page.locator('.editor-source-frame').evaluate((frame) => {
+    const { width, height } = frame.getBoundingClientRect()
+    return { shown: width / height, height, limit: window.innerHeight * .48 }
+  })
+  assert.ok(Math.abs(shape.shown - project.width / project.height) < .01, JSON.stringify(shape))
+  assert.ok(shape.height <= shape.limit + 1, JSON.stringify(shape))
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1500, 950))
   const stage = page.locator('.editor-stagebar .editor-status')
   assert.equal(await stage.innerText(), 'Refining')
   assert.equal(await page.getByRole('button', { name: 'Bake captions', exact: true }).isDisabled(), true)
