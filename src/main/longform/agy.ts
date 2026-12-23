@@ -69,8 +69,11 @@ export function lastAgyStatus(): AgyStatus | null {
 
 export function checkAgy(): Promise<AgyStatus> {
   return oneAtATime(async () => {
-    // Never a second agy process beside a task's run: show the last check instead.
-    if (agyRunActive()) return lastAgyStatus() ?? status({ installed: true, detail: 'agy is busy with a task. Check again when it finishes.' })
+    // Never a second agy process beside a task's run: show the last check instead, unless it found no answer.
+    if (agyRunActive()) {
+      const known = lastAgyStatus()
+      return known && !(known.installed && known.signedIn === null) ? known : status({ installed: true, detail: 'agy is busy with a task. Check again when it finishes.' })
+    }
     const cli = await resolveCli('agy')
     if (!cli) {
       last = status({ detail: 'The Antigravity CLI (agy) is not installed. Install it, run agy once in a terminal and sign in.' })

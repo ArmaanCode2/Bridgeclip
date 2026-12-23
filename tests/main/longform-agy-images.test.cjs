@@ -30,6 +30,7 @@ function makeImageHarness(opts = {}) {
     './skill': { skillFolder: () => videoFolder },
     './agy': {
       checkAgy: async () => ({ installed: true, email: 'u@example.com', label: 'User', detail: null }),
+      lastAgyStatus: () => null,
       parseAgyEmail: () => 'u@example.com'
     },
     './agy-gate': {
@@ -274,7 +275,8 @@ test('makeImages cancels ticket instead of recording an error when deadline expi
 test('an agy that gives no answer is tried again, and is never called "not signed in" (BUG-319)', async () => {
   const answers = []
   let asked = 0
-  const check = { checkAgy: async () => { asked += 1; return answers.length > 1 ? answers.shift() : answers[0] }, parseAgyEmail: () => null }
+  let known = null
+  const check = { lastAgyStatus: () => known, checkAgy: async () => { asked += 1; return answers.length > 1 ? answers.shift() : answers[0] }, parseAgyEmail: () => null }
   const { ready, waits } = (() => {
     const waited = []
     return {
@@ -293,6 +295,12 @@ test('an agy that gives no answer is tried again, and is never called "not signe
   const still = await ready.agyReady()
   assert.equal(asked, 1 + ready.AGY_CHECK_WAITS_MS.length)
   assert.equal(ready.agyNotReady(still), silent.detail, 'the check’s own words')
+
+  // Logged out in BridgeClip: a second check could only open the sign-in page again.
+  asked = 0; known = { ...silent, signedIn: false }
+  await ready.agyReady()
+  assert.equal(asked, 1)
+  known = null
 
   // Stop ends the wait; busy and "not installed" are answers already.
   asked = 0
