@@ -35,7 +35,8 @@ async function render(limit, play) {
       './pc-limit': { easeOn() {}, easyOnPc: () => easy.on, onEasyChange: (listener) => { easy.listeners.add(listener); return () => easy.listeners.delete(listener) } },
       '../assistant/cli-process': {
         cliEnvironment: (pathValue, extra) => ({ PATH: pathValue, ...extra }),
-        spawnCli: () => ({ child: { stdin: Object.assign(new EventEmitter(), { end: () => {} }), stdout, stderr }, exited, stop: () => end({ code: null }) })
+        spawnCli: () => ({ child: { stdin: Object.assign(new EventEmitter(), { end: () => {} }), stdout, stderr }, exited, stop: () => end({ code: null }) }),
+        runEnd: (run) => run.exited.then(({ code }) => code)
       }
     })
     const videoFolder = path.join(dir, 'video')

@@ -128,7 +128,7 @@ def test_scan_persists_without_changing_edits_or_status_and_rescan_preserves_dis
 @pytest.mark.parametrize('failure', [RuntimeError('failed'), asyncio.CancelledError()])
 def test_failed_preview_upgrade_preserves_previous_scan(tmp_path, monkeypatch, failure):
     source_video(tmp_path)
-    project = {'version': 1, 'revision': 1, 'duration_ms': 3000, 'transcript': [], 'candidates': [
+    project = {'version': 1, 'revision': 1, 'width': 160, 'height': 90, 'duration_ms': 3000, 'transcript': [], 'candidates': [
         {'id': 'c', 'title': 'Test', 'ranges': [[0, 2400]], 'scenes': [{'at_ms': 0, 'layout': 'fill', 'crops': [[0, 0, 1, 1]]}], 'video_speed': 1, 'captions': False}]}
     atomic_json(tmp_path / 'editor-project.json', project)
     monkeypatch.setattr(RenderingService, 'capture_framing_source', AsyncMock(side_effect=failure))

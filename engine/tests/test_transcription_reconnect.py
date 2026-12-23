@@ -343,7 +343,7 @@ def test_resuming_gemini_partial_transcript_divides_chunk_offset_by_120s(local_p
 
 @pytest.mark.parametrize("saved, chosen, source, told", [
     ("en", "auto", "local", "en"),       # settled on by the stopped run
-    ("en", "hi", "local", None),         # another one is chosen in Settings now: that one counts
+    ("en", "hi", "local", "hi"),         # another one is chosen in Settings now: that one counts
     ("English", "auto", "local", None),  # another service's name for it is no code Whisper knows
     (None, "auto", "local", None),       # it was never sure
     ("en", "auto", "cloud", None),
