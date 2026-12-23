@@ -64,8 +64,8 @@ let fileCount = 0
 
 function publicDraft(value: Draft | null): VoiceLabDraft | null {
   if (!value) return null
-  const { kind, description, seed, source, cut, clip, text, match, heard, test, notes } = value
-  return { kind, description, seed, source, cut, clip, text, match, heard, test, notes: [...notes] }
+  const { kind, description, seed, source, cut, clip, text, said, match, heard, test, notes } = value
+  return { kind, description, seed, source, cut, clip, text, said, match, heard, test, notes: [...notes] }
 }
 
 export function voiceLabState(): VoiceLabState {
@@ -173,13 +173,26 @@ function removeQuietly(file: string | null): void {
 }
 
 /**
- * The folder for a new draft. The current draft's folder is reused with its files removed, since
- * the page may still be playing one of them; with no draft, a fresh `.draft` folder is made.
+ * Makes a new draft in place of the one there is. That one stays until the new one has what `made` asks for:
+ * a take that fails, or is stopped, must not cost the voice you had (BUG-240). Its folder is used on, since the
+ * page may still be playing one of its files; every made file has a name of its own.
  */
-function draftFolder(): string {
-  if (!draft) return newDraftFolder()
-  for (const file of [draft.sourceWav, draft.clipWav, draft.testWav]) removeQuietly(file)
-  return draft.folder
+function replaceDraft(next: Omit<Draft, 'folder' | 'clip' | 'clipWav' | 'match' | 'heard' | 'test' | 'testWav' | 'cut' | 'source' | 'sourceWav' | 'notes'>,
+  made: (mine: Draft) => boolean, work: (mine: Draft, signal: AbortSignal) => Promise<void>): (signal: AbortSignal) => Promise<void> {
+  const before = draft
+  const mine: Draft = {
+    ...next, source: null, cut: null, clip: null, match: null, heard: null, test: null, notes: [],
+    folder: before?.folder ?? newDraftFolder(), sourceWav: null, clipWav: null, testWav: null
+  }
+  draft = mine
+  return async (signal) => {
+    try {
+      await work(mine, signal)
+    } finally {
+      if (made(mine)) for (const file of before ? [before.sourceWav, before.clipWav, before.testWav] : []) removeQuietly(file)
+      else if (draft === mine) draft = before
+    }
+  }
 }
 
 function playable(file: string, folder: string): string {
@@ -281,13 +294,11 @@ export function designVoice(raw: unknown): VoiceLabState {
   const description = words(value.description, VOICE_LIMITS.description, 'a description of the voice', 10)
   const text = words(value.text, VOICE_LIMITS.text, 'the words the voice should say', 10)
   const seed = typeof value.seed === 'number' && Number.isInteger(value.seed) && value.seed >= 0 && value.seed <= MAX_SEED ? value.seed : SEED
-  // Checked before the old draft is cleared, so a refusal keeps it.
+  // Checked before the draft is replaced, so a refusal changes nothing.
   assertQwenFree()
   const setup = qwenSetup('design')
-  const folder = draftFolder()
-  draft = { kind: 'designed', description, seed, source: null, cut: null, clip: null, text, match: null, heard: null, test: null, notes: [], folder, sourceWav: null, clipWav: null, testWav: null }
-  const mine = draft
-  return startJob('design', 'Designing the voice (about 5 minutes)', true, async (signal) => {
+  return startJob('design', 'Designing the voice (about 5 minutes)', true, replaceDraft({ kind: 'designed', description, seed, text, said: text }, (mine) => mine.clip !== null, async (mine, signal) => {
+    const { folder } = mine
     const out = nextFile(folder, 'design')
     const { result, lowMemory } = await speak(setup, folder, { model: setup.model, language: 'English', instruct: description, seed, items: [{ text, out }] }, signal, 'Designing the voice')
     if (result.code !== 0 || !existsSync(out)) throw new Error(`VoiceDesign could not make the clip: ${lastError(result.stderr)}`)
@@ -307,7 +318,7 @@ export function designVoice(raw: unknown): VoiceLabState {
     mine.match = Math.round(heard.match * 1000) / 1000
     mine.heard = heard.heard
     if (heard.match < MATCH_PASS) mine.notes.push(`Whisper heard ${Math.round(heard.match * 100)}% of the words as written. Fix the words to match the clip, or try another take.`)
-  })
+  }))
 }
 
 // ---- Copy from a file -------------------------------------------------------------------------------------------
@@ -330,10 +341,8 @@ export async function openVoiceFile(): Promise<VoiceLabState> {
   if (!info.isFile()) throw new Error('That isn’t a file.')
   if (info.size > MAX_SOURCE_BYTES) throw new Error('That file is over 4 GB. Cut the part with the voice out first.')
   if (busy || saving) throw new Error(BUSY)
-  const folder = draftFolder()
-  draft = { kind: 'copied', description: null, seed: null, source: null, cut: null, clip: null, text: '', match: null, heard: null, test: null, notes: [], folder, sourceWav: null, clipWav: null, testWav: null }
-  const mine = draft
-  return startJob('open', 'Reading the file', false, async (signal) => {
+  return startJob('open', 'Reading the file', false, replaceDraft({ kind: 'copied', description: null, seed: null, text: '', said: null }, (mine) => mine.source !== null, async (mine, signal) => {
+    const { folder } = mine
     const probe = await runFfmpeg(['-v', 'error', '-select_streams', 'a:0', '-show_entries', 'stream=index:format=duration', '-of', 'json', path], signal, 'ffprobe')
     let parsed: { streams?: unknown[]; format?: { duration?: string } } = {}
     try { parsed = JSON.parse(probe.stdout.toString('utf8')) } catch { /* reported below */ }
@@ -347,7 +356,7 @@ export async function openVoiceFile(): Promise<VoiceLabState> {
     mine.sourceWav = out
     mine.source = { file: playable(out, folder), name: basename(path).slice(0, 200), seconds: Math.round(seconds * 100) / 100, decodedSeconds: decoded }
     if (seconds > MAX_SOURCE_SECONDS + 1) mine.notes.push(`Only the first ${MAX_SOURCE_SECONDS / 60} minutes of the file can be used.`)
-  })
+  }))
 }
 
 /**
@@ -432,6 +441,8 @@ export function testVoice(raw: unknown): VoiceLabState {
   const setup = qwenSetup('base')
   const clip = current.clipWav
   const folder = current.folder
+  // The words as you corrected them, for whoever comes back to this clip (BUG-241).
+  current.text = text
   return startJob('test', 'Saying the test sentence (about 2 minutes)', true, async (signal) => {
     const out = nextFile(folder, 'test')
     const { result, lowMemory } = await speak(setup, folder, { model: setup.model, language: 'English', seed: SEED, ref_audio: clip, ref_text: text, items: [{ text: sentence, out }] }, signal, 'Saying the test sentence')

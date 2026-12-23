@@ -9,6 +9,8 @@ interface VoicesState {
   loading: boolean
   /** The voice lab as main last reported it. */
   lab: VoiceLabState | null
+  /** The words typed for the lab's clip, by the clip's file. */
+  clipWords: { file: string; text: string } | null
 
   load: () => Promise<void>
   /** Takes the answer of any call that returns the list. */
@@ -25,6 +27,7 @@ export const useVoicesStore = create<VoicesState>((set) => ({
   error: null,
   loading: false,
   lab: null,
+  clipWords: null,
 
   load: async () => {
     const mine = ++seq

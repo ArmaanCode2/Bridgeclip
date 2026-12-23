@@ -43,8 +43,10 @@ export interface VoiceLabDraft {
   cut: { start: number; end: number } | null
   /** The clip that becomes ref.wav, once made. */
   clip: { file: string; seconds: number } | null
-  /** The words in the clip: the ones given to VoiceDesign, or Whisper's for a copied clip. */
+  /** The words in the clip: the ones given to VoiceDesign, or Whisper's for a copied clip, as corrected at the last test. */
   text: string
+  /** Designed: the words VoiceDesign was asked to say, for another take. */
+  said: string | null
   /** Whisper's check of a designed clip against its words, 0–1; null when not checked. */
   match: number | null
   heard: string | null

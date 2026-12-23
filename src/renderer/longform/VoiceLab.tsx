@@ -139,7 +139,7 @@ export function VoiceLab({ onOpenSettings }: { onOpenSettings: () => void }): Re
 
         {mode === 'copied' && <CopySteps draft={draft} busy={busy !== null} onCall={call} />}
 
-        {draft?.clip && <ClipSteps key={draft.clip.file} draft={draft} busy={busy !== null} qwenReady={qwen?.ok !== false} onCall={call} onRedesign={(seed) => design(seed, draft.text, draft.description ?? description)} onDiscard={discard} />}
+        {draft?.clip && <ClipSteps key={draft.clip.file} draft={draft} busy={busy !== null} qwenReady={qwen?.ok !== false} onCall={call} onRedesign={(seed) => design(seed, draft.said ?? draft.text, draft.description ?? description)} onDiscard={discard} />}
         {draft && !draft.clip && !busy && (
           <div className="flex justify-end">
             <Button size="sm" variant="ghost" onClick={discard}>Start over</Button>
@@ -240,7 +240,15 @@ function ClipSteps({ draft, busy, qwenReady, onCall, onRedesign, onDiscard }: {
   onDiscard: () => void
 }): React.JSX.Element {
   const clip = draft.clip!
-  const [words, setWords] = useState(draft.text)
+  // What was typed for this very clip stays while another page is open (BUG-241).
+  const [words, setWordsHere] = useState(() => {
+    const typed = useVoicesStore.getState().clipWords
+    return typed?.file === clip.file ? typed.text : draft.text
+  })
+  const setWords = (text: string): void => {
+    setWordsHere(text)
+    useVoicesStore.setState({ clipWords: { file: clip.file, text } })
+  }
   const [sentence, setSentence] = useState(DEFAULT_TEST_SENTENCE)
   const [title, setTitle] = useState('')
   const [permission, setPermission] = useState(false)
@@ -248,7 +256,7 @@ function ClipSteps({ draft, busy, qwenReady, onCall, onRedesign, onDiscard }: {
   const [saveError, setSaveError] = useState<string | null>(null)
 
   // Whisper's words arrive after the clip; take them unless the user already typed.
-  useEffect(() => { setWords((current) => (current.trim() ? current : draft.text)) }, [draft.text])
+  useEffect(() => { setWordsHere((current) => (current.trim() ? current : draft.text)) }, [draft.text])
 
   const copied = draft.kind === 'copied'
   const testStale = draft.test !== null && draft.test.text !== words.replace(/\s+/g, ' ').trim()
