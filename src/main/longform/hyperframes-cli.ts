@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync } from 'fs'
 import { delimiter, isAbsolute, join } from 'path'
 import { StringDecoder } from 'string_decoder'
-import { spawnCli, type CliRun, type ResolvedCli } from '../assistant/cli-process'
+import { runEnd, spawnCli, type CliRun, type ResolvedCli } from '../assistant/cli-process'
 import { isWithinDirectory } from '../security'
 import { readJson } from './json-file'
 import { easeOn, easyOnPc, onEasyChange } from './pc-limit'
@@ -246,7 +246,8 @@ export async function renderChapterVideo(options: {
   let timedOut = false
   let timer: NodeJS.Timeout | null = null
   let renderingSince = 0
-  const stopIn = (ms: number): void => { timer = setTimeout(() => { timedOut = true; run.stop() }, ms) }
+  const tooLong = new AbortController()
+  const stopIn = (ms: number): void => { timer = setTimeout(() => { timedOut = true; run.stop(); tooLong.abort() }, ms) }
   const clock = (on: boolean): void => {
     if (timer) clearTimeout(timer)
     timer = null
@@ -304,7 +305,8 @@ export async function renderChapterVideo(options: {
   const stop = (): void => run.stop()
   options.signal.addEventListener('abort', stop, { once: true })
   if (options.signal.aborted) run.stop()
-  const { code } = await run.exited
+  // A program the render left behind can hold its output open for good (BUG-268).
+  const code = await runEnd(run, AbortSignal.any([options.signal, tooLong.signal]))
   clock(false)
   stopListening()
   options.signal.removeEventListener('abort', stop)

@@ -3,7 +3,7 @@ import { join } from 'path'
 import { authorizeAudio } from '../../security'
 import { readJson, readPlainText, fileTime } from '../json-file'
 import { loadLongformSettings } from '../settings'
-import { findVideo } from '../videos'
+import { findVideo, tryReadProject } from '../videos'
 import { videoVoice, videoVoiceOutdated } from '../voices'
 import { wavSeconds } from './audio'
 import { readManifest } from './manifest'
@@ -53,6 +53,8 @@ export function narrationView(id: unknown): NarrationView {
   const script: VoiceScript | null = scriptText === null ? null : parseScript(scriptText)
 
   const manifest = readManifest(folder)
+  // Keep as it is on Voice (BUG-201): the takes stay although the script changed.
+  const kept = tryReadProject(folder)?.phases.voice?.kept === true
   const ranges = readJson(join(folder, 'audio', 'paragraphs.json'), undefined, folder)
   const rangeList = Array.isArray(ranges) ? ranges.filter((entry): entry is { id: string; chapter: string; start: number; end: number } =>
     !!entry && typeof entry === 'object' && typeof entry.id === 'string') : []
@@ -88,7 +90,7 @@ export function narrationView(id: unknown): NarrationView {
       match: null,
       seed: null,
       tries: num(fromLog?.retriesUsed) !== null ? (num(fromLog?.retriesUsed) as number) + 1 : 0,
-      note: changed ? 'The text changed since this take; it will be spoken again.' : null,
+      note: !changed ? null : kept ? 'The text changed since this take, and you kept it as it is.' : 'The text changed since this take; it will be spoken again.',
       file,
       version
     }
