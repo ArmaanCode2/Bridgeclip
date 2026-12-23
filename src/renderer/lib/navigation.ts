@@ -15,3 +15,13 @@ export async function commitBeforeNavigation(): Promise<void> { await commit?.()
 export function modalOpen(doc: Pick<Document, 'querySelector'> = document): boolean {
   return doc.querySelector('[aria-modal="true"]') !== null
 }
+
+/**
+ * Whether this dialog is the one in front. A notice can open over any dialog by itself, and the keys then belong to
+ * the notice (BUG-322). The later one in the page lies in front, except that the system layer is above the rest.
+ */
+export function isTopDialog(panel: Element | null, doc: Pick<Document, 'querySelectorAll'> = document): boolean {
+  const layer = (dialog: Element): number => (dialog.closest('[data-layer="system"]') ? 1 : 0)
+  const top = [...doc.querySelectorAll('[aria-modal="true"]')].reduce<Element | null>((front, dialog) => (front && layer(front) > layer(dialog) ? front : dialog), null)
+  return top !== null && top === panel
+}

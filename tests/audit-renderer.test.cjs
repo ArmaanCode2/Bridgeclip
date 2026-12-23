@@ -45,7 +45,7 @@ const bundled = buildSync({
       export { OutputStorage } from './src/renderer/components/OutputStorage';
       export { ApprovalCard, UserMessage, AssistantReply } from './src/renderer/components/assistant/MessageView';
       export { AssistantMarkdown } from './src/renderer/components/assistant/AssistantMarkdown';
-      export { modalOpen } from './src/renderer/lib/navigation';
+      export { modalOpen, isTopDialog } from './src/renderer/lib/navigation';
       export { modelOptions } from './src/renderer/longform/StyleWorkspace';
       export { useAssistantStore } from './src/renderer/store/use-assistant-store';
       export { AssistantSettings } from './src/renderer/components/assistant/AssistantSettings';
@@ -92,7 +92,7 @@ const {
   localFileUrl, youtubeId, sourceLabel, errorMessage, clipFilePath, SourcePicker, chooseLocalVideo, ClipList, PostsPage, AccountsPage, SettingsPage,
   SettingsLoadError, UnreadableKeysNotice, AutomationAccountChips, PhaseRow, approveBlock, ModelRow, canDeleteRun, restartRequestFor,
   usePostsStore, useAccountsStore, useSettingsStore, parseJobOutput, formatScheduled, postSendingStage, rebaseDraft, changedElsewhere, withEnabled,
-  registerUnsavedWork, unsavedKinds, saveAllUnsavedWork, unsavedProblems, keptDraft, showDraft, keyDrafts, keyDraftState, showKeyDrafts, checkEndpointUrl, SettingDraft, createKeyDrafts, OutputStorage, ApprovalCard, modalOpen, modelOptions, useAssistantStore, AssistantSettings, DeleteResultView, playFile, LibraryPage, useJobStore,
+  registerUnsavedWork, unsavedKinds, saveAllUnsavedWork, unsavedProblems, keptDraft, showDraft, keyDrafts, keyDraftState, showKeyDrafts, checkEndpointUrl, SettingDraft, createKeyDrafts, OutputStorage, ApprovalCard, modalOpen, isTopDialog, modelOptions, useAssistantStore, AssistantSettings, DeleteResultView, playFile, LibraryPage, useJobStore,
   UserMessage, AssistantReply, AssistantMarkdown, AgyCard, useLongformStore, VideoDetailView, useVideosStore, PageErrorBoundary
 } = mod.exports
 
@@ -1681,4 +1681,20 @@ test('a page that fails is replaced by its reason and a Reload, until another pa
   assert.equal(cleared, null, 'drawing the same page again would only fail again')
   boundary.componentDidUpdate({ resetKey: 'clip' })
   assert.deepEqual(cleared, { failed: null })
+})
+
+test('only the dialog in front takes the keys: a notice over "Keep or skip" hides it from them (BUG-322)', () => {
+  const dialog = (system = false) => ({ closest: (selector) => (selector === '[data-layer="system"]' && system ? {} : null) })
+  const page = (...open) => ({ querySelectorAll: (selector) => (selector === '[aria-modal="true"]' ? open : []) })
+  const sorter = dialog(), notice = dialog(), update = dialog(true)
+  assert.equal(isTopDialog(sorter, page(sorter)), true)
+  assert.equal(isTopDialog(sorter, page(sorter, notice)), false)
+  assert.equal(isTopDialog(notice, page(sorter, notice)), true)
+  assert.equal(isTopDialog(sorter, page(update, sorter)), false, 'the system layer lies above, wherever it is in the page')
+  assert.equal(isTopDialog(update, page(update, sorter)), true)
+  assert.equal(isTopDialog(null, page()), false)
+  // The sorter needs a document to be drawn, so its side is pinned by its source: the check comes before anything
+  // it does with a key.
+  const source = fs.readFileSync(path.resolve(__dirname, '../src/renderer/components/ClipSorter.tsx'), 'utf8').replace(/\r\n/g, '\n')
+  assert.match(source, /const onKeyDown = [^\n]*\n(?:\s*\/\/[^\n]*\n)*\s*if \(!isTopDialog\(panel\.current\)\) return\n/)
 })

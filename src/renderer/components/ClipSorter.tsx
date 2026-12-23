@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ArrowLeft, ArrowRight, ArrowUp, Check, Trash2, TrendingUp, Volume2, VolumeX, X } from 'lucide-react'
 import { cn, formatTimecode, localFileUrl } from '../lib/utils'
+import { isTopDialog } from '../lib/navigation'
 import { clipFilePath } from '../lib/thumbnails'
 import { actionFor, clipKey, firstOpen, pickedBy, saveChoices, savedChoices, type Choice, type Choices, type SortAction } from '../lib/clip-sorting'
 import type { ClipArtifact } from '../store/use-job-store'
@@ -96,6 +97,8 @@ export function ClipSorter({ clips, run, vertical, onClose, onKeep, onDeleteSkip
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
+      // A notice opened over this one, such as the Gemini limit: every key is for it, Tab and Escape too (BUG-322).
+      if (!isTopDialog(panel.current)) return
       const action = actionFor(event)
       if (!action) {
         if (event.key !== 'Tab') return
