@@ -388,11 +388,12 @@ def test_a_full_output_drive_stops_the_job_before_anything_is_paid_for(monkeypat
     # Review & edit keeps the video too: a file of the person's own is copied, on the same drive as well.
     video = tmp_path / "own.mp4"
     video.write_bytes(b"x" * 1000)
-    for folder in (tmp_path, work):
+    same_drive = tmp_path / "out"
+    for folder in (same_drive, work):
         with pytest.raises(OSError):
             pipeline._check_output_space(str(folder), str(video), True, 60)
         free[0] += 1000 + 60 * pipeline_module.PREVIEW_BYTES_PER_SECOND
         pipeline._check_output_space(str(folder), str(video), True, 60)
         free[0] = pipeline_module.MIN_OUTPUT_FREE_BYTES
     # A download on the same drive is moved, not copied.
-    pipeline._check_output_space(str(tmp_path), str(video), False, 60)
+    pipeline._check_output_space(str(same_drive), str(video), False, 60)
