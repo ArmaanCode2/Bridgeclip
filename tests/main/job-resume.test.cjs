@@ -36,7 +36,11 @@ function setup(settingsPatch = {}, resumable = {}, claude = { state: 'connected'
   const mod = loadJobStart({
     electron: { app: { isPackaged: false } },
     './settings-store': { loadSettings: () => settings },
-    './file-manager': { ensureOutputDir: () => {} },
+    './file-manager': {
+      ensureOutputDir: () => { calls.folderMade = true },
+      assertLibraryFolder: () => { if (checks.folder) throw new Error(checks.folder) }
+    },
+    '../shared/jobs': { isActiveJobStatus: (status) => status === 'running' },
     './pipeline-runner': {
       getBridgeRunnerPath: () => '/bridge.py', getEnginePath: () => '/engine', resolvePythonPath: () => '/python',
       runtimeEnvironment: () => ({}), preflightCheck: () => ({ ok: true }), validatePython: async () => checks.python ?? { ok: true }
@@ -51,11 +55,12 @@ function setup(settingsPatch = {}, resumable = {}, claude = { state: 'connected'
         return { id: jobId, status: 'pending' }
       },
       resumableJob: (jobId) => resumable[jobId] ?? null,
-      getJob: (jobId) => (Object.hasOwn(resumable, jobId) ? { id: jobId } : null),
+      getJob: (jobId) => (Object.hasOwn(resumable, jobId) ? { id: jobId, status: 'failed', outputDir: checks.jobFolder ?? __dirname } : null),
+      jobOutputFolders: () => checks.jobFolders ?? [],
       isPartialTranscript: (file) => file.endsWith('transcript.partial.json')
     },
     './logger': { logger: { info() {}, warn: (event, context) => { calls.logged.push([event, context]) }, error() {} } },
-    './security': { assertMediaPath: () => {}, isWebUrl: () => checks.linkProblem !== undefined },
+    './security': { assertMediaPath: () => {}, assertChatFile: (file, folder) => { if (!file.startsWith(folder)) throw new Error('elsewhere'); return __filename }, isWebUrl: () => checks.linkProblem !== undefined },
     './network-policy': { assertPublicWebUrl: async () => {}, engineLinkProblem: () => checks.linkProblem ?? null },
     // Only known fields continue, as in the real validator.
     './validation': { validateJobConfig: (value, options) => { calls.validated.push(options); return { ...value } } },
@@ -252,6 +257,19 @@ test('run folders keep the options they were started with, read back safely (BUG
   history.saveRunRequest(root, next, { request: REQUEST, resumeTranscript: outside })
   assert.equal(history.savedRun(root, next).transcript, null)
 
+  // The output folder was moved: the chat copy, the transcript and a Library video are found in it again (BUG-233).
+  const before = path.join(root, '..', 'BridgeClip-before')
+  const clip = path.join(root, id, 'clip_00.mp4'), chat = path.join(root, next, 'chat.json.gz')
+  for (const file of [clip, chat]) fs.writeFileSync(file, 'x')
+  history.saveRunRequest(root, next, {
+    request: { ...REQUEST, videoUrl: path.join(before, id, 'clip_00.mp4'), chatPath: path.join(before, next, 'chat.json.gz') },
+    resumeTranscript: path.join(before, id, 'transcript.json')
+  })
+  saved = history.savedRun(root, next)
+  assert.deepEqual([saved.request.videoUrl, saved.request.chatPath, saved.transcript, saved.pickedFile], [clip, chat, path.join(root, id, 'transcript.json'), false])
+  history.saveRunRequest(root, next, { request: { ...REQUEST, videoUrl: path.join(before, 'talks', 'clip_00.mp4') }, resumeTranscript: null })
+  assert.equal(history.savedRun(root, next).pickedFile, true, 'any other file is still one that was chosen')
+
   // A finished run is not offered again, and nor is one saved before runs kept their options.
   history.finishRunRecord(root, id, 'completed')
   assert.equal(history.savedRun(root, id), null)
@@ -346,4 +364,30 @@ test('a link the engine can’t open is refused with the reason, and no job star
   const [refused, jobs] = await start('It uses port 8443.')
   assert.deepEqual([refused.error, refused.jobId, jobs], ['It uses port 8443.', undefined, 0])
   assert.equal((await start(null))[1], 1, 'any other link starts')
+})
+
+test('a missing output folder is named before anything starts, and no empty one is made in its place (BUG-251)', async () => {
+  const { mod, calls } = setup({ openrouterApiKey: 'sk-or' }, {}, undefined, {}, { folder: 'Your output folder can’t be found: D:\\Clips.' })
+  calls.setupTask = null
+  assert.equal((await mod.startClipJobRequest(REQUEST)).error, 'Your output folder can’t be found: D:\\Clips.')
+  assert.equal(calls.folderMade, undefined)
+  assert.equal(calls.enqueued.length, 0)
+})
+
+test('a job of this session starts again after the output folder was changed or moved (BUG-233)', async (t) => {
+  const os = require('node:os')
+  const clips = fs.mkdtempSync(path.join(os.tmpdir(), 'bridgeclip-new-library-'))
+  t.after(() => fs.rmSync(clips, { recursive: true, force: true }))
+  // Changed: its chat copy lies in the folder it was started in.
+  const changed = setup({ openrouterApiKey: 'sk-or', outputDirectory: clips }, {}, undefined, {}, { jobFolders: ['/old-clips'] })
+  changed.calls.setupTask = null
+  const refused = await changed.mod.startClipJobRequest({ ...REQUEST, chatPath: '/elsewhere/run/chat.json' })
+  assert.match(refused.error, /Twitch chat file/)
+  const answer = await changed.mod.startClipJobRequest({ ...REQUEST, chatPath: '/old-clips/run/chat.json' })
+  assert.doesNotMatch(answer.error ?? '', /Could not use the Twitch chat file/)
+  // Moved: its own folder is gone, so the Library as it is now says how to go on.
+  const moved = setup({ openrouterApiKey: 'sk-or' }, { job: null }, undefined, { job: { request: REQUEST, transcript: '/clips/job/transcript.json', pickedFile: false } }, { jobFolder: '/gone/job' })
+  moved.calls.setupTask = null
+  assert.equal((await moved.mod.resumeClipJobRequest('job')).error, undefined)
+  assert.equal(moved.calls.enqueued[0].config.resumeTranscript, '/clips/job/transcript.json')
 })

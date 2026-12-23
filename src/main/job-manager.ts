@@ -244,6 +244,11 @@ export function resumableJob(jobId: string): { request: ClipJobConfig; transcrip
   return transcript ? { request: job.request, transcript } : null
 }
 
+/** The output folders this session's jobs were started in: Settings can name another one since (BUG-233). */
+export function jobOutputFolders(): string[] {
+  return [...new Set([...jobs.values()].map((job) => job.outputDirectory))]
+}
+
 export function listJobs(): JobSnapshot[] {
   return [...jobs.values()].map((job) => job.snapshot).reverse()
 }

@@ -1,13 +1,14 @@
 import { randomUUID } from 'crypto'
 import { app } from 'electron'
+import { existsSync } from 'fs'
 import { copyFile, link } from 'fs/promises'
 import { join } from 'path'
-import { loadSettings } from './settings-store'
-import { ensureOutputDir } from './file-manager'
+import { DEFAULT_OUTPUT_DIRECTORY, loadSettings } from './settings-store'
+import { assertLibraryFolder, ensureOutputDir } from './file-manager'
 import { getBridgeRunnerPath, getEnginePath, preflightCheck, resolvePythonPath, runtimeEnvironment, validatePython, type ClipJobConfig } from './pipeline-runner'
 import { checkLocalWhisper } from './provider-checks'
 import { createRunRecord, finishRunRecord, saveRunRequest, savedRun } from './run-history'
-import { enqueueJob, getJob, isPartialTranscript, resumableJob } from './job-manager'
+import { enqueueJob, getJob, isPartialTranscript, jobOutputFolders, resumableJob } from './job-manager'
 import { logger } from './logger'
 import { assertChatFile, assertMediaPath, isWebUrl } from './security'
 import { assertPublicWebUrl, engineLinkProblem } from './network-policy'
@@ -18,7 +19,7 @@ import { claudePlanBlock, gateJobStart, localWhisperBlock, whisperSetupBlock } f
 import { whisperSetupState } from './whisper-setup'
 import { resolveAdvancedModels } from './openrouter-models'
 import { captionFilterState } from './tools'
-import type { JobSnapshot } from '../shared/jobs'
+import { isActiveJobStatus, type JobSnapshot } from '../shared/jobs'
 
 /** A passing engine check is reused briefly, so queuing several videos stays quick. */
 const ENGINE_CHECK_TTL_MS = 5 * 60 * 1000
@@ -66,6 +67,9 @@ async function startNow(request: unknown, options: { resumeTranscript?: string }
     // Local Whisper and Your endpoint use their own model, so no OpenRouter transcription model is required.
     config = validateJobConfig(request, { transcriptionOptional: !transcribes || settings.transcriptionSource !== 'cloud' })
   } catch (error) { return { error: error instanceof Error ? error.message : 'Invalid job options' } }
+  // A folder that is gone is named here, before anything is checked or paid for: making an empty one in its place
+  // would hide the missing Library (BUG-251).
+  try { assertLibraryFolder(settings.outputDirectory, DEFAULT_OUTPUT_DIRECTORY) } catch (error) { return { error: error instanceof Error ? error.message : 'Your output folder can’t be found.' } }
   // Kept as submitted: Run again and Continue check it against the Settings of their own moment.
   const submitted: ClipJobConfig = { ...config }
   if (options.resumeTranscript) {
@@ -167,7 +171,11 @@ async function startNow(request: unknown, options: { resumeTranscript?: string }
   ensureOutputDir(settings.outputDirectory)
   let chatSource: string | null = null
   if (config.chatPath) {
-    try { chatSource = assertChatFile(config.chatPath, settings.outputDirectory) } catch { return { error: 'Could not use the Twitch chat file. Start a new job and choose it again.' } }
+    // Run again and Continue bring the copy of an earlier run, which may lie in the output folder of that moment.
+    for (const folder of [settings.outputDirectory, ...jobOutputFolders()]) {
+      try { chatSource = assertChatFile(config.chatPath, folder); break } catch { /* not a run of that folder */ }
+    }
+    if (!chatSource) return { error: 'Could not use the Twitch chat file. Start a new job and choose it again.' }
   }
 
   const jobId = randomUUID()
@@ -218,11 +226,14 @@ export async function resumeClipJobRequest(jobId: unknown): Promise<StartJobResu
 const PICKED_FILE = 'This run’s video was chosen from outside the Library in an earlier session, so BridgeClip can’t open it again by itself. Start the job again from Create and choose the video.'
 
 /**
- * A run from an earlier session, as its folder saved it (BUG-006). A job this session knows is never
- * read from its folder: it may still be running, and its own state decides.
+ * A run from an earlier session, as its folder saved it (BUG-006). A job this session knows is not read from its
+ * folder: it may still be running, and its own state decides. Only when it has ended and its folder is gone, moved
+ * with the whole output folder, is it looked for in the Library as it is now (BUG-233).
  */
 function earlierRun(jobId: string): ReturnType<typeof savedRun> {
-  return getJob(jobId) ? null : savedRun(loadSettings().outputDirectory, jobId)
+  const own = getJob(jobId)
+  if (own && (isActiveJobStatus(own.status) || existsSync(own.outputDir))) return null
+  return savedRun(loadSettings().outputDirectory, jobId)
 }
 
 /**

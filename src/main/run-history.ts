@@ -1,7 +1,7 @@
 import { writeFileDurable } from './durable-file'
 import { twitchVodId } from '../shared/video-source'
 import { constants, closeSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync } from 'fs'
-import { basename, isAbsolute, join, relative, sep } from 'path'
+import { basename, dirname, isAbsolute, join, relative, sep } from 'path'
 
 export type StoredRunStatus = 'running' | 'completed' | 'failed' | 'cancelled'
 
@@ -153,10 +153,19 @@ function insideLibrary(baseDir: string, path: string): boolean {
   return isAbsolute(path) && rel !== '' && !isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`)
 }
 
+/**
+ * A run's file that was saved with the full path of an output folder that has moved or been renamed since: the same
+ * run and file name in the Library as it is now (BUG-233). Null when there is none.
+ */
+function movedFile(baseDir: string, path: string): string | null {
+  const run = basename(dirname(path))
+  return UUID.test(run) ? regularFile(join(baseDir, run, basename(path))) : null
+}
+
 /** The transcript a continued run was given: only another run's transcript inside the Library. */
 function earlierTranscript(baseDir: string, path: string | null): string | null {
-  if (!path || !['transcript.json', 'transcript.partial.json'].includes(basename(path)) || !insideLibrary(baseDir, path)) return null
-  return regularFile(path)
+  if (!path || !['transcript.json', 'transcript.partial.json'].includes(basename(path))) return null
+  return (insideLibrary(baseDir, path) ? regularFile(path) : null) ?? movedFile(baseDir, path)
 }
 
 /**
@@ -179,7 +188,12 @@ export function savedRun(baseDir: string, jobId: string): { request: object; tra
   // else the one a continued run was given.
   const transcript = regularFile(join(dir, 'transcript.json')) ?? regularFile(join(dir, 'transcript.partial.json')) ??
     earlierTranscript(baseDir, saved.resumeTranscript)
-  const source = (saved.request as { videoUrl?: unknown }).videoUrl
-  const pickedFile = typeof source === 'string' && !/^https?:\/\//i.test(source) && !insideLibrary(baseDir, source)
-  return { request: saved.request, transcript, pickedFile }
+  const request: { videoUrl?: unknown; chatPath?: unknown } = { ...saved.request }
+  const local = typeof request.videoUrl === 'string' && !/^https?:\/\//i.test(request.videoUrl) ? request.videoUrl : null
+  // A clip of the Library, and the run's own copy of the chat, moved with their folders.
+  if (local && !(insideLibrary(baseDir, local) && regularFile(local))) request.videoUrl = movedFile(baseDir, local) ?? local
+  if (typeof request.chatPath === 'string' && /^chat\.json(?:\.gz)?$/.test(basename(request.chatPath))) {
+    request.chatPath = regularFile(join(dir, basename(request.chatPath))) ?? request.chatPath
+  }
+  return { request, transcript, pickedFile: local !== null && !insideLibrary(baseDir, String(request.videoUrl)) }
 }
