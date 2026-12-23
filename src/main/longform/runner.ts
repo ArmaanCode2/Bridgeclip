@@ -32,7 +32,7 @@ import { syncKitAfterChapter } from './style-kit'
 import { stopStyleChatsForQuit } from './style-chat'
 import type { ChapterDraft } from '../../shared/longform-review'
 import {
-  MAX_REWRITE_ROUNDS, burnsCaptions, choiceFor, downstreamOf, formatOf, missingNeeds, nextPause, nextTask, redoMarks, type LivePhase, type PhaseDef, type ProjectFile
+  MAX_REWRITE_ROUNDS, burnsCaptions, choiceFor, downstreamOf, formatOf, madeBefore, missingNeeds, nextPause, nextTask, redoMarks, type LivePhase, type PhaseDef, type ProjectFile
 } from './phases'
 import {
   APPROVAL_IDS, SKILL_TASKS, UUID, addOnce, createVideoFiles, factcheckProblem, findVideo, loadRegistry, phaseState, readFactcheck,
@@ -1546,7 +1546,9 @@ export async function recheckScript(id: unknown): Promise<VideoDetail> {
     const freshBusy = laterPhasesBusy(video, fresh.defs, fresh.views, def)
     if (freshBusy.length) throw new Error(`Stop ${freshBusy.join(', ')} first, then run the fact-check again.`)
     freshDefs = fresh.defs
-    restarted = redoMarks(file, fresh.defs, 'script')
+    // A fact-check changes no words, and an edit has marked what came after it: only a script.md that changed
+    // some other way since a later phase was made still has to.
+    restarted = madeBefore(file, fresh.defs, 'script', modifiedAt(join(video.folder, 'script', 'script.md'))) ? redoMarks(file, fresh.defs, 'script') : []
     Object.assign(phaseState(file, 'script'), { task: 'factcheck', session: null, rounds: MAX_REWRITE_ROUNDS, recheck: true })
     file.approvals.script = null
   })
@@ -1554,6 +1556,11 @@ export async function recheckScript(id: unknown): Promise<VideoDetail> {
   try { findVideo(video.id) } catch { throw new Error('This video was deleted.') }
   enqueue(video, updated, def, 'continue', 'user')
   return getVideo(video.id)
+}
+
+/** When the file last changed (ms); now when that can't be read, so what depends on it counts as older. */
+function modifiedAt(file: string): number {
+  try { return statSync(file).mtimeMs } catch { return Date.now() }
 }
 
 export function continuePhase(id: unknown, phaseId: unknown): VideoDetail {

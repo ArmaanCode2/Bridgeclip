@@ -440,7 +440,11 @@ export function ScriptEditorView({ videoId }: { videoId: string }): React.JSX.El
 
         {dirty && (
           <div role="region" aria-label="Unsaved changes" className="glass-thick sticky bottom-0 z-20 mt-4 rounded-2xl py-2 pl-3.5 pr-2">
-            {script.approved && <p className="mb-1.5 text-xs text-warning">Saving unapproves the script and marks later phases out of date.</p>}
+            {(script.approved || script.usedByLater) && (
+              <p className="mb-1.5 text-xs text-warning">
+                Saving {[script.approved && 'unapproves the script', script.usedByLater && 'marks later phases out of date'].filter(Boolean).join(' and ')}.
+              </p>
+            )}
             {saveError && (
               <div role="alert" className="mb-1.5 flex flex-wrap items-center gap-2 text-xs text-danger">
                 <span data-selectable>{saveError}</span>

@@ -1,7 +1,7 @@
 import { createHash } from 'crypto'
 import { lstatSync, readFileSync, statSync } from 'fs'
 import { join } from 'path'
-import { formatOf, redoMarks, type PhaseState } from './phases'
+import { formatOf, redoMarks, usedByLater, type PhaseState } from './phases'
 import { logRestarted } from './activity'
 import { assertIdle, writeTextAtomic } from './research'
 import { voiceChanging } from './qwen-turn'
@@ -249,6 +249,7 @@ export function scriptView(id: unknown): ScriptView {
     targetMinutes: project.targetMinutes,
     editedAfterCheck: Number.isFinite(editedAt) && checkedAt !== null && editedAt > checkedAt,
     approved: project.approvals.script !== null,
+    usedByLater: usedByLater(project, videoPhases(video, project, new Map()).defs, 'script'),
     revision: file.revision
   }
 }
@@ -321,7 +322,7 @@ function withScriptLock<T>(videoId: string, task: () => Promise<T>): Promise<T> 
 
 /**
  * Saves the edited paragraphs into script.md. Only their lines change. project.json records the edit
- * first (when the script was approved, the approval is cleared and phases after it are marked), then
+ * first (the approval is cleared, and phases after it that were made from the old words are marked), then
  * script.md is written (BUG-093): if project.json can't be updated nothing changes, and if script.md
  * can't be written project.json goes back. Either way the edits stay on the page and Save works again.
  */
@@ -359,12 +360,11 @@ export async function saveScript(id: unknown, rawEdit: unknown): Promise<ScriptV
         before = structuredClone({ phases: project.phases, approvals: project.approvals, tasks: project.tasks })
         restarted = []
         ;(phaseState(project, 'script') as PhaseState & { editedAt?: string }).editedAt = new Date().toISOString()
-        // Later phases are marked, and part-way ones start again, as after a redo (BUG-085).
-        if (project.approvals.script) {
-          const defs = videoPhases(video, project, new Map()).defs
-          restarted = redoMarks(project, defs, 'script')
-          labels = new Map(defs.map((def) => [def.id, def.label]))
-        }
+        // Later phases are marked, and part-way ones start again, as after a redo (BUG-085). Whatever the approval
+        // says: a video that doesn't stop for approvals loses it with the first edit and never needs it back (BUG-202).
+        const defs = videoPhases(video, project, new Map()).defs
+        restarted = redoMarks(project, defs, 'script')
+        labels = new Map(defs.map((def) => [def.id, def.label]))
         after = structuredClone({ phases: project.phases, approvals: project.approvals, tasks: project.tasks })
       })
     } catch (error) {

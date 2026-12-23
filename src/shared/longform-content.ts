@@ -124,6 +124,8 @@ export interface ScriptView {
   /** The script was saved by the user after the last fact-check. */
   editedAfterCheck: boolean
   approved: boolean
+  /** A later phase is finished or part-way: a save puts it out of date. */
+  usedByLater: boolean
   /** Changes when script.md changes; a save with an old revision is refused. */
   revision: string
 }

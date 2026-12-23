@@ -54,6 +54,7 @@ function makeScript(revision, p1Text = 'Alpha', p2Text = 'Beta') {
     estimatedSeconds: 1,
     approved: false,
     editedAfterCheck: false,
+    usedByLater: false,
     factcheck: null,
     claims: [],
     context: [],

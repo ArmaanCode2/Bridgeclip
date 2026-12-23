@@ -492,7 +492,16 @@ export function factcheckSummaryProblem(factcheck: unknown): string | null {
  */
 export function restartAfterRedo(project: ProjectFile, defs: PhaseDef[], phaseId: string): string[] {
   const label = defs.find((def) => def.id === phaseId)?.label ?? 'An earlier phase'
-  return downstreamOf(defs, phaseId).filter((id) => restartPartWay(project, defs, id, `${label} was redone, so this phase starts again from the beginning. Continue when you’re ready.`))
+  return downstreamOf(defs, phaseId).filter((id) => {
+    // Reset before and not run since: nothing is lost now, so nobody is told again (a second script edit).
+    const again = alreadyReset(project.phases[id])
+    return restartPartWay(project, defs, id, `${label} was redone, so this phase starts again from the beginning. Continue when you’re ready.`) && !again
+  })
+}
+
+/** restartPartWay did this one before, and it hasn't run since. */
+function alreadyReset(saved: PhaseState | undefined): boolean {
+  return saved?.status === 'interrupted' && saved.outOfDate && !saved.startedAt && !saved.task
 }
 
 /** One phase that is part-way starts again from the beginning; false when it isn't part-way. */
@@ -533,7 +542,8 @@ export function reviewForNewMusic(project: ProjectFile, defs: PhaseDef[]): void 
  * `restart` is false for a phase's first run: nothing after it can have used output it never made.
  */
 export function redoMarks(project: ProjectFile, defs: PhaseDef[], phaseId: string, restart = true): string[] {
-  const marked = downstreamOf(defs, phaseId).filter((id) => project.phases[id]?.status === 'done')
+  const later = downstreamOf(defs, phaseId)
+  const marked = later.filter((id) => project.phases[id]?.status === 'done' || alreadyReset(project.phases[id]))
   markRedo(project, defs, phaseId)
   const reset = restart ? restartAfterRedo(project, defs, phaseId) : []
   for (const id of [...marked, ...reset]) {
@@ -541,6 +551,29 @@ export function redoMarks(project: ProjectFile, defs: PhaseDef[], phaseId: strin
     if (saved) saved.inputsChanged = true
   }
   return reset
+}
+
+const PART_WAY: readonly SavedPhaseStatus[] = ['paused', 'interrupted', 'blocked']
+
+/** Something after `phaseId` is finished or part-way, so a change to `phaseId` puts it out of date. */
+export function usedByLater(project: ProjectFile, defs: PhaseDef[], phaseId: string): boolean {
+  return downstreamOf(defs, phaseId).some((id) => {
+    const status = project.phases[id]?.status
+    return status === 'done' || (status !== undefined && PART_WAY.includes(status))
+  })
+}
+
+/**
+ * A later phase was made (or begun) before `changedAt`, when the file it was made from last changed, and nothing
+ * has said so yet. One without a time counts, since it can't be shown to be newer.
+ */
+export function madeBefore(project: ProjectFile, defs: PhaseDef[], phaseId: string, changedAt: number): boolean {
+  return downstreamOf(defs, phaseId).some((id) => {
+    const saved = project.phases[id]
+    if (!saved || saved.outOfDate) return false
+    if (saved.status !== 'done' && !PART_WAY.includes(saved.status)) return false
+    return !(Date.parse((saved.status === 'done' ? saved.finishedAt : saved.startedAt) ?? '') >= changedAt)
+  })
 }
 
 /** `script/factcheck.json` `summary` asks for a rewrite when anything is not fully supported. */

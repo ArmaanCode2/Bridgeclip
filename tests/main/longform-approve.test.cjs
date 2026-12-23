@@ -324,6 +324,56 @@ function writeScript(folder) {
 
 const NEW_WORDS = (revision) => ({ revision, paragraphs: [{ id: 'p01', text: 'New words.', visuals: [] }] })
 
+test('a script edit marks later phases also when the approval is gone, as in a video that never stops for one (BUG-202)', async () => {
+  const { dir, folder, project, cleanup } = approveVideo({ approvals: { sources: null, script: null, storyboard: null } })
+  try {
+    const file = path.join(folder, 'project.json')
+    fs.writeFileSync(file, JSON.stringify({ ...project(), autonomous: true }))
+    writeScript(folder)
+    const edits = editsFor(dir)
+    const view = edits.scriptView(VIDEO_ID)
+    assert.equal(view.usedByLater, true, 'the page says that saving marks later phases')
+    await edits.saveScript(VIDEO_ID, NEW_WORDS(view.revision))
+    for (const id of ['storyboard', 'voice', 'images', 'sound', 'ch01', 'review']) assert.equal(project().phases[id].outOfDate, true, `${id} was made from the old words`)
+  } finally { cleanup() }
+})
+
+test('a second script edit says nothing new about a phase the first one already reset (BUG-202)', async () => {
+  const { dir, folder, project, cleanup } = approveVideo({ phases: { sound: { status: 'interrupted', task: 'sound', startedAt: '2026-11-21T09:00:00.000Z', reason: 'Stopped by you.' } } })
+  try {
+    const { electron } = fakeElectron(dir)
+    electron.app.getVersion = () => '0.1.19'
+    const edits = loadMain(`
+      export { saveScript, scriptView } from './src/main/longform/script'
+      export { activityEntries } from './src/main/longform/activity'
+    `, { electron })
+    writeScript(folder)
+    for (const text of ['New words.', 'Newer words.']) {
+      await edits.saveScript(VIDEO_ID, { revision: edits.scriptView(VIDEO_ID).revision, paragraphs: [{ id: 'p01', text, visuals: [] }] })
+    }
+    assert.equal(edits.activityEntries().filter((entry) => entry.phaseId === 'sound' && entry.event === 'stopped').length, 1)
+    assert.equal(project().phases.sound.inputsChanged, true)
+  } finally { cleanup() }
+})
+
+test('a fact-check run again marks only what is older than the script it checks (BUG-201)', async () => {
+  const { app, folder, project, cleanup } = approveVideo()
+  try {
+    const file = writeScript(folder)
+    fs.writeFileSync(path.join(folder, 'script', 'claims.json'), '[]')
+    // Voice and everything after it were made from these very words.
+    fs.utimesSync(file, new Date('2026-11-21T08:00:00.000Z'), new Date('2026-11-21T08:00:00.000Z'))
+    await app.recheckScript(VIDEO_ID)
+    assert.equal(project().approvals.script, null, 'the script needs approving again')
+    assert.ok(!project().phases.voice.outOfDate, 'no words changed, so Voice is still right')
+    // Changed by hand since: nothing had said so.
+    await app.stopPhase(VIDEO_ID, 'script')
+    fs.utimesSync(file, new Date('2026-11-21T10:00:00.000Z'), new Date('2026-11-21T10:00:00.000Z'))
+    await app.recheckScript(VIDEO_ID)
+    assert.equal(project().phases.voice.outOfDate, true)
+  } finally { cleanup() }
+})
+
 test('a script save that can’t be recorded in project.json saves nothing, and saving again records it (BUG-093)', async () => {
   const { dir, folder, project, cleanup } = approveVideo()
   try {
