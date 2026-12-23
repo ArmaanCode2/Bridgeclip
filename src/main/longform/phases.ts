@@ -72,6 +72,8 @@ export interface PhaseState {
    * remembered (inputsChanged, styleRedo), so a later redo makes everything again.
    */
   kept?: boolean
+  /** When that was. */
+  keptAt?: string
   /**
    * The run a redo of an earlier phase took back to the start (BUG-218): what it found is still in its log, so the
    * other fixes it asked for stay on offer until this phase runs again. `blocked`: it stopped on a problem.
@@ -384,6 +386,7 @@ export function keepAsItIs(project: ProjectFile, def: PhaseDef, at: string): voi
   if (!saved) return
   saved.outOfDate = false
   saved.kept = true
+  saved.keptAt = at
   if (def.approval && project.approvals[def.approval] === null) project.approvals[def.approval] = { at, by: 'user', note: '' }
 }
 
@@ -637,13 +640,13 @@ export function usedByLater(project: ProjectFile, defs: PhaseDef[], phaseId: str
 
 /**
  * A later phase was made (or begun) before `changedAt`, when the file it was made from last changed, and nothing
- * has said so yet. One without a time counts, since it can't be shown to be newer. One the person kept has been
- * decided about, and one that never started has used nothing.
+ * has said so yet. One without a time counts, since it can't be shown to be newer. One the person kept after
+ * that has been decided about, and one that never started has used nothing.
  */
 export function madeBefore(project: ProjectFile, defs: PhaseDef[], phaseId: string, changedAt: number): boolean {
   return downstreamOf(defs, phaseId).some((id) => {
     const saved = project.phases[id]
-    if (!saved || saved.outOfDate || saved.kept) return false
+    if (!saved || saved.outOfDate || (saved.kept && !(Date.parse(saved.keptAt ?? '') < changedAt))) return false
     if (saved.status !== 'done' && (!PART_WAY.includes(saved.status) || !saved.startedAt)) return false
     return !(Date.parse((saved.status === 'done' ? saved.finishedAt : saved.startedAt) ?? '') >= changedAt)
   })

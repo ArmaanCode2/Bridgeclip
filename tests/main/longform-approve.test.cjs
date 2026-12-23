@@ -461,6 +461,11 @@ test('a fact-check run again marks only what is older than the script it checks 
     await app.keepSteps(VIDEO_ID, ['voice'])
     await app.recheckScript(VIDEO_ID)
     assert.deepEqual([project().phases.voice.outOfDate, project().phases.voice.kept], [false, true])
+    // Changed by hand after that: what was kept was kept for other words.
+    await app.stopPhase(VIDEO_ID, 'script')
+    fs.utimesSync(file, new Date(Date.now() + 60000), new Date(Date.now() + 60000))
+    await app.recheckScript(VIDEO_ID)
+    assert.equal(project().phases.voice.outOfDate, true)
   } finally { cleanup() }
 })
 

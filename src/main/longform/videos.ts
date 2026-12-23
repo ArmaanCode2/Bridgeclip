@@ -145,6 +145,7 @@ function normalizedPhase(raw: unknown): PhaseState {
   if (value.inputsChanged !== true) delete phase.inputsChanged
   if (value.recheck !== true) delete phase.recheck
   if (value.kept !== true) delete phase.kept
+  if (typeof value.keptAt !== 'string' || !phase.kept) delete phase.keptAt
   const stopped = record(value.stoppedRun)
   if (stopped && typeof stopped.startedAt === 'string') {
     phase.stoppedRun = {

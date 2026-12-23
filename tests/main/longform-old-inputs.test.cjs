@@ -209,8 +209,9 @@ test('a kept step that is redone later is made again from the current files, and
   } finally { cleanup() }
 })
 
-test('a step kept while an earlier one was stopped half-way is out of date again once that one goes on', async () => {
-  const half = { status: 'interrupted', task: 'storyboard', startedAt: '2026-11-21T10:00:00.000Z', reason: 'Stopped by you.' }
+// `null`: a script edit took the stopped run back to its start.
+for (const task of ['storyboard', null]) test(`a step kept while an earlier one was stopped half-way is out of date again once that one goes on${task ? '' : ' from its start'}`, async () => {
+  const half = { status: 'interrupted', task, startedAt: '2026-11-21T10:00:00.000Z', reason: 'Stopped by you.' }
   const { app, dir, project, cleanup } = oldVideo({ runMode: 'phases', phases: { storyboard: half, ch01: OLD }, approvals: { storyboard: null } })
   const claude = fakeClaude(dir)
   try {
@@ -226,5 +227,24 @@ test('a step kept while an earlier one was stopped half-way is out of date again
       await new Promise((resolve) => setTimeout(resolve, 100))
     }
     assert.deepEqual([project().phases.ch01.outOfDate, project().phases.ch01.kept], [true, undefined], 'its storyboard is a new one now')
+  } finally { cleanup() }
+})
+
+test('Images that go on take no Keep back: they only add the pictures still missing', async () => {
+  const half = { status: 'interrupted', task: 'images', startedAt: '2026-11-21T10:00:00.000Z', reason: 'agy’s limit.' }
+  const { app, project, status, write, cleanup } = oldVideo({ runMode: 'phases', phases: { images: half, ch01: OLD } })
+  try {
+    // Nothing to make, so the step ends without any AI.
+    write('storyboard/assets.json', [])
+    await app.keepSteps(VIDEO_ID, ['ch01'])
+    app.startLongformRunner(() => null)
+    app.continuePhase(VIDEO_ID, 'images')
+    const end = Date.now() + 30000
+    while (!['done', 'blocked'].includes(status('images'))) {
+      if (Date.now() > end) throw new Error('Timed out waiting for Images')
+      await new Promise((resolve) => setTimeout(resolve, 100))
+    }
+    assert.equal(status('images'), 'done', project().phases.images.reason)
+    assert.deepEqual([project().phases.ch01.outOfDate, project().phases.ch01.kept], [false, true])
   } finally { cleanup() }
 })
