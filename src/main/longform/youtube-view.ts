@@ -4,7 +4,7 @@ import { authorizeImage } from '../security'
 import { musicCreditProblems } from './change-music'
 import { fileTime } from './json-file'
 import { readTextFile } from './research'
-import { getVideo, isVideoBusy } from './runner'
+import { chapterLive, getVideo, isVideoBusy } from './runner'
 import { findVideo, readProject, updateProject } from './videos'
 import { formatOf, markOutOfDate } from './phases'
 import type { SheetImage, YouTubeView } from '../../shared/longform-final'
@@ -179,7 +179,7 @@ export function youtubeView(id: unknown): YouTubeView {
   const anyFile = !!(titleFile || description || chapters || tags || pinned || checklist || captionsText || thumbnails.length || cover)
 
   // Something they were made from changed since (BUG-212). Also while a redo of Ending is stopped: they are still the old ones.
-  if (enabled && anyFile && project.phases.ending?.outOfDate) {
+  if (enabled && anyFile && project.phases.ending?.outOfDate && !chapterLive(video.id, 'ending')) {
     problems.unshift(project.phases.review?.outOfDate
       ? 'Something in the video was changed after these files were made. Run Review again, then redo Ending, so the chapter times, captions and description match.'
       : 'These files are from an earlier version of the video. Chapter times, captions and the description may not match. Redo Ending to make them again.')
