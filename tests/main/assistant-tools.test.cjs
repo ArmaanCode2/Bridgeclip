@@ -489,6 +489,9 @@ test('the clip-job card shows the part of the video, and what isn’t the defaul
   assert.ok((await card({ startSeconds: 600, endSeconds: 1200 })).includes('Part: 10:00 to 20:00'))
   assert.equal(mod.clipRangeLine(undefined, 4000), 'Part: the start to 1:06:40')
   assert.equal(mod.clipRangeLine(90, undefined), 'Part: 1:30 to the end')
+  // A reviewed job transcribes, and pays for, all of it.
+  assert.ok((await card({ workflow: 'review', startSeconds: 600, endSeconds: 1200 })).includes('Preferred part: 10:00 to 20:00. The whole video is transcribed.'))
+  assert.equal(mod.clipRangeLine(undefined, undefined, true), 'Part: the whole video')
   const plain = (await card({ layout: 'auto', pacing: 'tight', titleCard: true })).join('\n')
   assert.doesNotMatch(plain, /Layout|Pacing|title card/)
   const other = (await card({ layout: 'fit', pacing: 'natural', titleCard: false })).join('\n')
