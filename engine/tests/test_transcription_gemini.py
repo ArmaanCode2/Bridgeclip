@@ -478,3 +478,17 @@ class SettingsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_sentence_ends_of_other_scripts_reach_their_words():
+    """BUG-225: without them, Hindi, Urdu and Japanese clips ended in the middle of a sentence."""
+    from clip_engine.services.transcription_service import _with_punctuation
+    for text, words, expected in [
+        ("यह अच्छा है। अब चलो।", ["यह", "अच्छा", "है", "अब", "चलो"], ["यह", "अच्छा", "है।", "अब", "चलो।"]),
+        ("یہ کیا ہے؟ چلو۔", ["یہ", "کیا", "ہے", "چلو"], ["یہ", "کیا", "ہے؟", "چلو۔"]),
+        ("今日は晴れ。行こう！はい。", ["今日は", "晴れ", "行こう", "はい"], ["今日は", "晴れ。", "行こう！", "はい。"]),
+        ("It is 3.5 now.", ["It", "is", "3", "5", "now"], ["It", "is", "3", "5", "now."]),
+    ]:
+        entries = [{"word": word} for word in words]
+        _with_punctuation(text, entries)
+        assert [entry["word"] for entry in entries] == expected

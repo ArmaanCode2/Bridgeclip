@@ -234,7 +234,9 @@ def _gemini_seconds(value: object) -> Optional[float]:
     return None
 
 
-_TRAILING_PUNCTUATION = ".,!?;:…。！？、，"
+_TRAILING_PUNCTUATION = ".,!?;:…。！？、，।॥۔؟،؛"
+# These end a word also when the next one follows without a space, as in Japanese and Chinese.
+_WIDE_PUNCTUATION = "。！？、，"
 
 
 def _with_punctuation(text: str, words: list[dict]) -> None:
@@ -258,7 +260,7 @@ def _with_punctuation(text: str, words: list[dict]) -> None:
         while following < len(text) and text[following] in _TRAILING_PUNCTUATION:
             following += 1
         # Only punctuation that ends the word: the "." in "3.5" or "bridgeclip.com" is inside one.
-        if following > cursor and (following == len(text) or text[following].isspace()):
+        if following > cursor and (following == len(text) or text[following].isspace() or text[following - 1] in _WIDE_PUNCTUATION):
             entry["word"] = token + text[cursor:following]
             cursor = following
 
