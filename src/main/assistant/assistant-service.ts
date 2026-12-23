@@ -118,6 +118,16 @@ function summarize(value: unknown): string | null {
   return null
 }
 
+/** The sources of BridgeClip's own web_search. */
+function resultAddresses(value: unknown): string[] {
+  const sources = (value as { sources?: unknown } | null)?.sources
+  return Array.isArray(sources) ? sources.flatMap((source) => typeof (source as { url?: unknown } | null)?.url === 'string' ? [(source as { url: string }).url] : []) : []
+}
+
+/** Pauses before a finished chat that couldn't be saved is saved again; the last one goes on. */
+const SAVE_AGAIN_MS = [1_000, 5_000, 30_000, 120_000]
+const MAX_SEARCHED_ADDRESSES = 500
+
 const STALE_RESUME = /no conversation found|session .*not found|thread .*not found|no rollout found|could not find (?:session|thread|conversation)/i
 
 export class AssistantService {
@@ -127,6 +137,10 @@ export class AssistantService {
   private readonly approvals = new Map<string, PendingApproval>()
   /** Tool calls still running after their reply ended; their rows say so until they finish (BUG-077). */
   private readonly lateCalls = new Set<string>()
+  /** Chat → the addresses its web searches returned, as addressKey() writes them (BUG-257). */
+  private readonly searched = new Map<string, Set<string>>()
+  /** Finished chats whose last save failed: shown from here, and saved again until it works (BUG-293). */
+  private readonly unsaved = new Map<string, AssistantConversation>()
 
   constructor(private readonly options: AssistantServiceOptions) {
     mkdirSync(options.root, { recursive: true, mode: 0o700 })
@@ -146,7 +160,28 @@ export class AssistantService {
 
   getConversation(id: string): AssistantConversation | null {
     if (!isConversationId(id)) return null
-    return this.turns.get(id)?.conversation ?? this.settled(this.store.get(id))
+    return this.turns.get(id)?.conversation ?? this.saved(id)
+  }
+
+  /** A chat no reply is running in. */
+  private saved(id: string): AssistantConversation | null {
+    return this.unsaved.get(id) ?? this.settled(this.store.get(id))
+  }
+
+  /**
+   * Saves a finished chat. When its file is held for a moment (a virus scanner), the chat on disk is an older
+   * copy that reads as cut off: the finished one is kept and saved again (BUG-293).
+   */
+  private saveFinished(conversation: AssistantConversation, attempt = 0): void {
+    try {
+      this.store.save(conversation)
+      this.unsaved.delete(conversation.id)
+    } catch {
+      this.unsaved.set(conversation.id, conversation)
+      setTimeout(() => {
+        if (this.unsaved.get(conversation.id) === conversation && !this.turns.has(conversation.id)) this.saveFinished(conversation, attempt + 1)
+      }, SAVE_AGAIN_MS[Math.min(attempt, SAVE_AGAIN_MS.length - 1)]).unref?.()
+    }
   }
 
   /**
@@ -186,6 +221,8 @@ export class AssistantService {
   deleteConversation(id: string): void {
     if (!isConversationId(id)) throw new Error('Invalid conversation id')
     if (this.turns.has(id)) throw new Error('Stop the reply before deleting this chat.')
+    this.unsaved.delete(id)
+    this.searched.delete(id)
     this.store.delete(id)
   }
 
@@ -234,6 +271,9 @@ export class AssistantService {
       turn.conversation.updatedAt = now()
       try { this.store.save(turn.conversation) } catch { /* nothing more can be done while closing */ }
     }
+    for (const [id, conversation] of this.unsaved) {
+      if (!this.turns.has(id)) try { this.store.save(conversation) } catch { /* nor here */ }
+    }
     for (const turn of this.turns.values()) turn.stop('BridgeClip is closing.')
     for (const [id, pending] of this.approvals) {
       this.approvals.delete(id)
@@ -256,7 +296,8 @@ export class AssistantService {
     if (input.conversationId) {
       if (!isConversationId(input.conversationId)) throw new Error('Invalid conversation id')
       if (this.turns.has(input.conversationId)) throw new Error('This chat is still replying.')
-      conversation = this.settled(this.store.get(input.conversationId))
+      // A copy: if this message can't be saved, a finished chat kept in memory stays as it was.
+      conversation = structuredClone(this.saved(input.conversationId))
       if (!conversation) throw new Error('This chat no longer exists.')
     }
     const timestamp = now()
@@ -289,6 +330,7 @@ export class AssistantService {
     conversation.messages.push(userMessage, reply)
     conversation.updatedAt = timestamp
     this.store.save(conversation)
+    this.unsaved.delete(conversation.id)
     this.options.emit({ type: 'conversation', conversation: { id: conversation.id, title: conversation.title, provider: conversation.provider, updatedAt: conversation.updatedAt } })
 
     const turn: ActiveTurn = {
@@ -372,7 +414,7 @@ export class AssistantService {
       turn.message.error = error
       conversation.updatedAt = now()
       this.turns.delete(conversation.id)
-      try { this.store.save(conversation) } catch { /* the event still reaches the chat */ }
+      this.saveFinished(conversation)
       this.options.emit({ type: 'turn-end', conversationId: conversation.id, messageId: turn.message.id, error })
     }
   }
@@ -754,13 +796,11 @@ export class AssistantService {
    */
   private saveLateCall(conversationId: string, messageId: string, call: AssistantToolCall): void {
     const active = this.turns.get(conversationId)
-    const conversation = active?.conversation ?? this.store.get(conversationId)
+    const conversation = active?.conversation ?? this.unsaved.get(conversationId) ?? this.store.get(conversationId)
     const tool = conversation?.messages.find((message) => message.id === messageId)?.parts.find((part) => part.tool?.id === call.id)?.tool
     if (!conversation || !tool) return
     tool.status = call.status
     tool.summary = call.summary
-    if (!active) {
-      try { this.store.save(conversation) } catch { /* the event already reached an open chat */ }
-    }
+    if (!active) this.saveFinished(conversation)
   }
 }
