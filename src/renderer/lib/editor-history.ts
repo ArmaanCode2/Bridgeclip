@@ -104,6 +104,26 @@ export function createGestures(): Gestures {
   }
 }
 
+/**
+ * The clip to show after Undo or Redo: the selected one if it changed, else the first that did (BUG-284).
+ */
+export function changedClip(before: CandidateEdit[], after: CandidateEdit[], selected: number): number {
+  const changed = (i: number): boolean => after[i] !== before[i] && JSON.stringify(after[i]) !== JSON.stringify(before[i])
+  if (changed(selected)) return selected
+  const first = after.findIndex((_, i) => changed(i))
+  return first < 0 ? selected : first
+}
+
+/**
+ * Whether an arrow key pressed on a handle starts an undo step (BUG-283). A held key repeats about 30
+ * times a second; the whole press is one step, as a drag is. Ask only for a press that changes something.
+ */
+export function keyStep(gestures: Gestures, control: string, repeat: boolean): boolean {
+  if (repeat) gestures.focus(control)
+  else gestures.begin(control)
+  return gestures.step(control)
+}
+
 /** The cut split at t, or null when t isn't inside a cut (100 ms from either end) or the clip has 24 cuts. */
 export function splitRanges(ranges: EditorRange[], t: number): EditorRange[] | null {
   const at = Math.round(t)
@@ -119,7 +139,7 @@ interface TrimPointer {
   currentTarget: HTMLElement
 }
 
-const sameRanges = (a: EditorRange[], b: EditorRange[]): boolean => a.length === b.length && a.every(([x, y], i) => x === b[i][0] && y === b[i][1])
+export const sameRanges = (a: EditorRange[], b: EditorRange[]): boolean => a.length === b.length && a.every(([x, y], i) => x === b[i][0] && y === b[i][1])
 
 /**
  * A trim handle dragged along the timeline. Its one undo step is taken on the first move that changes the

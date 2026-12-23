@@ -9,7 +9,7 @@ const SIZES: Record<string, number> = { pop: 84, spotlight: 80, impact: 124, glo
 
 export function EditorCaptionPreview({ canvas, project, candidate, time, disabled, onMove, onDrag }: {
   canvas: RefObject<HTMLCanvasElement | null>; project: EditorProject; candidate: CandidateEdit; time: number
-  disabled: boolean; onMove: (y: number, remember: boolean) => void; onDrag: (active: boolean) => void
+  disabled: boolean; onMove: (y: number, by: { remember: boolean } | { repeat: boolean }) => void; onDrag: (active: boolean) => void
 }): React.JSX.Element | null {
   const [bounds, setBounds] = useState({ width: 0, height: 0, left: 0, top: 0 })
   const drag = useRef<{ pointer: number; start: number; y: number; changed: boolean } | null>(null)
@@ -48,7 +48,7 @@ export function EditorCaptionPreview({ canvas, project, candidate, time, disable
       onPointerMove={e => {
         const state = drag.current
         if (!state || e.pointerId !== state.pointer || Math.abs(e.clientY - state.start) < 2 && !state.changed) return
-        onMove(Math.max(.1, Math.min(.9, state.y + (e.clientY - state.start) / bounds.height)), !state.changed)
+        onMove(Math.max(.1, Math.min(.9, state.y + (e.clientY - state.start) / bounds.height)), { remember: !state.changed })
         state.changed = true
       }}
       onLostPointerCapture={() => { drag.current = null; onDrag(false) }}
@@ -57,7 +57,7 @@ export function EditorCaptionPreview({ canvas, project, candidate, time, disable
         e.preventDefault(); e.stopPropagation()
         const direction = e.key === 'ArrowUp' || e.key === 'ArrowLeft' ? -1 : 1
         const center = anchor.y - (anchor.bottom ? e.currentTarget.getBoundingClientRect().height / bounds.height / 2 : 0)
-        onMove(Math.max(.1, Math.min(.9, center + direction * (e.shiftKey ? .05 : .01))), true)
+        onMove(Math.max(.1, Math.min(.9, center + direction * (e.shiftKey ? .05 : .01))), { repeat: e.repeat })
       }}>
       <span className="editor-caption-words" style={{ background: preset.plate }}>
         {['Captions', 'go', 'here'].map((word, i) => <span key={i} style={{ color: i === 1 ? preset.highlight : preset.primary,

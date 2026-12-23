@@ -8,7 +8,7 @@ const code = buildSync({ stdin: { contents: `export * from './src/renderer/lib/e
   resolveDir: path.resolve(__dirname, '../..'), loader: 'ts' }, bundle: true, platform: 'node', format: 'cjs', packages: 'external', write: false }).outputFiles[0].text
 const history = { exports: {} }
 new Function('module', 'exports', 'require', code)(history, history.exports, require)
-const { editorShortcut, createEditHistory, createGestures, splitRanges, startTrimDrag, refineEdit } = history.exports
+const { editorShortcut, createEditHistory, createGestures, splitRanges, startTrimDrag, refineEdit, keyStep, changedClip } = history.exports
 const fixture = require('../fixtures/editor/project.json')
 
 const press = (key, mods = {}) => editorShortcut({ key, ctrlKey: false, metaKey: false, shiftKey: false, altKey: false, ...mods })
@@ -218,4 +218,23 @@ test('BUG-036: startTrimDrag focuses handle, tolerates setPointerCapture errors,
     if (prevWindow === undefined) delete globalThis.window
     else globalThis.window = prevWindow
   }
+})
+
+test('a held arrow key on a handle is one undo step (BUG-283)', () => {
+  const gestures = createGestures()
+  const press = (control, repeats) => Array.from({ length: repeats + 1 }, (_, i) => keyStep(gestures, control, i > 0)).filter(Boolean).length
+  assert.equal(press('trim:0:0', 60), 1)
+  assert.equal(press('trim:0:0', 0), 1, 'the next press is a step of its own')
+  assert.equal(press('trim:0:0', 0), 1)
+  // The key was already down when the focus reached this handle.
+  assert.equal(Array.from({ length: 60 }, () => keyStep(gestures, 'caption-position', true)).filter(Boolean).length, 1)
+})
+
+test('undo and redo show the clip they change (BUG-284)', () => {
+  const before = [clip({ id: 'a' }), clip({ id: 'b' }), clip({ id: 'c' })]
+  const only = (index) => before.map((c, i) => i === index ? { ...c, title: 'Edited' } : c)
+  assert.equal(changedClip(before, only(0), 1), 0, 'edited clip 1, looking at clip 2')
+  assert.equal(changedClip(before, only(2), 2), 2)
+  assert.equal(changedClip(before, before.map((c) => ({ ...c, title: 'All' })), 1), 1, 'the one on screen changed too')
+  assert.equal(changedClip(before, structuredClone(before), 1), 1)
 })
