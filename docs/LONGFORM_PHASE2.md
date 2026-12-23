@@ -96,6 +96,8 @@ The runner has one slot each for `agy`, `images` and `voice` across all videos, 
   - `PYTHONIOENCODING=utf-8`;
   - the MCP token.
 - **Reading stream-json:** the `system`/`init` line carries `session_id`. Save it **immediately** to `project.json` `tasks.<task>.claudeSessions` (a list). The `result` line carries `usage`: add `input_tokens + output_tokens + cache_creation_input_tokens` to the phase's `tokens`. A result that is an error matching Claude's usage-limit wording (see `src/main/assistant/stream-parsers.ts`) (`CLAUDE_LIMIT`), or a run that fails after a `rate_limit_event` with the status `rejected`, makes the phase `paused`, with no `resumeAfter`; the user continues by hand, or the queue does in Run in one go.
+- **Paid extra usage (BUG-248):** a `rate_limit_event` with `isUsingOverage` means the plan's limit is reached and the run goes on with paid extra usage. Unless `extraUsage` is on in Long-form Settings (off by default), BridgeClip ends the run and treats it as a usage limit; with it on, the row and Activity say so. A run whose own log, written by that run, says done counts as done although the plan refused its closing words (BUG-269); the plan is still held for the other phases.
+- **The end of a run (BUG-268):** `runEnd` waits for the output to close, or 5 seconds after the program ended, or 30 seconds after Stop. A program the run left behind can hold the output open for good.
 - **After exit:** read `logs/<task>.json`.
   - `done`: next task.
   - `paused`: the phase is `paused` with `resumeAfter`.
