@@ -634,3 +634,19 @@ test('Continue on a refused redo waits until a later phase waiting for its reset
     assert.equal(claude.runs().length, 0)
   } finally { cleanup() }
 })
+
+test('a step that waits for a date no limit has, saved while the clock was ahead, asks again at the next start (BUG-318)', async () => {
+  const DAY = 24 * 60 * 60 * 1000
+  const paused = (days) => ({ status: 'paused', task: 'storyboard', startedAt: '2026-11-21T10:00:00.000Z', reason: 'Waiting for a limit.', resumeAfter: new Date(Date.now() + days * DAY).toISOString() })
+  for (const [days, runs] of [[365, 1], [6, 0]]) {
+    const { app, claude, status, cleanup } = resumeVideo(paused(days))
+    try {
+      await assertFakeClaude(app, claude)
+      claude.log({ status: 'paused', reason: 'Still limited.', resumeAfter: new Date(Date.now() + DAY).toISOString() })
+      app.startLongformRunner(() => null)
+      if (runs) await until('the step to ask again', () => claude.runs().length > 0 && status() === 'paused')
+      else await new Promise((resolve) => setTimeout(resolve, 2000))
+      assert.equal(claude.runs().length, runs, `${days} days`)
+    } finally { cleanup() }
+  }
+})

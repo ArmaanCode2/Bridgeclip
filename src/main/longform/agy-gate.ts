@@ -18,7 +18,7 @@ import type { AgyLimits, AgyPacingState } from '../../shared/longform-videos'
 
 const KEEP_MS = 2 * 24 * 60 * 60 * 1000
 const HOUR_MS = 60 * 60 * 1000
-/** A record this far ahead was made while the PC's clock was wrong. */
+/** A record further ahead than this was made while the PC's clock was ahead, or is read while it is behind. */
 const AHEAD_MS = 5 * 60 * 1000
 
 export type AgyRunResult = 'ok' | 'limit' | 'error'
@@ -36,6 +36,8 @@ interface RunRecord {
 interface GateFile {
   runs: RunRecord[]
   blockedUntil: string | null
+  /** When that limit was found, by the PC's clock then. */
+  blockedAt?: string | null
   /** blockedUntil is BridgeClip's guess: agy reported a limit without a reset time (BUG-090). */
   blockedGuessed?: boolean
 }
@@ -58,32 +60,26 @@ function readGate(): GateFile {
   if (read.state === 'damaged') throw new Error(`The agy pacing record is damaged. Delete ${gatePath()} to start a fresh count.`)
   const raw = read.value as Partial<GateFile>
   const runs = Array.isArray(raw.runs) ? raw.runs.filter((run): run is RunRecord => !!run && typeof run.startedAt === 'string') : []
-  const file: GateFile = { runs, blockedUntil: typeof raw.blockedUntil === 'string' ? raw.blockedUntil : null, blockedGuessed: raw.blockedGuessed === true }
-  if (backToNow(file, Date.now())) {
-    logger.warn('longform.agy_gate.clock_was_ahead')
-    // Saved, so that "now" stays this moment: asked again and again, the pause after the run would never end.
-    try { writeGate(file) } catch { /* tried again at the next read */ }
+  return {
+    runs, blockedUntil: typeof raw.blockedUntil === 'string' ? raw.blockedUntil : null,
+    blockedAt: typeof raw.blockedAt === 'string' ? raw.blockedAt : null, blockedGuessed: raw.blockedGuessed === true
   }
-  return file
 }
 
 /**
- * Runs recorded while the PC's clock was ahead would hold agy until that date (BUG-318): they count as made now. A
- * limit found by those runs moves with them; any other limit's reset is meant to be ahead and stays.
+ * Whether a saved time can't be right by the clock as it is now. Such a run, or a limit found then, would hold agy
+ * until that date (BUG-318), so the pacing leaves it out. The record itself stays as it is: it may be this clock that
+ * is wrong, for the moment before Windows sets it, and then every entry is right again a minute later.
  */
-function backToNow(file: GateFile, now: number): boolean {
-  const ahead = file.runs.flatMap((run) => [run.startedAt, run.endedAt]).map((time) => (time ? Date.parse(time) : NaN)).filter((time) => time > now + AHEAD_MS)
-  if (!ahead.length) return false
-  const corrected = (time: string): string => (Date.parse(time) > now + AHEAD_MS ? new Date(now).toISOString() : time)
-  for (const run of file.runs) {
-    run.startedAt = corrected(run.startedAt)
-    if (run.endedAt) run.endedAt = corrected(run.endedAt)
-  }
-  const latest = Math.max(...ahead)
-  const blocked = file.blockedUntil ? Date.parse(file.blockedUntil) : NaN
-  if (blocked > latest) file.blockedUntil = new Date(blocked - (latest - now)).toISOString()
-  return true
+function isAhead(time: string | null | undefined, now: number): boolean {
+  return !!time && Date.parse(time) > now + AHEAD_MS
 }
+
+/** The runs the limits count. */
+const countedRuns = (file: GateFile, now: number): RunRecord[] => file.runs.filter((run) => !isAhead(run.startedAt, now))
+
+/** When the limit agy reported ends, or null. */
+const blockedUntil = (file: GateFile, now: number): string | null => (isAhead(file.blockedAt, now) ? null : file.blockedUntil)
 
 function writeGate(file: GateFile): void {
   const now = Date.now()
@@ -153,12 +149,14 @@ export function nextAllowed(file: GateFile, images: number, now: number, rules: 
   const later = (time: number, why: string): void => {
     if (time > at) { at = time; reason = why }
   }
-  if (file.blockedUntil) later(Date.parse(file.blockedUntil), 'agy reported a limit')
-  const ended = file.runs.map((run) => (run.endedAt ? Date.parse(run.endedAt) : 0)).filter(Boolean)
+  const blocked = blockedUntil(file, now)
+  if (blocked) later(Date.parse(blocked), 'agy reported a limit')
+  const runs = countedRuns(file, now)
+  const ended = runs.map((run) => (run.endedAt && !isAhead(run.endedAt, now) ? Date.parse(run.endedAt) : 0)).filter(Boolean)
   if (ended.length) later(Math.max(...ended) + rules.gapSeconds * 1000, `a ${rules.gapSeconds} s pause between agy runs`)
-  const lastHour = file.runs.filter((run) => now - Date.parse(run.startedAt) < HOUR_MS).map((run) => Date.parse(run.startedAt)).sort((a, b) => a - b)
+  const lastHour = runs.filter((run) => now - Date.parse(run.startedAt) < HOUR_MS).map((run) => Date.parse(run.startedAt)).sort((a, b) => a - b)
   if (lastHour.length >= rules.runsPerHour) later(lastHour[lastHour.length - rules.runsPerHour] + HOUR_MS, `at most ${rules.runsPerHour} agy runs an hour`)
-  const today = file.runs.filter((run) => Date.parse(run.startedAt) >= startOfToday(now))
+  const today = runs.filter((run) => Date.parse(run.startedAt) >= startOfToday(now))
   const tomorrow = startOfTomorrow(now)
   if (today.length >= rules.runsPerDay) later(tomorrow, `at most ${rules.runsPerDay} agy runs a day`)
   const imagesToday = today.reduce((sum, run) => sum + (run.images || 0), 0)
@@ -314,12 +312,14 @@ export function agyPacingState(now = Date.now()): AgyPacingState {
     // Shown only: an unreadable record must not break the page. Runs still refuse to start.
     return { busy: agyRunActive(), runsLastHour: 0, runsToday: 0, imagesToday: 0, blockedUntil: null, nextAllowedAt: null }
   }
-  const today = file.runs.filter((run) => Date.parse(run.startedAt) >= startOfToday(now))
+  const runs = countedRuns(file, now)
+  const today = runs.filter((run) => Date.parse(run.startedAt) >= startOfToday(now))
   const next = nextAllowed(file, 0, now, rules)
-  const blocked = file.blockedUntil && Date.parse(file.blockedUntil) > now ? file.blockedUntil : null
+  const until = blockedUntil(file, now)
+  const blocked = until && Date.parse(until) > now ? until : null
   return {
     busy: agyRunActive(),
-    runsLastHour: file.runs.filter((run) => now - Date.parse(run.startedAt) < HOUR_MS).length,
+    runsLastHour: runs.filter((run) => now - Date.parse(run.startedAt) < HOUR_MS).length,
     runsToday: today.length,
     imagesToday: today.reduce((sum, run) => sum + (run.images || 0), 0),
     blockedUntil: blocked,
@@ -406,6 +406,7 @@ export function acquireAgyRun(request: { videoId: string | null; images: number;
                 if (outcome.result === 'limit') {
                   // No reset time given: wait an hour rather than retrying at once.
                   saved.blockedUntil = outcome.blockedUntil ?? new Date(Date.now() + HOUR_MS).toISOString()
+                  saved.blockedAt = new Date().toISOString()
                   saved.blockedGuessed = !outcome.blockedUntil
                 }
                 writeGate(saved)

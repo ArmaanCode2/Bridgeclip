@@ -55,6 +55,8 @@ import type {
 
 const PHASE_ID = /^(research|style|script|storyboard|voice|images|sound|review|ending|chapters|ch\d{2})$/
 const MAX_TIMER_MS = 6 * 60 * 60 * 1000
+/** Claude's and agy's limits reset within a week. */
+const LONGEST_LIMIT_MS = 8 * 24 * 60 * 60 * 1000
 const MAX_NOTE = 2000
 /** A phase that is taken: running, stopping, or waiting for its slot. */
 const LIVE_STATUSES: readonly PhaseStatus[] = ['queued', 'running', 'stopping']
@@ -2328,7 +2330,10 @@ export function startLongformRunner(getWindow: Parameters<typeof setLongformWind
     for (const [id, phase] of Object.entries(project.phases)) {
       // One restored as queued continues from the queue; its wait is not armed as well.
       const queued = queue.some((entry) => entry.videoId === video.id && entry.phaseId === id)
-      if (phase.status === 'paused' && phase.resumeAfter && !queued) armTimer(video.id, id, phase.resumeAfter)
+      // No limit lasts longer than a week: a later time was saved while the PC's clock was ahead, so the step asks
+      // again now, once for each start (BUG-318).
+      const tooLate = Date.parse(phase.resumeAfter ?? '') - Date.now() > LONGEST_LIMIT_MS
+      if (phase.status === 'paused' && phase.resumeAfter && !queued) armTimer(video.id, id, tooLate ? new Date().toISOString() : phase.resumeAfter)
     }
   }
   // Closed right between one phase's end and the next one's place in the queue, a video in Run in one go would stand still.
