@@ -160,7 +160,7 @@ export function JobsPage({ onNavigate, onViewLibrary }: {
   }
 
   const runAgain = (job: Job, fromTranscript = false): Promise<void> =>
-    startAgain(() => fromTranscript ? getApi().job.resume(job.id) : getApi().job.start(job.request))
+    startAgain(() => fromTranscript ? getApi().job.resume(job.id) : getApi().job.rerun(job.id))
   // A run from an earlier session: main starts it from the options its folder saved (BUG-006).
   const runEntryAgain = (entry: HistoryEntry, fromTranscript: boolean): Promise<void> =>
     startAgain(() => fromTranscript ? getApi().job.resume(entry.jobId) : getApi().job.rerun(entry.jobId))
@@ -277,10 +277,8 @@ function JobsList({ active, entries, filter, query, errors, unread, refreshing, 
   const liveIds = useMemo(() => new Set(active.map((job) => job.id)), [active])
   // Queued and running jobs show above; their disk records would duplicate them.
   const library = useSettingsStore((s) => s.outputDirectory)
-  const previous = useMemo(() => {
-    const listed = entries ?? []
-    return [...(entries ? runsElsewhere(sessionJobs, listed, library) : []), ...listed.filter((entry) => !liveIds.has(entry.jobId) && entry.status !== 'running')]
-  }, [entries, liveIds, sessionJobs, library])
+  const elsewhere = useMemo(() => new Set(entries ? runsElsewhere(sessionJobs, entries, library) : []), [entries, sessionJobs, library])
+  const previous = useMemo(() => [...elsewhere, ...(entries ?? []).filter((entry) => !liveIds.has(entry.jobId) && entry.status !== 'running')], [entries, liveIds, elsewhere])
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase()
     return previous.filter((entry) =>
@@ -405,7 +403,7 @@ function JobsList({ active, entries, filter, query, errors, unread, refreshing, 
               ) : (
                 <ul className="divide-y divide-white/[0.05]">
                   {visible.map((entry) => (
-                    <PreviousJobRow key={entry.jobId} entry={entry} progressKey={progressKey} hasDetails={Boolean(sessionJobs[entry.jobId])} onOpen={() => onOpenEntry(entry)} onOpenFolder={() => onOpenFolder(entry.outputDir)}
+                    <PreviousJobRow key={entry.jobId} entry={entry} elsewhere={elsewhere.has(entry)} progressKey={progressKey} hasDetails={Boolean(sessionJobs[entry.jobId])} onOpen={() => onOpenEntry(entry)} onOpenFolder={() => onOpenFolder(entry.outputDir)}
                       onRunAgain={() => onRunEntryAgain(entry, false)} onContinue={() => onRunEntryAgain(entry, true)} onDelete={() => onDeleteEntry(entry)} />
                   ))}
                 </ul>
@@ -500,8 +498,8 @@ const STATUS_TEXT: Record<HistoryEntry['status'], string> = {
 }
 
 /** One line per run: status, title, then clips, run time, cost and date in aligned columns. */
-function PreviousJobRow({ entry, progressKey, hasDetails, onOpen, onOpenFolder, onRunAgain, onContinue, onDelete }: {
-  entry: HistoryEntry; progressKey: number; hasDetails: boolean; onOpen: () => void; onOpenFolder: () => void; onRunAgain: () => void; onContinue: () => void; onDelete: () => void
+function PreviousJobRow({ entry, elsewhere, progressKey, hasDetails, onOpen, onOpenFolder, onRunAgain, onContinue, onDelete }: {
+  entry: HistoryEntry; elsewhere: boolean; progressKey: number; hasDetails: boolean; onOpen: () => void; onOpenFolder: () => void; onRunAgain: () => void; onContinue: () => void; onDelete: () => void
 }): React.JSX.Element {
   const [inspecting, setInspecting] = useState(false)
   const [progress, setProgress] = useState<{ outputDir: string; remaining: number } | null>(null)
@@ -567,9 +565,12 @@ function PreviousJobRow({ entry, progressKey, hasDetails, onOpen, onOpenFolder, 
         // A run from an earlier session (this session's own jobs open with these buttons) (BUG-006).
         ...(!hasDetails && entry.canRunAgain ? [{ label: 'Run again', icon: <RotateCcw className="h-3.5 w-3.5" />, onSelect: onRunAgain }] : []),
         ...(!hasDetails && entry.canContinue ? [{ label: 'Continue from transcript', icon: <Play className="h-3.5 w-3.5" />, onSelect: onContinue }] : []),
-        { label: 'Open folder', icon: <FolderOpen className="h-3.5 w-3.5" />, onSelect: onOpenFolder },
-        { label: 'Details', icon: <FileText className="h-3.5 w-3.5" />, onSelect: () => setInspecting(true) },
-        ...(canDeleteRun(entry) ? [{ label: 'Delete run', icon: <Trash2 className="h-3.5 w-3.5" />, onSelect: onDelete }] : [])
+        // BridgeClip opens and deletes only what lies in the Library as it is now.
+        ...(elsewhere ? [] : [
+          { label: 'Open folder', icon: <FolderOpen className="h-3.5 w-3.5" />, onSelect: onOpenFolder },
+          { label: 'Details', icon: <FileText className="h-3.5 w-3.5" />, onSelect: () => setInspecting(true) }
+        ]),
+        ...(!elsewhere && canDeleteRun(entry) ? [{ label: 'Delete run', icon: <Trash2 className="h-3.5 w-3.5" />, onSelect: onDelete }] : [])
       ]} />
       {inspecting && <EditInspector outputDir={entry.outputDir} onClose={closeInspector} />}
     </li>

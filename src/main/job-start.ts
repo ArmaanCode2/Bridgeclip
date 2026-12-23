@@ -218,7 +218,8 @@ export async function resumeClipJobRequest(jobId: unknown): Promise<StartJobResu
   const resumable = typeof jobId === 'string' ? resumableJob(jobId) : null
   if (resumable) return startClipJobRequest(resumable.request, { resumeTranscript: resumable.transcript })
   const saved = typeof jobId === 'string' ? earlierRun(jobId) : null
-  if (saved?.pickedFile) return { error: PICKED_FILE }
+  // This session may still open what was chosen in it.
+  if (saved?.pickedFile && !getJob(jobId as string)) return { error: PICKED_FILE }
   if (!saved?.transcript) return { error: 'This job has no saved transcript to continue from. Use Run again instead.' }
   return startClipJobRequest(saved.request, { resumeTranscript: saved.transcript })
 }
@@ -237,11 +238,13 @@ function earlierRun(jobId: string): ReturnType<typeof savedRun> {
 }
 
 /**
- * Start a run from an earlier session again with the options its folder saved, re-checked against
- * today's Settings (BUG-006). This session's own jobs carry their options in the job list.
+ * Start a run again with the options its folder saved, re-checked against today's Settings (BUG-006). One of this
+ * session has its options in the job list; its folder says them only after the output folder was moved (BUG-233).
  */
 export async function rerunClipJobRequest(jobId: unknown): Promise<StartJobResult> {
+  const own = typeof jobId === 'string' ? getJob(jobId) : null
   const saved = typeof jobId === 'string' ? earlierRun(jobId) : null
+  if (own && !isActiveJobStatus(own.status)) return startClipJobRequest(saved?.request ?? own.request)
   if (!saved) return { error: 'This run’s options weren’t saved, so it can’t run again from here. Start it again from Create.' }
   if (saved.pickedFile) return { error: PICKED_FILE }
   return startClipJobRequest(saved.request)

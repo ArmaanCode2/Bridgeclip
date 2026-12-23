@@ -55,7 +55,7 @@ function setup(settingsPatch = {}, resumable = {}, claude = { state: 'connected'
         return { id: jobId, status: 'pending' }
       },
       resumableJob: (jobId) => resumable[jobId] ?? null,
-      getJob: (jobId) => (Object.hasOwn(resumable, jobId) ? { id: jobId, status: 'failed', outputDir: checks.jobFolder ?? __dirname } : null),
+      getJob: (jobId) => (Object.hasOwn(resumable, jobId) ? { id: jobId, status: checks.jobStatus ?? 'failed', outputDir: checks.jobFolder ?? __dirname, request: REQUEST } : null),
       jobOutputFolders: () => checks.jobFolders ?? [],
       isPartialTranscript: (file) => file.endsWith('transcript.partial.json')
     },
@@ -223,7 +223,7 @@ test('a run whose video was picked from outside the Library says to choose it ag
 
 test('a job this session still knows is never started again from its folder (BUG-006)', async () => {
   // 'live' is tracked (running); its folder also has saved options and a transcript.
-  const { mod, calls } = setup({}, { live: null }, undefined, { live: { request: REQUEST, transcript: '/clips/live/transcript.json' } })
+  const { mod, calls } = setup({}, { live: null }, undefined, { live: { request: REQUEST, transcript: '/clips/live/transcript.json' } }, { jobStatus: 'running' })
   assert.match((await mod.resumeClipJobRequest('live')).error, /no saved transcript/)
   assert.match((await mod.rerunClipJobRequest('live')).error, /weren’t saved/)
   assert.equal(calls.enqueued.length, 0)
@@ -390,4 +390,17 @@ test('a job of this session starts again after the output folder was changed or 
   moved.calls.setupTask = null
   assert.equal((await moved.mod.resumeClipJobRequest('job')).error, undefined)
   assert.equal(moved.calls.enqueued[0].config.resumeTranscript, '/clips/job/transcript.json')
+  // Also with a video chosen in this session, which may still open it. Run again takes the options from there too.
+  const picked = setup({ openrouterApiKey: 'sk-or' }, { job: null }, undefined, { job: { request: { ...REQUEST, videoUrl: '/clips/new/clip_00.mp4' }, transcript: '/clips/job/transcript.json', pickedFile: true } }, { jobFolder: '/gone/job' })
+  picked.calls.setupTask = null
+  assert.equal((await picked.mod.resumeClipJobRequest('job')).error, undefined)
+  assert.equal((await picked.mod.rerunClipJobRequest('job')).error, undefined)
+  assert.equal(picked.calls.enqueued[1].config.videoUrl, '/clips/new/clip_00.mp4')
+  // Still in its place, or gone for good: the job list has its options.
+  for (const jobFolder of [undefined, '/gone/job']) {
+    const own = setup({ openrouterApiKey: 'sk-or' }, { job: null }, undefined, {}, { jobFolder })
+    own.calls.setupTask = null
+    assert.equal((await own.mod.rerunClipJobRequest('job')).error, undefined)
+    assert.equal(own.calls.enqueued[0].config.videoUrl, REQUEST.videoUrl)
+  }
 })
