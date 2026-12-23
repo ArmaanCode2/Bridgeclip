@@ -12,7 +12,8 @@ import { DEFAULT_AGY_MODEL, MODEL_NAME } from '../../shared/longform'
 import { AGY_RUN_LIMIT_MS, acquireAgyRun, waitForAgyRun } from './agy-gate'
 import { agyConversationFolder, agySubConversations, findAgyLimit, parseAgyOutput, readAgyLimit, type AgyLimitFound } from './agy-transcript'
 import type { AgyRunReport } from './task-common'
-import { checkAgy, parseAgyEmail } from './agy'
+import { parseAgyEmail } from './agy'
+import { agyIsBusy, agyNotReady, agyReady } from './agy-ready'
 import { skillFolder } from './skill'
 import { landsInside } from './style-versions'
 import { easeOn } from './pc-limit'
@@ -107,6 +108,8 @@ export interface ImagesContext {
   onAgyRun: (run: AgyRunReport) => void
   /** How long the agy run may take before it is ended (BUG-026); AGY_RUN_LIMIT_MS when not set. */
   agyRunLimitMs?: number
+  /** How long to wait between the tries when agy gives no answer (BUG-319); AGY_CHECK_WAITS_MS when not set. */
+  agyCheckWaitsMs?: readonly number[]
 }
 
 export interface ImageOutcome {
@@ -394,13 +397,13 @@ function failure(reason: string, next?: string, extra: Partial<MakeImagesResult>
 export async function makeImages(context: ImagesContext, requests: ImageRequest[], signal?: AbortSignal): Promise<MakeImagesResult> {
   const { videoFolder } = context
   // 1. The account.
-  const before = await checkAgy()
+  const before = await agyReady(signal, context.agyCheckWaitsMs)
   if (!before.email) {
-    if (before.installed && before.detail?.includes('busy')) {
-      return failure(before.detail, 'Wait for the current agy run to finish, then try again.')
+    if (agyIsBusy(before)) {
+      return failure(before.detail ?? 'agy is busy.', 'Wait for the current agy run to finish, then try again.')
     }
     return failure(
-      before.installed ? 'agy is not signed in. The user signs in under Long-form Settings → Accounts.' : 'agy is not installed. The user installs it, then signs in under Long-form Settings → Accounts.',
+      before.installed ? `${agyNotReady(before)} The user checks the internet connection, and the sign-in under Long-form Settings → Accounts.` : 'agy is not installed. The user installs it, then signs in under Long-form Settings → Accounts.',
       'Stop and write blocked in your log with this reason. Do not try again.'
     )
   }

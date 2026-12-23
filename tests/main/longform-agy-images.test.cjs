@@ -270,3 +270,41 @@ test('makeImages cancels ticket instead of recording an error when deadline expi
     partial.cleanup()
   }
 })
+
+test('an agy that gives no answer is tried again, and is never called "not signed in" (BUG-319)', async () => {
+  const answers = []
+  let asked = 0
+  const check = { checkAgy: async () => { asked += 1; return answers.length > 1 ? answers.shift() : answers[0] }, parseAgyEmail: () => null }
+  const { ready, waits } = (() => {
+    const waited = []
+    return {
+      waits: waited,
+      ready: loadMain("export * from './src/main/longform/agy-ready'", { './agy': check, './agy-gate': { sleep: async (ms, signal) => { waited.push(ms); return !signal?.aborted } } })
+    }
+  })()
+  const silent = { installed: true, version: '1', signedIn: null, email: null, label: null, models: [], detail: 'agy did not list its models, so its sign-in could not be read. It may be signed out or offline.' }
+  const fine = { ...silent, signedIn: true, email: 'u@example.com', detail: null }
+
+  answers.push(silent, fine)
+  assert.equal((await ready.agyReady()).email, 'u@example.com')
+  assert.deepEqual([asked, waits.length], [2, 1], 'the internet was back in a moment')
+
+  asked = 0; answers.splice(0, answers.length, silent)
+  const still = await ready.agyReady()
+  assert.equal(asked, 1 + ready.AGY_CHECK_WAITS_MS.length)
+  assert.equal(ready.agyNotReady(still), silent.detail, 'the check’s own words')
+
+  // Stop ends the wait; busy and "not installed" are answers already.
+  asked = 0
+  await ready.agyReady(AbortSignal.abort())
+  assert.equal(asked, 1)
+  for (const answer of [{ ...silent, detail: 'agy is busy with a task. Check again when it finishes.' }, { ...silent, installed: false, detail: 'Not installed.' }]) {
+    asked = 0; answers.splice(0, answers.length, answer)
+    await ready.agyReady()
+    assert.equal(asked, 1)
+  }
+  assert.equal(ready.agyIsBusy({ ...silent, detail: 'agy is busy with a task. Check again when it finishes.' }), true)
+  // Models but no account: signed in, so it says something else again.
+  for (const status of [silent, { ...silent, signedIn: true, detail: null }, { ...silent, detail: null }]) assert.doesNotMatch(ready.agyNotReady(status), /not signed in/i)
+  assert.match(ready.agyNotReady({ ...silent, signedIn: true, detail: null }), /which account/)
+})

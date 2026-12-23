@@ -2,8 +2,9 @@ import { mkdirSync, readFileSync, writeFileSync } from 'fs'
 import { homedir } from 'os'
 import { join } from 'path'
 import { resolveCli, spawnCli, type ResolvedCli } from '../assistant/cli-process'
-import { checkAgy, parseAgyEmail } from './agy'
+import { parseAgyEmail } from './agy'
 import { AGY_RUN_LIMIT_MS, acquireAgyRun, agyRunActive, onAgyGateChange, sleep, waitForAgyRun, type AgyTicket } from './agy-gate'
+import { agyIsBusy, agyNotReady, agyReady } from './agy-ready'
 import { findAgyLimit, parseAgyOutput, readAgyLimit, type AgyLimitFound } from './agy-transcript'
 import { easeOn } from './pc-limit'
 import { accountLabel } from './settings'
@@ -176,12 +177,11 @@ export async function runAgyTask(context: TaskContext): Promise<TaskOutcome> {
   const cli = await resolveCli('agy')
   if (!cli) return outcome('blocked', 'The Antigravity CLI (agy) is not installed. Install it, then sign in under Long-form Settings → Accounts.')
   if (!(await agyIdle(context.signal))) return interruptedOutcome(context)
-  const status = await checkAgy()
+  const status = await agyReady(context.signal, context.agyCheckWaitsMs)
   if (!status.email) {
-    if (status.installed && status.detail?.includes('busy')) {
-      return outcome('interrupted', status.detail)
-    }
-    return outcome('blocked', 'agy is not signed in. Sign in under Long-form Settings → Accounts.')
+    if (context.signal.aborted) return interruptedOutcome(context)
+    if (agyIsBusy(status)) return outcome('interrupted', status.detail)
+    return outcome('blocked', `${agyNotReady(status)} Check the internet connection, and the sign-in under Long-form Settings → Accounts.`)
   }
   const email = status.email
   const account = accountLabel(email) ?? email

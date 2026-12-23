@@ -246,3 +246,19 @@ test('opening BridgeClip again calls off the quit that waits for the run (BUG-23
     assert.equal(dialogs.length, 1)
   } finally { cleanup() }
 })
+
+test('a step whose agy gives no answer stops with the check’s own reason (BUG-319)', async () => {
+  const w = hangingAgy()
+  try {
+    // agy as it is without the internet: no sign-in line, no models.
+    fs.writeFileSync(path.join(w.bin, 'fake-agy.js'), "if (process.argv[2] === '--version') console.log('agy 1.4.0')\n")
+    const outcome = await w.app.task.runAgyTask(w.context({ agyCheckWaitsMs: [1] }))
+    assert.equal(outcome.status, 'blocked')
+    assert.match(outcome.reason, /may be signed out or offline.*internet connection/)
+    assert.doesNotMatch(outcome.reason, /not signed in/)
+    const images = await w.app.images.makeImages({ videoId: 'v', videoFolder: w.folder, onAgyRun: () => {}, agyCheckWaitsMs: [1] }, [])
+    assert.equal(images.status, 'error')
+    assert.match(images.reason, /may be signed out or offline/)
+    assert.equal(fs.existsSync(path.join(w.app.longformDataFolder(), 'agy-runs.json')), false, 'no run was counted')
+  } finally { w.cleanup() }
+})

@@ -50,6 +50,8 @@ export interface TaskContext {
   signal: AbortSignal
   /** How long an agy run may take before it is ended (BUG-026); AGY_RUN_LIMIT_MS when not set. */
   agyRunLimitMs?: number
+  /** How long to wait between the tries when agy gives no answer (BUG-319); AGY_CHECK_WAITS_MS when not set. */
+  agyCheckWaitsMs?: readonly number[]
   /** True once BridgeClip is quitting, so a cut-short task says why. */
   quitting: () => boolean
   /** Claude really answered this run, so the plan's limit doesn't stand in the way. May be called many times. */
