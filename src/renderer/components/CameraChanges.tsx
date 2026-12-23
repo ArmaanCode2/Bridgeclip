@@ -4,7 +4,7 @@ import { Select } from './ui/Select'
 import { Camera, RotateCcw, ScanLine, Trash2 } from 'lucide-react'
 import { Button } from './ui/Button'
 import { cn } from '../lib/utils'
-import { cameraMarkers, type EditorCandidate } from '../../shared/clip-editor'
+import { MAX_SCENES, cameraMarkers, type EditorCandidate } from '../../shared/clip-editor'
 
 export function CameraScanButton({ candidate, threshold, setThreshold, scan, restore, disabled, onOpen }: {
   candidate: EditorCandidate; threshold: number; setThreshold: (n: number) => void
@@ -95,7 +95,7 @@ export function CameraChanges({ candidate, threshold, selected, select, deselect
   }}>
     {!!markers.length && <div className="editor-camera-track" aria-label="Potential camera changes">{markers.filter((m) => m.at_ms >= viewStart && m.at_ms <= viewEnd).map((m) => <button key={m.at_ms} aria-label={`Camera change at ${clock(m.at_ms)}`} aria-pressed={selected === m.at_ms} disabled={disabled} className={cn(selected === m.at_ms && 'selected')} style={{ left: `${(m.at_ms - viewStart) / (viewEnd - viewStart) * 100}%` }} onClick={() => select(m.at_ms)}><Camera size={12} /></button>)}</div>}
     {at !== null && <div className="editor-camera-selection"><span>Potential cut · {clock(at)}</span>
-      <Button size="sm" disabled={disabled || existing || candidate.scenes.length >= 60} onClick={() => insert(at)}>{existing ? 'Layout already here' : 'Insert layout at cut'}</Button>
+      <Button size="sm" disabled={disabled || existing || candidate.scenes.length >= MAX_SCENES} onClick={() => insert(at)}>{existing ? 'Layout already here' : 'Insert layout at cut'}</Button>
       {!existing && nearest > 0 && <Button size="sm" variant="ghost" disabled={disabled} title={`Move layout from ${clock(candidate.scenes[nearest].at_ms)}`} onClick={() => align(nearest, at)}>Align nearest layout</Button>}
       <Button size="sm" variant="ghost" icon={<Trash2 size={12} />} disabled={disabled} title="Remove this camera-change suggestion. Your layouts and cuts are kept." onClick={() => remove(at)}>Remove camera marker</Button>
     </div>}

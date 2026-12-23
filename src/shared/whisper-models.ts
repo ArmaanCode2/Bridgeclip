@@ -19,6 +19,8 @@ export interface LocalWhisperStatus {
   device: 'cpu' | 'cuda' | null
   /** Built-in only: whether the chosen model is already downloaded. Null when unknown. */
   modelCached: boolean | null
+  /** The check took too long: the PC is busy, which says nothing about Whisper. */
+  busy?: boolean
 }
 
 /** The models the manager lists and can delete, smallest first. */

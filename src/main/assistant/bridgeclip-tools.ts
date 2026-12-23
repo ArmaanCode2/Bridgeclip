@@ -516,7 +516,9 @@ export function createBridgeClipTools(host: ToolHost): AssistantToolSpec[] {
       run: async () => {
         const settings = loadSettings()
         const jobs = listJobs()
-        const history = await getJobHistory(settings.outputDirectory, liveJobIds()).catch(() => [])
+        let missing: string | null = null
+        try { assertLibraryFolder(settings.outputDirectory, DEFAULT_OUTPUT_DIRECTORY) } catch (error) { missing = error instanceof Error ? error.message : 'The output folder can’t be found.' }
+        const history = missing ? [] : await getJobHistory(settings.outputDirectory, liveJobIds()).catch(() => [])
         // Automations belong to a Zernio workspace, so there are none to list without a key.
         let automations: Automation[] | null = null
         try { automations = settings.zernioApiKey ? listAutomations() : null } catch { automations = null }
@@ -537,7 +539,7 @@ export function createBridgeClipTools(host: ToolHost): AssistantToolSpec[] {
             queued: jobs.filter((job) => job.status === 'queued').length,
             finishedThisSession: jobs.filter((job) => !isActiveJobStatus(job.status)).length
           },
-          library: {
+          library: missing ? { problem: missing } : {
             runs: history.length,
             completedRuns: history.filter((entry) => entry.status === 'completed').length,
             clips: history.reduce((sum, entry) => sum + (entry.clipCount || 0), 0)

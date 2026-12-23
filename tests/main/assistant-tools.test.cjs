@@ -309,7 +309,7 @@ test('Post the next clip now reports what happened to the clip, never Posted whe
 
 // ---- BUG-014: repeating post_clip goes through the same attempt, so it cannot post twice ----
 
-function loadPostingTools(t, { probe = async () => ({}) } = {}) {
+function loadPostingTools(t, { probe = async () => ({}), folderProblem = null } = {}) {
   const { dir, cleanup } = tempDir('bridgeclip-assistant-post-')
   t.after(cleanup)
   const { electron } = fakeElectron(dir)
@@ -327,7 +327,7 @@ function loadPostingTools(t, { probe = async () => ({}) } = {}) {
   const released = []
   const mod = loadMain("export * from './src/main/assistant/bridgeclip-tools'; export * as settings from './src/main/settings-store'", {
     electron: { ...electron, dialog: {} },
-    '../file-manager': { getJobOutput: async () => output, getJobHistory: () => [], clipsInRun: (found) => found, assertLibraryFolder() {} },
+    '../file-manager': { getJobOutput: async () => output, getJobHistory: () => [], clipsInRun: (found) => found, assertLibraryFolder() { if (folderProblem) throw new Error(folderProblem) } },
     '../zernio/service': { getZernioOverview: async () => ({ accounts }), readCachedOverview: () => null },
     '../zernio/posts': {
       publishClip: async (request) => { published.push(request); return { outcome: 'published', message: 'Posted', warnings: [], post: null } },
@@ -338,7 +338,7 @@ function loadPostingTools(t, { probe = async () => ({}) } = {}) {
   mod.settings.replaceApiKey('zernioApiKey', 'zernio-test-key')
   mod.settings.savePublicSettings({ outputDirectory: library, pythonPath: 'python3' })
   const tools = mod.createBridgeClipTools({ getMainWindow: () => null, dataChanged: () => {}, navigate: () => {} })
-  return { post: tools.find((tool) => tool.name === 'post_clip'), reschedule: tools.find((tool) => tool.name === 'reschedule_post'), published, released, output, outputPath, clipPath }
+  return { overview: tools.find((tool) => tool.name === 'get_overview'), post: tools.find((tool) => tool.name === 'post_clip'), reschedule: tools.find((tool) => tool.name === 'reschedule_post'), published, released, output, outputPath, clipPath }
 }
 
 // ---- BUG-074: the post_clip card showed 280 characters of the caption and left several options out ----
@@ -493,4 +493,9 @@ test('the clip-job card shows the part of the video, and what isn’t the defaul
   assert.doesNotMatch(plain, /Layout|Pacing|title card/)
   const other = (await card({ layout: 'fit', pacing: 'natural', titleCard: false })).join('\n')
   for (const line of [/^Layout: the whole picture/m, /^Pacing: natural/m, /^No title card$/m]) assert.match(other, line)
+})
+
+test('the overview names a missing output folder instead of counting no clips (BUG-251)', async (t) => {
+  const { overview } = loadPostingTools(t, { folderProblem: 'Your output folder can’t be found: D:\\Clips.' })
+  assert.deepEqual((await overview.run({})).library, { problem: 'Your output folder can’t be found: D:\\Clips.' })
 })

@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'crypto'
 import { app } from 'electron'
 import { promisify } from 'util'
 const execFileAsync = promisify(execFile)
-import { constants, existsSync, lstatSync, mkdirSync, realpathSync, renameSync, statSync, unlinkSync } from 'fs'
+import { constants, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'fs'
 import { open, readdir } from 'fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'path'
 import { resolveBinary } from './tools'
@@ -144,12 +144,22 @@ export function ensureOutputDir(baseDir: string): void {
   }
 }
 
+/** Kept in BridgeClip's own data once the default output folder has held something. */
+const defaultUsedNote = (): string => join(app.getPath('userData'), 'default-output-used')
+
 /**
  * An output folder that is gone (its drive isn't connected, or it was renamed) must not look like an
- * empty Library (BUG-251). Only the default folder may be missing: the first job makes it.
+ * empty Library (BUG-251). Only a default folder that was never used may be missing: the first job makes it.
  */
 export function assertLibraryFolder(baseDir: string, defaultDir: string): void {
-  if (existsSync(baseDir) || resolve(baseDir) === resolve(defaultDir)) return
+  const standard = resolve(baseDir) === resolve(defaultDir)
+  if (existsSync(baseDir)) {
+    if (standard && !existsSync(defaultUsedNote())) {
+      try { if (readdirSync(baseDir).length) writeFileSync(defaultUsedNote(), '') } catch { /* noted the next time */ }
+    }
+    return
+  }
+  if (standard && !existsSync(defaultUsedNote())) return
   throw new Error(`Your output folder can’t be found: ${baseDir}. Connect its drive, or choose the folder’s new place in Settings. Your clips are not deleted.`)
 }
 

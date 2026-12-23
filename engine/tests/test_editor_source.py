@@ -149,3 +149,26 @@ def test_source_replacement_invalidates_camera_frames_and_dismissals(project):
     saved = editor.read_json(run, 'editor-project.json')
     assert 'preview_id' not in saved and saved['frame_preview'] is True
     assert all('camera_scan' not in c and 'dismissed_camera_markers' not in c for c in saved['candidates'])
+
+
+def test_a_project_from_before_pixel_shapes_takes_a_better_copy_of_its_video(project, monkeypatch):
+    # Saved with the stored size, 1440x1080; since BUG-288 the same file counts as the 1920x1080 it is shown at.
+    run, data, video = project
+    data.update(width=1440, height=1080)
+    editor.atomic_json(run / 'editor-project.json', data)
+    video(editor.media_name('source', 'a' * 32))
+    shown = {'editor-source.mp4': (1440, 1080, 1920, 1080), editor.media_name('source', 'a' * 32): (2880, 2160, 3840, 2160)}
+
+    def info(path):
+        stored_width, stored_height, width, height = shown[path.name]
+        return {'width': width, 'height': height, 'stored': (stored_width, stored_height), 'duration': 2000.0, 'rotation': 0,
+                'sar': '4:3', 'audio': True}
+
+    async def no_preview(self, *args, **options):
+        return None
+
+    monkeypatch.setattr(editor, 'source_info', info)
+    monkeypatch.setattr(editor.RenderingService, 'capture_framing_source', no_preview)
+    replace(run)
+    saved = editor.read_json(run, 'editor-project.json')
+    assert (saved['width'], saved['height']) == (2880, 2160), 'its crops are made for the stored shape'

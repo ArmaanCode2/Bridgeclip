@@ -569,7 +569,7 @@ function runProbe(deps: WhisperProbeDeps): Promise<string> {
     run(
       deps.python,
       ['-c', `import base64;exec(base64.b64decode('${encoded}').decode())`, localWhisperScript(deps.enginePath)],
-      { env: deps.env as NodeJS.ProcessEnv, timeout: deps.timeoutMs ?? 20_000, windowsHide: true, maxBuffer: 64 * 1024 },
+      { env: deps.env as NodeJS.ProcessEnv, timeout: deps.timeoutMs ?? 30_000, windowsHide: true, maxBuffer: 64 * 1024 },
       (error, stdout) => (error ? reject(error) : resolve(String(stdout)))
     )
   })
@@ -642,7 +642,11 @@ export async function checkLocalWhisper(settings: AppSettings, deps: WhisperProb
       }
     }
     return result
-  } catch {
+  } catch (error) {
+    // Ended by its time limit.
+    if ((error as { killed?: unknown } | null)?.killed === true) {
+      return { available: false, backend: null, detail: 'The PC is too busy to check for Whisper right now. Try again in a moment.', device: null, modelCached: null, busy: true }
+    }
     return { available: false, backend: null, detail: 'Could not run Python to check for Whisper. See System check.', device: null, modelCached: null }
   }
 }

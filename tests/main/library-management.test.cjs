@@ -524,6 +524,15 @@ test('an output folder that is gone is named, the default one may not exist yet 
     assert.throws(() => assertLibraryFolder(gone, standard), (error) => error.message.includes(gone) && /can’t be found/.test(error.message))
     assertLibraryFolder(standard, standard)
     assertLibraryFolder(f.library, standard)
+    // Once it has held a run, a default folder that was moved is missing too; an empty one never was used.
+    fs.mkdirSync(standard, { recursive: true })
+    assertLibraryFolder(standard, standard)
+    fs.rmSync(standard, { recursive: true })
+    assertLibraryFolder(standard, standard)
+    fs.mkdirSync(path.join(standard, 'run'), { recursive: true })
+    assertLibraryFolder(standard, standard)
+    fs.rmSync(standard, { recursive: true })
+    assert.throws(() => assertLibraryFolder(standard, standard), /can’t be found/)
     assert.equal(path.basename(f.main.settings.DEFAULT_OUTPUT_DIRECTORY), 'BridgeClip')
   } finally { f.cleanup() }
 })

@@ -592,3 +592,16 @@ test('with Whisper installed, the real engine file must report it as available (
   assert.equal(status.available, true, status.detail)
   assert.ok(['openai-whisper', 'faster-whisper'].includes(status.backend))
 })
+
+test('built-in Whisper: a check that runs out of time says the PC is busy, not that Python is broken (BUG-253)', async () => {
+  const home = withHome()
+  const failing = (error) => (_file, _args, _options, done) => { done(error, '') }
+  try {
+    const slow = await checkLocalWhisper(settings({}), { ...PY, home: home.home, execFile: failing(Object.assign(new Error('timed out'), { killed: true })) })
+    assert.equal(slow.busy, true)
+    assert.match(slow.detail, /too busy/)
+    const broken = await checkLocalWhisper(settings({}), { ...PY, home: home.home, execFile: failing(new Error('no such file')) })
+    assert.equal(broken.busy, undefined)
+    assert.match(broken.detail, /Could not run Python/)
+  } finally { home.cleanup() }
+})

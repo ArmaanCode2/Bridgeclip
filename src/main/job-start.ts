@@ -150,6 +150,10 @@ async function startNow(request: unknown, options: { resumeTranscript?: string }
   if (setupBlocked) return { error: setupBlocked }
   if (transcribes && settings.transcriptionSource === 'local' && settings.localWhisperMode === 'builtin') {
     const whisper = await checkLocalWhisper(settings, { python: pythonPath, enginePath, env: runtimeEnvironment(), packaged: app.isPackaged })
+    if (whisper.busy) {
+      logger.warn('job.start.blocked', { blockedBy: 'whisper-check-busy' })
+      return { error: BUSY_PC }
+    }
     const blocked = localWhisperBlock(whisper, settings.localWhisperModel)
     if (blocked) {
       logger.warn('job.start.blocked', { blockedBy: whisper.available ? 'whisper-model-missing' : 'whisper-missing' })

@@ -740,7 +740,7 @@ export function rejectedClipsNotice(output: JobOutput): string | null {
 export function keptPausesNotice(output: JobOutput): string | null {
   const count = output.metrics?.clips_with_unreviewed_cuts
   if (typeof count !== 'number' || count <= 0) return null
-  return `${count} clip${count === 1 ? ' keeps' : 's keep'} some pauses that could have been cut: the review checks a limited number of cuts in one job. You can cut them in the clip editor, or make fewer clips at once.`
+  return `${count} clip${count === 1 ? ' keeps' : 's keep'} some pauses that could have been cut: the review checks a limited number of cuts in one job. To cut them yourself, make a new job with Review & edit.`
 }
 
 export function sourceAnalysisNotice(output: JobOutput): string | null {

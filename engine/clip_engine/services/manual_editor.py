@@ -90,7 +90,7 @@ def source_info(path):
         if not math.isfinite(duration) or duration < 100:
             raise ValueError('Invalid duration')
         rotation = next((s['rotation'] for s in video.get('side_data_list', []) if 'rotation' in s), 0)
-        return {'width': width, 'height': height, 'duration': duration, 'rotation': rotation,
+        return {'width': width, 'height': height, 'stored': display_dimensions(video, square=False), 'duration': duration, 'rotation': rotation,
                 'sar': video.get('sample_aspect_ratio') if video.get('sample_aspect_ratio') not in (None, 'N/A', '0:1') else '1:1',
                 'audio': any(s['codec_type'] == 'audio' for s in data['streams'])}
     except Exception as error:
@@ -104,7 +104,15 @@ async def replace_source(run, project, source_id):
     old, new = await asyncio.gather(asyncio.to_thread(source_info, original), asyncio.to_thread(source_info, source))
     if abs(old['duration'] - new['duration']) > 100:
         raise SourceReplacementError('duration')
-    if (abs((new['width'] / new['height']) / (project['width'] / project['height']) - 1) > .005
+    # A project from before BUG-288 has the stored size of a video whose pixels aren't square, and its crops are made
+    # for that shape: the new file is compared, and kept, in the same terms.
+    def fits(width, height):
+        return abs((width / height) / (project['width'] / project['height']) - 1) <= .005
+
+    size = (new['width'], new['height'])
+    if not fits(old['width'], old['height']) and fits(*old['stored']):
+        size = new['stored']
+    if (not fits(*size)
             or old['rotation'] != new['rotation'] or old['sar'] != new['sar']):
         raise SourceReplacementError('geometry')
     if old['audio'] != new['audio']:
@@ -119,7 +127,7 @@ async def replace_source(run, project, source_id):
         raise EditorError('project_changed', 'Editor project changed')
     project.pop('preview_id', None)
     project['frame_preview'] = True
-    project.update(source_id=source_id, width=new['width'], height=new['height'], revision=project['revision'] + 1)
+    project.update(source_id=source_id, width=size[0], height=size[1], revision=project['revision'] + 1)
     for candidate in project['candidates']:
         candidate.pop('camera_scan', None)
         candidate.pop('dismissed_camera_markers', None)
