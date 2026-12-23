@@ -916,6 +916,7 @@ class AIClippingPipeline:
                         source_height=download_result.metadata.height,
                         # Always passed: tight pacing needs word timings even without captions.
                         transcript_segments=clip_transcript,
+                        language=transcription_result.language,
                         include_captions=request.include_captions and transcription_status == "available",
                         caption_style=request.caption_style,
                         title_text=segment.summary,

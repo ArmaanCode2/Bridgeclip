@@ -135,9 +135,30 @@ class TestFillers:
     def test_fillers(self, word):
         assert is_filler(word)
 
-    @pytest.mark.parametrize("word", ["so", "like", "ah", "umbrella", "her"])
+    @pytest.mark.parametrize("word", ["so", "like", "ah", "umbrella", "her", "9mm", "mm", "hôm", "ER", "(ER)"])
     def test_real_words(self, word):
         assert not is_filler(word)
+
+    # BUG-206: real words in other languages; the universal sounds stay fillers everywhere.
+    @pytest.mark.parametrize("language", ["German", "de", "pt-BR", "Norwegian Nynorsk", "Dutch"])
+    def test_um_and_er_are_words_in_other_languages(self, language):
+        assert not is_filler("um", language) and not is_filler("Er", language)
+        assert is_filler("uh", language) and is_filler("hmm", language)
+
+    @pytest.mark.parametrize("language", [None, "", "auto", "en", "en-US", "English"])
+    def test_um_and_er_are_fillers_in_english_and_when_no_language_is_given(self, language):
+        assert is_filler("um,", language) and is_filler("Er", language)
+
+    def test_a_length_and_a_german_sentence_are_not_cut(self):
+        plan = plan_of((0, 4000, LayoutType.TALKING_HEAD), window_ms=4000)
+        spans = [(100, 500), (600, 900), (1000, 1300), (1400, 3800)]
+
+        def keeps(texts, language=None):
+            return compute_keep_intervals([WindowWord(a, b, text) for (a, b), text in zip(spans, texts)], 4000, plan, language=language)
+
+        assert keeps(["a", "50", "mm", "lens"]) == [(0, 4000)]
+        assert keeps(["Er", "geht", "um", "acht"], "German") == [(0, 4000)]
+        assert len(keeps(["So", "well", "um", "yes"], "English")) == 2
 
 
 class TestTimeMap:

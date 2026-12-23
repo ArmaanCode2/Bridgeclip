@@ -128,6 +128,8 @@ class RenderRequest:
     # Word timings drive tight pacing as well as captions, so they are passed
     # even when captions are off.
     transcript_segments: Optional[list[TranscriptSegment]] = None
+    # As the transcript names it, or None: "um" and "er" are only fillers in English.
+    language: Optional[str] = None
     include_captions: bool = True
     caption_style: Optional[CaptionStyle] = None
     # Hide only our caption layer in these source-time intervals.
@@ -759,7 +761,7 @@ class RenderingService:
         words = window_words(request.transcript_segments, window_start_ms, window_ms)
         protected = reaction_intervals(request.transcript_segments, window_start_ms, window_ms)
         protected += window_protection(request.editorial_context or {}, window_start_ms, window_ms)
-        return compute_keep_intervals(words, window_ms, plan, protected, longform=request.longform)
+        return compute_keep_intervals(words, window_ms, plan, protected, longform=request.longform, language=request.language)
 
     def _overlays(
         self,

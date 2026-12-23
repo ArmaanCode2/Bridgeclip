@@ -27,8 +27,12 @@ class Pacing:
     ALL = (TIGHT, NATURAL)
 
 
-# Only pure hesitation sounds: words like "like", "so" or "ah" often carry meaning.
-FILLER_WORDS = frozenset({"um", "uh", "uhm", "umm", "uhh", "erm", "er", "hmm", "hm", "mm", "mhm"})
+# Only pure hesitation sounds: words like "like", "so" or "ah" often carry meaning. "mm" is not
+# one of them: "50 mm" is a length, and Whisper writes it as two words (BUG-206).
+FILLER_WORDS = frozenset({"um", "uh", "uhm", "umm", "uhh", "erm", "hmm", "hm", "mhm"})
+# Real words in other languages: German "um" and "er", Portuguese "um", Norwegian "er".
+ENGLISH_FILLER_WORDS = frozenset({"um", "er"})
+ENGLISH = frozenset({"en", "eng", "english"})
 
 # Longest pause kept as-is, per layout. Silence on a talking head is dead air;
 # on a screen recording it is usually something happening on screen.
@@ -55,8 +59,19 @@ LONGFORM_MIN_PAUSE_MS = 1300
 LONGFORM_KEEP_PAUSE_MS = 450
 
 
-def is_filler(word: str) -> bool:
-    return re.sub(r"[^a-z]", "", word.lower()) in FILLER_WORDS
+def is_filler(word: str, language: Optional[str] = None) -> bool:
+    """A hesitation sound. `language` is the transcript's ("English", "en", "en-US"); without one,
+    English is assumed, as most sources that name none are."""
+    # Only the marks around it go: "9mm" and "hôm" are words, whatever is left of them in a-z.
+    core = re.sub(r"^[\W_]+|[\W_]+$", "", word)
+    # "the ER"
+    if core == "ER":
+        return False
+    core = core.lower()
+    named = re.split(r"[-_\s]", (language or "").strip().lower())[0]
+    if core in ENGLISH_FILLER_WORDS:
+        return named in ENGLISH or named in ("", "auto")
+    return core in FILLER_WORDS
 
 
 def _snap(t: float) -> int:
@@ -148,6 +163,7 @@ def compute_keep_intervals(
     plan: Optional[ClipLayoutPlan] = None,
     protected: Optional[list[tuple[int, int]]] = None,
     longform: bool = False,
+    language: Optional[str] = None,
 ) -> list[tuple[int, int]]:
     """Intervals of the window to keep under tight pacing.
 
@@ -162,7 +178,7 @@ def compute_keep_intervals(
             return max(threshold, LONGFORM_MIN_PAUSE_MS)
         return threshold
 
-    spoken = [w for w in words if not is_filler(w.text)]
+    spoken = [w for w in words if not is_filler(w.text, language)]
     if not spoken:
         return [(0, window_ms)]
 
@@ -188,7 +204,7 @@ def compute_keep_intervals(
     for prev, nxt in zip(spoken, spoken[1:]):
         fillers = [
             w for w in all_words
-            if prev.end_ms <= w.start_ms and w.end_ms <= nxt.start_ms and is_filler(w.text)
+            if prev.end_ms <= w.start_ms and w.end_ms <= nxt.start_ms and is_filler(w.text, language)
         ]
         threshold = pause_limit(prev.end_ms, nxt.start_ms)
         if fillers and threshold is not None:
