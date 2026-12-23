@@ -296,5 +296,8 @@ test('every yt-dlp BridgeClip starts runs without plugin code (BUG-309)', async 
     .map((name) => [name.replace(/\\/g, '/'), fs.readFileSync(path.join(root, name), 'utf8')])
     .filter(([, source]) => /(?:execFileAsync|check|runProcess)\(resolveBinary\((?:'yt-dlp'|tool)\)/.test(source))
   assert.deepEqual(starts.map(([name]) => name).sort(), ['automation-source.ts', 'ipc-handlers.ts', 'longform/board-video.ts', 'youtube-preview.ts'])
-  for (const [name, source] of starts) assert.match(source, /ytDlpEnvironment\(/, name)
+  for (const [name, source] of starts) {
+    const count = (pattern) => source.match(pattern)?.length ?? 0
+    assert.equal(count(/(?:execFileAsync|check|runProcess)\(resolveBinary\((?:'yt-dlp'|tool)\)/g), count(/ytDlpEnvironment\(/g), `${name}: one for each`)
+  }
 })

@@ -55,8 +55,8 @@ function setup(settingsPatch = {}, resumable = {}, claude = { state: 'connected'
       isPartialTranscript: (file) => file.endsWith('transcript.partial.json')
     },
     './logger': { logger: { info() {}, warn: (event, context) => { calls.logged.push([event, context]) }, error() {} } },
-    './security': { assertMediaPath: () => {}, isWebUrl: () => false },
-    './network-policy': { assertPublicWebUrl: async () => {}, engineLinkProblem: () => null },
+    './security': { assertMediaPath: () => {}, isWebUrl: () => checks.linkProblem !== undefined },
+    './network-policy': { assertPublicWebUrl: async () => {}, engineLinkProblem: () => checks.linkProblem ?? null },
     // Only known fields continue, as in the real validator.
     './validation': { validateJobConfig: (value, options) => { calls.validated.push(options); return { ...value } } },
     './job-gates': gates,
@@ -335,4 +335,14 @@ test('a busy PC is told to try again, and a real fault keeps its own reason (BUG
   }
   assert.match(await run({ python: { ok: false, error: 'A required Python module (cv2) is not installed.' } }), /cv2.*System check/)
   assert.match(await run({ captions: 'missing' }), /ass filter is missing/)
+})
+
+test('a link the engine can’t open is refused with the reason, and no job starts (BUG-317)', async () => {
+  const start = async (linkProblem) => {
+    const { mod, calls } = setup({ openrouterApiKey: 'sk-or' }, {}, undefined, {}, { linkProblem })
+    return [await mod.startClipJobRequest({ ...REQUEST, videoUrl: 'https://video.example.com:8443/talk.mp4' }), calls.enqueued.length]
+  }
+  const [refused, jobs] = await start('It uses port 8443.')
+  assert.deepEqual([refused.error, refused.jobId, jobs], ['It uses port 8443.', undefined, 0])
+  assert.equal((await start(null))[1], 1, 'any other link starts')
 })

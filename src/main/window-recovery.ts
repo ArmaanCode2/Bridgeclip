@@ -24,7 +24,8 @@ export function offerReloadAfterCrash(window: BrowserWindow, quitting: () => boo
   let asking = false
   window.webContents.on('render-process-gone', (_event, details: RenderProcessGoneDetails) => {
     if (details.reason === 'clean-exit') return
-    logger.error('window.processGone', { reason: details.reason, exitCode: details.exitCode })
+    // Not named "reason": the logger leaves such a field out.
+    logger.error('window.processGone', { ended: details.reason, exitCode: details.exitCode })
     if (asking || quitting() || window.isDestroyed()) return
     asking = true
     void ask(window).then((choice) => {

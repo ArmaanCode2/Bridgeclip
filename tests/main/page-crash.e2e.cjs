@@ -49,5 +49,5 @@ test('a page that fails leaves the sidebar and a Reload; a crashed window loads 
     })
   }
   assert.equal(shown, true, 'the window is filled again')
-  assert.match(fs.readFileSync(path.join(root, 'user-data', 'logs', 'bridgeclip.log'), 'utf8'), /"event":"window\.processGone"/)
+  assert.match(fs.readFileSync(path.join(root, 'user-data', 'logs', 'bridgeclip.log'), 'utf8'), /"event":"window\.processGone","ended":"[a-z-]+"/)
 })
