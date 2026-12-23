@@ -14,6 +14,8 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 /** A render whose output the test writes, with the 90 minutes shortened to `limit` ms. */
 async function render(limit, play) {
+  // "Go easy on this PC", as pc-limit.ts keeps it.
+  const easy = { on: false, listeners: new Set(), set(on) { easy.on = on; for (const listener of easy.listeners) listener() } }
   const lines = []
   const { dir, cleanup } = tempDir('bridgeclip-render-turn-')
   const before = process.env.PATH
@@ -30,6 +32,7 @@ async function render(limit, play) {
     const exited = new Promise((resolve) => { end = resolve })
     const app = loadMain("export * from './src/main/longform/hyperframes-cli'", {
       electron,
+      './pc-limit': { easeOn() {}, easyOnPc: () => easy.on, onEasyChange: (listener) => { easy.listeners.add(listener); return () => easy.listeners.delete(listener) } },
       '../assistant/cli-process': {
         cliEnvironment: (pathValue, extra) => ({ PATH: pathValue, ...extra }),
         spawnCli: () => ({ child: { stdin: Object.assign(new EventEmitter(), { end: () => {} }), stdout, stderr }, exited, stop: () => end({ code: null }) })
@@ -42,8 +45,8 @@ async function render(limit, play) {
     fs.writeFileSync(path.join(chapter, 'package.json'), JSON.stringify({ scripts: { render: 'npx --yes hyperframes@0.10.60 render' } }))
     const output = path.join(dir, 'out.mp4')
     const result = app.renderChapterVideo({ videoFolder, storageFolder: path.join(dir, 'storage'), chapter: 'ch00', quality: 'draft', output, workers: null, signal: new AbortController().signal, onLine: (line) => lines.push(line) })
-    await play({ say: (text) => stdout.emit('data', Buffer.from(text)), warn: (text) => stderr.emit('data', Buffer.from(text)), lines, finish: () => { fs.writeFileSync(output, 'mp4'); end({ code: 0 }) } })
-    return { result: await result, lines }
+    await play({ easy, say: (text) => stdout.emit('data', Buffer.from(text)), warn: (text) => stderr.emit('data', Buffer.from(text)), lines, finish: () => { fs.writeFileSync(output, 'mp4'); end({ code: 0 }) } })
+    return { result: await result, lines, listening: easy.listeners.size }
   } finally {
     global.setTimeout = real
     process.env.PATH = before
@@ -101,4 +104,16 @@ test('a render that hangs is still stopped, with or without a wait before it', a
     assert.equal(result.ok, false)
     assert.match(result.detail, /longer than 90 minutes/)
   }
+})
+
+test('a render slowed down by "Go easy on this PC" gets that setting’s time, and keeps it (BUG-239)', async () => {
+  const slowed = await render(200, async ({ easy, say, finish }) => {
+    say('Capturing frame 1/180 (2 workers)\n')
+    easy.set(true)
+    easy.set(false)
+    await wait(500)
+    finish()
+  })
+  assert.deepEqual(slowed.result, { ok: true, detail: '' })
+  assert.equal(slowed.listening, 0, 'nothing listens once the render has ended')
 })

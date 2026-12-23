@@ -10,7 +10,7 @@ import { loadSettings } from '../settings-store'
  * "Go easy on this PC" (Long-form settings). On Windows one helper (engine/longform/pc_limit.py) keeps
  * everything Long-form starts, and whatever those programs start, under one shared processor limit, and
  * lowers it while the PC is hot. Elsewhere the programs only get a lower priority. Without the helper
- * (no Python, a refused program) the work runs as it does with the setting off.
+ * (no Python, a refused program) the work runs as it does with the setting off, and Settings says so.
  */
 
 /** Of the whole processor, for everything Long-form runs together. */
@@ -20,6 +20,14 @@ let on = false
 let helper: ChildProcess | null = null
 /** Everything started and not ended yet, so that turning the setting on reaches what already runs. */
 const live = new Set<number>()
+/** A helper that ended by itself is started again after these pauses, and then with the next program (BUG-239). */
+const RESTART_AFTER_MS = [2_000, 15_000, 60_000]
+/** A helper that ran this long was fine: the pauses begin again. */
+const STEADY_MS = 10 * 60_000
+let restarts = 0
+let restartTimer: NodeJS.Timeout | null = null
+const easyChanged = new Set<() => void>()
+
 let hot: number | null = null
 let heatChanged: () => void = () => {}
 
@@ -37,6 +45,18 @@ export function pcHot(): number | null {
   return live.size > 0 ? hot : null
 }
 
+/** The setting is on, but the helper that holds the limit isn't running. */
+export function limitInactive(): boolean {
+  return on && process.platform === 'win32' && helper === null
+}
+
+/** Called when the setting is turned on or off. Returns how to stop listening. */
+export function onEasyChange(listener: () => void): () => void {
+  easyChanged.add(listener)
+  return () => { easyChanged.delete(listener) }
+}
+
+/** `pcHot` or `limitInactive` has changed. */
 export function onPcHeat(listener: () => void): void {
   heatChanged = listener
 }
@@ -48,7 +68,7 @@ function setHot(value: number | null): void {
 }
 
 function send(line: string): void {
-  try { helper?.stdin?.write(`${line}\n`) } catch { /* it ended: the next program starts it again */ }
+  try { helper?.stdin?.write(`${line}\n`) } catch { /* it ended, and is started again */ }
 }
 
 function startHelper(): void {
@@ -60,9 +80,12 @@ function startHelper(): void {
     })
   } catch (error) {
     logger.warn('longform.pc_limit.not_started', errorSummary(error))
+    startAgainLater()
     return
   }
+  const startedAt = Date.now()
   helper = child
+  heatChanged()
   const decoder = new StringDecoder('utf8')
   let rest = ''
   child.stdin?.on('error', () => {})
@@ -81,12 +104,31 @@ function startHelper(): void {
   const gone = (): void => {
     if (helper !== child) return
     helper = null
-    setHot(null)
+    hot = null
+    heatChanged()
+    if (Date.now() - startedAt > STEADY_MS) restarts = 0
+    logger.warn('longform.pc_limit.ended', { ranSeconds: Math.round((Date.now() - startedAt) / 1000), restarts })
+    startAgainLater()
   }
   child.once('error', (error) => { logger.warn('longform.pc_limit.failed', errorSummary(error)); gone() })
   child.once('exit', gone)
   // A program that ends right after its start leaves the pid to nobody: the helper just answers that it is gone.
   for (const pid of live) send(`add ${pid}`)
+}
+
+function startAgainLater(): void {
+  if (!on || restartTimer || restarts >= RESTART_AFTER_MS.length) return
+  restartTimer = setTimeout(() => {
+    restartTimer = null
+    if (on && !helper) startHelper()
+  }, RESTART_AFTER_MS[restarts++])
+  restartTimer.unref?.()
+}
+
+function stopRestarting(): void {
+  if (restartTimer) clearTimeout(restartTimer)
+  restartTimer = null
+  restarts = 0
 }
 
 /** Call it with every program Long-form starts, right after its start. */
@@ -112,6 +154,8 @@ function ease(pid: number): void {
 export function setEasyOnPc(value: boolean): void {
   if (value === on) return
   on = value
+  stopRestarting()
+  for (const listener of [...easyChanged]) listener()
   if (on) {
     // At once, not with the first program: it needs half a second, and a program is limited best from its first moment.
     if (process.platform === 'win32') startHelper()
@@ -120,12 +164,15 @@ export function setEasyOnPc(value: boolean): void {
   }
   const child = helper
   helper = null
-  setHot(null)
+  hot = null
+  heatChanged()
   try { child?.stdin?.end('off\n') } catch { /* it has ended */ }
 }
 
 /** will-quit: the helper ends when its input closes. */
 export function stopPcLimit(): void {
+  stopRestarting()
+  on = false
   const child = helper
   helper = null
   try { child?.stdin?.end() } catch { /* it has ended */ }

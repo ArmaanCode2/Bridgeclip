@@ -264,6 +264,8 @@ export interface RunnerSnapshot {
   agy: AgyPacingState
   /** The temperature (°C) that made "Go easy on this PC" slow the work down; null while it runs as usual. */
   pcHot: number | null
+  /** "Go easy on this PC" is on, but the program that holds the limit isn't running. */
+  pcLimitOff: boolean
 }
 
 /** Defaults from the plan (§ 5). Settings may make them stricter, never looser. */

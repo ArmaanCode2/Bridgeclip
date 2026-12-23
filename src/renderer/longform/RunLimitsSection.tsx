@@ -8,6 +8,7 @@ import { Segmented } from '../components/ui/Segmented'
 import { SettingRow } from '../components/ui/SettingRow'
 import { Switch } from '../components/ui/Switch'
 import { useLongformStore } from './use-longform-store'
+import { useVideosStore } from './use-videos-store'
 
 const CHOICES = Array.from({ length: CLAUDE_AT_ONCE.max - CLAUDE_AT_ONCE.min + 1 }, (_, index) => String(CLAUDE_AT_ONCE.min + index))
 
@@ -15,6 +16,7 @@ const CHOICES = Array.from({ length: CLAUDE_AT_ONCE.max - CLAUDE_AT_ONCE.min + 1
 export function RunLimitsSection(): React.JSX.Element {
   const saved = useLongformStore((s) => s.settings?.claudeAtOnce)
   const easy = useLongformStore((s) => s.settings?.easyOnPc)
+  const limitOff = useVideosStore((s) => s.runner?.pcLimitOff === true)
   const [error, setError] = useState<string | null>(null)
   if (saved === undefined) return <></>
   const save = async (update: LongformSettingsUpdate): Promise<void> => {
@@ -36,6 +38,7 @@ export function RunLimitsSection(): React.JSX.Element {
         description="Long-form uses at most half of the processor, makes one video at a time, and slows down while the PC is hot. Renders take longer. Turn it on if this PC gets very hot or switches off."
         control={<Switch label="Go easy on this PC" checked={easy === true} onChange={(on) => void save({ easyOnPc: on })} />}
       />
+      {easy && limitOff && <p role="status" className="mt-2 text-xs text-warning">Not active right now: the program that holds the limit isn’t running, so Long-form may use the whole processor. BridgeClip keeps trying to start it. If this stays, turn the setting off and on again.</p>}
       {error && <p role="alert" className="mt-2 text-xs text-danger">{error}</p>}
     </Panel>
   )

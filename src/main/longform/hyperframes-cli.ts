@@ -4,7 +4,7 @@ import { StringDecoder } from 'string_decoder'
 import { spawnCli, type CliRun, type ResolvedCli } from '../assistant/cli-process'
 import { isWithinDirectory } from '../security'
 import { readJson } from './json-file'
-import { easeOn, easyOnPc } from './pc-limit'
+import { easeOn, easyOnPc, onEasyChange } from './pc-limit'
 import { longformDataFolder } from './settings'
 import { taskEnvironment } from './task-common'
 
@@ -242,14 +242,28 @@ export async function renderChapterVideo(options: {
     return { ok: false, detail: error instanceof Error ? error.message : 'The render could not start.' }
   }
   let output = ''
-  const minutes = easyOnPc() ? EASY_RENDER_TIMEOUT_MINUTES : RENDER_TIMEOUT_MINUTES
+  let minutes = easyOnPc() ? EASY_RENDER_TIMEOUT_MINUTES : RENDER_TIMEOUT_MINUTES
   let timedOut = false
   let timer: NodeJS.Timeout | null = null
+  let renderingSince = 0
+  const stopIn = (ms: number): void => { timer = setTimeout(() => { timedOut = true; run.stop() }, ms) }
   const clock = (on: boolean): void => {
     if (timer) clearTimeout(timer)
-    timer = on ? setTimeout(() => { timedOut = true; run.stop() }, minutes * 60 * 1000) : null
+    timer = null
+    if (!on) return
+    renderingSince = Date.now()
+    stopIn(minutes * 60 * 1000)
   }
   clock(true)
+  // "Go easy on this PC" turned on meanwhile slows this render too, so it gets that setting's time. Turned off, it
+  // keeps the longer one: a part of it was made slowly (BUG-239).
+  const stopListening = onEasyChange(() => {
+    if (!easyOnPc() || minutes === EASY_RENDER_TIMEOUT_MINUTES) return
+    minutes = EASY_RENDER_TIMEOUT_MINUTES
+    if (!timer) return
+    clearTimeout(timer)
+    stopIn(renderingSince + minutes * 60 * 1000 - Date.now())
+  })
   // Waiting for its turn, which has no limit: the page says so, and Stop works. It waits once, before it renders.
   let turn: 'before' | 'waiting' | 'mine' = 'before'
   let waitingSince = 0
@@ -292,6 +306,7 @@ export async function renderChapterVideo(options: {
   if (options.signal.aborted) run.stop()
   const { code } = await run.exited
   clock(false)
+  stopListening()
   options.signal.removeEventListener('abort', stop)
   if (code === 0 && !options.signal.aborted && !timedOut && existsSync(options.output)) return { ok: true, detail: '' }
   // A render that didn't finish leaves no half-written file behind.

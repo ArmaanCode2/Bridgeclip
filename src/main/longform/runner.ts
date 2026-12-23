@@ -22,7 +22,7 @@ import { frameCountMismatch } from '../../shared/longform-final'
 import { checkedNoteText, markNoteUsed, readChapterNote, saveChapterNote } from './chapter-notes'
 import { canRenderParts, chapterSource, RENDER_WAITS, renderChapterVideo, rendersTakeTurns, renderWorkers, type RenderResult } from './hyperframes-cli'
 import { finishWithoutImages, nothingToMake } from './no-images'
-import { easyOnPc, onPcHeat, pcHot, setEasyOnPc, stopPcLimit } from './pc-limit'
+import { easyOnPc, limitInactive, onPcHeat, pcHot, setEasyOnPc, stopPcLimit } from './pc-limit'
 import { joinParts, noteSources, planParts, sourcesRendered, type PartPlan, type RenderPart } from './part-render'
 import { backUpNotes, markFixRun, notesProblem, openNoteCount } from './review-notes'
 import { forgetReviewVideo, reviewChanged, stopReviewForQuit } from './review-preview'
@@ -127,7 +127,8 @@ export function runnerSnapshot(): RunnerSnapshot {
     running: [...active.values()].map(({ videoId, phaseId, task, slot, startedAt }) => ({ videoId, phaseId, task, slot, startedAt })),
     queued: queue.map((entry) => ({ videoId: entry.videoId, phaseId: entry.phaseId, slot: entry.slot, waits: slotWait(entry) ?? (holding ? 'Waits: BridgeClip is about to close.' : skipped.get(keyOf(entry.videoId, entry.phaseId)) ?? null), planHeld: planHold !== null && asksPlan(entry) })),
     agy: agyPacingState(),
-    pcHot: pcHot()
+    pcHot: pcHot(),
+    pcLimitOff: limitInactive()
   }
 }
 

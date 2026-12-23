@@ -118,3 +118,44 @@ test('a render that was cut short goes on, a part never does', () => limiter(asy
   assert.equal(app.renderArgs('delivery', output, null, { continues: true, part: { start: '0.000000', end: '2.000000' } }).includes('--resume'), false)
   assert.equal(app.renderArgs('delivery', output, null).includes('--resume'), false)
 }))
+
+test('a helper that ends by itself is started again and told of every running program (BUG-239)', async (t) => {
+  const { EventEmitter } = require('node:events')
+  const { dir, cleanup } = tempDir('bridgeclip-pc-limit-restart-')
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+  Object.defineProperty(process, 'platform', { value: 'win32' })
+  const helpers = []
+  const spawnHelper = () => {
+    const child = Object.assign(new EventEmitter(), { told: [], stdout: new EventEmitter() })
+    child.stdin = Object.assign(new EventEmitter(), { write: (line) => child.told.push(line.trim()), end: (line) => { if (line) child.told.push(line.trim()) } })
+    helpers.push(child)
+    return child
+  }
+  const { electron } = fakeElectron(dir)
+  const app = loadMain("export * from './src/main/longform/pc-limit'", { electron, child_process: { ...require('node:child_process'), spawn: spawnHelper },
+    '../pipeline-runner': { getEnginePath: () => dir, resolvePythonPath: () => 'python', runtimeEnvironment: () => ({}) } })
+  t.after(() => { app.stopPcLimit(); Object.defineProperty(process, 'platform', platform); cleanup() })
+  const program = (pid) => Object.assign(new EventEmitter(), { pid })
+  let changes = 0
+  app.onPcHeat(() => { changes++ })
+  assert.equal(app.limitInactive(), false, 'the setting is off')
+  app.setEasyOnPc(true)
+  assert.equal(app.limitInactive(), false)
+  const [first, second] = [program(101), program(102)]
+  app.easeOn(first); app.easeOn(second)
+  assert.deepEqual(helpers[0].told, ['add 101', 'add 102'])
+  second.emit('exit', 0)
+  const before = changes
+  helpers[0].emit('exit', 1)
+  assert.equal(app.limitInactive(), true, 'Settings can say that it isn’t active')
+  assert.ok(changes > before, 'and hears of it')
+  await wait(2300)
+  assert.equal(helpers.length, 2)
+  assert.deepEqual(helpers[1].told, ['add 101'], 'only what still runs')
+  assert.equal(app.limitInactive(), false)
+  app.setEasyOnPc(false)
+  assert.deepEqual(helpers[1].told, ['add 101', 'off'])
+  helpers[1].emit('exit', 0)
+  await wait(50)
+  assert.equal(helpers.length, 2, 'turned off, it stays off')
+})
