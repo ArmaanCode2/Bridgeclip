@@ -672,6 +672,27 @@ test('a step whose work was finished before it was cut short is done on Continue
   } finally { await t.cleanup() }
 })
 
+test('Images starts no Claude when the storyboard asks for none, and does when it asks for one or can’t be read', async () => {
+  const ready = { ...READY_FOR_STORYBOARD, storyboard: DONE, voice: DONE }
+  const lists = ['[]', JSON.stringify([{ id: 'bg', kind: 'background' }]), '[']
+  const t = await videos([ready, ready, ready], {}, 5, ({ folders }) => folders.forEach((folder, n) => {
+    fs.mkdirSync(path.join(folder, 'storyboard'), { recursive: true })
+    fs.writeFileSync(path.join(folder, 'storyboard', 'assets.json'), lists[n])
+  }))
+  try {
+    for (const n of [0, 1, 2]) t.app.startPhase(idOf(n), 'images')
+    const saved = (n) => JSON.parse(fs.readFileSync(path.join(t.folders[n], 'project.json'), 'utf8')).phases.images
+    await until('the empty one', () => saved(0)?.status === 'done')
+    assert.equal(saved(0).tokens ?? null, null)
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(t.folders[0], 'assets', 'manifest.json'), 'utf8')), {})
+    assert.equal(JSON.parse(fs.readFileSync(path.join(t.folders[0], 'logs', 'images.json'), 'utf8')).status, 'done')
+    await until('Claude for the next', () => t.events().some(({ what }) => what === 'start'))
+    assert.equal(t.events().some(({ video }) => video === 'video0'), false)
+    // Images take turns: one of the two has Claude or was sent back by it, the other waits.
+    for (const n of [1, 2]) assert.notEqual(saved(n)?.status, 'done', saved(n)?.reason)
+  } finally { await t.cleanup() }
+})
+
 test('with “Go easy on this PC” one video is made at a time, and turning it off starts the next', async () => {
   const t = await videos([READY_FOR_CHAPTERS, READY_FOR_CHAPTERS], {}, 5, ({ dir }) => {
     fs.writeFileSync(path.join(dir, 'userData', 'longform', 'settings.json'), JSON.stringify({ claudeAtOnce: 5, easyOnPc: true }))

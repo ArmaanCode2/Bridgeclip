@@ -20,6 +20,7 @@ import { chapterRenderView, glitchReason, glitchWhere, rescanInFlight, rescansRu
 import { frameCountMismatch } from '../../shared/longform-final'
 import { checkedNoteText, markNoteUsed, readChapterNote, saveChapterNote } from './chapter-notes'
 import { canRenderParts, chapterSource, RENDER_WAITS, renderChapterVideo, rendersTakeTurns, renderWorkers, type RenderResult } from './hyperframes-cli'
+import { finishWithoutImages, nothingToMake } from './no-images'
 import { easyOnPc, onPcHeat, pcHot, setEasyOnPc, stopPcLimit } from './pc-limit'
 import { joinParts, noteSources, planParts, sourcesRendered, type PartPlan, type RenderPart } from './part-render'
 import { backUpNotes, markFixRun, notesProblem, openNoteCount } from './review-notes'
@@ -403,7 +404,7 @@ function usesOf(video: VideoEntry, project: ProjectFile, def: PhaseDef, mode: Qu
   // As in runPhase: a rendered chapter's Continue only scans that render again.
   const scanOnly = mode === 'continue' && def.kind === 'chapter' && saved?.rendered === true && !fixing && saved.redoPending !== 'run'
   const mayAsk = !scanOnly && usesClaude({ slot: def.slot, mode })
-  const onClaude = (task: SkillTask | undefined): boolean => !!task && task !== 'voice' && choiceFor(project, def.id, task).provider !== 'antigravity'
+  const onClaude = (task: SkillTask | undefined): boolean => !!task && task !== 'voice' && choiceFor(project, def.id, task).provider !== 'antigravity' && !(task === 'images' && nothingToMake(video.folder))
   const resumes = mode === 'continue' && saved?.redoPending !== 'run' && !!saved?.task && def.tasks.includes(saved.task)
   const first = resumes ? saved.task! : def.tasks[0]
   // A fact-check can still send the script back to its writer; otherwise what is done stays done.
@@ -873,7 +874,8 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
     context.remakeSince = context.inputsChanged && !fresh ? state.startedAt ?? null : null
     // Not for a later round or a fix run: the log of the round before says done as well.
     context.attemptSince = !fresh && !fixing && rounds === 0 && firstTask ? state.startedAt ?? null : null
-    const local = current === 'voice'
+    const noImages = current === 'images' && nothingToMake(video.folder)
+    const local = current === 'voice' || noImages
     const runStartedAt = phaseState(project, def.id).startedAt
     if (note?.hasNote && def.chapter && runStartedAt) {
       // The history records the run once its Claude session has started, not a run that never got going.
@@ -890,10 +892,10 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
     logActivity(video, def.id, 'started', {
       task: current,
       provider: local ? 'local' : context.choice.provider,
-      model: local ? 'Qwen3-TTS' : context.choice.model,
+      model: noImages ? 'BridgeClip' : local ? 'Qwen3-TTS' : context.choice.model,
       detail: [
         fixing ? 'Applying your review notes' : null,
-        resume ? 'Continuing its Claude session' : lostSession ? 'A new Claude session continues from the files' : local ? 'Picks up at the next unfinished paragraph' : null,
+        resume ? 'Continuing its Claude session' : lostSession ? 'A new Claude session continues from the files' : noImages ? 'No images to make: every picture is drawn in code' : local ? 'Picks up at the next unfinished paragraph' : null,
         note?.hasNote ? 'With your chapter note' : null
       ].filter(Boolean).join(' · ') || null
     })
@@ -901,7 +903,9 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
     const guarded = current === 'animate' && def.chapter !== null && !fixing
     const before = guarded && def.chapter ? renderSignature(video.folder, def.chapter) : null
     // Voice runs on this PC (Qwen3-TTS), the others on Claude Code or agy.
-    const result = current === 'voice'
+    const result = noImages
+      ? await finishWithoutImages(video.folder, new Date(taskStartedAt).toISOString())
+      : current === 'voice'
       ? await runVoiceTask(context, (value) => setProgress(video.id, def.id, value))
       : context.choice.provider === 'antigravity' ? await runAgyTask(context) : await runClaudeTask(context)
     if (result.sessionLost && resume) {

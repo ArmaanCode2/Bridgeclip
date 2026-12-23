@@ -128,6 +128,8 @@ export interface PhaseFix {
   phaseId: string
   /** What the log says about it, in its own words. */
   lines: string[]
+  /** It is why the step stopped, not only something it noticed. */
+  blocks: boolean
 }
 
 export interface PhaseProgress {
@@ -137,7 +139,8 @@ export interface PhaseProgress {
   label: string
 }
 
-export type VideoStatus = 'idle' | 'running' | 'waiting' | 'paused' | 'blocked' | 'done'
+/** `waiting`: for the person's approval. `stopped`: a step was cut short, and nothing runs until it is continued. */
+export type VideoStatus = 'idle' | 'running' | 'waiting' | 'stopped' | 'paused' | 'blocked' | 'done'
 
 export interface VideoSummary {
   id: string

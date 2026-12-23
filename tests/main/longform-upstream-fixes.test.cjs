@@ -45,7 +45,8 @@ test('the owner of a fix is read from the words real logs use, and an unclear on
     // A Short has one chapter, so every animate line is about it.
     assert.deepEqual(upstreamFixes(log, { self: 'review', chapters: ['ch00'] }).map(({ phaseId }) => phaseId), ['voice', 'ch00', 'script', 'sound'])
     assert.deepEqual(upstreamFixes(log, { self: 'voice', chapters: [] }).map(({ phaseId }) => phaseId), ['script', 'sound'], 'never its own')
-    assert.deepEqual(upstreamFixes(null, { self: 'review', chapters: [], reason: REASON }), [{ phaseId: 'voice', lines: [REASON] }])
+    assert.deepEqual(upstreamFixes(null, { self: 'review', chapters: [], reason: REASON }), [{ phaseId: 'voice', lines: [REASON], blocks: true }])
+    assert.deepEqual(upstreamFixes({ blocking: ['voice: p02 is cut'], needsFixingUpstream: ['voice: hiss', 'sound: a field name'] }, { self: 'review', chapters: [] }).map(({ phaseId, lines, blocks }) => [phaseId, lines.length, blocks]), [['voice', 2, true], ['sound', 1, false]])
     for (const odd of [null, [], 'x', { blocking: 14 }, { needsFixingUpstream: { a: 1 } }]) assert.deepEqual(upstreamFixes(odd, { self: 'review', chapters: [] }), [])
   } finally { cleanup() }
 })
@@ -57,7 +58,7 @@ test('a blocked Review offers the step its fix is in, until that step has run ag
     for (const sub of ['logs', 'video', 'renders']) fs.mkdirSync(path.join(folder, sub), { recursive: true })
     fs.mkdirSync(path.join(dir, 'userData', 'longform'), { recursive: true })
     fs.writeFileSync(path.join(folder, 'video', 'chapters.json'), JSON.stringify({ chapters: [{ id: 'ch00', title: 'Cold open' }] }))
-    fs.writeFileSync(path.join(folder, 'logs', 'review.json'), JSON.stringify({ status: 'blocked', reason: REASON, needsFixingUpstream: ['animate: s06, a face is cut'] }))
+    fs.writeFileSync(path.join(folder, 'logs', 'review.json'), JSON.stringify({ status: 'blocked', reason: `${REASON} Then ch00 (owner animate) needs its times.`, needsFixingUpstream: ['animate: s06, a face is cut', 'sound: a field name'], blocking: ['animate: s02 shows the wrong number'] }))
     const done = (at) => ({ status: 'done', startedAt: at, finishedAt: at })
     const write = (voiceAt) => fs.writeFileSync(path.join(folder, 'project.json'), JSON.stringify({
       schema: 2, createdAt: '2026-12-17T07:00:00.000Z', topic: 'Test', slug: 'video', targetMinutes: 5, style: 'default',
@@ -73,7 +74,7 @@ test('a blocked Review offers the step its fix is in, until that step has run ag
     const fixes = () => app.getVideo(VIDEO_ID).phases.find((phase) => phase.id === 'review').fixes
     assert.deepEqual(fixes().map(({ phaseId }) => phaseId), ['voice', 'ch00'])
     const view = await app.reviewView(VIDEO_ID)
-    assert.deepEqual(view.fixSteps.map(({ phaseId }) => phaseId), ['voice'])
+    assert.deepEqual(view.fixSteps.map(({ phaseId, blocks }) => [phaseId, blocks]), [['voice', true], ['sound', false]], 'Review shows what it only noticed too')
     assert.deepEqual(view.fixChapters.map(({ chapter }) => chapter), ['ch00'], 'a chapter joins the fix round')
     write('2026-12-17T10:30:00.000Z')
     assert.deepEqual(fixes().map(({ phaseId }) => phaseId), ['ch00'], 'Voice has run since')

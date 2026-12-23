@@ -124,9 +124,9 @@ export function FinalReviewView({ videoId }: { videoId: string }): React.JSX.Ele
 
   // Steps the review sends work back to, until they have run again.
   const reviewed = Date.parse(phase?.finishedAt ?? '')
-  const fixSteps = data.fixSteps.flatMap(({ phaseId, lines }) => {
+  const fixSteps = data.fixSteps.flatMap(({ phaseId, lines, blocks }) => {
     const step = detail?.phases.find((entry) => entry.id === phaseId)
-    return step && step.status !== 'skipped' && step.status !== 'locked' && !(Date.parse(step.finishedAt ?? '') > reviewed) ? [{ step, lines }] : []
+    return step && step.status !== 'skipped' && step.status !== 'locked' && !(Date.parse(step.finishedAt ?? '') > reviewed) ? [{ step, lines, blocks }] : []
   })
 
   const rerunReview = async (): Promise<void> => {
@@ -223,12 +223,12 @@ export function FinalReviewView({ videoId }: { videoId: string }): React.JSX.Ele
 
         {fixSteps.length > 0 && (
           <Panel>
-            <PanelHeader title="Fixes in earlier steps" description="The review found these in other steps. Start with the first one." />
+            <PanelHeader title="Notes for earlier steps" description={fixSteps.some(({ blocks }) => blocks) ? 'What blocks the video comes first. Redo the others only if you want them changed.' : 'The review noticed these in other steps. None of them blocks the video.'} />
             <ul className="mt-3 space-y-2" aria-label="Steps to fix">
-              {fixSteps.map(({ step, lines }) => (
+              {fixSteps.map(({ step, lines, blocks }) => (
                 <li key={step.id} className="glass-tile flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-xl px-3 py-2.5">
                   <div className="min-w-0 flex-1">
-                    <p className="text-sm font-medium text-ink">{step.label}</p>
+                    <p className="flex items-center gap-2 text-sm font-medium text-ink">{step.label}{blocks && <Badge tone="danger">Blocks the video</Badge>}</p>
                     <ul className="mt-0.5 space-y-0.5 text-xs leading-relaxed text-ink-muted" data-selectable>{lines.map((line) => <li key={line}>{line}</li>)}</ul>
                   </div>
                   <Button size="sm" icon={<RotateCcw className="h-3.5 w-3.5" />} loading={fixing === step.id} disabled={fixing !== null || anyLive}

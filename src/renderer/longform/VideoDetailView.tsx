@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { FolderOpen, Play, Square, Trash2 } from 'lucide-react'
 import { lengthLabel, type PhaseStatus } from '../../shared/longform-videos'
 import { getApi } from '../lib/ipc'
@@ -16,11 +16,24 @@ import { DeleteVideoDialog } from './DeleteVideoDialog'
 import { PhaseRow, isStyleReady } from './PhaseRow'
 import { YouTubeSwitch } from './YouTubeSwitch'
 import { CaptionsSwitch } from './CaptionsSwitch'
+import { FinishedVideo } from './FinishedVideo'
+import { Disclosure } from './final-shared'
 import { shortDate } from './format'
 import { useVideosStore } from './use-videos-store'
 import { RUN_MODE_LABEL, videoStatusLabel } from './video-labels'
 
 const BUSY: readonly PhaseStatus[] = ['running', 'queued', 'stopping']
+
+/** The steps; folded away once the video is finished, because then the video itself is what the page is for. */
+function PhaseList({ finished, done, total, children }: { finished: boolean; done: number; total: number; children: ReactNode }): React.JSX.Element {
+  const list = <ul className="space-y-2">{children}</ul>
+  if (!finished) return list
+  return (
+    <Panel>
+      <Disclosure title="Steps" meta={`${done} of ${total} done. Open to redo one or see what it made`}>{list}</Disclosure>
+    </Panel>
+  )
+}
 
 /** One video: its folder, how it runs, and every phase with what you can do next. */
 export function VideoDetailView({ videoId, onOpenStyle }: { videoId: string; onOpenStyle: (styleName: string) => void }): React.JSX.Element {
@@ -59,6 +72,7 @@ export function VideoDetailView({ videoId, onOpenStyle }: { videoId: string; onO
   const status = videoStatusLabel(detail)
   const percent = detail.phasesTotal > 0 ? (detail.phasesDone / detail.phasesTotal) * 100 : 0
   const oneGo = detail.runMode === 'one-go'
+  const finished = detail.status === 'done'
   const anyBusy = detail.phases.some((phase) => BUSY.includes(phase.status))
   const styleReady = isStyleReady(detail)
   // The one primary button goes to the first phase that is waiting on you.
@@ -96,6 +110,8 @@ export function VideoDetailView({ videoId, onOpenStyle }: { videoId: string; onO
       <div className="mt-4 space-y-3">
         {error && <Callout tone="danger" onDismiss={() => setError(null)}>{error}</Callout>}
         {!detail.folderExists && <Callout tone="warning" title="The video folder is missing">BridgeClip can't find {detail.folder}. Put the folder back, or delete this video.</Callout>}
+
+        {finished && <FinishedVideo video={detail} />}
 
         <Panel>
           <PanelHeader
@@ -149,12 +165,12 @@ export function VideoDetailView({ videoId, onOpenStyle }: { videoId: string; onO
         </Panel>
 
         <section aria-label="Phases">
-          <ul className="space-y-2">
+          <PhaseList finished={finished} done={detail.phasesDone} total={detail.phasesTotal}>
             {detail.phases.map((phase) => {
               const inQueue = queued?.find((entry) => entry.videoId === detail.id && entry.phaseId === phase.id)
               return <PhaseRow key={phase.id} video={detail} phase={phase} primary={phase.id === nextId} waits={inQueue?.waits} planHeld={inQueue?.planHeld} onOpenStyle={onOpenStyle} />
             })}
-          </ul>
+          </PhaseList>
         </section>
 
         <div className="flex flex-wrap items-center justify-between gap-3 pt-4">

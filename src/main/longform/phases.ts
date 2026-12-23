@@ -363,7 +363,10 @@ export function phaseViews(
   /** Only steps that can run now and haven't since this one stopped: after that, Continue is the next thing to do. */
   const openFixes = (def: PhaseDef, saved: PhaseState | undefined): PhaseFix[] => {
     const since = Date.parse(saved?.finishedAt ?? '')
-    return inputs.upstreamFixes(def, saved?.task ?? null, saved?.reason ?? null).filter(({ phaseId }) => {
+    const all = inputs.upstreamFixes(def, saved?.task ?? null, saved?.reason ?? null)
+    // When it says what stopped it, that is the fix; the rest it only noticed, and a redo for it costs tokens for nothing.
+    const blocking = all.filter((fix) => fix.blocks)
+    return (blocking.length ? blocking : all).filter(({ phaseId }) => {
       const owner = defs.find((other) => other.id === phaseId)
       const state = project.phases[phaseId]
       return owner !== undefined && !live.has(phaseId) && state?.status === 'done'
@@ -425,7 +428,8 @@ export function videoStatus(views: PhaseView[]): VideoStatus {
   const has = (...statuses: PhaseStatus[]): boolean => views.some((view) => statuses.includes(view.status))
   if (has('running', 'stopping', 'queued')) return 'running'
   if (has('blocked')) return 'blocked'
-  if (has('waiting-approval', 'interrupted')) return 'waiting'
+  if (has('waiting-approval')) return 'waiting'
+  if (has('interrupted')) return 'stopped'
   if (has('paused')) return 'paused'
   if (views.find((view) => view.id === 'ending')?.status === 'done') return 'done'
   return 'idle'

@@ -123,7 +123,7 @@ export function ChapterNotePanel({ video, phase, live, history, draft, onDraft, 
       )}
       {costly && (
         <p className="mt-2 text-2xs text-warning">
-          Extra high and Max use much more of your Claude plan. In the sample run, one chapter at Extra high used 0.3–0.5 M tokens.
+          Extra high and Max use much more of your Claude plan. One chapter at Extra high has used 0.3–1.2 M tokens.
         </p>
       )}
       {threeD && (

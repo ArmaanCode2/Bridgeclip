@@ -44,15 +44,15 @@ export interface LongformTaskInfo {
 /** Cost hints come from the sample run (Sonnet at xhigh); nothing at medium has been measured yet. */
 export const LONGFORM_TASK_INFO: readonly LongformTaskInfo[] = [
   { id: 'planner', label: 'Planner (leader)', skillFile: 'SKILL.md', providers: ['claude'], costHint: 'Light: brief, angles and the final report' },
-  { id: 'research', label: 'Researcher', skillFile: 'tasks/research.md', providers: ['antigravity', 'claude'], costHint: 'One agy run, plus a quote check' },
-  { id: 'script', label: 'Script writer', skillFile: 'tasks/script.md', providers: ['claude', 'antigravity'], costHint: 'Not measured yet' },
+  { id: 'research', label: 'Researcher', skillFile: 'tasks/research.md', providers: ['antigravity', 'claude'], costHint: 'One agy run and a quote check, or 0.2–0.3 M tokens on Claude' },
+  { id: 'script', label: 'Script writer', skillFile: 'tasks/script.md', providers: ['claude', 'antigravity'], costHint: 'About 0.2–0.7 M tokens' },
   { id: 'factcheck', label: 'Fact-checker', skillFile: 'tasks/factcheck.md', providers: ['antigravity', 'claude'], costHint: 'One agy run per round' },
   { id: 'style', label: 'Style', skillFile: 'tasks/style.md', providers: ['claude'], costHint: 'Only for a new style; uses the image quota' },
-  { id: 'storyboard', label: 'Storyboard', skillFile: 'tasks/storyboard.md', providers: ['claude', 'antigravity'], costHint: 'Not measured yet' },
-  { id: 'images', label: 'Image maker', skillFile: 'tasks/images.md', providers: ['claude'], costHint: 'Sample: about 0.23 M tokens per image run at xhigh' },
-  { id: 'sound', label: 'Sound', skillFile: 'tasks/sound.md', providers: ['claude'], costHint: 'Not measured yet' },
-  { id: 'animate', label: 'Animator', skillFile: 'tasks/animate.md', providers: ['claude'], costHint: 'Sample: 0.3–0.5 M tokens per chapter at xhigh' },
-  { id: 'review', label: 'Reviewer', skillFile: 'tasks/review.md', providers: ['claude'], costHint: 'Sample: about 0.37 M tokens at xhigh' },
+  { id: 'storyboard', label: 'Storyboard', skillFile: 'tasks/storyboard.md', providers: ['claude', 'antigravity'], costHint: 'About 0.2–0.4 M tokens' },
+  { id: 'images', label: 'Image maker', skillFile: 'tasks/images.md', providers: ['claude'], costHint: 'About 0.23 M tokens per image run at xhigh; none when there is nothing to make' },
+  { id: 'sound', label: 'Sound', skillFile: 'tasks/sound.md', providers: ['claude'], costHint: 'About 0.1–0.2 M tokens' },
+  { id: 'animate', label: 'Animator', skillFile: 'tasks/animate.md', providers: ['claude'], costHint: 'About 0.3–1.2 M tokens per chapter at xhigh' },
+  { id: 'review', label: 'Reviewer', skillFile: 'tasks/review.md', providers: ['claude'], costHint: 'About 0.1–0.4 M tokens' },
   { id: 'youtube', label: 'YouTube files', skillFile: 'tasks/youtube.md', providers: ['claude', 'antigravity'], costHint: 'Optional per video, off by default' }
 ]
 

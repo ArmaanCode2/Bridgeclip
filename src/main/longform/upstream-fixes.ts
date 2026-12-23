@@ -39,17 +39,18 @@ const clean = (value: string): string => {
 interface Entry {
   line: string
   owner: string | null
+  blocks: boolean
 }
 
-function entryOf(raw: unknown): Entry | null {
-  if (typeof raw === 'string') return raw.trim() ? { line: clean(raw), owner: null } : null
+function entryOf(raw: unknown, blocks: boolean): Entry | null {
+  if (typeof raw === 'string') return raw.trim() ? { line: clean(raw), owner: null, blocks } : null
   const object = record(raw)
   if (!object) return null
   const text = ['problem', 'issue', 'text', 'what', 'summary', 'message', 'title'].map((key) => object[key]).find((value) => typeof value === 'string' && value.trim())
   if (typeof text !== 'string') return null
   const where = ['chapter', 'shot', 'time'].map((key) => object[key]).filter((value) => typeof value === 'string' || typeof value === 'number').join(' ')
   const owner = typeof object.owner === 'string' ? OWNERS[object.owner.trim().toLowerCase()] ?? null : null
-  return { line: clean(where ? `${where}: ${text}` : text), owner }
+  return { line: clean(where ? `${where}: ${text}` : text), owner, blocks }
 }
 
 function ownerOf({ line, owner }: Entry): string | null {
@@ -68,22 +69,22 @@ function phasesOf(entry: Entry, chapters: string[]): string[] {
 }
 
 /**
- * The fixes other steps have to make, step by step in the order the log names them. `self` is the phase that
- * asks: what is its own to fix isn't listed.
+ * The fixes other steps have to make: what stopped this step first, then what it only noticed, in the order
+ * the log names them. `self` is the phase that asks: what is its own to fix isn't listed.
  */
 export function upstreamFixes(log: unknown, options: { self: string; chapters: string[]; reason?: string | null }): PhaseFix[] {
   const source = record(log)
-  const lists = [source?.blocking, source?.needsFixingUpstream, source?.needsYourCall]
-  const entries = lists.flatMap((list) => (Array.isArray(list) ? list.slice(0, MAX_LINES) : typeof list === 'string' ? [list] : [])).flatMap((raw) => entryOf(raw) ?? [])
-  if (options.reason?.trim()) entries.unshift({ line: clean(options.reason), owner: null })
-  const found = new Map<string, string[]>()
+  const read = (list: unknown, blocks: boolean): Entry[] =>
+    (Array.isArray(list) ? list.slice(0, MAX_LINES) : typeof list === 'string' ? [list] : []).flatMap((raw) => entryOf(raw, blocks) ?? [])
+  const entries = [...read(options.reason ?? null, true), ...read(source?.blocking, true), ...read(source?.needsFixingUpstream, false), ...read(source?.needsYourCall, false)]
+  const found = new Map<string, Omit<PhaseFix, 'phaseId'>>()
   for (const entry of entries) {
     for (const phaseId of phasesOf(entry, options.chapters)) {
       if (phaseId === options.self) continue
-      const lines = found.get(phaseId) ?? []
-      if (!lines.includes(entry.line) && lines.length < MAX_SHOWN) lines.push(entry.line)
-      found.set(phaseId, lines)
+      const fix = found.get(phaseId) ?? { lines: [], blocks: entry.blocks }
+      if (!fix.lines.includes(entry.line) && fix.lines.length < MAX_SHOWN) fix.lines.push(entry.line)
+      found.set(phaseId, fix)
     }
   }
-  return [...found].map(([phaseId, lines]) => ({ phaseId, lines }))
+  return [...found].map(([phaseId, fix]) => ({ phaseId, ...fix }))
 }

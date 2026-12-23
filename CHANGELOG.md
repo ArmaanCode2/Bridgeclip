@@ -68,6 +68,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Mai
 ### Fixed
 
 - **Render chapter** in Long-form renders only the shots that changed since the last render and joins them into it, frame by frame, so a small fix takes minutes instead of a whole render. If a part doesn’t fit exactly, the whole chapter is rendered as before.
+- A Long-form video whose step was stopped says **Stopped**, not “Needs approval”. A finished video’s page starts with the video, with its steps folded below it. **Images** finishes at once, without Claude, when the storyboard asks for no images. The token hints are measured numbers.
 - A Long-form step whose work was finished before it was cut short is done when you press **Continue**; it no longer stops with “The task ended without writing its log”.
 - Long-form narration: a stray sound or a hiss before the first word is cut, so a video starts with its first word. Numbers such as “seven hundred and fifty billion” now get the right time for each word, so captions and pictures land on them.
 - A narrator voice copied from a file is cut where the voice pauses, and BridgeClip says when a voice clip stops mid-word or has noise behind it, on **Voices**, on a style’s page and in **New video**.
