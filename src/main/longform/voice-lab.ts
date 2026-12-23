@@ -50,6 +50,8 @@ interface Draft extends VoiceLabDraft {
   sourceWav: string | null
   clipWav: string | null
   testWav: string | null
+  /** The voice from before another recording was opened: kept until this one has a clip (BUG-240). */
+  previous: Draft | null
 }
 
 let draft: Draft | null = null
@@ -172,25 +174,39 @@ function removeQuietly(file: string | null): void {
   try { rmSync(file, { force: true }) } catch { /* removed with the draft folder */ }
 }
 
+function removeDraftFiles(old: Draft | null): void {
+  if (!old) return
+  for (const file of [old.sourceWav, old.clipWav, old.testWav]) removeQuietly(file)
+  removeDraftFiles(old.previous)
+}
+
 /**
  * Makes a new draft in place of the one there is. That one stays until the new one has what `made` asks for:
  * a take that fails, or is stopped, must not cost the voice you had (BUG-240). Its folder is used on, since the
  * page may still be playing one of its files; every made file has a name of its own.
  */
-function replaceDraft(next: Omit<Draft, 'folder' | 'clip' | 'clipWav' | 'match' | 'heard' | 'test' | 'testWav' | 'cut' | 'source' | 'sourceWav' | 'notes'>,
+function replaceDraft(next: Omit<Draft, 'folder' | 'clip' | 'clipWav' | 'match' | 'heard' | 'test' | 'testWav' | 'cut' | 'source' | 'sourceWav' | 'notes' | 'previous'>,
   made: (mine: Draft) => boolean, work: (mine: Draft, signal: AbortSignal) => Promise<void>): (signal: AbortSignal) => Promise<void> {
   const before = draft
   const mine: Draft = {
     ...next, source: null, cut: null, clip: null, match: null, heard: null, test: null, notes: [],
-    folder: before?.folder ?? newDraftFolder(), sourceWav: null, clipWav: null, testWav: null
+    folder: before?.folder ?? newDraftFolder(), sourceWav: null, clipWav: null, testWav: null, previous: null
   }
   draft = mine
   return async (signal) => {
     try {
       await work(mine, signal)
     } finally {
-      if (made(mine)) for (const file of before ? [before.sourceWav, before.clipWav, before.testWav] : []) removeQuietly(file)
-      else if (draft === mine) draft = before
+      if (!made(mine)) {
+        if (draft === mine) draft = before
+      } else if (mine.clip || !before) removeDraftFiles(before)
+      else if (before.clip) mine.previous = before
+      else {
+        // Another recording after one that never became a clip.
+        mine.previous = before.previous
+        before.previous = null
+        removeDraftFiles(before)
+      }
     }
   }
 }
@@ -405,7 +421,9 @@ export function cutVoiceClip(raw: unknown): VoiceLabState {
     const moved = Math.abs(cut.start - start) > 0.05 || Math.abs(cut.end - end) > 0.05
     removeQuietly(current.clipWav)
     removeQuietly(current.testWav)
+    removeDraftFiles(current.previous)
     Object.assign(current, {
+      previous: null,
       clipWav: out, clip: { file: playable(out, folder), seconds }, cut: { start: Math.round(cut.start * 100) / 100, end: Math.round(cut.end * 100) / 100 },
       text: '', match: null, heard: null, test: null, testWav: null,
       notes: [
@@ -492,6 +510,16 @@ function discardDraft(): void {
 
 export function discardVoiceDraft(): VoiceLabState {
   if (busy || saving) throw new Error('Stop the voice lab first.')
+  // Start over on a recording without a clip: the voice from before is still there.
+  if (draft?.previous) {
+    const { previous } = draft
+    draft.previous = null
+    removeDraftFiles(draft)
+    draft = previous
+    error = null
+    changed()
+    return voiceLabState()
+  }
   discardDraft()
   return voiceLabState()
 }

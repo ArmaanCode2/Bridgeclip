@@ -934,27 +934,30 @@ test('a usage limit or a Stop on one video leaves the other one running', async 
 })
 
 test('past the plan’s limit a step waits; with extra usage allowed it goes on and says so (BUG-248)', async () => {
-  const t = await videos([READY_FOR_STORYBOARD, READY_FOR_STORYBOARD])
+  const t = await videos([READY_FOR_STORYBOARD, READY_FOR_STORYBOARD], {}, 1)
   try {
     const reset = Math.floor(Date.now() / 1000) + 3600
     fs.writeFileSync(path.join(t.bin, 'extra-video0'), String(reset))
-    t.app.startPhase(idOf(0), 'storyboard')
+    for (const n of [0, 1]) t.app.startPhase(idOf(n), 'storyboard')
     await until('the pause', () => t.status(0, 'storyboard') === 'paused')
     const paused = t.app.getVideo(idOf(0)).phases.find((phase) => phase.id === 'storyboard')
     assert.match(paused.reason, /paid extra usage, which is off/)
     assert.equal(t.project(0).phases.storyboard.session, sessionOf(0), 'Continue goes on in the same session')
     assert.ok(!t.events().some((event) => event.what === 'end'), 'BridgeClip ended it')
     // The others wait for the reset, as after any limit.
-    t.app.startPhase(idOf(1), 'storyboard')
-    t.app.continuePhase(idOf(0), 'storyboard')
-    await until('the second pause', () => t.started().length >= 2 && t.running().length === 0)
+    await settle()
+    assert.deepEqual(t.started(), ['video0 storyboard'])
+    assert.deepEqual(t.app.runnerSnapshot().queued.map((entry) => entry.planHeld), [true])
 
     assert.throws(() => t.app.updateLongformSettings({ extraUsage: 'yes' }), /Invalid setting/)
     assert.equal(t.app.updateLongformSettings({ extraUsage: true }).extraUsage, true)
-    const before = t.started().filter((run) => run === 'video0 storyboard').length
+    t.app.applyRunLimits() // as the page's save does
+    await until('the one that waited', () => t.started().includes('video1 storyboard'))
+    t.release(1)
+    await until('its end', () => ['done', 'waiting-approval'].includes(t.status(1, 'storyboard')))
     t.app.continuePhase(idOf(0), 'storyboard')
     await until('it to go on', () => t.app.runnerSnapshot().running.some((run) => run.videoId === idOf(0) && run.extraUsage))
-    assert.equal(t.started().filter((run) => run === 'video0 storyboard').length, before + 1)
+    assert.equal(t.started().filter((run) => run === 'video0 storyboard').length, 2)
     t.release(0)
     await until('the end', () => ['done', 'waiting-approval'].includes(t.status(0, 'storyboard')))
   } finally { await t.cleanup() }
@@ -1004,5 +1007,16 @@ test('Continue says what a step still needs, as Start does (BUG-270)', async () 
   try {
     assert.throws(() => t.app.continuePhase(idOf(0), 'storyboard'), /Storyboard needs Script.* finished first/)
     assert.deepEqual(t.app.runnerSnapshot().queued, [])
+  } finally { await t.cleanup() }
+})
+
+test('Continue waits its turn behind a step that waits for a limit to reset (BUG-270)', async () => {
+  const later = new Date(Date.now() + 3600_000).toISOString()
+  const t = await videos([{ ...READY_FOR_CHAPTERS, images: { status: 'paused', task: 'images', resumeAfter: later }, ch00: { status: 'interrupted', task: 'animate', startedAt: '2026-12-22T10:00:00.000Z' } }])
+  try {
+    await until('the wait to be set again', () => t.status(0, 'images') === 'paused')
+    t.app.continuePhase(idOf(0), 'ch00')
+    assert.equal(t.status(0, 'ch00'), 'queued')
+    assert.match(t.waits()['0 ch00'] ?? '', /Images/)
   } finally { await t.cleanup() }
 })

@@ -392,3 +392,10 @@ def test_a_first_word_whisper_never_recognised_is_not_cut_away(monkeypatch):
     ends = [(" She", 0.0, 0.3), (" met", 0.3, 0.6), (" Xochitl", 0.6, 0.9)]
     model = FakeModel(ends, ["she met", "she met"])
     assert voice_tools.take_extent(model, real_aligner(monkeypatch, model), sound((0.9, -12), (0.6, -60), (0.5, -12)), ["She", "met", "Xochitl."]) is None
+
+
+def test_a_percent_sign_is_part_of_the_spoken_number(monkeypatch):
+    # Whisper's words give "%" a piece of its own; "percent" is said during it.
+    pieces = [(" 96", 0.0, 0.6), ("%", 0.6, 1.1), (" of", 1.1, 1.3), (" it", 1.3, 1.6)]
+    times = real_aligner(monkeypatch, FakeModel(pieces)).words(sound((1.6, -12)), ["96%", "of", "it"])
+    assert abs(times[0][1] - 1.1) <= 0.01

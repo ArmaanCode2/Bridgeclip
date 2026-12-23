@@ -473,6 +473,7 @@ async function runClaude(name: string, folder: string, conversation: Conversatio
     let timedOut = false
     let pendingBreak = false
     let extraRefused = false
+    const ended = new AbortController()
     let extraNoted = false
     const seen = new Set<string>()
     const watchdog = setTimeout(() => {
@@ -493,6 +494,7 @@ async function runClaude(name: string, folder: string, conversation: Conversatio
               note('Your Claude plan’s limit is reached: this reply goes on with paid extra usage')
             } else {
               extraRefused = true
+              ended.abort()
               run.stop()
             }
           }
@@ -528,7 +530,7 @@ async function runClaude(name: string, folder: string, conversation: Conversatio
         }
       }
     })
-    const code = await runEnd(run, signal)
+    const code = await runEnd(run, AbortSignal.any([signal, ended.signal]))
     // agy run past the Bash(agy:*) rule (BUG-019): counted against the pacing limits and said in the chat.
     const outside = countUntrackedAgyRuns(turnStartedAt, null).length
     if (outside) note(`agy ran ${outside} time${outside === 1 ? '' : 's'} outside BridgeClip’s pacing while this reply ran; counted against your agy limits`)

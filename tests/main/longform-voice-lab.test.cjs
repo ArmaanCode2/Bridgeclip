@@ -3,7 +3,10 @@ const test = require('node:test')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
+const { spawnSync } = require('node:child_process')
 const { loadMain, tempDir, fakeElectron } = require('../zernio/support/load-main.cjs')
+
+const FFMPEG = spawnSync('ffmpeg', ['-version'], { windowsHide: true }).status === 0
 
 /** The voice lab with a pretend Qwen: `next` is what the next run does. */
 function lab(t) {
@@ -20,8 +23,10 @@ function lab(t) {
     for (const item of items) app.writeWav(item.out, Float32Array.from({ length: 24000 * 11 }, (_, i) => 0.3 * Math.sin(i * 0.06)), 24000)
     return { code: 0, stopped: false, stderr: '', json: [] }
   }
+  const { electron } = fakeElectron(dir)
+  electron.dialog = { showOpenDialog: async () => ({ canceled: false, filePaths: [path.join(dir, 'recording.wav')] }) }
   const app = loadMain("export * from './src/main/longform/voice-lab'; export { writeWav } from './src/main/longform/voice/audio'", {
-    electron: fakeElectron(dir).electron,
+    electron,
     './settings': { loadLongformSettings: () => ({ storageFolder: storage, qwen: { designModel: 'Design', baseModel: 'Base' } }) },
     './qwen': { checkQwen: () => ({ ok: true, python: 'python', dir }) },
     './voice/task': { modelFolder: () => dir },
@@ -35,7 +40,7 @@ function lab(t) {
     return app.voiceLabState()
   }
   const design = (seed) => app.designVoice({ description: 'A calm, warm narrator.', text: 'These are the words to say.', seed })
-  return { app, next, done, design }
+  return { app, dir, next, done, design }
 }
 
 test('a new take that fails or is stopped leaves the voice you had (BUG-240)', async (t) => {
@@ -77,4 +82,26 @@ test('the words you corrected stay with the clip once it was tested (BUG-241)', 
   assert.equal(tested.draft.text, 'These are the fixed words.')
   assert.equal(tested.draft.test.text, 'These are the fixed words.')
   assert.equal(tested.draft.said, 'These are the words to say.', 'another take says what it was asked to say')
+})
+
+test('another recording keeps the voice from before until it has a clip of its own (BUG-240)', { skip: !FFMPEG && 'needs FFmpeg' }, async (t) => {
+  const { app, dir, done } = lab(t)
+  app.writeWav(path.join(dir, 'recording.wav'), Float32Array.from({ length: 24000 * 14 }, (_, i) => 0.3 * Math.sin(i * 0.05)), 24000)
+  const open = async () => { await app.openVoiceFile(); const state = await done(); assert.equal(state.error, null); return state }
+  const cut = async () => { app.cutVoiceClip({ start: 1, end: 12 }); const state = await done(); assert.equal(state.error, null); return state.draft.clip.file }
+  await open()
+  const first = await cut()
+  assert.ok(fs.existsSync(first))
+
+  assert.equal((await open()).draft.clip, null)
+  await open()
+  assert.ok(fs.existsSync(first), 'also after a second recording')
+  assert.equal(app.discardVoiceDraft().draft.clip.file, first, 'Start over gives it back')
+  assert.ok(fs.existsSync(first))
+
+  await open()
+  const second = await cut()
+  assert.notEqual(second, first)
+  assert.equal(fs.existsSync(first), false, 'the new clip took its place')
+  assert.equal(app.discardVoiceDraft().draft, null)
 })

@@ -190,6 +190,7 @@ export async function runClaudeTask(context: TaskContext): Promise<TaskOutcome> 
     let refused: { resetsAt?: number } | null = null
     // It would go on with paid extra usage, which the person hasn't allowed: ended by BridgeClip.
     let extraRefused = false
+    const ended = new AbortController()
     let sawAssistant = false
     let resultError: string | null = null
     let stderr = ''
@@ -207,6 +208,7 @@ export async function runClaudeTask(context: TaskContext): Promise<TaskOutcome> 
         refused = plan.refused || !allowed ? { resetsAt: plan.resetsAt } : null
         if (!allowed) {
           extraRefused = true
+          ended.abort()
           run.stop()
         } else if (plan.extra) context.onExtraUsage?.()
       }
@@ -235,7 +237,7 @@ export async function runClaudeTask(context: TaskContext): Promise<TaskOutcome> 
       }
     })
     const linesDone = lines ? once(lines, 'close').catch(() => undefined) : Promise.resolve()
-    const code = await runEnd(run, context.signal)
+    const code = await runEnd(run, AbortSignal.any([context.signal, ended.signal]))
     // The last line may still be in the reader; a spawn failure, or a program left behind, may never close it.
     await Promise.race([linesDone, new Promise((resolve) => setTimeout(resolve, 2000))])
     lines?.close()

@@ -363,16 +363,26 @@ function queueReady(video: VideoEntry, by: QueueEntry['by'], firstOnly = false):
 let claudeAtOnce: number = CLAUDE_AT_ONCE.default
 const NUMBERS = ['no', 'one', 'two', 'three', 'four', 'five']
 
+/** Paid extra usage is allowed, as last read. */
+let extraUsage = false
+
 function readRunLimits(): void {
   const settings = loadLongformSettings()
+  extraUsage = settings.extraUsage
   claudeAtOnce = settings.claudeAtOnce
   setEasyOnPc(settings.easyOnPc)
 }
 
 /** Reads the settings again. A lower number stops nothing that runs; a higher one starts what was waiting. */
 export function applyRunLimits(): void {
+  const before = extraUsage
   try { readRunLimits() } catch { return /* a damaged settings file: the last choices stand */ }
   if (!started) return
+  // Allowed from now on: what waits for the plan's reset goes on, one step first (BUG-248).
+  if (extraUsage && !before && planHold) {
+    holdForPlan(false)
+    trying = { first: null, run: null }
+  }
   changed()
   pump()
 }
@@ -1606,7 +1616,9 @@ export function startPhase(id: unknown, phaseId: unknown): VideoDetail {
  */
 function assertNeedsMet(video: VideoEntry, project: ProjectFile, def: PhaseDef): void {
   const { defs, views, inputs } = videoPhases(video, project, liveFor(video.id))
-  const unfinished = missingNeeds(project, def, defs, inputs).filter((label) => !views.some((view) => view.label === label && LIVE_STATUSES.includes(view.status)))
+  // One that waits for a limit's reset goes on by itself, as the queue knows too.
+  const onItsWay = (view: PhaseView): boolean => LIVE_STATUSES.includes(view.status) || (view.status === 'paused' && timers.has(keyOf(video.id, view.id)))
+  const unfinished = missingNeeds(project, def, defs, inputs).filter((label) => !views.some((view) => view.label === label && onItsWay(view)))
   if (unfinished.length) throw new Error(`${def.label} needs ${unfinished.join(', ')} finished first.`)
 }
 

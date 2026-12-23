@@ -65,7 +65,8 @@ import json, math, os, struct, sys, wave
 job = json.load(open(sys.argv[sys.argv.index('--jobs') + 1], encoding='utf-8'))
 for item in job['items']:
     rate = 24000
-    samples = [0] * int(rate * .3) + [int(9000 * math.sin(i * .06)) for i in range(int(rate * 1.5))] + [0] * int(rate * .3)
+    stray = [int(9000 * math.sin(i * .06)) for i in range(int(rate * .2))] + [0] * rate if os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'stray.txt')) else []
+    samples = stray + [0] * int(rate * .3) + [int(9000 * math.sin(i * .06)) for i in range(int(rate * 1.5))] + [0] * int(rate * .3)
     with wave.open(item['out'], 'wb') as out:
         out.setnchannels(1); out.setsampwidth(2); out.setframerate(rate)
         out.writeframes(struct.pack('<%dh' % len(samples), *samples))
@@ -82,9 +83,10 @@ if kind == 'probe':
     print(json.dumps({'ok': True}))
 elif kind == 'check':
     bad = open(os.path.join(here, 'bad.txt')).read().split()
-    print(json.dumps({'match': .5 if os.path.basename(sys.argv[2]) in bad else 1.0, 'heard': 'x', 'speech': [.3, 1.8]}))
+    print(json.dumps({'match': .5 if os.path.basename(sys.argv[2]) in bad else 1.0, 'heard': 'x', 'speech': [1.5, 3.0] if os.path.exists(os.path.join(here, 'stray.txt')) else [.3, 1.8]}))
 elif kind == 'extent':
     takes = json.load(open(sys.argv[2], encoding='utf-8'))
+    json.dump([t['words'] for t in takes], open(os.path.join(here, 'extent.json'), 'w', encoding='utf-8'))
     print(json.dumps({'takes': [{'id': t['id'], 'start': .3, 'end': 1.8} for t in takes]}))
 elif kind == 'align':
     words = []
@@ -138,7 +140,8 @@ function voiceVideo(t) {
     return { outcome, spoken: fs.existsSync(spoken) ? fs.readFileSync(spoken, 'utf8').trim().split(/\s+/) : [],
       manifest: JSON.parse(fs.readFileSync(path.join(video, 'audio', 'narration', 'manifest.json'), 'utf8')) }
   }
-  return { run, bad, video }
+  const tools = path.join(resources, 'engine', 'longform')
+  return { run, bad, video, qwen, tools }
 }
 
 test('Redo speaks only the failed paragraph again; Continue after a stop goes on with the count', {
@@ -181,4 +184,21 @@ test('Voice waits while a [NEEDS SOURCE] mark is left, and says where (BUG-244)'
   assert.equal(waiting.outcome.status, 'blocked')
   assert.match(waiting.outcome.reason, /NEEDS SOURCE\] in p02/)
   assert.deepEqual(waiting.spoken, [])
+})
+
+test('a stray sound before the words is no pause, and the cut check gets the words with their commas (BUG-259, BUG-260)', {
+  skip: !(fs.existsSync(PYTHON) && fs.existsSync(FFMPEG)) && 'needs the engine Python and FFmpeg', timeout: 120_000
+}, async (t) => {
+  const { run, bad, video, qwen, tools } = voiceVideo(t)
+  bad([])
+  for (const folder of [qwen, tools]) fs.writeFileSync(path.join(folder, 'stray.txt'), '')
+  const script = path.join(video, 'script', 'script.md')
+  fs.writeFileSync(script, fs.readFileSync(script, 'utf8').replace('This line is fine.', 'Today, this line fell 96%.'))
+  const result = await run()
+  assert.equal(result.outcome.status, 'done', result.outcome.reason)
+  assert.deepEqual(result.spoken, ['p01-s7.wav', 'p02-s7.wav'], 'the first take of each is good')
+  assert.ok(result.manifest.entries.p01.takes[0].longestPause < 0.5, `${result.manifest.entries.p01.takes[0].longestPause}`)
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(tools, 'extent.json'), 'utf8'))[0], ['Today,', 'this', 'line', 'fell', '96%.'])
+  const words = JSON.parse(fs.readFileSync(path.join(video, 'audio', 'words.json'), 'utf8'))
+  assert.deepEqual(words.slice(0, 5).map((word) => word.w), ['Today', 'this', 'line', 'fell', '96%'])
 })

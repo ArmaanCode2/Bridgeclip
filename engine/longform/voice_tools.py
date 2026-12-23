@@ -580,7 +580,8 @@ class Aligner:
             if piece["word"].startswith(" ") or not out:
                 out.append([float(piece["start"]), end, end])
                 unbroken = text.isalpha() or not any(letter.isalnum() for letter in text)
-            elif any(letter.isalnum() for letter in text):
+            elif "%" in text or any(letter.isalnum() for letter in text):
+                # "%" is a piece of its own, and spoken: without it "96%" ended before "percent".
                 out[-1][1] = max(out[-1][1], end)
                 unbroken = unbroken and text.isalpha()
                 if unbroken:
