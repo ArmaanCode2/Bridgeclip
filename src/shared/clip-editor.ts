@@ -330,6 +330,20 @@ export function trimRange(ranges: EditorRange[], index: number, edge: 0 | 1, tim
   next[index][edge] = Math.max(lo, Math.min(hi, Math.round(time)))
   return next
 }
+/**
+ * I and O: the clip starts, or ends, at the playhead (BUG-285). Cuts wholly on the far side go, and the one
+ * that holds the playhead is trimmed; a cut keeps at least 0.1 s, so one that would be left with less goes
+ * too. Outside the clip it is extended. Where nothing would be left, nothing changes.
+ */
+export function trimOuter(ranges: EditorRange[], edge: 'in' | 'out', time: number, duration: number): EditorRange[] {
+  const t = Math.round(time)
+  const kept = ranges.filter(([a, b]) => edge === 'in' ? b - t >= 100 : t - a >= 100)
+  if (!kept.length) return ranges
+  const index = edge === 'in' ? 0 : kept.length - 1, [a, b] = kept[index]
+  // In a gap between two cuts the removed footage stays removed.
+  const extend = kept.length === ranges.length && (edge === 'in' ? t < a : t > b)
+  return extend || (t > a && t < b) ? trimRange(kept, index, edge === 'in' ? 0 : 1, t, duration) : kept
+}
 export function defaultCrop(width: number, height: number, aspect: number, cx = .5, cy = .5, zoom = 1): Crop {
   const w = Math.min(1, height * aspect / width) / zoom, h = Math.min(1, width / aspect / height) / zoom
   return [Math.max(0, Math.min(1 - w, cx - w / 2)), Math.max(0, Math.min(1 - h, cy - h / 2)), w, h]

@@ -946,3 +946,19 @@ test('a clip keeps up to 240 layouts, and says from when on its framing stops (B
   c.scenes.pop(); c.framed_until_ms = -1
   assert.ok(!('framed_until_ms' in schema.parseEditorProject(p).candidates[0]))
 })
+
+test('I and O drop the cuts on the far side and trim the one at the playhead (BUG-285)', () => {
+  const cuts = [[10000, 15000], [18000, 20000]]
+  assert.deepEqual(schema.trimOuter(cuts, 'in', 19000, 60000), [[19000, 20000]])
+  assert.deepEqual(schema.trimOuter(cuts, 'out', 12000, 60000), [[10000, 12000]])
+  assert.deepEqual(schema.trimOuter(cuts, 'in', 12000, 60000), [[12000, 15000], [18000, 20000]])
+  // Between two cuts the removed footage stays removed; a rest of under 0.1 s goes.
+  assert.deepEqual(schema.trimOuter(cuts, 'in', 16000, 60000), [[18000, 20000]])
+  assert.deepEqual(schema.trimOuter(cuts, 'out', 16000, 60000), [[10000, 15000]])
+  assert.deepEqual(schema.trimOuter(cuts, 'in', 14950, 60000), [[18000, 20000]])
+  // Outside the clip it is extended, as before; where nothing would be left, nothing changes.
+  assert.deepEqual(schema.trimOuter(cuts, 'in', 5000, 60000), [[5000, 15000], [18000, 20000]])
+  assert.deepEqual(schema.trimOuter(cuts, 'out', 90000, 60000), [[10000, 15000], [18000, 60000]])
+  for (const [edge, t] of [['in', 20000], ['in', 30000], ['out', 10000], ['out', 0]]) assert.deepEqual(schema.trimOuter(cuts, edge, t, 60000), cuts)
+  assert.deepEqual(cuts, [[10000, 15000], [18000, 20000]])
+})

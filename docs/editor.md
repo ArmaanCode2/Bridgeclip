@@ -18,7 +18,7 @@ Review every candidate’s **Jev** questions, probabilities, thresholds and crit
 
 ## Playback and shortcuts
 
-Watch the source beside the output framing. Drag trim handles or enter timecodes, split at the playhead and remove unwanted sections. **Play cuts only** previews the retained sequence; turn it off to inspect surrounding context. The **Transcript** tab follows the active caption during playback; pause to browse freely. Creating a new layout pauses and selects it for editing. Space plays/pauses after dragging frames, selecting a layout marker or adjusting a framing slider; holding Space toggles only once.
+Watch the source beside the output framing. Drag trim handles or enter timecodes, split at the playhead and remove unwanted sections. **I** and **O** make the clip start or end at the playhead: cuts wholly before or after it go, and the one that holds it is trimmed. **Play cuts only** previews the retained sequence; turn it off to inspect surrounding context. The **Transcript** tab follows the active caption during playback; pause to browse freely. Creating a new layout pauses and selects it for editing. Space plays/pauses after dragging frames, selecting a layout marker or adjusting a framing slider; holding Space toggles only once.
 
 **Review speed** beside the playback controls offers 1×, 1.5×, 2× and 3× preview playback, relative to the clip’s export speed. Press **1**, **2** or **3** to switch directly to 1×, 2× or 3× while reviewing; shortcuts leave typing in fields alone. It stays selected while switching candidates and does not change saved edits or exports. I/O sets the outer trim, S splits, and arrow keys step 1/2/3 source frames at 1×/2×/3× review speed (1.5× rounds to two frames).
 

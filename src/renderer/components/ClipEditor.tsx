@@ -9,7 +9,7 @@ import { Archive, Check, ChevronLeft, ChevronRight, ChevronDown, Download, Film,
 import { getApi } from '../lib/ipc'
 import { useSettingsStore } from '../store/use-settings-store'
 import { cn, errorMessage, formatTimecode, localFileUrl, parseTimecode } from '../lib/utils'
-import { CAPTION_TEXT_MAX, EDITOR_REVISION_CONFLICT, MAX_SCENES, cameraMarkers, snapFrame, stepFrame, candidateEdit, canAnimateScene, copySplitCrop, defaultCrop, editDuration, editSignature, editorProgress, framingAt, normalizeSceneTransitions, refineEdit, resizeCrop, retimeScene, sceneAt, trimRange, type CandidateEdit, type Crop, type CropCorner, type EditorCandidate, type EditorQuestion, type EditorRange, type EditorScene, type EditorSession } from '../../shared/clip-editor'
+import { CAPTION_TEXT_MAX, EDITOR_REVISION_CONFLICT, MAX_SCENES, cameraMarkers, snapFrame, stepFrame, candidateEdit, canAnimateScene, copySplitCrop, defaultCrop, editDuration, editSignature, editorProgress, framingAt, normalizeSceneTransitions, refineEdit, resizeCrop, retimeScene, sceneAt, trimOuter, trimRange, type CandidateEdit, type Crop, type CropCorner, type EditorCandidate, type EditorQuestion, type EditorRange, type EditorScene, type EditorSession } from '../../shared/clip-editor'
 import { CameraChanges, CameraScanButton } from './CameraChanges'
 import { ActionMenu } from './ui/ActionMenu'
 import { Button } from './ui/Button'
@@ -250,7 +250,8 @@ export function ClipEditor({ outputDir, leading, onExports }: { outputDir: strin
   }
   const trim = (edge: 'in' | 'out', t: number): void => {
     if (!candidate) return
-    change({ ranges: trimRange(candidate.ranges, edge === 'in' ? 0 : candidate.ranges.length - 1, edge === 'in' ? 0 : 1, t, session!.project.duration_ms) })
+    const ranges = trimOuter(candidate.ranges, edge, t, session!.project.duration_ms)
+    if (!sameRanges(ranges, candidate.ranges)) change({ ranges })
   }
   const split = (): void => {
     if (!candidate) return
