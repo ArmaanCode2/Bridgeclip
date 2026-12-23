@@ -17,6 +17,7 @@ import { PhaseRow, isStyleReady } from './PhaseRow'
 import { YouTubeSwitch } from './YouTubeSwitch'
 import { CaptionsSwitch } from './CaptionsSwitch'
 import { FinishedVideo } from './FinishedVideo'
+import { OldSteps } from './OldSteps'
 import { DisclosureButton } from './final-shared'
 import { shortDate } from './format'
 import { useVideosStore } from './use-videos-store'
@@ -80,7 +81,7 @@ export function VideoDetailView({ videoId, onOpenStyle }: { videoId: string; onO
   const anyBusy = detail.phases.some((phase) => BUSY.includes(phase.status))
   const styleReady = isStyleReady(detail)
   // The one primary button goes to the first phase that is waiting on you.
-  const nextId = detail.phases.find((phase) => phase.status === 'waiting-approval' || phase.status === 'ready')?.id ?? null
+  const nextId = detail.phases.find((phase) => phase.status === 'waiting-approval' || (phase.status === 'ready' && phase.oldInputs.length === 0))?.id ?? null
 
   const switchMode = async (): Promise<void> => {
     setModeBusy(true)
@@ -167,6 +168,8 @@ export function VideoDetailView({ videoId, onOpenStyle }: { videoId: string; onO
             )}
           </div>
         </Panel>
+
+        <OldSteps video={detail} />
 
         <section aria-label="Phases">
           <PhaseList finished={finished} done={detail.phasesDone} total={detail.phasesTotal}>

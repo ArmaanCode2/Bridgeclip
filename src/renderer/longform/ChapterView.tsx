@@ -18,6 +18,7 @@ import { ReviewPanel } from './ReviewPanel'
 import { fileSize, phaseSignature } from './content-shared'
 import { Disclosure, Fact, SheetGrid, VideoPlayer, useVideoDetail } from './final-shared'
 import { clockWithDate, phaseName } from './format'
+import { heldHint } from './old-steps'
 import { PHASE_STATUS } from './PhaseRow'
 import { stamp, useVideoData } from './look-shared'
 import { useVideosStore } from './use-videos-store'
@@ -143,6 +144,7 @@ export function ChapterView({ videoId, chapter }: { videoId: string; chapter: st
   // A chapter that never ran starts; one that ran is redone.
   const fresh = phase?.status === 'ready' || phase?.status === 'locked'
   const locked = phase?.status === 'locked'
+  const heldBy = detail && phase ? heldHint(detail, phase) : null
   const header = (
     <PageHeader
       leading={back}
@@ -152,8 +154,8 @@ export function ChapterView({ videoId, chapter }: { videoId: string; chapter: st
       actions={
         <Button
           icon={fresh ? <Play className="h-3.5 w-3.5" /> : <RotateCcw className="h-3.5 w-3.5" />}
-          disabled={!phase || live || locked || running !== null}
-          tooltip={live ? 'Wait for this chapter to stop first' : locked && phase ? `This chapter needs ${phase.needs.join(', ')} first` : undefined}
+          disabled={!phase || live || locked || heldBy !== null || running !== null}
+          tooltip={live ? 'Wait for this chapter to stop first' : locked && phase ? `This chapter needs ${phase.needs.join(', ')} first` : heldBy ?? undefined}
           onClick={() => setRunning(fresh ? 'start' : 'redo')}
         >
           {fresh ? 'Start chapter' : 'Redo chapter'}

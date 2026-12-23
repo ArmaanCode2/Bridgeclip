@@ -2,7 +2,7 @@ import { randomUUID } from 'crypto'
 import { copyFileSync, lstatSync, mkdirSync, rmSync } from 'fs'
 import { join } from 'path'
 import { readJson, writeJsonAtomic } from './json-file'
-import { redoMarks } from './phases'
+import { markOutOfDate, redoMarks } from './phases'
 import { logRestarted } from './activity'
 import { voiceChanging, whileVoiceChanges } from './qwen-turn'
 import { getVideo, isVideoBusy } from './runner'
@@ -138,7 +138,7 @@ export async function setVideoVoice(id: unknown, voiceName: unknown): Promise<Vi
         const defs = videoPhases(video, project, new Map()).defs
         restarted = redoMarks(project, defs, 'voice')
         labels = new Map(defs.map((def) => [def.id, def.label]))
-        saved.outOfDate = true
+        markOutOfDate(saved)
       }
       after = structuredClone({ voice: project.voice, phases: project.phases, approvals: project.approvals, tasks: project.tasks })
     })

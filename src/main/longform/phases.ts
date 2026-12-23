@@ -67,6 +67,11 @@ export interface PhaseState {
   redoPending?: 'run' | 'render'
   /** Images is being made again: until it is done, the pictures its manifest calls done are the old ones. */
   remaking?: boolean
+  /**
+   * Something it was made from changed since, and the person chose “Keep as it is” (BUG-201). What changed is still
+   * remembered (inputsChanged, styleRedo), so a later redo makes everything again.
+   */
+  kept?: boolean
 }
 
 /** The shortest wait before an automatic continue (BUG-090), as agy's own retry wait. */
@@ -319,10 +324,49 @@ export function missingNeeds(project: ProjectFile, def: PhaseDef, defs: PhaseDef
     .map((need) => need.label)
   if (def.chapter) {
     const images = defs.find((entry) => entry.id === 'images')!
+    const saved = project.phases.images
+    // Finished for an earlier storyboard: a picture the new one asks for may not exist.
+    const complete = isSatisfied(project, images) && !saved?.outOfDate && !saved?.kept
     // Being made again: the pictures there are the old ones, however complete they look.
-    if (!isSatisfied(project, images) && (project.phases.images?.remaking === true || !inputs.chapterAssetsReady(def.chapter))) missing.push('Images')
+    if (!complete && (saved?.remaking === true || !inputs.chapterAssetsReady(def.chapter))) missing.push('Images')
   }
   return missing
+}
+
+/** Its work was made from something that changed since, and it was neither made again nor kept (BUG-201). */
+function isOld(saved: PhaseState | undefined): boolean {
+  if (!saved) return false
+  if (saved.outOfDate) return true
+  // Apply style marks a step that isn't finished only this way.
+  return saved.status !== 'done' && (saved.styleRedo === true || saved.inputsChanged === true || saved.remaking === true)
+}
+
+/**
+ * The earlier steps, direct or further up, whose work is out of date (BUG-201). While there are any, `def` doesn't
+ * start: it would use the old work and then look current. The person redoes them, or keeps them as they are. Apart
+ * from isSatisfied, which also decides what is locked and what can be approved.
+ */
+export function oldInputs(project: ProjectFile, defs: PhaseDef[], def: PhaseDef): PhaseDef[] {
+  return defs.filter((up) => up.id !== def.id && !up.placeholder && !(up.id === 'style' && !project.newStyle)
+    && isOld(project.phases[up.id]) && downstreamOf(defs, up.id).includes(def.id))
+}
+
+/** Its work no longer matches what it was made from. */
+export function markOutOfDate(saved: PhaseState): void {
+  saved.outOfDate = true
+  delete saved.kept
+}
+
+/**
+ * “Keep as it is” (BUG-201): what comes after may use the step's work although something it was made from changed.
+ * For a step with an approval it is the approval too, or what comes after would still wait for one.
+ */
+export function keepAsItIs(project: ProjectFile, def: PhaseDef, at: string): void {
+  const saved = project.phases[def.id]
+  if (!saved) return
+  saved.outOfDate = false
+  saved.kept = true
+  if (def.approval && project.approvals[def.approval] === null) project.approvals[def.approval] = { at, by: 'user', note: '' }
 }
 
 /** The status from project.json alone, before the runner's queued and running are laid over it. */
@@ -391,6 +435,8 @@ export function phaseViews(
       approval: def.approval,
       approved: def.approval ? project.approvals[def.approval] !== null : false,
       outOfDate: saved?.outOfDate === true,
+      kept: saved?.kept === true,
+      oldInputs: status === 'skipped' ? [] : oldInputs(project, defs, def).filter((up) => !missing.includes(up.label)).map((up) => up.id),
       tasks: def.tasks,
       choices,
       slot: def.slot,
@@ -432,6 +478,8 @@ export function videoStatus(views: PhaseView[]): VideoStatus {
   if (has('interrupted')) return 'stopped'
   if (has('paused')) return 'paused'
   if (views.find((view) => view.id === 'ending')?.status === 'done') return 'done'
+  // What is next waits for the person: redo the old step, or keep it.
+  if (views.some((view) => view.status === 'ready' && view.oldInputs.length > 0)) return 'held'
   return 'idle'
 }
 
@@ -464,7 +512,7 @@ export function markRedo(project: ProjectFile, defs: PhaseDef[], phaseId: string
   for (const id of downstreamOf(defs, phaseId)) {
     const saved = project.phases[id]
     if (saved?.status !== 'done') continue
-    saved.outOfDate = true
+    markOutOfDate(saved)
     const approval = defs.find((def) => def.id === id)?.approval
     if (approval) project.approvals[approval] = null
   }
@@ -509,7 +557,7 @@ function restartPartWay(project: ProjectFile, defs: PhaseDef[], id: string, reas
   const saved = project.phases[id]
   if (!saved || (saved.status !== 'paused' && saved.status !== 'interrupted' && saved.status !== 'blocked')) return false
   Object.assign(saved, { status: 'interrupted', outOfDate: true, startedAt: null, finishedAt: null, task: null, session: null, rounds: 0, resumeAfter: null, reason, rendered: false })
-  for (const key of ['scan', 'restoredRender', 'renderPending', 'fixRun', 'noRenderRuns', 'earlyPauses', 'blindRetries', 'redoPending'] as const) delete saved[key]
+  for (const key of ['scan', 'restoredRender', 'renderPending', 'fixRun', 'noRenderRuns', 'earlyPauses', 'blindRetries', 'redoPending', 'kept'] as const) delete saved[key]
   // Its task rows start again too, so nothing reads the old run's paused or blocked task as current.
   const def = defs.find((entry) => entry.id === id)
   for (const task of def?.tasks ?? []) {
@@ -529,7 +577,7 @@ function restartPartWay(project: ProjectFile, defs: PhaseDef[], id: string, reas
 export function reviewForNewMusic(project: ProjectFile, defs: PhaseDef[]): void {
   const review = project.phases.review
   if (!review) return
-  if (review.status === 'done') review.outOfDate = true
+  if (review.status === 'done') markOutOfDate(review)
   else if (!restartPartWay(project, defs, 'review', 'You picked other music, so Review starts again from the beginning. Start it when you’re ready.')) return
   review.inputsChanged = true
   project.approvals.final = null

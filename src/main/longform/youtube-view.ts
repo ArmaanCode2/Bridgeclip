@@ -4,7 +4,7 @@ import { authorizeImage } from '../security'
 import { readTextFile } from './research'
 import { getVideo, isVideoBusy } from './runner'
 import { findVideo, readProject, updateProject } from './videos'
-import { formatOf } from './phases'
+import { formatOf, markOutOfDate } from './phases'
 import type { SheetImage, YouTubeView } from '../../shared/longform-final'
 import type { VideoDetail } from '../../shared/longform-videos'
 
@@ -237,7 +237,7 @@ export async function setYoutube(id: unknown, enabled: unknown): Promise<VideoDe
     if (project.youtube.enabled === enabled) return
     project.youtube.enabled = enabled
     const saved = project.phases.ending
-    if (saved?.status === 'done') saved.outOfDate = true
+    if (saved?.status === 'done') markOutOfDate(saved)
   })
   return getVideo(video.id)
 }

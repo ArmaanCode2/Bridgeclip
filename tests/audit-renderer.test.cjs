@@ -382,7 +382,7 @@ test('an automation account that needs reconnecting or was disconnected can be r
 function phaseRow(status, fields = {}, waits = undefined, others = []) {
   const phase = {
     id: 'storyboard', kind: 'storyboard', label: 'Storyboard', chapter: null, status, needs: [], approval: 'storyboard', approved: false,
-    outOfDate: false, tasks: ['storyboard'], choices: {}, slot: 'claude', startedAt: '2026-11-21T10:00:00.000Z', finishedAt: null, tokens: null,
+    outOfDate: false, kept: false, oldInputs: [], tasks: ['storyboard'], choices: {}, slot: 'claude', startedAt: '2026-11-21T10:00:00.000Z', finishedAt: null, tokens: null,
     reason: null, resumeAfter: null, canContinue: true, canKeep: false, note: null, renderPending: false, fixRun: false, fixes: [], costHint: '', progress: null,
     ...fields
   }
@@ -411,6 +411,27 @@ test('a step stopped by another step offers that step’s Redo, and asks before 
   } finally { delete window.bridgeclip.longform }
   assert.equal(calls.length, before, 'one click never starts it: it clears approvals')
   assert.ok(!phaseRow('blocked').html.includes('The fix is in'))
+})
+
+test('an out-of-date step offers Keep as it is, and holds the steps made from it (BUG-201)', () => {
+  const voice = { id: 'voice', kind: 'voice', label: 'Voice', status: 'done', outOfDate: true }
+  const disabled = (row, label) => {
+    const button = [...row.html.matchAll(/<button[^>]*>(?:(?!<\/button>).)*<\/button>/g)].map((match) => match[0]).find((entry) => new RegExp(`>${label}<`).test(entry))
+    assert.ok(button, `${label} is shown`)
+    return /\sdisabled=""/.test(button.match(/<button[^>]*>/)[0])
+  }
+  const next = phaseRow('ready', { id: 'sound', kind: 'sound', label: 'Sound', approval: null, oldInputs: ['voice'] }, undefined, [voice])
+  assert.match(next.html, /Waits: Voice is out of date\. Redo it first, or choose Keep as it is\./)
+  assert.ok(disabled(next, 'Start'))
+  assert.ok(disabled(phaseRow('interrupted', { oldInputs: ['voice'] }, undefined, [voice]), 'Continue'))
+  // Being made again now: it is only waited for.
+  assert.ok(!disabled(phaseRow('ready', { oldInputs: ['voice'] }, undefined, [{ ...voice, status: 'running' }]), 'Start'))
+  assert.ok(!disabled(phaseRow('ready', {}, undefined, [voice]), 'Start'))
+  const old = phaseRow('done', { id: 'voice', kind: 'voice', label: 'Voice', approval: null, outOfDate: true })
+  assert.ok(old.has('Keep as it is'))
+  assert.ok(!phaseRow('done').has('Keep as it is'))
+  // The final video is made again, never kept.
+  assert.ok(!phaseRow('done', { id: 'review', kind: 'review', label: 'Review', approval: 'final', outOfDate: true }).has('Keep as it is'))
 })
 
 test('a blocked, interrupted or paused phase can be started over, not only continued (BUG-021)', () => {
@@ -1122,7 +1143,7 @@ test('the agy card after Log out shows the outcome and offers Sign in (BUG-103, 
 // BUG-105: a one-go video that expects the person's own report holds Research back; the row says why.
 test('the Research row says what a held one-go video is waiting for (BUG-105)', () => {
   const research = { id: 'research', kind: 'research', label: 'Research', chapter: null, status: 'ready', needs: [], approval: 'sources', approved: false,
-    outOfDate: false, tasks: ['research'], choices: {}, slot: 'claude', startedAt: null, finishedAt: null, tokens: null,
+    outOfDate: false, kept: false, oldInputs: [], tasks: ['research'], choices: {}, slot: 'claude', startedAt: null, finishedAt: null, tokens: null,
     reason: null, resumeAfter: null, canContinue: false, canKeep: false, note: null, renderPending: false, fixRun: false, costHint: '', progress: null }
   const row = (reportWait, phase = research) => render(React.createElement(PhaseRow, {
     video: { id: 'video-1', title: 'Test', style: 'default', newStyle: false, autonomous: false, youtube: false, models: {}, phases: [phase], accounts: {}, reportWait },

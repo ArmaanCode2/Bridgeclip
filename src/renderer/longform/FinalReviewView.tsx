@@ -16,6 +16,8 @@ import { Skeleton } from '../components/ui/Skeleton'
 import { fileSize, phaseSignature } from './content-shared'
 import { Disclosure, Fact, SheetGrid, VideoPlayer, useVideoDetail } from './final-shared'
 import { phaseName } from './format'
+import { heldHint } from './old-steps'
+import { OldSteps } from './OldSteps'
 import { useVideoData } from './look-shared'
 import { approveBlock, redoHint } from './PhaseRow'
 import { useVideosStore } from './use-videos-store'
@@ -81,7 +83,9 @@ export function FinalReviewView({ videoId }: { videoId: string }): React.JSX.Ele
   const final = data.final
   // A redo since Review ran means this final video doesn't hold the change, so it can't be approved (BUG-024).
   const stale = phase !== null && !LIVE.includes(phase.status) ? approveBlock(phase) : null
-  const waiting = phase?.status === 'waiting-approval' && phase.approval === 'final' && stale === null
+  // Old chapters or sound would go into the new final video as they are (BUG-201).
+  const heldBy = detail && phase ? heldHint(detail, phase) : null
+  const waiting = phase?.status === 'waiting-approval' && phase.approval === 'final' && stale === null && heldBy === null
   const approved = data.approved || phase?.approved === true
   const found = data.blocking.length > 0 || data.needsYourCall.length > 0
 
@@ -168,10 +172,11 @@ export function FinalReviewView({ videoId }: { videoId: string }): React.JSX.Ele
             <ul className="list-disc space-y-0.5 pl-4">{data.problems.map((problem) => <li key={problem}>{problem}</li>)}</ul>
           </Callout>
         )}
+        {detail && phase && phase.oldInputs.length > 0 && <OldSteps video={detail} />}
         {stale && (
           <Callout tone="warning" title="This final video is out of date"
-            action={<Button size="sm" icon={<RotateCcw className="h-3.5 w-3.5" />} loading={rerunning} disabled={rerunning || anyLive}
-              tooltip={anyLive ? 'Wait for the running phases of this video to finish' : undefined} onClick={() => void rerunReview()}>Run review again</Button>}>
+            action={<Button size="sm" icon={<RotateCcw className="h-3.5 w-3.5" />} loading={rerunning} disabled={rerunning || anyLive || heldBy !== null}
+              tooltip={anyLive ? 'Wait for the running phases of this video to finish' : heldBy ?? undefined} onClick={() => void rerunReview()}>Run review again</Button>}>
             Something it was made from was redone after Review ran, so this video doesn&apos;t include that change. Run Review again to make a new final video, then approve that one.
             {rerunError && <span role="alert" className="mt-1 block text-danger" data-selectable>{rerunError}</span>}
           </Callout>

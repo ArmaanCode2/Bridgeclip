@@ -5,6 +5,7 @@ export const VIDEO_STATUS: Record<VideoStatus, { label: string; tone: Tone }> = 
   idle: { label: 'Not started', tone: 'neutral' },
   running: { label: 'Running', tone: 'accent' },
   waiting: { label: 'Needs approval', tone: 'warning' },
+  held: { label: 'Has old steps', tone: 'warning' },
   stopped: { label: 'Stopped', tone: 'warning' },
   paused: { label: 'Paused', tone: 'warning' },
   blocked: { label: 'Blocked', tone: 'danger' },

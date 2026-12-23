@@ -27,6 +27,7 @@ const EVENT_TONE: Record<ActivityEntry['event'], Tone> = {
   queued: 'neutral',
   started: 'accent',
   finished: 'success',
+  kept: 'neutral',
   paused: 'warning',
   blocked: 'danger',
   interrupted: 'warning',

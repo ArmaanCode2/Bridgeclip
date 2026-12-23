@@ -12,6 +12,7 @@ import { ProgressBar } from '../components/ui/ProgressBar'
 import { Field, TextArea, TextInput } from '../components/ui/Field'
 import { TaskChoiceEditor } from './TaskChoiceEditor'
 import { clockWithDate, elapsed, tokenCount } from './format'
+import { heldHint, keepRequest } from './old-steps'
 import { useLongformStore } from './use-longform-store'
 import { useNow } from './use-now'
 import { useVideosStore, type VideoView } from './use-videos-store'
@@ -87,6 +88,8 @@ export function PhaseRow({ video, phase, primary, waits = null, planHeld = false
   const [confirm, setConfirm] = useState<Confirm>(null)
   const [asked, setAsked] = useState<PhaseView | null>(null)
   const closeAsked = useCallback(() => setAsked(null), [])
+  const [keeping, setKeeping] = useState(false)
+  const closeKeeping = useCallback(() => setKeeping(false), [])
   const [note, setNote] = useState('')
   const [editing, setEditing] = useState(false)
   const [attached, setAttached] = useState(false)
@@ -157,6 +160,8 @@ export function PhaseRow({ video, phase, primary, waits = null, planHeld = false
   const stopped = !renderNext && (phase.status === 'interrupted' || phase.status === 'paused' || phase.status === 'blocked')
   const canStartOver = stopped && phase.kind !== 'voice' && !isChapter
   const blocked = approveBlock(phase)
+  // An earlier step's work is out of date: nothing is made from it until that is redone or kept (BUG-201).
+  const heldBy = heldHint(video, phase)
   // Work another step has to do first: Continue would stop the same way until that has run again.
   const fixes = stopped ? phase.fixes.flatMap(({ phaseId, lines }) => {
     const step = video.phases.find((other) => other.id === phaseId)
@@ -174,6 +179,7 @@ export function PhaseRow({ video, phase, primary, waits = null, planHeld = false
           <p className="text-sm font-medium text-ink">{phase.label}</p>
           <Badge tone={status.tone}>{status.label}</Badge>
           {phase.outOfDate && <Badge tone="warning">Out of date</Badge>}
+          {phase.kept && <span title="Something it was made from changed since. You chose to keep it."><Badge>Kept as it is</Badge></span>}
           {phase.status === 'locked' && phase.needs.length > 0 && <span className="text-xs text-ink-subtle">Needs {phase.needs.join(', ')}</span>}
         </div>
 
@@ -224,7 +230,8 @@ export function PhaseRow({ video, phase, primary, waits = null, planHeld = false
             <Button size="sm" icon={<Youtube className="h-3.5 w-3.5" />} onClick={() => openView('youtube')}>YouTube files</Button>
           )}
           {phase.status === 'ready' && (
-            <Button size="sm" variant={primary ? 'primary' : 'secondary'} icon={<Play className="h-3.5 w-3.5" />} loading={busy === 'start'} disabled={busy !== null}
+            <Button size="sm" variant={primary ? 'primary' : 'secondary'} icon={<Play className="h-3.5 w-3.5" />} loading={busy === 'start'} disabled={busy !== null || heldBy !== null}
+              tooltip={heldBy ?? undefined}
               onClick={() => void run('start', () => api.startPhase(video.id, phase.id))}>
               Start
             </Button>
@@ -251,27 +258,36 @@ export function PhaseRow({ video, phase, primary, waits = null, planHeld = false
             </Button>
           )}
           {stopped && (
-            <Button size="sm" variant={fixes.length > 0 ? 'ghost' : 'secondary'} icon={<StepForward className="h-3.5 w-3.5" />} loading={busy === 'continue'} disabled={busy !== null}
-              tooltip={fixes.length > 0 ? `It stops the same way until ${fixes.map(({ step }) => step.label).join(' and ')} has run again` : undefined}
+            <Button size="sm" variant={fixes.length > 0 ? 'ghost' : 'secondary'} icon={<StepForward className="h-3.5 w-3.5" />} loading={busy === 'continue'} disabled={busy !== null || (heldBy !== null && !phase.canKeep)}
+              tooltip={heldBy !== null && !phase.canKeep ? heldBy : fixes.length > 0 ? `It stops the same way until ${fixes.map(({ step }) => step.label).join(' and ')} has run again` : undefined}
               onClick={() => void run('continue', () => api.continuePhase(video.id, phase.id))}>
               Continue
             </Button>
           )}
           {canStartOver && (
-            <Button size="sm" icon={<RotateCcw className="h-3.5 w-3.5" />} disabled={busy !== null || confirm === 'restart'}
+            <Button size="sm" icon={<RotateCcw className="h-3.5 w-3.5" />} disabled={busy !== null || confirm === 'restart' || heldBy !== null}
+              tooltip={heldBy ?? undefined}
               onClick={() => { setConfirm('restart'); setError(null) }}>
               Start over
             </Button>
           )}
           {phase.status === 'waiting-approval' && phase.approval && (
-            <Button size="sm" variant={primary ? 'primary' : 'secondary'} icon={<Check className="h-3.5 w-3.5" />} disabled={busy !== null || confirm === 'approve' || blocked !== null}
-              tooltip={blocked ?? undefined}
+            <Button size="sm" variant={primary ? 'primary' : 'secondary'} icon={<Check className="h-3.5 w-3.5" />} disabled={busy !== null || confirm === 'approve' || blocked !== null || heldBy !== null}
+              tooltip={blocked ?? heldBy ?? undefined}
               onClick={() => { setConfirm('approve'); setError(null) }}>
               Approve
             </Button>
           )}
+          {hasRun && phase.outOfDate && phase.kind !== 'review' && (
+            <Button size="sm" icon={<Check className="h-3.5 w-3.5" />} loading={busy === 'keep'} disabled={busy !== null}
+              tooltip="The steps after it may use it, although something it was made from changed"
+              onClick={() => { setKeeping(true); setError(null) }}>
+              Keep as it is
+            </Button>
+          )}
           {(phase.status === 'done' || phase.status === 'waiting-approval') && (
-            <Button size="sm" icon={<RotateCcw className="h-3.5 w-3.5" />} disabled={busy !== null || confirm === 'redo'}
+            <Button size="sm" icon={<RotateCcw className="h-3.5 w-3.5" />} disabled={busy !== null || confirm === 'redo' || heldBy !== null}
+              tooltip={heldBy ?? undefined}
               onClick={() => { setConfirm('redo'); setError(null); if (isChapter) setNote(phase.note ?? '') }}>
               Redo
             </Button>
@@ -286,6 +302,7 @@ export function PhaseRow({ video, phase, primary, waits = null, planHeld = false
       )}
 
       {phase.status === 'queued' && waits && <p className="mt-1 text-2xs text-ink-subtle">{waits}</p>}
+      {heldBy && (phase.status === 'ready' || stopped) && <p className="mt-1 text-xs text-warning">Waits: {heldBy}</p>}
 
       {stopsAfterRun && (phase.status === 'running' || phase.status === 'queued' || phase.status === 'stopping') && (
         <p className="mt-1 text-2xs text-ink-subtle">Stops after the current agy run. An agy run is never cut off partway.</p>
@@ -364,7 +381,10 @@ export function PhaseRow({ video, phase, primary, waits = null, planHeld = false
         <div className="glass-well mt-2.5 rounded-xl p-3" role="group" aria-label={confirm === 'approve' ? `Approve ${phase.label}` : confirm === 'restart' ? `Start ${phase.label} over` : `Redo ${phase.label}`}>
           {confirm === 'approve' ? (
             <>
-              <p className="text-xs text-ink-muted">Approving {phase.label.toLowerCase()} lets the phases that need it start.</p>
+              <p className="text-xs text-ink-muted">
+                {phase.outOfDate && `Something ${phase.label.toLowerCase()} was made from changed since. Approving keeps it as it is. `}
+                Approving {phase.label.toLowerCase()} lets the phases that need it start.
+              </p>
               <TextInput inputSize="sm" className="mt-2" aria-label={`Note for approving ${phase.label} (optional)`} placeholder="Add a note (optional)" value={note} maxLength={500} disabled={busy !== null} onChange={(event) => setNote(event.target.value)} />
             </>
           ) : (
@@ -406,6 +426,7 @@ export function PhaseRow({ video, phase, primary, waits = null, planHeld = false
       )}
 
       {error && <p role="alert" className="mt-2 text-xs text-danger" data-selectable>{error}</p>}
+      {keeping && <ConfirmDialog onClose={closeKeeping} request={keepRequest(video, [phase], () => void run('keep', () => api.keepSteps(video.id, [phase.id])))} />}
       {asked && <ConfirmDialog onClose={closeAsked} request={{
         title: `Redo ${asked.label}?`,
         body: `${redoHint(asked)} Redo those next, then run ${phase.label} again.`,

@@ -10,7 +10,7 @@ import {
 import { checkSkills, openSkillFolder, openTaskFile, skillInfo } from './skill'
 import { openVideoFolder, styles } from './videos'
 import {
-  applyReview, applyRunLimits, approve, chapterDraft, continuePhase, createVideo, getVideo, keepChapterRender, listVideos, quickRender, recheckScript, renderChapter,
+  applyReview, applyRunLimits, approve, chapterDraft, continuePhase, createVideo, getVideo, keepChapterRender, keepSteps, listVideos, quickRender, recheckScript, renderChapter,
   runnerSnapshot, setChapterNote, setPhaseChoice, setRunMode, startPhase, stopPhase, stopQuickRender, tryPlanNow
 } from './runner'
 import {
@@ -114,6 +114,7 @@ export function registerLongformIpc(handle: typeof ipcMain.handle, getMainWindow
   handle('longform:startPhase', (_event, id: unknown, phaseId: unknown) => startPhase(id, phaseId))
   handle('longform:stopPhase', (_event, id: unknown, phaseId: unknown) => stopPhase(id, phaseId))
   handle('longform:continuePhase', (_event, id: unknown, phaseId: unknown) => continuePhase(id, phaseId))
+  handle('longform:keepSteps', (_event, id: unknown, phaseIds: unknown) => keepSteps(id, phaseIds))
   handle('longform:tryPlanNow', (_event, id: unknown, phaseId: unknown) => tryPlanNow(id, phaseId))
   handle('longform:approve', (_event, id: unknown, approval: unknown, note: unknown) => approve(id, approval, note))
   handle('longform:setRunMode', (_event, id: unknown, mode: unknown) => setRunMode(id, mode))

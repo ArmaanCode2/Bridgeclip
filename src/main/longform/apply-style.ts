@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'crypto'
 import { join, relative, sep } from 'path'
 import { logger, errorSummary } from '../logger'
 import { readJson, writeJsonAtomic } from './json-file'
-import { downstreamOf, markRedo, type PhaseDef, type ProjectFile } from './phases'
+import { downstreamOf, markOutOfDate, markRedo, type PhaseDef, type ProjectFile } from './phases'
 import { MUSIC_HALF_DONE, musicHalfDone } from './music-swap'
 import { voiceChanging, whileVoiceChanges } from './qwen-turn'
 import { isVideoBusy, runnerSnapshot } from './runner'
@@ -174,7 +174,7 @@ function markApplied(project: ProjectFile, defs: PhaseDef[], plan: ApplyPlan): s
     // A chapter can be done with its own assets before Images is: markRedo marks what's after either way.
     markRedo(project, defs, id)
     const saved = project.phases[id]
-    if (saved?.status === 'done') saved.outOfDate = true
+    if (saved?.status === 'done') markOutOfDate(saved)
   }
   const restarted: string[] = []
   for (const def of defs) {
@@ -187,6 +187,7 @@ function markApplied(project: ProjectFile, defs: PhaseDef[], plan: ApplyPlan): s
       delete saved.restoredRender
       delete saved.renderPending
       delete saved.fixRun
+      delete saved.kept
       restarted.push(def.id)
     }
   }

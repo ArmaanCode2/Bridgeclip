@@ -295,7 +295,7 @@ So phases are the app's way of grouping and starting those tasks.
 | **Saved progress** | After each phase, its files, log and `project.json` are saved. The user can close the app and continue any time, even days later, from the phases already done. |
 | **Closing during a phase** | A Claude phase shows "Interrupted": **Continue** resumes its Claude session, and **Start again** redoes it. Voice continues from the next unfinished paragraph, and Images from the next unfinished batch. An `agy` run in progress is finished first (§ 5). |
 | **Model and effort per phase** | Before starting a phase, its model and effort can be changed for this video only, for example to redo one chapter at high. |
-| **Redo** | A finished phase can be run again. Phases that used its output are marked **Out of date** and show **Redo**. For example, redoing Chapter 3 marks Review and Ending out of date. |
+| **Redo** | A finished phase can be run again. Phases that used its output are marked **Out of date** and show **Redo** and **Keep as it is**; nothing is made from them until one of the two is chosen (since 2026-12-23), and Review is only redone. For example, redoing Chapter 3 marks Review and Ending out of date. |
 | **Switching mode** | A video running in one go has **Stop after this phase**, which turns it into a divided video. A divided video has **Run the rest in one go**. |
 | **Usage shown** | Each phase shows its cost hint before Start, and the tokens it used after, when Claude Code reports them. |
 

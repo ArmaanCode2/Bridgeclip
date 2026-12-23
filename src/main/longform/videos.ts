@@ -140,6 +140,7 @@ function normalizedPhase(raw: unknown): PhaseState {
   if (typeof value.blindRetries !== 'number' || !Number.isInteger(value.blindRetries) || value.blindRetries < 1) delete phase.blindRetries
   if (value.inputsChanged !== true) delete phase.inputsChanged
   if (value.recheck !== true) delete phase.recheck
+  if (value.kept !== true) delete phase.kept
   if (value.redoPending !== 'run' && value.redoPending !== 'render') delete phase.redoPending
   const choices = record(value.choices)
   if (choices) {

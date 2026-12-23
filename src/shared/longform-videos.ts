@@ -96,6 +96,10 @@ export interface PhaseView {
   approval: ApprovalId | null
   approved: boolean
   outOfDate: boolean
+  /** Something it was made from changed since, and the person chose to keep it as it is. */
+  kept: boolean
+  /** Ids of earlier steps whose work is out of date: this one doesn't start until each is redone or kept (BUG-201). */
+  oldInputs: string[]
   tasks: SkillTask[]
   /** The model and effort each of its tasks will use (the video's choice, or this phase's own). */
   choices: Partial<Record<SkillTask, LongformTaskChoice>>
@@ -139,8 +143,8 @@ export interface PhaseProgress {
   label: string
 }
 
-/** `waiting`: for the person's approval. `stopped`: a step was cut short, and nothing runs until it is continued. */
-export type VideoStatus = 'idle' | 'running' | 'waiting' | 'stopped' | 'paused' | 'blocked' | 'done'
+/** `waiting`: for the person's approval. `held`: for a step to be redone or kept, because it is out of date. `stopped`: a step was cut short, and nothing runs until it is continued. */
+export type VideoStatus = 'idle' | 'running' | 'waiting' | 'held' | 'stopped' | 'paused' | 'blocked' | 'done'
 
 export interface VideoSummary {
   id: string
@@ -232,7 +236,7 @@ export interface ActivityEntry {
   provider: LongformProvider | 'local' | 'app'
   model: string | null
   account: string | null
-  event: 'queued' | 'started' | 'finished' | 'paused' | 'blocked' | 'interrupted' | 'stopped' | 'waiting'
+  event: 'queued' | 'started' | 'finished' | 'kept' | 'paused' | 'blocked' | 'interrupted' | 'stopped' | 'waiting'
   durationMs: number | null
   tokens: number | null
   detail: string | null

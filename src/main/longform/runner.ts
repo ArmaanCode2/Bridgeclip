@@ -32,7 +32,7 @@ import { syncKitAfterChapter } from './style-kit'
 import { stopStyleChatsForQuit } from './style-chat'
 import type { ChapterDraft } from '../../shared/longform-review'
 import {
-  MAX_REWRITE_ROUNDS, burnsCaptions, choiceFor, downstreamOf, formatOf, madeBefore, missingNeeds, nextPause, nextTask, redoMarks, type LivePhase, type PhaseDef, type ProjectFile
+  MAX_REWRITE_ROUNDS, burnsCaptions, choiceFor, downstreamOf, formatOf, keepAsItIs, madeBefore, missingNeeds, nextPause, nextTask, oldInputs, redoMarks, type LivePhase, type PhaseDef, type ProjectFile
 } from './phases'
 import {
   APPROVAL_IDS, SKILL_TASKS, UUID, addOnce, createVideoFiles, factcheckProblem, findVideo, loadRegistry, phaseState, readFactcheck,
@@ -315,7 +315,22 @@ function enqueue(video: VideoEntry, project: ProjectFile, def: PhaseDef, mode: Q
  */
 const held = new Set<string>()
 
-/** Run in one go: every phase that is ready now, in table order (or only the first). */
+/** Continue on a chapter whose render is made only scans that render again: it makes nothing from the steps before it. */
+function onlyScans(def: PhaseDef, saved: ProjectFile['phases'][string] | undefined, mode: QueueEntry['mode']): boolean {
+  return mode === 'continue' && def.kind === 'chapter' && saved?.rendered === true && saved.redoPending !== 'run' && saved.fixRun !== true
+}
+
+/** The earlier steps that hold this one because their work is out of date (BUG-201). */
+function heldBy(project: ProjectFile, defs: PhaseDef[], def: PhaseDef, mode: QueueEntry['mode']): string[] {
+  return onlyScans(def, project.phases[def.id], mode) ? [] : oldInputs(project, defs, def).map((up) => up.label)
+}
+
+function heldReason(def: PhaseDef, old: string[]): string {
+  const one = old.length === 1
+  return `${def.label} waits, because ${old.join(', ')} ${one ? 'is' : 'are'} out of date and would go into it as ${one ? 'it is' : 'they are'}. Redo ${one ? 'it' : 'them'}, or choose Keep as it is.`
+}
+
+/** Run in one go: every phase that is ready now, in table order (or only the first). One made from old work waits for the person (BUG-201). */
 function queueReady(video: VideoEntry, by: QueueEntry['by'], firstOnly = false): void {
   if (quitting) return
   const project = readProject(video.folder)
@@ -325,7 +340,7 @@ function queueReady(video: VideoEntry, by: QueueEntry['by'], firstOnly = false):
   // and press Start on Research; from then on the chain runs as usual (BUG-105).
   if (reportWait(video.folder, project, views) !== null) return
   for (const view of views) {
-    if (view.status !== 'ready' || held.has(keyOf(video.id, view.id))) continue
+    if (view.status !== 'ready' || view.oldInputs.length > 0 || held.has(keyOf(video.id, view.id))) continue
     enqueue(video, project, defs.find((def) => def.id === view.id)!, 'start', by)
     if (firstOnly) return
   }
@@ -506,8 +521,8 @@ function halfDone(videoId: string): boolean {
   try { return musicHalfDone(findVideo(videoId).folder) } catch { return false }
 }
 
-/** What a queued phase still needs from earlier steps of its video. Throws when the video can't be read. */
-function unmetNeeds(entry: QueueEntry): { missing: string[]; onTheWay: boolean; video: VideoEntry; project: ProjectFile; def: PhaseDef } | null {
+/** What a queued phase still needs from earlier steps of its video, and why it can't start if none of that is on its way. Throws when the video can't be read. */
+function unmetNeeds(entry: QueueEntry): { missing: string[]; reason: string; onTheWay: boolean; video: VideoEntry; project: ProjectFile; def: PhaseDef } | null {
   const video = findVideo(entry.videoId)
   const project = readProject(video.folder)
   const { defs, views, inputs } = videoPhases(video, project, liveFor(entry.videoId))
@@ -515,10 +530,12 @@ function unmetNeeds(entry: QueueEntry): { missing: string[]; onTheWay: boolean; 
   if (!def || def.placeholder) return null
   // An earlier step about to be made again still says done until its run begins: starting now would use its old files.
   const again = defs.filter((up) => up.id !== def.id && project.phases[up.id]?.status === 'done' && chapterLive(entry.videoId, up.id) && downstreamOf(defs, up.id).includes(def.id)).map((up) => up.label)
-  const missing = [...new Set([...missingNeeds(project, def, defs, inputs), ...again])]
+  const unfinished = [...new Set([...missingNeeds(project, def, defs, inputs), ...again])]
+  const old = heldBy(project, defs, def, entry.mode)
+  const missing = [...new Set([...unfinished, ...old])]
   const onTheWay = missing.some((label) => views.some((view) => view.label === label
     && (LIVE_STATUSES.includes(view.status) || (view.status === 'paused' && timers.has(keyOf(entry.videoId, view.id))))))
-  return { missing, onTheWay, video, project, def }
+  return { missing, reason: unfinished.length ? `Needs ${unfinished.join(', ')}.` : heldReason(def, old), onTheWay, video, project, def }
 }
 
 /** After this many others went first, the next free place is kept for a chapter that has to be made alone. */
@@ -573,7 +590,7 @@ function pump(): void {
         skipped.set(key, `Waits for ${needs.missing.join(', ')} to finish.`)
       } else if (needs?.missing.length) {
         blockedVideo = needs.video
-        blockedReason = `Needs ${needs.missing.join(', ')}.`
+        blockedReason = needs.reason
         blockedProvider = providerOf(needs.project, needs.def, null)
       }
     } catch { /* fall through to execute(), which logs/blocks unreadable videos normally */ }
@@ -738,6 +755,11 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
     logActivity(video, def.id, 'blocked', { provider: providerOf(project, def, null), detail: `Needs ${missing.join(', ')}.` })
     return
   }
+  const old = heldBy(project, defs, def, entry.mode)
+  if (old.length) {
+    logActivity(video, def.id, 'blocked', { provider: providerOf(project, def, null), detail: heldReason(def, old) })
+    return
+  }
   // A one-go chain reaches here without startPhase's check.
   const problem = runProblem(project, def)
   if (problem) {
@@ -814,6 +836,8 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
       delete phase.scan
       delete phase.restoredRender
       delete phase.recheck
+      // Made again from here on. A fix run only changes what is there, so a kept chapter stays one.
+      if (!fixing) delete phase.kept
       phase.rendered = false
       // From the first edit on, the render no longer matches the sources, however the fix run ends.
       if (fixing) Object.assign(phase, { fixRun: true, renderPending: true })
@@ -1366,6 +1390,9 @@ async function finishPhase(
     applied = true
     // A fact-check run on its own made nothing: what was out of date still is, and still says so.
     const checkedOnly = phase.recheck === true
+    // Still the work the person kept as it is, whatever was rendered from it since: a redo has to make it again.
+    const oldWork = phase.kept === true || (phase.restoredRender === true && (phase.inputsChanged === true || phase.styleRedo === true))
+    if (oldWork) phase.kept = true
     Object.assign(phase, { status: 'done', finishedAt: now, outOfDate: checkedOnly && phase.outOfDate, reason: null, resumeAfter: null, task: null, session: null })
     // A finished chapter (a new render, or one the person kept) starts the wasted-run count again.
     delete phase.noRenderRuns
@@ -1376,7 +1403,7 @@ async function finishPhase(
     delete phase.restoredRender
     delete phase.remaking
     // Made again from the current inputs, and for the style the video now has.
-    if (!checkedOnly) {
+    if (!checkedOnly && !oldWork) {
       delete phase.inputsChanged
       delete phase.styleRedo
     }
@@ -1497,7 +1524,50 @@ export function startPhase(id: unknown, phaseId: unknown): VideoDetail {
   // One that is queued or running still lets this phase wait its turn behind it.
   const unfinished = missingNeeds(project, def, defs, inputs).filter((label) => !views.some((view) => view.label === label && LIVE_STATUSES.includes(view.status)))
   if (unfinished.length) throw new Error(`${def.label} needs ${unfinished.join(', ')} finished first.`)
+  assertInputsCurrent(video, project, def, 'start')
   enqueue(video, project, def, 'start', 'user')
+  return getVideo(video.id)
+}
+
+/**
+ * Throws when an earlier step's work is out of date and nobody chose to keep it (BUG-201). One that is being made
+ * again now lets this step wait its turn behind it.
+ */
+function assertInputsCurrent(video: VideoEntry, project: ProjectFile, def: PhaseDef, mode: QueueEntry['mode']): void {
+  const { defs, views } = videoPhases(video, project, liveFor(video.id))
+  const old = heldBy(project, defs, def, mode).filter((label) => !views.some((view) => view.label === label && LIVE_STATUSES.includes(view.status)))
+  if (old.length) throw new Error(heldReason(def, old))
+}
+
+/**
+ * “Keep as it is” (BUG-201): the person says these out-of-date steps may be used although something they were made
+ * from changed. In Run in one go, what waited for them starts.
+ */
+export async function keepSteps(id: unknown, rawPhaseIds: unknown): Promise<VideoDetail> {
+  if (!Array.isArray(rawPhaseIds) || rawPhaseIds.length === 0 || rawPhaseIds.length > 100) throw new Error('Invalid phases')
+  const phaseIds = new Set(rawPhaseIds.map(checkedPhaseId))
+  const video = findVideo(id)
+  assertSettled(video)
+  let kept: PhaseDef[] = []
+  const updated = await updateProject(video, (file) => {
+    // Checked inside the write, which waits its turn behind other writes.
+    assertSettled(video)
+    const { defs, views } = videoPhases(video, file, liveFor(video.id))
+    kept = defs.filter((def) => phaseIds.has(def.id))
+    if (kept.length !== phaseIds.size) throw new Error('That phase is not in this video.')
+    const at = new Date().toISOString()
+    for (const def of kept) {
+      if (def.kind === 'review') throw new Error('The final video can’t be kept as it is: run Review again to put the change into it.')
+      const view = views.find((entry) => entry.id === def.id)!
+      if (!view.outOfDate) throw new Error(`${def.label} isn’t out of date.`)
+      if (view.status !== 'done' && view.status !== 'waiting-approval') throw new Error(`${def.label} isn’t finished, so there is nothing to keep. Continue it, or start it over.`)
+      const live = views.filter((other) => LIVE_STATUSES.includes(other.status) && downstreamOf(defs, other.id).includes(def.id))
+      if (live.length) throw new Error(`Wait for ${live.map((other) => other.label).join(', ')} to finish first: ${def.label} may change with it.`)
+      keepAsItIs(file, def, at)
+    }
+  })
+  for (const def of kept) logActivity(video, def.id, 'kept', { provider: 'app', detail: 'Kept as it is by you, although something it was made from changed.' })
+  if (updated.runMode === 'one-go') queueReady(video, 'chain')
   return getVideo(video.id)
 }
 
@@ -1586,9 +1656,10 @@ export function continuePhase(id: unknown, phaseId: unknown): VideoDetail {
   }
   // The same for one an earlier phase changed under: no run has made a new render since (BUG-050). After a
   // refused redo, Continue is that redo and makes one.
-  if (def.kind === 'chapter' && saved?.rendered === true && saved.inputsChanged === true && saved.redoPending !== 'run') {
+  if (def.kind === 'chapter' && saved?.rendered === true && saved.inputsChanged === true && saved.kept !== true && saved.redoPending !== 'run') {
     throw new Error('An earlier phase changed since this chapter’s render was made, and Continue only scans that render again. Redo the chapter to make it from the current files, or Keep this render.')
   }
+  assertInputsCurrent(video, project, def, 'continue')
   enqueue(video, project, def, 'continue', 'user')
   return getVideo(video.id)
 }
@@ -1963,6 +2034,8 @@ export async function approve(id: unknown, rawApproval: unknown, rawNote: unknow
   if (approval === 'final' && project.phases[def.id]?.outOfDate === true) {
     throw new Error('The final video is out of date: something it was made from was redone after Review ran. Run Review again, then approve the new final video.')
   }
+  const old = oldInputs(project, defs, def).map((up) => up.label)
+  if (old.length) throw new Error(`${def.label} was made from ${old.join(', ')}, and ${old.length === 1 ? 'that is' : 'those are'} out of date. Redo ${old.length === 1 ? 'it' : 'them'} or choose Keep as it is, then approve ${def.label.toLowerCase()}.`)
   // Rules the detail pages have for their own buttons, kept here so the phase row's Approve follows them
   // too (BUG-106). A video that doesn't stop for approvals never comes through here for its sources.
   if (approval === 'sources' && !project.autonomous) {
@@ -1974,6 +2047,8 @@ export async function approve(id: unknown, rawApproval: unknown, rawNote: unknow
     // Checked again inside the write, which waits its turn behind other writes.
     assertSettled(video)
     file.approvals[approval] = { at: new Date().toISOString(), by: 'user', note }
+    // Approving a script or storyboard that is out of date keeps it as it is (BUG-201).
+    if (file.phases[def.id]?.outOfDate) keepAsItIs(file, def, new Date().toISOString())
   })
   if (updated.runMode === 'one-go') queueReady(video, 'chain')
   return getVideo(video.id)
