@@ -3,13 +3,14 @@ import { parseJobOutput } from '../../shared/job-output'
 import { editorProgress } from '../../shared/clip-editor'
 import { ClipEditor } from './ClipEditor'
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ArrowLeft, Check, ChevronDown, Clapperboard, Download, FolderOpen, ListPlus, Plus, Scissors, Search, Send, Trash2, Youtube } from 'lucide-react'
+import { ArrowLeft, Check, ChevronDown, Clapperboard, Download, FolderOpen, GalleryHorizontalEnd, ListPlus, Plus, Scissors, Search, Send, Trash2, Youtube } from 'lucide-react'
 import { basename, cn, errorMessage } from '../lib/utils'
 import { getApi } from '../lib/ipc'
 import { clipFilePath } from '../lib/thumbnails'
 import { openOrTell } from '../lib/open-or-tell'
 import type { ApiCosts, ClipArtifact, JobOutput } from '../store/use-job-store'
 import { ClipCard } from './ClipCard'
+import { ClipSorter } from './ClipSorter'
 import { EditInspector } from './EditInspector'
 import { EditorialWeights } from './EditorialWeights'
 import { defaultWeights, editorialScore } from '../../shared/editorial'
@@ -156,6 +157,7 @@ function GeneratedClipList({ output, outputDir: runDirectory, leading, onNewClip
   const [weights, setWeights] = useState({ ...defaultWeights })
   const hasEditorial = output.clips.some((c) => c.editorial?.status === 'success')
   const [selected, setSelected] = useState<Set<number>>(new Set())
+  const [sorting, setSorting] = useState(false)
   const [exporting, setExporting] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [deleteError, setDeleteError] = useState<string | null>(null)
@@ -491,6 +493,10 @@ function GeneratedClipList({ output, outputDir: runDirectory, leading, onNewClip
               <span aria-hidden className="mx-1 h-5 w-px bg-white/10" />
             </div>
           )}
+          {visibleClips.length > 1 && outputDir && selected.size === 0 && <Button size="sm" icon={<GalleryHorizontalEnd className="h-3.5 w-3.5" />} disabled={deleting || exporting}
+            tooltip="Watch the clips one by one and keep or skip them with the arrow keys" onClick={() => setSorting(true)}>
+            Keep or skip
+          </Button>}
           <Segmented<Sort>
             label="Sort clips"
             size="sm"
@@ -534,6 +540,14 @@ function GeneratedClipList({ output, outputDir: runDirectory, leading, onNewClip
         </>
       )}
 
+      {sorting && <ClipSorter
+        clips={visibleClips}
+        run={outputDir}
+        vertical={vertical}
+        onClose={() => setSorting(false)}
+        onKeep={(indices) => { setSelected(new Set(indices)); setSorting(false) }}
+        onDeleteSkipped={(indices) => { setSorting(false); confirmDelete(indices) }}
+      />}
       {confirm && <ConfirmDialog request={confirm} onClose={closeConfirm} />}
       {posting && <PostDialog clips={posting} onClose={() => setPosting(null)} onNavigate={onNavigate} />}
       {inspectEdits && <EditInspector outputDir={outputDir} onClose={() => setInspectEdits(false)} />}
