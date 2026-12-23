@@ -26,7 +26,7 @@ import { setCliLedgerPath } from './assistant/cli-ledger'
 import { stopAllCliRuns } from './assistant/cli-process'
 import { closeReview } from './longform/review-preview'
 import { agyRunActive, holdAgyGateForQuit } from './longform/agy-gate'
-import { guardWorkQuit, workHoldsQuit } from './quit-work'
+import { guardWorkQuit, keepQuitAnswer, workHoldsQuit } from './quit-work'
 
 // Catch crashes anywhere in the main process so we get a log line instead
 // of a silent exit. Without these, an unhandled rejection in an IPC handler
@@ -206,8 +206,11 @@ function createWindow(): void {
     logger.info('editor.unsavedClose', { intent, choice, unsaved: kinds.join('+') || 'unreported' })
     if (choice === 'discard') { event.preventDefault(); return }
     if (choice === 'save') {
+      // The question about running work was answered before this one, perhaps a while ago.
+      const sameAnswer = intent === 'quit' ? keepQuitAnswer() : null
       awaitEditorSaveBeforeClose(() => {
         if (window.isDestroyed()) return
+        sameAnswer?.()
         if (intent === 'quit') app.quit()
         else if (intent === 'close') window.close()
         else window.webContents.reload()
@@ -358,7 +361,7 @@ app.whenReady().then(() => {
   // Clip jobs, exports, uploads and the like are stopped by a quit, so it asks first. An agy run asks on its own
   // first; its quit, once the run ends, comes back here.
   app.on('before-quit', (event) => {
-    if (!agyRunActive() && !hiddenForTests && !installingUpdate()) guardWorkQuit(event, workGoingOn(), mainWindow, () => { closeIntent = null; if (!mainWindow) createWindow() })
+    if (!agyRunActive() && !hiddenForTests && !installingUpdate()) guardWorkQuit(event, workGoingOn(), mainWindow, () => { closeIntent = null; callOffQuitAfterAgy(); if (!mainWindow) createWindow() })
   })
   // CLI processes a crash left running are ended first (BUG-091). Then Long-form recovers what a quit cut
   // short, re-arms waits for limits and starts queued phases. It tries again by itself if it can't;

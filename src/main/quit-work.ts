@@ -5,7 +5,26 @@ import type { RunningWork } from './restart-checks'
 const QUIT_CANCELLED_MS = 10_000
 
 let confirmed = false
+let confirmedUntil: NodeJS.Timeout | null = null
 let asking = false
+
+/** The person said the work may be stopped. If the quit is cancelled after all, the next one asks again. */
+function confirmQuit(): void {
+  confirmed = true
+  if (confirmedUntil) clearTimeout(confirmedUntil)
+  confirmedUntil = setTimeout(() => { confirmed = false }, QUIT_CANCELLED_MS)
+  confirmedUntil.unref?.()
+}
+
+/** True while the question is open: the quit is neither going on nor cancelled. */
+export function quitQuestionOpen(): boolean {
+  return asking
+}
+
+/** For a quit that first has to save something: calling the result says again what the person has answered already. */
+export function keepQuitAnswer(): () => void {
+  return confirmed ? confirmQuit : () => {}
+}
 
 /**
  * True while a quit waits for the person to say whether the work going on may be stopped (BUG-006, and
@@ -53,9 +72,7 @@ export function guardWorkQuit(event: { preventDefault: () => void }, work: reado
       reopenWindow()
       return
     }
-    confirmed = true
-    // If the quit is cancelled after all, the next one asks again.
-    setTimeout(() => { confirmed = false }, QUIT_CANCELLED_MS).unref?.()
+    confirmQuit()
     app.quit()
   }).catch(() => { asking = false })
 }

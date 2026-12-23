@@ -9,6 +9,7 @@ import { addActivity } from './activity'
 import { cancelAgySignIn } from './agy'
 import { agyPacingState, agyResumeGuessed, agyRunActive, endAgyRun, onAgyGateChange, recoverAgyGate } from './agy-gate'
 import { runAgyTask } from './agy-task'
+import { quitQuestionOpen } from '../quit-work'
 import { PLAN_LIMIT, runClaudeTask } from './claude-task'
 import { runVoiceTask } from './voice'
 import { stopTaskTools } from './mcp-tools'
@@ -2331,6 +2332,9 @@ export function startLongformRunner(getWindow: Parameters<typeof setLongformWind
 let quitAfterAgy = false
 let asking = false
 
+/** Long-form work besides the agy run itself, which may be a clip job's (on the Google plan) or an image run a Claude step started. */
+const othersRunning = (): boolean => longformTasksRunning() > [...active.values()].filter((run) => run.agyTask).length
+
 /**
  * before-quit: with an agy run going BridgeClip asks first. "Quit when this agy run finishes" quits the
  * moment the gate frees, and nothing new starts meanwhile; "End the agy run and quit" ends it first
@@ -2350,7 +2354,7 @@ export function guardQuit(event: { preventDefault: () => void }, reopenWindow: (
     noLink: true,
     message: 'An agy run is going.',
     detail: 'BridgeClip can quit as soon as this run finishes. If it seems stuck, end it now: what it has done so far is lost, and its phase can be continued later.'
-      + (longformTasksRunning() > 1 ? ' Other Long-form steps still running then are stopped too, and can be continued.' : '')
+      + (othersRunning() ? ' Other Long-form steps still running then are stopped too, and can be continued.' : '')
   }
   const window = longformWindow()
   void (window ? dialog.showMessageBox(window, options) : dialog.showMessageBox(options)).then(({ response }) => {
@@ -2409,11 +2413,12 @@ function quitWhenAgyDone(): void {
       return
     }
     app.quit()
-    setTimeout(() => {
-      quitAfterAgy = false
-      holding = false
-      pump()
-    }, QUIT_CANCELLED_MS)
+    // Still here a while later: the quit was cancelled. Not while the question about other work waits for its answer.
+    const carryOn = (): void => {
+      if (quitQuestionOpen()) setTimeout(carryOn, QUIT_CANCELLED_MS)
+      else callOffQuitAfterAgy()
+    }
+    setTimeout(carryOn, QUIT_CANCELLED_MS)
   }
   attempt()
 }
