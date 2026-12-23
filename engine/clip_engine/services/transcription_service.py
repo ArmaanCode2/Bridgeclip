@@ -1731,16 +1731,43 @@ def load_partial_transcript(path: str, wanted_range: tuple[Optional[float], Opti
     return split_long_lines(segments), language, float(until)
 
 
+def _midpoint(word: "TranscriptWord") -> float:
+    return (word.start_time_ms + word.end_time_ms) / 2000
+
+
+def _same_place(word: "TranscriptWord", other: "TranscriptWord") -> bool:
+    """Whether two timed words share most of the shorter one's time. Neighbours can touch by a few hundredths."""
+    shared = min(word.end_time_ms, other.end_time_ms) - max(word.start_time_ms, other.start_time_ms)
+    return shared * 2 > min(word.end_time_ms - word.start_time_ms, other.end_time_ms - other.start_time_ms)
+
+
 def join_after(prefix: list["TranscriptSegment"], continuation: list["TranscriptSegment"], until: float) -> list["TranscriptSegment"]:
-    """A saved partial transcript followed by the rest, without words twice.
+    """A saved partial transcript followed by the rest, with every word once.
 
     The continuation's audio starts a little before ``until`` (transcribe() pads its window), so its
-    words with a midpoint before ``until`` are already in the prefix and are dropped.
+    words with a midpoint before ``until`` are already in the prefix and are dropped. The two requests time
+    the words at the cut on their own, so near it the saved words are looked at too, as between two chunks
+    of one run (BUG-043, BUG-312): a word that is saved already is dropped, and one that both requests gave
+    to the other side is kept.
     """
-    limit_ms = until * 1000
     joined = list(prefix)
+    near = [word for segment in prefix for word in segment.words if abs(_midpoint(word) - until) <= CUT_WINDOW_SECONDS]
+    saved = [{"token": _word_token(word.word), "mid": _midpoint(word)} for word in near]
+    matched: set[int] = set()
+
+    def belongs(word: "TranscriptWord") -> bool:
+        midpoint = _midpoint(word)
+        if abs(midpoint - until) <= CUT_WINDOW_SECONDS:
+            twin = _boundary_twin(saved, word.word, midpoint, matched)
+            if twin is not None:
+                matched.add(twin)
+                return False
+        # Just before the cut and not saved: the first run timed it after the cut and left it to this one. With a saved
+        # word in the same place it is that word, written another way.
+        return midpoint >= until or (until - midpoint <= SAME_WORD_SECONDS and not any(_same_place(word, other) for other in near))
+
     for segment in continuation:
-        words = [word for word in segment.words if (word.start_time_ms + word.end_time_ms) / 2 >= limit_ms]
+        words = [word for word in segment.words if belongs(word)]
         if not words:
             continue
         if len(words) == len(segment.words):

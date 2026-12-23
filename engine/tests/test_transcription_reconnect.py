@@ -195,6 +195,37 @@ def test_joining_drops_the_words_the_padded_window_heard_again():
     assert joined[1].start_time_ms == 300_500
 
 
+def _line(*words):
+    timed = [TranscriptWord(text, start, end) for text, start, end in words]
+    return TranscriptSegment(timed[0].start_time_ms, timed[-1].end_time_ms, " ".join(w.word for w in timed), words=timed)
+
+
+def _joined_words(saved, continued):
+    return [w.word for s in stt.join_after([saved], [continued], 300.0) for w in s.words]
+
+
+def test_a_word_at_the_stop_that_both_runs_time_a_little_differently_stays_once():
+    """BUG-312: the same word at 299.95 s and at 300.05 s was there twice, or not at all."""
+    after = ("market", 300_400, 300_800)
+    # Saved just before the stop, heard again just after it.
+    assert _joined_words(_line(("the", 299_300, 299_600), ("stock", 299_800, 300_100)),
+                         _line(("the", 299_320, 299_620), ("Stock,", 299_900, 300_200), after)) == ["the", "stock", "market"]
+    # The first run heard it just after the stop and left it to the next one, which hears it just before.
+    assert _joined_words(_line(("the", 299_300, 299_600)),
+                         _line(("the", 299_320, 299_620), ("stock", 299_800, 300_100), after)) == ["the", "stock", "market"]
+    # Its neighbour may touch it by a few hundredths of a second.
+    assert _joined_words(_line(("the", 299_500, 299_850)),
+                         _line(("the", 299_480, 299_830), ("stock", 299_800, 300_100), after)) == ["the", "stock", "market"]
+
+
+def test_a_word_written_another_way_and_a_real_repeat_are_told_apart_at_the_stop():
+    after = ("dollars", 300_400, 300_800)
+    assert _joined_words(_line(("twenty", 299_760, 300_080)), _line(("20", 299_780, 300_100), after)) == ["twenty", "dollars"]
+    # "no no": each saved word answers for one word only.
+    assert _joined_words(_line(("no", 299_800, 299_980)),
+                         _line(("no", 299_810, 299_990), ("no", 300_020, 300_200), after)) == ["no", "no", "dollars"]
+
+
 @pytest.fixture
 def local_pipeline(monkeypatch, tmp_path):
     monkeypatch.setattr(pipeline_module.CoherenceReviewer, "prepare", AsyncMock(return_value=True))
