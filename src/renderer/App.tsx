@@ -57,12 +57,20 @@ export default function App(): React.JSX.Element {
   const changelogOpen = useChangelogStore((s) => s.open)
   const closeChangelog = useCallback(() => useChangelogStore.getState().setOpen(false), [])
 
+  /** Every way off a page: an open dialog keeps it, and unsaved work is saved first or given up on purpose. */
+  const leavePage = useCallback((go: () => void): void => {
+    // Keep a modal's progress and cancel controls mounted during an upload.
+    if (modalOpen()) return
+    // A failed save (e.g. the project changed elsewhere) must not trap the user in the editor.
+    void commitBeforeNavigation().then(go, () => {
+      if (window.confirm('Your latest clip edits could not be saved. Leave the editor and discard them?')) go()
+    })
+  }, [])
+
   // Sidebar destinations always open the page root, even when already active.
   // In-page navigation keeps setPage so links to a specific job retain focus.
   const navigateRoot = useCallback((destination: AppPage): void => {
-    // Keep a modal's progress and cancel controls mounted during an upload.
-    if (modalOpen()) return
-    const go = (): void => {
+    leavePage(() => {
       if (destination.startsWith('lf-')) {
         useModeStore.getState().setMode('longform')
         // The Projects entry in the sidebar always opens the list, not the last video.
@@ -78,25 +86,17 @@ export default function App(): React.JSX.Element {
         setPage(destination as Page)
       }
       setPageVisit((visit) => visit + 1)
-    }
-    // A failed save (e.g. the project changed elsewhere) must not trap the user in the editor.
-    void commitBeforeNavigation().then(go, () => {
-      if (window.confirm('Your latest clip edits could not be saved. Leave the editor and discard them?')) go()
     })
-  }, [])
+  }, [leavePage])
 
   /** Switching mode keeps each mode's page; a pending editor save finishes first. */
   const switchMode = useCallback((next: AppMode): void => {
     if (useModeStore.getState().mode === next) return
-    if (modalOpen()) return
-    const go = (): void => {
+    leavePage(() => {
       useModeStore.getState().setMode(next)
       setPageVisit((visit) => visit + 1)
-    }
-    void commitBeforeNavigation().then(go, () => {
-      if (window.confirm('Your latest clip edits could not be saved. Leave the editor and discard them?')) go()
     })
-  }, [])
+  }, [leavePage])
 
   /** Opens one video's phases in Projects (after New video creates it, or from Activity). */
   const openLongformVideo = useCallback((videoId: string): void => {
@@ -193,14 +193,14 @@ export default function App(): React.JSX.Element {
       }),
       api.zernio.onReset(({ configured }) => usePostsStore.getState().reset(configured)),
       api.app.onNavigate(({ page: destination, runDir }) => {
-        // The Assistant opening a run waits out an open dialog too, as the sidebar does (BUG-072).
-        if (runDir) { if (!modalOpen()) viewLibraryRun(runDir) }
+        // The Assistant opening a run waits out an open dialog and unsaved work too, as the sidebar does (BUG-072, BUG-238).
+        if (runDir) leavePage(() => viewLibraryRun(runDir))
         else navigateRoot(destination)
       })
     ]
     void assistant.init().catch(() => {})
     return () => unsubscribes.forEach((unsubscribe) => unsubscribe())
-  }, [navigateRoot, viewLibraryRun])
+  }, [navigateRoot, viewLibraryRun, leavePage])
 
   const openAssistantSettings = useCallback((section: 'assistant' | 'keys' = 'assistant'): void => {
     requestSettingsSection(section)
@@ -213,15 +213,15 @@ export default function App(): React.JSX.Element {
     const api = getApi()
     const unsubscribes = [
       api.update.onState((state) => useUpdateStore.getState().set(state)),
-      api.update.onShow(() => {
+      api.update.onShow(() => leavePage(() => {
         useModeStore.getState().setMode('clips')
         setPage('settings')
         setShowUpdates((count) => count + 1)
-      })
+      }))
     ]
     void api.update.getState().then((state) => useUpdateStore.getState().set(state)).catch(() => {})
     return () => unsubscribes.forEach((unsubscribe) => unsubscribe())
-  }, [])
+  }, [leavePage])
 
   // Optional: a renderer hot-reloaded over an older preload has no changelog bridge.
   useEffect(() => getApi().changelog?.onShow(() => {

@@ -75,3 +75,12 @@ test('a run saved in another output folder says where it is (BUG-233)', () => {
   assert.match(missingRunMessage('/clips/run-1', '/clips/'), /no longer in this Library/)
   assert.match(missingRunMessage('D:\\clips\\run-1', 'd:/Clips'), /no longer in this Library/)
 })
+
+test('every way off a page waits for open dialogs and unsaved work, Check for Updates too (BUG-238)', () => {
+  const source = fs.readFileSync(path.join(ROOT, 'src/renderer/App.tsx'), 'utf8').replace(/\r\n/g, '\n')
+  assert.match(source, /onShow\(\(\) => leavePage\(\(\) => \{\n\s*useModeStore\.getState\(\)\.setMode\('clips'\)\n\s*setPage\('settings'\)/)
+  assert.match(source, /if \(runDir\) leavePage\(\(\) => viewLibraryRun\(runDir\)\)/)
+  const leave = source.slice(source.indexOf('const leavePage'), source.indexOf('// Sidebar destinations'))
+  assert.match(leave, /if \(modalOpen\(\)\) return\n[\s\S]*commitBeforeNavigation\(\)\.then\(go,/)
+  assert.equal(source.match(/commitBeforeNavigation\(\)/g).length, 1, 'in one place')
+})
