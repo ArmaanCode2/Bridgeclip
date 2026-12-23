@@ -146,18 +146,29 @@ function settleDeletedClips(run: string, staging: string): 'finished' | 'undone'
   }))
   const current = readJsonFile(join(run, 'job_output.json'), STAGED_JSON)
   if (current.state === 'unreadable') return 'left'
+  /** Which of the moved clips go back: those the run still lists, and all of them when its list went with them. */
+  let back = staged
   if (current.state === 'ok') {
     const clips = (current.value as { clips?: unknown }).clips
-    const listed = Array.isArray(clips) && clips.some((clip) => staged.has((clip as { clip_index?: unknown } | null)?.clip_index as number))
+    if (!Array.isArray(clips)) return 'left'
+    const listed = new Set(clips.map((clip) => (clip as { clip_index?: unknown } | null)?.clip_index))
+    back = new Set([...staged].filter((index) => listed.has(index)))
     // With no clip file moved, the new list still waiting here says that the run's own list was not replaced yet.
-    if (staged.size ? !listed : !files.includes('new-job_output.json')) {
+    if (staged.size ? !back.size : !files.includes('new-job_output.json')) {
       rmSync(staging, { recursive: true })
       return 'finished'
     }
-  } else if (!files.includes('job_output.json')) return 'left'
+    // Without a list in the run, only the deletion that was replacing it has the right one, and its new list is still
+    // here then. The old list of an earlier deletion, whose clean-up failed, must not take its place.
+  } else if (!files.includes('job_output.json') || (current.state === 'missing' && !files.includes('new-job_output.json'))) return 'left'
   for (const name of files) {
-    if (!STAGED_CLIP_FILE.test(name)) continue
-    if (existsSync(join(run, name))) return 'left'
+    const match = STAGED_CLIP_FILE.exec(name)
+    if (!match || !back.has(Number(match[1] ?? match[2]))) continue
+    if (existsSync(join(run, name))) {
+      // Marked as posted again meanwhile: the same mark. A clip's file is never written over.
+      if (match[2] !== undefined) continue
+      return 'left'
+    }
     renameSync(join(staging, name), join(run, name))
   }
   // The project the deletion wrote is one revision on. Anything newer was edited since, and stays.

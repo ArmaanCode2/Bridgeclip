@@ -643,3 +643,41 @@ test('an interrupted delete with files BridgeClip does not know, or in a run tha
     assert.deepEqual(stagingLeft(f.run), [])
   } finally { f.cleanup() }
 })
+
+test('what happened after a deletion that failed half-way is kept when it is settled at the next start (BUG-307)', async () => {
+  const f = clipFixture()
+  const list = path.join(f.run, 'job_output.json')
+  const staged = (id, files) => {
+    const folder = path.join(f.run, `.delete-clips-${id}`)
+    fs.mkdirSync(folder)
+    for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(folder, name), text)
+  }
+  try {
+    // Clip 2 was deleted again and is not listed any more; clip 9 still is, and was marked as posted meanwhile.
+    fs.unlinkSync(path.join(f.run, 'clip_02.mp4')); fs.unlinkSync(path.join(f.run, 'clip_09.mp4'))
+    fs.writeFileSync(list, JSON.stringify({ ...f.output, clips: f.output.clips.filter((clip) => clip.clip_index !== 2) }))
+    fs.writeFileSync(path.join(f.run, '.bridgeclip-posted-9'), '')
+    staged('Aaa111', { 'clip_02.mp4': 'clip 2', 'clip_09.mp4': 'clip 9', '.bridgeclip-posted-9': '' })
+    await f.main.sweepDeletedClips()
+    assert.equal(fs.readFileSync(path.join(f.run, 'clip_09.mp4'), 'utf8'), 'clip 9')
+    assert.equal(fs.existsSync(path.join(f.run, 'clip_02.mp4')), false, 'deleted for good')
+    assert.deepEqual(stagingLeft(f.run), [])
+
+    // The clean-up of one deletion failed; the next one was cut off while it replaced the list.
+    const older = fs.readFileSync(list, 'utf8')
+    const newer = JSON.stringify({ ...JSON.parse(older), clips: JSON.parse(older).clips.filter((clip) => clip.clip_index === 0) })
+    fs.unlinkSync(list)
+    staged('Aaa222', { 'clip_09.mp4': 'clip 9', 'job_output.json': older })
+    staged('Bbb333', { 'job_output.json': newer, 'new-job_output.json': '{"clips":[]}' })
+    await f.main.sweepDeletedClips()
+    assert.equal(fs.readFileSync(list, 'utf8'), newer, 'the newer list, never the older one')
+    await f.main.sweepDeletedClips()
+    assert.deepEqual(stagingLeft(f.run), [], 'the older one is finished next')
+
+    // A list that says nothing about clips decides nothing.
+    fs.writeFileSync(list, '{"total_clips":1}')
+    staged('Ccc444', { 'clip_00.srt': 'words' })
+    await f.main.sweepDeletedClips()
+    assert.equal(stagingLeft(f.run).length, 1)
+  } finally { f.cleanup() }
+})
