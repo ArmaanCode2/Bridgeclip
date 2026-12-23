@@ -259,7 +259,8 @@ test('settings: the Gemini transcription model saves with a default, and the eng
 
     // A bad name is refused; an empty one goes back to the default.
     assert.throws(() => t.store.savePublicSettings({ geminiTranscriptionModel: 'two words' }), /Gemini transcription model can only contain/)
-    assert.equal(t.store.savePublicSettings({ geminiTranscriptionModel: '' }).geminiTranscriptionModel, 'gemini-3.5-transcribe')
+    assert.equal(t.store.savePublicSettings({ geminiTranscriptionModel: '' }).geminiTranscriptionModel, 'gemini-transcribe-1')
+    assert.equal(t.store.savePublicSettings({ aiProvider: 'gemini' }).geminiTranscriptionModel, 'gemini-transcribe-1', 'another change leaves it')
   } finally { t.cleanup() }
 })
 

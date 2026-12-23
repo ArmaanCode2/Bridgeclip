@@ -852,6 +852,7 @@ function writeSettings(settings: AppSettings): void {
     customVocabulary: settings.customVocabulary
   }
 
+  keepNewerSettings(path)
   let fd: number | undefined
   try {
     fd = openSync(tempPath, 'wx', 0o600)
@@ -965,8 +966,8 @@ export function savePublicSettings(update: Partial<PublicSettings>): PublicSetti
     transcriptionSource: update.transcriptionSource ?? current.transcriptionSource,
     ...endpointUpdate(current, update.transcriptionEndpointUrl),
     transcriptionEndpointModel: update.transcriptionEndpointModel ?? current.transcriptionEndpointModel,
-    // An emptied box goes back to the model saved before, not to a blank one.
-    geminiTranscriptionModel: update.geminiTranscriptionModel?.trim() ? update.geminiTranscriptionModel : current.geminiTranscriptionModel,
+    // An emptied box means the default, which its hint shows (BUG-249).
+    geminiTranscriptionModel: update.geminiTranscriptionModel ?? current.geminiTranscriptionModel,
     ...Object.fromEntries(GEMINI_LIMIT_KEYS.map((key) => [key, update[key] ?? current[key]])) as Pick<AppSettings, GeminiLimitKey>,
     localWhisperMode: update.localWhisperMode ?? current.localWhisperMode,
     localWhisperUrl: update.localWhisperUrl ?? current.localWhisperUrl,
