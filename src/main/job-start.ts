@@ -10,7 +10,7 @@ import { createRunRecord, finishRunRecord, saveRunRequest, savedRun } from './ru
 import { enqueueJob, getJob, isPartialTranscript, resumableJob } from './job-manager'
 import { logger } from './logger'
 import { assertChatFile, assertMediaPath, isWebUrl } from './security'
-import { assertPublicWebUrl } from './network-policy'
+import { assertPublicWebUrl, engineLinkProblem } from './network-policy'
 import { validateJobConfig } from './validation'
 import { checkProvider } from './assistant/providers'
 import { agyPlanStartBlock } from './agy-plan/status'
@@ -108,8 +108,11 @@ async function startNow(request: unknown, options: { resumeTranscript?: string }
       if (settings.transcriptionSource !== 'cloud' || !transcribes) delete config.transcriptionModel
       config.plannerCapabilities = await resolveAdvancedModels(config.plannerModel!, config.transcriptionModel)
     }
-    if (isWebUrl(config.videoUrl)) await assertPublicWebUrl(config.videoUrl)
-    else assertMediaPath(config.videoUrl, settings.outputDirectory)
+    if (isWebUrl(config.videoUrl)) {
+      const problem = engineLinkProblem(config.videoUrl)
+      if (problem) return { error: problem }
+      await assertPublicWebUrl(config.videoUrl)
+    } else assertMediaPath(config.videoUrl, settings.outputDirectory)
     if (config.bannerChannelUrl) await assertPublicWebUrl(config.bannerChannelUrl)
   } catch (error) { return { error: error instanceof Error ? error.message : 'Invalid job options' } }
 

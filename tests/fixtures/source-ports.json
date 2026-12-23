@@ -1,0 +1,15 @@
+{
+  "accepted": [
+    "https://video.example.com/movie.mp4",
+    "https://video.example.com:443/movie.mp4",
+    "http://video.example.com:80/movie.mp4",
+    "http://video.example.com:443/movie.mp4",
+    "https://video.example.com:80/movie.mp4"
+  ],
+  "refused": [
+    "https://video.example.com:8443/movie.mp4",
+    "http://video.example.com:8080/movie.mp4",
+    "http://video.example.com:0/movie.mp4",
+    "https://video.example.com:444/movie.mp4"
+  ]
+}

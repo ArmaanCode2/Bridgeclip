@@ -56,7 +56,7 @@ function setup(settingsPatch = {}, resumable = {}, claude = { state: 'connected'
     },
     './logger': { logger: { info() {}, warn: (event, context) => { calls.logged.push([event, context]) }, error() {} } },
     './security': { assertMediaPath: () => {}, isWebUrl: () => false },
-    './network-policy': { assertPublicWebUrl: async () => {} },
+    './network-policy': { assertPublicWebUrl: async () => {}, engineLinkProblem: () => null },
     // Only known fields continue, as in the real validator.
     './validation': { validateJobConfig: (value, options) => { calls.validated.push(options); return { ...value } } },
     './job-gates': gates,

@@ -60,6 +60,17 @@ export function isPublicAddress(address: string): boolean {
   return false
 }
 
+/**
+ * Why the clipping engine can't open this link, or null. It downloads from the web's usual ports only
+ * (resolve_public_destination in engine/clip_engine/network_policy.py), so a link to another one is refused
+ * before the job starts instead of failing in it (BUG-317). Both sides read tests/fixtures/source-ports.json.
+ */
+export function engineLinkProblem(value: string): string | null {
+  const { port } = new URL(value)
+  if (port === '' || port === '80' || port === '443') return null
+  return `BridgeClip can’t download from this link, because it uses port ${port}. Only the web’s usual ports (80 and 443) work. Download the video yourself, then choose the file here.`
+}
+
 export async function assertPublicWebUrl(value: string): Promise<void> {
   if (!isWebUrl(value)) throw new Error('A public HTTP(S) URL is required')
   const hostname = new URL(value).hostname.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.$/, '')

@@ -96,3 +96,14 @@ def test_desktop_bucket_urls_are_not_signed_with_ambient_aws_credentials():
             for url in ("https://attacker-bucket.s3.amazonaws.com/video.mp4",
                         "https://s3.us-east-1.amazonaws.com/attacker-bucket/video.mp4"):
                 assert downloader.detect_source_type(url) == expected, (local_mode, url)
+
+
+def test_the_app_and_the_engine_accept_the_same_ports():
+    """BUG-317: src/main/network-policy.ts reads the same list, so a refused link is explained before the job starts."""
+    import json
+    from pathlib import Path
+
+    ports = json.loads((Path(__file__).parents[2] / "tests/fixtures/source-ports.json").read_text(encoding="utf-8"))
+    with patch("clip_engine.network_policy.socket.getaddrinfo", return_value=_answer("8.8.8.8")):
+        assert ports["accepted"] and all(public_source_url(url) for url in ports["accepted"])
+        assert ports["refused"] and not any(public_source_url(url) for url in ports["refused"])

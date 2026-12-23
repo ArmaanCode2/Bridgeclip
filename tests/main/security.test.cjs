@@ -879,6 +879,10 @@ test('network policy rejects private literals and private DNS results', async ()
   }
   for (const url of ['http://localhost', 'http://127.0.0.1', 'http://[::1]', 'http://internal.example']) await assert.rejects(() => policy.assertPublicWebUrl(url))
   await policy.assertPublicWebUrl('https://public.example/video')
+  // The same links as in engine/tests/test_network_policy.py: what the engine refuses is said before the job starts (BUG-317).
+  const ports = JSON.parse(fs.readFileSync(path.join(__dirname, '../fixtures/source-ports.json'), 'utf8'))
+  for (const url of ports.accepted) assert.equal(policy.engineLinkProblem(url), null, url)
+  for (const url of ports.refused) assert.match(policy.engineLinkProblem(url), /uses port \d+\. .*choose the file here/, url)
 })
 
 // BUG-054: on a DNS64/NAT64 network an IPv4-only host also resolves to 64:ff9b::<its IPv4> (RFC 6052).
