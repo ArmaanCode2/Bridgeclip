@@ -13,7 +13,7 @@ import { videoVoice } from '../voices'
 import { interruptedOutcome, outcome, taskEnvironment, type TaskContext, type TaskOutcome } from '../task-common'
 import { getEnginePath, resolvePythonPath, runtimeEnvironment } from '../../pipeline-runner'
 import { loadSettings } from '../../settings-store'
-import { decode, joinSamples, level, measureFile, runFfmpeg, trimSpeech, writeWav } from './audio'
+import { decode, joinSamples, level, longestPause, measureFile, measureSamples, runFfmpeg, trimSpeech, writeWav } from './audio'
 import { chapterCuts, checkWords, tailSilenceFor, type ParagraphRange, type WordTime } from './chapters'
 import { FIRST_SEED, nextSeed, readManifest, retryFailed, triesUsed, writeManifest, type TakeRecord, type VoiceManifest } from './manifest'
 import { savedClipAdvice } from './clip-health'
@@ -444,7 +444,8 @@ export async function runVoiceTask(context: TaskContext, onProgress: (progress: 
     /** Measures one take, keeps the better take in audio/narration/pNN.wav, and settles the paragraph. */
     const checkTake = async (paragraph: VoiceParagraph, seed: number, wav: string, took: number, audio: number): Promise<void> => {
       const entry = manifest.entries[paragraph.id]
-      const measure = await measureFile(wav, signal)
+      const samples = await decode(wav, 24000, signal)
+      const measure = measureSamples(samples, 24000)
       let check = await whisperCheck(wav, paragraph.text, setup.whisper.small)
       let matchModel = check ? setup.whisper.small : null
       // The small model misspells names; the medium one settles a doubt before a retry.
@@ -458,17 +459,19 @@ export async function runVoiceTask(context: TaskContext, onProgress: (progress: 
       // Between the words, when they were found: a stray sound before them made a good take look slow.
       const speech = Math.max(0.1, check?.speech ? check.speech.end - check.speech.start : measure.speechEnd - measure.speechStart)
       const wps = paragraph.words.length / speech
+      // The pause too: the join cuts a stray sound and the quiet after it away (BUG-259).
+      const pause = check?.speech ? longestPause(samples, 24000, check.speech.start, check.speech.end) : measure.longestPause
       const problems: string[] = []
       const notes: string[] = []
       if (measure.clipped > 0) problems.push(`clips (${measure.clipped} samples at full scale)`)
-      if (measure.longestPause > MAX_PAUSE) problems.push(`a ${round(measure.longestPause)} s pause inside`)
+      if (pause > MAX_PAUSE) problems.push(`a ${round(pause)} s pause inside`)
       if (check && check.match < MATCH_PASS) problems.push(`Whisper heard ${Math.round(check.match * 100)}% of the words as written`)
       if (!check) notes.push('not checked by Whisper')
       if (wps < paceBand[0] || wps > paceBand[1]) notes.push(`pace ${round(wps)} words/s, outside ${paceBand[0]}–${paceBand[1]}`)
       const take: TakeRecord = {
         seed, seconds: round(measure.seconds), speechSeconds: round(speech), wps: round(wps), match: check ? round(check.match, 3) : null,
         matchModel, heard: check?.heard ?? null, peakDbfs: round(measure.peakDbfs, 1), clipped: measure.clipped,
-        longestPause: round(measure.longestPause), tookSeconds: took, audioSeconds: audio, problems, notes
+        longestPause: round(pause), tookSeconds: took, audioSeconds: audio, problems, notes
       }
       entry.takes.push(take)
       entry.tries = entry.takes.length

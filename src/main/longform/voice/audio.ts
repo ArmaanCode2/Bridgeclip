@@ -91,6 +91,16 @@ function speechExtent(db: Float64Array): { start: number; end: number } | null {
   return first < 0 ? null : { start: first * FRAME_SECONDS, end: (last + 3) * FRAME_SECONDS }
 }
 
+function quietestRun(db: Float64Array, start: number, end: number): number {
+  let longest = 0
+  let run = 0
+  for (let f = Math.max(0, Math.floor(start / FRAME_SECONDS)); f < Math.min(db.length, Math.floor(end / FRAME_SECONDS)); f++) {
+    run = db[f] < PAUSE_DB ? run + 1 : 0
+    if (run > longest) longest = run
+  }
+  return longest * FRAME_SECONDS
+}
+
 export function measureSamples(samples: Float32Array, rate: number): AudioMeasure {
   const seconds = samples.length / rate
   let peak = 0
@@ -102,20 +112,19 @@ export function measureSamples(samples: Float32Array, rate: number): AudioMeasur
   }
   const db = frameDb(samples, rate)
   const extent = speechExtent(db) ?? { start: 0, end: seconds }
-  let longest = 0
-  let run = 0
-  for (let f = Math.floor(extent.start / FRAME_SECONDS); f < Math.min(db.length, Math.floor(extent.end / FRAME_SECONDS)); f++) {
-    run = db[f] < PAUSE_DB ? run + 1 : 0
-    if (run > longest) longest = run
-  }
   return {
     seconds,
     speechStart: extent.start,
     speechEnd: Math.min(seconds, extent.end),
     peakDbfs: peak > 0 ? 20 * Math.log10(peak) : -120,
     clipped,
-    longestPause: longest * FRAME_SECONDS
+    longestPause: quietestRun(db, extent.start, extent.end)
   }
+}
+
+/** The longest quiet stretch between two moments of the sound, in seconds. */
+export function longestPause(samples: Float32Array, rate: number, start: number, end: number): number {
+  return quietestRun(frameDb(samples, rate), start, end)
 }
 
 export async function measureFile(file: string, signal?: AbortSignal): Promise<AudioMeasure> {
