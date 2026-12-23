@@ -264,3 +264,83 @@ def test_local_clips_link_on_same_volume_and_copy_across_volumes(monkeypatch, tm
     assert copied.read_bytes() == b"copied clip"
     assert os.stat(source).st_ino != os.stat(copied).st_ino
 
+
+def test_a_clip_that_cannot_be_saved_leaves_the_others_listed(monkeypatch, tmp_path):
+    # BUG-234: the output drive filled up at the second of three clips, and all three were thrown away.
+    monkeypatch.setattr(RenderingService, "_verify_ffmpeg", lambda self: None)
+    settings = pipeline_module.get_settings()
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_output_dir", str(tmp_path / "out"))
+    monkeypatch.setattr(settings.__class__, "temp_directory", property(lambda self: str(tmp_path / "work")))
+    pipeline = AIClippingPipeline()
+    pipeline.local_mode = True
+
+    async def download(url, output_dir):
+        source = os.path.join(output_dir, "source.mp4")
+        open(source, "wb").write(b"source")
+        return SimpleNamespace(video_path=source, file_size_bytes=1,
+                               metadata=SimpleNamespace(title="Test", duration_seconds=300.0, width=1920, height=1080))
+
+    async def transcribe(video_path, work_dir, keyterms=None, **_range):
+        return TranscriptionResult(segments=[TranscriptSegment(0, 500, "hi", words=[TranscriptWord("hi", 0, 500)])], full_text="hi")
+
+    async def plan(**kwargs):
+        return ClipPlanResponse(total_clips=3, segments=[
+            ClipPlanSegment(i * 60_000, i * 60_000 + 30_000, 0.9 - i * 0.1, summary=f"Clip {i}") for i in range(3)])
+
+    async def render(request):
+        open(request.output_path, "wb").write(b"mp4")
+        return RenderResult(output_path=request.output_path, file_size_bytes=3, duration_ms=request.start_time_ms + 1000, layout_type="fit")
+
+    def other_drive(_source, _destination):
+        raise OSError(errno.EXDEV, "Different filesystem")
+
+    full = {"clip_01.mp4"}
+    real_copy = pipeline_module.shutil.copy2
+
+    def copy(source, target):
+        if os.path.basename(target) in full:
+            open(target, "wb").write(b"half")
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real_copy(source, target)
+
+    monkeypatch.setattr(pipeline.video_downloader, "download_video", download)
+    monkeypatch.setattr(pipeline.transcription_service, "transcribe", transcribe)
+    monkeypatch.setattr(pipeline.intelligence_planner, "plan_clips", plan)
+    monkeypatch.setattr(pipeline.rendering_service, "render_clip", render)
+    monkeypatch.setattr(pipeline_module.os, "link", other_drive)
+    monkeypatch.setattr(pipeline_module.shutil, "copy2", copy)
+
+    result = asyncio.run(pipeline.process_video(ClippingJobRequest(video_url="local.mp4", job_id="job1")))
+    assert result.status == JobStatus.COMPLETED, result.error
+    saved = json.loads((tmp_path / "out" / "job1" / "job_output.json").read_text())
+    for clips, metrics in [([vars(c) for c in result.output.clips], result.output.metrics), (saved["clips"], saved["metrics"])]:
+        assert [(c["clip_index"], c["summary"], c["duration_ms"]) for c in clips] == [(0, "Clip 0", 1000), (2, "Clip 2", 121_000)]
+        assert metrics["failed_clips"] == [{"title": "Clip 1", "reason": "disk_full"}]
+        assert (metrics["rendered_clip_count"], metrics["failed_clip_count"], metrics["planned_clip_count"]) == (2, 1, 3)
+    assert [entry["clip_index"] for entry in result.output.metrics["clip_layouts"]] == [0, 2]
+    assert sorted(p.name for p in (tmp_path / "out" / "job1").glob("clip_*")) == ["clip_00.mp4", "clip_02.mp4"]
+
+    # Not one clip saved: the job fails, and says why.
+    full.update({"clip_00.mp4", "clip_02.mp4"})
+    failed = asyncio.run(pipeline.process_video(ClippingJobRequest(video_url="local.mp4", job_id="job2")))
+    assert failed.status == JobStatus.FAILED and "disk space" in failed.error
+
+
+def test_a_full_output_drive_stops_the_job_before_anything_is_paid_for(monkeypatch, tmp_path):
+    pipeline = AIClippingPipeline.__new__(AIClippingPipeline)
+    pipeline.settings = SimpleNamespace(local_output_dir=str(tmp_path / "out"))
+    work = tmp_path / "work"
+    work.mkdir()
+    free = [pipeline_module.MIN_OUTPUT_FREE_BYTES - 1]
+    monkeypatch.setattr(pipeline_module.shutil, "disk_usage", lambda _path: SimpleNamespace(free=free[0]))
+    # The same drive: clips are linked, so nothing is asked.
+    pipeline._check_output_space(str(work))
+    real_stat = os.stat
+    monkeypatch.setattr(pipeline_module.os, "stat", lambda path, *a, **k: SimpleNamespace(st_dev=1 if str(path) == str(work) else 2)
+                        if str(path) in (str(work), str(tmp_path / "out")) else real_stat(path, *a, **k))
+    with pytest.raises(OSError) as error:
+        pipeline._check_output_space(str(work))
+    assert error.value.errno == errno.ENOSPC
+    free[0] += 1
+    pipeline._check_output_space(str(work))

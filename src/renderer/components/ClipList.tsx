@@ -709,6 +709,7 @@ const FAILED_WORDS: Record<FailedClip['reason'], string> = {
   disk_full: 'the drive was full',
   timeout: 'making them took too long',
   render: 'the video tool stopped with an error',
+  save: 'they could not be saved to your output folder',
   other: 'something unexpected went wrong'
 }
 

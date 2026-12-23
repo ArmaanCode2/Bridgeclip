@@ -265,6 +265,11 @@ def render_failure_reason(error: BaseException) -> str:
     return "render" if isinstance(error, (RenderingError, MediaProcessError)) else "other"
 
 
+def save_failure_reason(error: BaseException) -> str:
+    """Why a finished clip could not be put into the output folder, in the same few words."""
+    return "disk_full" if is_disk_full(error) else "save"
+
+
 class AIClippingPipeline:
     """
     Pipeline for AI-powered video clipping.
@@ -398,6 +403,8 @@ class AIClippingPipeline:
                 request.end_time_seconds = effective_end_time
 
             capture_memory("after_download")
+            if self.local_mode:
+                self._check_output_space(work_dir)
 
             # A source or range shorter than the shortest clip can't give one. Say so now, with the planner's own
             # test, rather than after paying for transcription (BUG-031). With Jev, length is a preference.
@@ -1124,7 +1131,20 @@ class AIClippingPipeline:
                     loop.call_soon_threadsafe(lambda: self._update_progress(job_id, JobStatus.UPLOADING,
                         90 + 5 * done / total, f'Saving clip {done} of {total}', total_clips, total_clips,
                         stage_percent=100 * done / total, completed=done, total=total, unit='clips'))
-                clip_artifacts = await asyncio.to_thread(self._save_clips_locally, job_id, rendered_clips, clip_durations_ms, save_progress)
+                unsaved: list[tuple[int, Exception]] = []
+                clip_artifacts = await asyncio.to_thread(self._save_clips_locally, job_id, rendered_clips, clip_durations_ms, save_progress, unsaved)
+                if unsaved:
+                    if not clip_artifacts:
+                        raise unsaved[0][1]
+                    # The others are saved: they are listed, and these are reported like clips that could not be made (BUG-234).
+                    lost = {index for index, _ in unsaved}
+                    failed_clips += [{"title": (rendered_clips[index][1].summary or "")[:200], "reason": save_failure_reason(error)}
+                                     for index, error in unsaved]
+                    new_index = {original: index for original, index in new_index.items() if index not in lost}
+                    clip_layouts = [entry for entry in clip_layouts if entry["clip_index"] not in lost]
+                    for entry in edit_audit['candidates']:
+                        if entry['status'] == 'rendered' and entry['clip_index'] in lost:
+                            entry.update(status='render_failed', clip_index=None)
                 if request.debug_capture:
                     output_dir = self._get_local_output_dir(job_id)
                     preview_status = "available"
@@ -1179,6 +1199,11 @@ class AIClippingPipeline:
                 )
                 self._save_local_json(job_id, "job_output", asdict(base_output))
                 saved_local_output = base_output
+                if unsaved:
+                    try:
+                        save_edit_audit()
+                    except OSError:
+                        logger.warning("Edit audit could not be updated on the output drive")
             else:
                 self._update_progress(
                     job_id, JobStatus.UPLOADING, 90,
@@ -1346,7 +1371,7 @@ class AIClippingPipeline:
                 "clip_render_durations_seconds": [round(d, 3) for d in clip_render_durations_seconds],
                 "clip_upload_durations_seconds": [round(d, 3) for d in clip_upload_durations_seconds],
                 "planned_clip_count": len(clip_plan.segments),
-                "rendered_clip_count": len(rendered_clips),
+                "rendered_clip_count": len(clip_artifacts),
                 "failed_clip_count": len(failed_clips),
                 "rejected_clip_count": rejected_clips,
                 "failed_clips": failed_clips,
@@ -1891,64 +1916,100 @@ class AIClippingPipeline:
         logger.info(f"Saved {name}.json locally: {path}")
         return path
 
+    def _check_output_space(self, work_dir: str) -> None:
+        """Stop before anything is paid for when the output drive has no room for clips (BUG-234).
+
+        Only when it is another drive than the work folder's: on the same one clips are linked, not copied,
+        and the download has just shown there is room.
+        """
+        try:
+            output_dir = os.path.abspath(self.settings.local_output_dir)
+            os.makedirs(output_dir, exist_ok=True)
+            if os.stat(output_dir).st_dev == os.stat(work_dir).st_dev:
+                return
+            free = shutil.disk_usage(output_dir).free
+        except OSError as error:
+            logger.warning("Free space of the output drive could not be read: %s", type(error).__name__)
+            return
+        if free < MIN_OUTPUT_FREE_BYTES:
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
     def _save_clips_locally(
         self,
         job_id: str,
         rendered_clips: list[tuple[str, ClipPlanSegment]],
         durations_ms: Optional[dict[int, int]] = None,
         progress=None,
+        unsaved: Optional[list[tuple[int, Exception]]] = None,
     ) -> list[ClipArtifact]:
-        """Copy rendered clips to the local output directory."""
-        output_dir = self._get_local_output_dir(job_id)
+        """Copy rendered clips to the local output directory.
+
+        A clip that can't be saved goes to ``unsaved`` with its error, and the others go on; without
+        that list the error is raised. A clip keeps its number, so what is known about it still fits.
+        """
         artifacts = []
-
         for i, (clip_path, segment) in enumerate(rendered_clips):
-            dest = os.path.join(output_dir, f"clip_{i:02d}.mp4")
-            # The work directory is removed after the job. Linking on the same
-            # filesystem keeps the saved clip without duplicating its bytes at
-            # the point when all rendered clips and the downloaded source are
-            # still present. Copy when the output folder is on another volume
-            # or its filesystem does not permit hard links.
             try:
-                os.link(clip_path, dest)
+                artifacts.append(self._save_clip_locally(job_id, i, clip_path, segment, durations_ms))
             except OSError as error:
-                if error.errno not in (errno.EXDEV, errno.EPERM, errno.EACCES,
-                                       getattr(errno, "ENOTSUP", errno.EPERM),
-                                       getattr(errno, "EOPNOTSUPP", errno.EPERM)):
+                # Half a copy is no clip, and on a full drive its space is needed for the list of the others.
+                for name in (f"clip_{i:02d}.mp4", f"clip_{i:02d}.srt", f"clip_{i:02d}.youtube.txt"):
+                    try:
+                        os.unlink(os.path.join(self.settings.local_output_dir, job_id, name))
+                    except OSError:
+                        pass
+                if unsaved is None:
                     raise
-                shutil.copy2(clip_path, dest)
-            file_size = os.path.getsize(dest)
-            logger.info(f"Saved clip_{i:02d}.mp4 ({file_size / 1024 / 1024:.1f} MB): {dest}")
-
-            subtitle_url = None
-            if segment.subtitle_path and os.path.isfile(segment.subtitle_path):
-                srt_dest = os.path.join(output_dir, f"clip_{i:02d}.srt")
-                shutil.copy2(segment.subtitle_path, srt_dest)
-                subtitle_url = f"file://{os.path.abspath(srt_dest)}"
-            if segment.description or segment.output_chapters:
-                self._write_upload_notes(os.path.join(output_dir, f"clip_{i:02d}.youtube.txt"), segment)
-
-            artifacts.append(ClipArtifact(
-                clip_index=i,
-                s3_url=f"file://{os.path.abspath(dest)}",
-                duration_ms=(durations_ms or {}).get(i, segment.end_time_ms - segment.start_time_ms),
-                start_time_ms=segment.start_time_ms,
-                end_time_ms=segment.end_time_ms,
-                virality_score=segment.virality_score,
-                layout_type=segment.layout_type,
-                summary=segment.summary,
-                tags=segment.tags or [],
-                render_fallback=segment.render_fallback,
-                description=segment.description,
-                chapters=self._chapter_dicts(segment),
-                subtitle_url=subtitle_url,
-                editorial=editorial_summary(segment.editorial),
-                chat=segment.chat,
-            ))
-
+                logger.error("clip_%02d could not be saved to the output folder: %s", i, error)
+                unsaved.append((i, error))
             if progress: progress(i + 1, len(rendered_clips))
-
         return artifacts
+
+    def _save_clip_locally(self, job_id: str, i: int, clip_path: str, segment: ClipPlanSegment,
+                           durations_ms: Optional[dict[int, int]]) -> ClipArtifact:
+        output_dir = self._get_local_output_dir(job_id)
+        dest = os.path.join(output_dir, f"clip_{i:02d}.mp4")
+        # The work directory is removed after the job. Linking on the same
+        # filesystem keeps the saved clip without duplicating its bytes at
+        # the point when all rendered clips and the downloaded source are
+        # still present. Copy when the output folder is on another volume
+        # or its filesystem does not permit hard links.
+        try:
+            os.link(clip_path, dest)
+        except OSError as error:
+            if error.errno not in (errno.EXDEV, errno.EPERM, errno.EACCES,
+                                   getattr(errno, "ENOTSUP", errno.EPERM),
+                                   getattr(errno, "EOPNOTSUPP", errno.EPERM)):
+                raise
+            shutil.copy2(clip_path, dest)
+        file_size = os.path.getsize(dest)
+        logger.info(f"Saved clip_{i:02d}.mp4 ({file_size / 1024 / 1024:.1f} MB): {dest}")
+
+        subtitle_url = None
+        if segment.subtitle_path and os.path.isfile(segment.subtitle_path):
+            srt_dest = os.path.join(output_dir, f"clip_{i:02d}.srt")
+            shutil.copy2(segment.subtitle_path, srt_dest)
+            subtitle_url = f"file://{os.path.abspath(srt_dest)}"
+        if segment.description or segment.output_chapters:
+            self._write_upload_notes(os.path.join(output_dir, f"clip_{i:02d}.youtube.txt"), segment)
+
+        return ClipArtifact(
+            clip_index=i,
+            s3_url=f"file://{os.path.abspath(dest)}",
+            duration_ms=(durations_ms or {}).get(i, segment.end_time_ms - segment.start_time_ms),
+            start_time_ms=segment.start_time_ms,
+            end_time_ms=segment.end_time_ms,
+            virality_score=segment.virality_score,
+            layout_type=segment.layout_type,
+            summary=segment.summary,
+            tags=segment.tags or [],
+            render_fallback=segment.render_fallback,
+            description=segment.description,
+            chapters=self._chapter_dicts(segment),
+            subtitle_url=subtitle_url,
+            editorial=editorial_summary(segment.editorial),
+            chat=segment.chat,
+        )
 
     @staticmethod
     def _chapter_dicts(segment: ClipPlanSegment) -> Optional[list[dict]]:

@@ -103,7 +103,7 @@ function safeShot(value: unknown): Record<string, unknown> | null {
 
 /** Why a stretch of the video wasn't searched, or a clip not made: the engine's fixed words (BUG-204, BUG-205). */
 export const UNSEARCHED_REASONS = ['busy', 'timeout', 'refused', 'unreadable', 'unavailable'] as const
-export const FAILED_CLIP_REASONS = ['disk_full', 'timeout', 'render', 'other'] as const
+export const FAILED_CLIP_REASONS = ['disk_full', 'timeout', 'render', 'save', 'other'] as const
 export interface UnsearchedPart { start_ms: number; end_ms: number; reason: typeof UNSEARCHED_REASONS[number] }
 export interface FailedClip { title: string; reason: typeof FAILED_CLIP_REASONS[number] }
 
