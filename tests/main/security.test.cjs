@@ -217,6 +217,7 @@ test('the native picker authorizes media and shell opening rejects aliased appli
       './longform/ipc': { registerLongformIpc() {} },
       './automations': {},
       './library-posting': {},
+      './library-exports': {},
       './library-management': {}
     })
     ipc.registerIpcHandlers(() => window)

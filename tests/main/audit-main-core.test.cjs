@@ -72,6 +72,7 @@ function ipcWithLibrary(library) {
     './edit-inspector': {},
     './youtube-preview': {},
     './library-posting': {},
+    './library-exports': {},
     './library-management': {}
   })
   ipc.registerIpcHandlers(() => window)
