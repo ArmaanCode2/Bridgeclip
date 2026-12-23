@@ -27,6 +27,7 @@ import { stopAllCliRuns } from './assistant/cli-process'
 import { closeReview } from './longform/review-preview'
 import { agyRunActive, holdAgyGateForQuit } from './longform/agy-gate'
 import { guardWorkQuit, keepQuitAnswer, workHoldsQuit } from './quit-work'
+import { offerReloadAfterCrash } from './window-recovery'
 
 // Catch crashes anywhere in the main process so we get a log line instead
 // of a silent exit. Without these, an unhandled rejection in an IPC handler
@@ -195,6 +196,8 @@ function createWindow(): void {
   // handler Electron silently cancels the close (and a quit), so ask what to do.
   const window = mainWindow
   window.on('close', () => { if (closeIntent !== 'quit') closeIntent = 'close' })
+  // A scripted run can't answer a native dialog, so there the window is simply loaded again.
+  offerReloadAfterCrash(window, () => !windowMayReopen || closeIntent === 'quit', hiddenForTests ? async () => 'reload' : undefined)
   // A reload starts the renderer over, with nothing unsaved reported yet.
   window.webContents.on('did-start-loading', clearUnsavedWork)
   window.webContents.on('will-prevent-unload', (event) => {

@@ -315,6 +315,7 @@ export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): 
   handle('editor:freeMedia', (_event, path: unknown, revision: unknown) => freeEditorMedia(path, revision))
   handle('editor:closeReady', (_event, saved: unknown) => editorCloseReady(saved))
   handle('app:unsavedWork', (_event, kinds: unknown) => setUnsavedWork(kinds))
+  handle('app:reloadWindow', () => { getMainWindow()?.webContents.reload() })
 
   handle('edits:inspect', (_event, outputDir: string) => inspectEdits(outputDir, loadSettings().outputDirectory))
 

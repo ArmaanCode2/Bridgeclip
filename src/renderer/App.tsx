@@ -34,6 +34,7 @@ import { requestSettingsSection } from './lib/settings-focus'
 import { ChangelogDialog } from './components/Changelog'
 import { SettingsLoadError, UnreadableKeysNotice, type SettingsFileProblem } from './components/SettingsRecovery'
 import { GeminiLimitNotice } from './components/GeminiLimitNotice'
+import { PageErrorBoundary } from './components/PageErrorBoundary'
 import { UnsavedSettingsNotice } from './components/UnsavedSettingsNotice'
 import { getApi } from './lib/ipc'
 
@@ -261,7 +262,8 @@ export default function App(): React.JSX.Element {
       {settingsLoaded ? (
         <Layout currentPage={mode === 'clips' ? page : lfPage} onNavigate={navigateRoot} onModeChange={switchMode}>
           <GeminiLimitNotice />
-          <Fragment key={pageVisit}>
+          {/* A page that fails leaves the sidebar, and going to another page clears it (BUG-305). */}
+          <PageErrorBoundary resetKey={`${pageVisit} ${mode} ${mode === 'clips' ? page : lfPage}`}><Fragment key={pageVisit}>
             {mode === 'clips' && <UnreadableKeysNotice keys={unreadableKeys} onOpenSettings={() => openAssistantSettings('keys')}
               onForget={async () => { await getApi().settings.forgetUnreadableKeys(); await useSettingsStore.getState().load() }} />}
             {mode === 'clips' && page === 'clip' && <ClipPage onNavigate={setPage} />}
@@ -283,7 +285,7 @@ export default function App(): React.JSX.Element {
               />
             )}
             {mode === 'longform' && lfPage === 'lf-library' && <LongformLibraryPage onOpenYoutube={openLongformYoutube} />}
-          </Fragment>
+          </Fragment></PageErrorBoundary>
         </Layout>
       ) : (
         <div className="app-backdrop drag flex h-screen items-center justify-center">

@@ -202,6 +202,8 @@ export interface BridgeClipAPI {
     onNavigate: (cb: (target: { page: AssistantNavigationPage; runDir: string | null }) => void) => () => void
     /** Which kinds of work are unsaved, so a blocked close can name them. */
     setUnsavedWork: (kinds: ('editor' | 'script' | 'settings')[]) => Promise<void>
+    /** Loads the window again, after a page failed. */
+    reloadWindow: () => Promise<void>
   }
   editor: {
     open: (path: string) => Promise<EditorSession>
@@ -644,7 +646,8 @@ const api: BridgeClipAPI = {
   app: {
     onDataChanged: (callback) => subscribe('app:dataChanged', callback),
     onNavigate: (callback) => subscribe('app:navigate', callback),
-    setUnsavedWork: (kinds) => ipcRenderer.invoke('app:unsavedWork', kinds)
+    setUnsavedWork: (kinds) => ipcRenderer.invoke('app:unsavedWork', kinds),
+    reloadWindow: () => ipcRenderer.invoke('app:reloadWindow')
   },
   editor: {
     open: (path) => ipcRenderer.invoke('editor:open', path),

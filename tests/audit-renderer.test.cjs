@@ -59,7 +59,8 @@ const bundled = buildSync({
       export { AgyCard } from './src/renderer/longform/AgyCard';
       export { useLongformStore } from './src/renderer/longform/use-longform-store';
       export { VideoDetailView } from './src/renderer/longform/VideoDetailView';
-      export { useVideosStore } from './src/renderer/longform/use-videos-store';`,
+      export { useVideosStore } from './src/renderer/longform/use-videos-store';
+      export { PageErrorBoundary } from './src/renderer/components/PageErrorBoundary';`,
     resolveDir: path.resolve(__dirname, '..'),
     loader: 'ts'
   },
@@ -92,7 +93,7 @@ const {
   SettingsLoadError, UnreadableKeysNotice, AutomationAccountChips, PhaseRow, approveBlock, ModelRow, canDeleteRun, restartRequestFor,
   usePostsStore, useAccountsStore, useSettingsStore, parseJobOutput, formatScheduled, postSendingStage, rebaseDraft, changedElsewhere, withEnabled,
   registerUnsavedWork, unsavedKinds, saveAllUnsavedWork, unsavedProblems, keptDraft, showDraft, keyDrafts, keyDraftState, showKeyDrafts, checkEndpointUrl, SettingDraft, createKeyDrafts, OutputStorage, ApprovalCard, modalOpen, modelOptions, useAssistantStore, AssistantSettings, DeleteResultView, playFile, LibraryPage, useJobStore,
-  UserMessage, AssistantReply, AssistantMarkdown, AgyCard, useLongformStore, VideoDetailView, useVideosStore
+  UserMessage, AssistantReply, AssistantMarkdown, AgyCard, useLongformStore, VideoDetailView, useVideosStore, PageErrorBoundary
 } = mod.exports
 
 const HOSTILE_TEXT = '<img src=x onerror=alert(1)>"onmouseover="alert(2)'
@@ -1664,4 +1665,20 @@ test('a quick render has its own state: notes can be saved meanwhile, Apply and 
   assert.doesNotMatch(panel, /setBusy\('quick'\)/)
   assert.match(panel, /disabled=\{busy !== null \|\| !text\.trim\(\) \|\| !canEdit\} onClick=\{\(\) => void saveNote\(\)\}/)
   for (const run of ['apply', 'render']) assert.match(panel, new RegExp(`disabled=\\{busy !== null \\|\\| watching [^\\n]*runChapter\\('${run}'\\)`))
+})
+
+test('a page that fails is replaced by its reason and a Reload, until another page is opened (BUG-305)', () => {
+  const boundary = new PageErrorBoundary({ children: 'the page', resetKey: 'jobs' })
+  assert.equal(boundary.render(), 'the page')
+  boundary.state = PageErrorBoundary.getDerivedStateFromError(new Error(`Broken ${HOSTILE_TEXT}`))
+  const html = render(boundary.render())
+  assert.match(html, /role="alert"[^>]*>This page ran into a problem/)
+  assert.match(html, /Reload/)
+  assert.ok(!html.includes('<img'), 'the reason is text, never markup')
+  let cleared = null
+  boundary.setState = (next) => { cleared = next }
+  boundary.componentDidUpdate({ resetKey: 'jobs' })
+  assert.equal(cleared, null, 'drawing the same page again would only fail again')
+  boundary.componentDidUpdate({ resetKey: 'clip' })
+  assert.deepEqual(cleared, { failed: null })
 })
