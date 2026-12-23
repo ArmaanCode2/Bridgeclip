@@ -15,10 +15,13 @@ test('a page that fails leaves the sidebar and a Reload; a crashed window loads 
   const sidebar = page.getByRole('navigation', { name: 'Main' })
   await sidebar.getByRole('button', { name: /^Settings/ }).waitFor()
 
-  // Jobs the page can't draw: they have no request. Waiting ones, as the page lists finished jobs from their folders,
-  // and two, as the sidebar names a single one itself.
-  for (const id of ['broken', 'broken-too']) await app.evaluate(({ BrowserWindow }, id) => BrowserWindow.getAllWindows()[0].webContents.send('jobs:update',
-    { id, revision: 1, status: 'queued', queuedAt: '2026-12-23T10:00:00.000Z', startedAt: null, finishedAt: null, step: 'Waiting', percent: 0 }), id)
+  // A job the page can't draw: it has no request. A waiting one, as the page lists finished jobs from their folders. A
+  // sound job comes first, because the sidebar names a job itself while it is the only one.
+  const sendJob = (job) => app.evaluate(({ BrowserWindow }, sent) => BrowserWindow.getAllWindows()[0].webContents.send('jobs:update',
+    { revision: 1, status: 'queued', queuedAt: '2026-12-23T10:00:00.000Z', startedAt: null, finishedAt: null, step: 'Waiting', percent: 0, ...sent }), job)
+  await sendJob({ id: 'sound', request: { videoUrl: '/videos/talk.mp4' } })
+  await page.getByText('talk.mp4').first().waitFor()
+  await sendJob({ id: 'broken' })
   const problem = page.getByText('This page ran into a problem')
   await sidebar.getByRole('button', { name: /^Jobs/ }).click()
   await problem.waitFor()
@@ -39,6 +42,8 @@ test('a page that fails leaves the sidebar and a Reload; a crashed window loads 
   // The window's process itself ends. Playwright gives the page up then, so main is asked what is in the window.
   await app.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows()[0].webContents.forcefullyCrashRenderer() })
   const deadline = Date.now() + 15000
+  const log = () => fs.readFileSync(path.join(root, 'user-data', 'logs', 'bridgeclip.log'), 'utf8')
+  while (!/window\.processGone/.test(log()) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50))
   let shown = false
   while (!shown && Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 250))
@@ -49,5 +54,5 @@ test('a page that fails leaves the sidebar and a Reload; a crashed window loads 
     })
   }
   assert.equal(shown, true, 'the window is filled again')
-  assert.match(fs.readFileSync(path.join(root, 'user-data', 'logs', 'bridgeclip.log'), 'utf8'), /"event":"window\.processGone","ended":"[a-z-]+"/)
+  assert.match(log(), /"event":"window\.processGone","ended":"[a-z-]+"/)
 })
