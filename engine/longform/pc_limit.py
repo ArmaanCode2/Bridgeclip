@@ -106,6 +106,7 @@ class Job:
         if not self.handle:
             raise ctypes.WinError(ctypes.get_last_error())
         self.percent, self.on_cores = None, False
+        self.since, self.shares = self.began(os.getpid()) or 0, set()
         self.roots = {}  # pid of each program that was added -> when it began
         self.beside = {}  # pid of each program kept on some cores -> when it began
         self.basic()
@@ -150,6 +151,11 @@ class Job:
                 self.keep_on(one, began if one == pid else self.began(one), every=True)
         self.beside.clear()
         self.roots.clear()
+        # One whose parent ended before it was seen belongs to no family, but still has the cores it inherited.
+        for pid in self.running():
+            began = self.began(pid)
+            if began is not None and began >= self.since and self.cores(pid) in self.shares:
+                self.keep_on(pid, began, every=True)
 
     def began(self, pid):
         """When a running program started, or None. Windows uses a number again, so a number alone is no proof."""
@@ -175,6 +181,8 @@ class Job:
             if not self.api.GetProcessAffinityMask(process, ctypes.byref(own), ctypes.byref(system)) or not system.value:
                 return False
             wanted = system.value if every else share_of_cores(self.percent) & system.value or system.value & -system.value
+            if not every and wanted != system.value:
+                self.shares.add(wanted)
             if own.value != wanted and not self.api.SetProcessAffinityMask(process, wanted):
                 return False
             self.api.SetPriorityClass(process, 0x20 if every else BELOW_NORMAL)
@@ -184,18 +192,36 @@ class Job:
         finally:
             self.api.CloseHandle(process)
 
-    def family(self, pid):
-        """The program and everything it started that still runs. A child is younger than the program that started it."""
+    def cores(self, pid):
+        """The cores a program may use, as a mask, or None."""
+        process = self.api.OpenProcess(PROCESS_QUERY, False, pid)
+        if not process:
+            return None
+        try:
+            own, system = ctypes.c_size_t(), ctypes.c_size_t()
+            return own.value if self.api.GetProcessAffinityMask(process, ctypes.byref(own), ctypes.byref(system)) else None
+        finally:
+            self.api.CloseHandle(process)
+
+    def running(self):
+        """Every program that runs, and the one that started it."""
         snapshot = self.api.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
-        children, entry = {}, ProcessEntry()
+        parents, entry = {}, ProcessEntry()
         entry.size = ctypes.sizeof(entry)
         try:
             more = self.api.Process32FirstW(snapshot, ctypes.byref(entry))
             while more:
-                children.setdefault(entry.parent, []).append(entry.pid)
+                parents[entry.pid] = entry.parent
                 more = self.api.Process32NextW(snapshot, ctypes.byref(entry))
         finally:
             self.api.CloseHandle(snapshot)
+        return parents
+
+    def family(self, pid):
+        """The program and everything it started that still runs. A child is younger than the program that started it."""
+        children = {}
+        for child, parent in self.running().items():
+            children.setdefault(parent, []).append(child)
         found, age = [pid], {pid: self.began(pid)}
         for one in found:
             for child in children.get(one, []):

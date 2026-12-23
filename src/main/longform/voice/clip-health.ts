@@ -11,9 +11,10 @@ const STEP_SECONDS = 0.02
 const PAUSE_UNDER_SPEECH_DB = 14
 /** Clean clips measured 55 dB or more between the voice and the room; the bad one 23. */
 const CLEAN_ROOM_DB = 32
-/** Under this there is no sound at all: silence a program added, not a quiet room. */
+/** Under this there is no sound at all. */
 const NO_SOUND_DB = -95
-/** The fade in front of such silence, which would hide where the voice was cut. */
+/** The silence the Voice Lab adds to a clip it cuts (CLIP_TAIL, 0.25 s), in steps, and the fade in front of it. */
+const ADDED_STEPS = [12, 13]
 const FADE_STEPS = 2
 const MAX_CLIP_BYTES = 32 * 1024 * 1024
 
@@ -39,16 +40,13 @@ export function clipLevels(samples: Float32Array, rate: number): ClipLevels {
   return { db, speech: at(0.75), room: at(0.05) }
 }
 
-/** The clip without the silence added around it (the Voice Lab adds a quarter of a second): that silence isn't the room. */
+/** The clip without the silence the Voice Lab added after it, which isn't the room. A made voice ends in silence of its own length. */
 function recorded(samples: Float32Array, rate: number): Float32Array {
   const { db } = clipLevels(samples, rate)
   const size = Math.max(1, Math.round(rate * STEP_SECONDS))
-  let first = 0
   let last = db.length
-  while (first < last && db[first] <= NO_SOUND_DB) first++
-  while (last > first && db[last - 1] <= NO_SOUND_DB) last--
-  if (db.length - last >= 3) last = Math.max(first, last - FADE_STEPS)
-  return samples.subarray(first * size, last === db.length ? samples.length : last * size)
+  while (last > 0 && db[last - 1] <= NO_SOUND_DB) last--
+  return ADDED_STEPS.includes(db.length - last) ? samples.subarray(0, Math.max(0, last - FADE_STEPS) * size) : samples
 }
 
 /**

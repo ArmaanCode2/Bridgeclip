@@ -325,6 +325,9 @@ def test_a_cut_that_would_lose_a_word_is_not_made(monkeypatch):
     model = FakeModel(pieces, ["oh why because nobody", "why because nobody"])
     start, _ = voice_tools.take_extent(model, real_aligner(monkeypatch, model), samples, words)
     assert abs(start - 1.0) <= 0.06
+    # Half a number is not the number.
+    model = FakeModel([(" 2,500,000", 0.95, 1.5), (" people", 1.5, 2.0)], ["2,500,000 people", "500,000 people"])
+    assert voice_tools.take_extent(model, real_aligner(monkeypatch, model), samples, ["2,500,000", "people"]) is None
     # A script Whisper's words can't be compared with: a short sound may go, half a second of speech may not.
     model = FakeModel(pieces, ["\u0915\u094d\u092f\u094b\u0902"])
     long = sound((0.8, -12), (0.15, -60), (1.05, -12))

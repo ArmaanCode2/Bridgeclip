@@ -89,3 +89,39 @@ test('a blocked Review offers the step its fix is in, until that step has run ag
     assert.deepEqual(fixes(), [])
   } finally { cleanup() }
 })
+
+test('a chapter goes by its own entry: another chapter’s run does not bring a finished fix back', () => {
+  const { dir, cleanup } = tempDir('bridgeclip-fix-chapter-')
+  try {
+    const folder = path.join(dir, 'video')
+    for (const sub of ['logs', 'video']) fs.mkdirSync(path.join(folder, sub), { recursive: true })
+    fs.mkdirSync(path.join(dir, 'userData', 'longform'), { recursive: true })
+    fs.writeFileSync(path.join(folder, 'video', 'chapters.json'), JSON.stringify({ chapters: [{ id: 'ch00', title: 'One' }, { id: 'ch01', title: 'Two' }] }))
+    const done = (at) => ({ status: 'done', startedAt: at, finishedAt: at })
+    const log = (finishedAt) => {
+      fs.writeFileSync(path.join(folder, 'logs', 'animate.json'), JSON.stringify({ chapters: { ch00: { status: 'done' }, ch01: { status: 'blocked', finishedAt, blocking: ['sound: the cue at 12 s is missing'] } } }))
+      fs.utimesSync(path.join(folder, 'logs', 'animate.json'), new Date('2026-12-17T12:00:00.000Z'), new Date('2026-12-17T12:00:00.000Z'))
+    }
+    const write = (soundAt) => fs.writeFileSync(path.join(folder, 'project.json'), JSON.stringify({
+      schema: 2, createdAt: '2026-12-17T07:00:00.000Z', topic: 'Test', slug: 'video', targetMinutes: 5, style: 'default',
+      newStyle: false, autonomous: true, runMode: 'phases', youtube: { enabled: false }, models: {}, approvals: {}, tasks: {},
+      phases: {
+        research: done('2026-12-17T08:00:00.000Z'), script: done('2026-12-17T08:10:00.000Z'), storyboard: done('2026-12-17T08:20:00.000Z'), voice: done('2026-12-17T08:25:00.000Z'), images: done('2026-12-17T08:30:00.000Z'), sound: done(soundAt),
+        ch00: done('2026-12-17T12:00:00.000Z'), ch01: { status: 'blocked', task: 'animate', reason: 'A cue is missing.', startedAt: '2026-12-17T09:00:00.000Z', finishedAt: null }
+      }
+    }))
+    fs.writeFileSync(path.join(dir, 'userData', 'longform', 'videos.json'), JSON.stringify([{ id: VIDEO_ID, folder, title: 'Test', createdAt: '2026-12-17T07:00:00.000Z' }]))
+    const app = load(dir)
+    const fixes = () => app.getVideo(VIDEO_ID).phases.find((phase) => phase.id === 'ch01').fixes.map(({ phaseId }) => phaseId)
+    log('2026-12-17T09:30:00.000Z')
+    write('2026-12-17T08:40:00.000Z')
+    assert.deepEqual(fixes(), ['sound'])
+    write('2026-12-17T10:00:00.000Z')
+    assert.deepEqual(fixes(), [], 'Sound has run since ch01 wrote this')
+    write('2026-12-17T08:40:00.000Z')
+    log('2026-12-17T08:50:00.000Z')
+    assert.deepEqual(fixes(), [], 'an entry from before this run')
+    log(undefined)
+    assert.deepEqual(fixes(), ['sound'], 'without a time of its own, the file’s')
+  } finally { cleanup() }
+})

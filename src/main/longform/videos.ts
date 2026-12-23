@@ -264,11 +264,15 @@ export function phaseInputs(folder: string): PhaseInputs {
       const started = Date.parse(saved?.startedAt ?? '')
       let written = 0
       try { written = lstatSync(file).mtimeMs } catch { /* no log */ }
-      // A log from before this run says what an earlier one found, and that may be fixed by now.
+      const all = written > 0 ? readJson(file, undefined, folder) as { chapters?: Record<string, { finishedAt?: unknown } | null> } | null : null
+      const own = def.chapter ? all?.chapters?.[def.chapter] : null
+      // The chapters share one file: another chapter's run changes it, and an entry says itself when it was written.
+      const ended = typeof own?.finishedAt === 'string' ? Date.parse(own.finishedAt) : NaN
+      if (ended < written) written = ended
+      // What was written before this run is what an earlier one found, and that may be fixed by now.
       const current = written >= started - 2000
-      const log = current ? readJson(file, undefined, folder) as { chapters?: Record<string, unknown> } | null : null
       return {
-        fixes: upstreamFixes(def.chapter ? log?.chapters?.[def.chapter] : log, { self: def.id, chapters: (chapters ?? []).map((chapter) => chapter.id), reason: saved?.reason ?? null }),
+        fixes: upstreamFixes(current ? (def.chapter ? own : all) : null, { self: def.id, chapters: (chapters ?? []).map((chapter) => chapter.id), reason: saved?.reason ?? null }),
         at: current ? written : started
       }
     }

@@ -695,17 +695,26 @@ def cut_is_safe(model, aligner, samples, words, start, end):
     if lost < CUT_SECONDS:
         return True
 
+    tokens, owner = flatten(words)
+
     def matched(sound):
+        """How much of each word was heard: its plain tokens, and one for a word that only sounds like it. A number is
+        several tokens, so "500,000" is less than "2,500,000"."""
         segments, _ = transcribe_samples(model, sound, aligner.language, words=True)
-        kinds = align_paragraph(words, heard_words(segments))[1]
-        return [kind is not None for kind in kinds]
+        heard = heard_words(segments)
+        found = [int(kind is not None) for kind in align_paragraph(words, heard)[1]]
+        spoken = [token for word in heard for token in subtokens(word["w"])]
+        for block in difflib.SequenceMatcher(None, tokens, spoken, autojunk=False).get_matching_blocks():
+            for index in range(block.a, block.a + block.size):
+                found[owner[index]] += 1
+        return found
 
     whole = matched(samples)
     if not any(whole):
         return lost < UNSURE_SECONDS
     kept = matched(samples[int(max(0.0, start - 0.05) * 16000):int((end + 0.12) * 16000)])
     edges = {0, 1, len(words) - 2, len(words) - 1} & set(range(len(words)))
-    return all(kept[index] for index in edges if whole[index])
+    return all(kept[index] >= whole[index] for index in edges)
 
 
 def command_extent(args):

@@ -149,17 +149,18 @@ def test_a_node_tree_that_already_runs_is_limited_too():
         job.renew()
         family = [pid for tree in trees for pid in job.family(tree.pid)]
         assert len(family) == 8, "a program that started later"
+        # A launcher that is gone before the next look leaves its child with the cores it inherited.
+        orphan = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(20)"])
+        trees.append(orphan)
+        few = pc_limit.share_of_cores(5)
+        handle = job.api.OpenProcess(0x1200, False, orphan.pid)
+        assert job.api.SetProcessAffinityMask(handle, few)
+        job.api.CloseHandle(handle)
         limited = share(family, 1)
         assert limited < most * 1.4, f"with a later one they used {limited:.0%}"
         job.free()
 
-        def cores(pid):
-            handle, own, system = job.api.OpenProcess(0x1000, False, pid), ctypes.c_size_t(), ctypes.c_size_t()
-            job.api.GetProcessAffinityMask(handle, ctypes.byref(own), ctypes.byref(system))
-            job.api.CloseHandle(handle)
-            return own.value == system.value
-
-        assert all(cores(pid) for pid in family), "every program has all cores back"
+        assert {job.cores(pid) for pid in [*family, orphan.pid]} == {job.cores(os.getpid())}, "every program has all cores back"
     finally:
         for tree in trees:
             subprocess.run(["taskkill", "/T", "/F", "/PID", str(tree.pid)], capture_output=True)
