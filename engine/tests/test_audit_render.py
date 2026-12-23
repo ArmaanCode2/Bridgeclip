@@ -338,6 +338,83 @@ def test_one_word_title_is_drawn_once(tmp_path):
     assert one["height"] == twice["height"]
 
 
+def title_service():
+    service = RenderingService.__new__(RenderingService)
+    service._font_path, service._fonts_dir = service._resolve_font(), service._resolve_fonts_dir()
+    return service
+
+
+def test_a_long_title_stays_inside_the_frame(tmp_path):
+    # BUG-224: seven long words on two lines were 1,228 px wide on a 1,080 px frame.
+    service = title_service()
+    path = tmp_path / "long.png"
+    for width in (1080, 1920):
+        card = service._build_title_card("Internationalization Misunderstandings Undermine Telecommunications Infrastructure Responsibilities Unfortunately",
+                                         width, 0, str(path), width / 1080)
+        assert card["width"] <= width * 0.95
+    assert service._build_title_card("https://example.com/" + "a" * 90, 1080, 0, str(path))["width"] <= 1080
+
+
+def test_a_title_that_fits_is_drawn_as_before_and_loses_only_its_emoji(tmp_path):
+    from PIL import Image
+    service = title_service()
+    plain, emoji = tmp_path / "plain.png", tmp_path / "emoji.png"
+    card = service._build_title_card("He quit his job today", 1080, 0, str(plain))
+    assert service._build_title_card("He quit \U0001F680\U0001F525 his job \u2764\uFE0F today", 1080, 0, str(emoji)) == card
+    assert Image.open(plain).tobytes() == Image.open(emoji).tobytes()
+    assert service._build_title_card("\U0001F680\U0001F525", 1080, 0, str(emoji)) is None
+
+
+def test_letters_the_title_font_lacks_are_never_drawn_as_boxes(tmp_path, monkeypatch):
+    from PIL import Image, ImageFont
+    from clip_engine.services import rendering_service, title_text
+    service = title_service()
+    font = ImageFont.truetype(service._font_path, 42)
+    assert title_text.has_letters(font, "Привет, Ελλάδα, Việt Nam!")
+    hindi = "\u0909\u0938\u0928\u0947 \u0928\u094c\u0915\u0930\u0940 \u091b\u094b\u0921\u093c \u0926\u0940"
+    assert not title_text.has_letters(font, hindi)
+
+    asked = []
+
+    def drawn(lines, line_height, folder, ass_filter):
+        asked.extend(lines)
+        return [Image.new("L", (100 * len(line.split()), 2 * line_height), 255) for line in lines]
+    monkeypatch.setattr(rendering_service, "shaped_lines", drawn)
+    path = tmp_path / "hindi.png"
+    card = service._build_title_card(hindi, 1080, 0, str(path))
+    assert card and Image.open(path).size == (card["width"], card["height"])
+    assert " ".join(asked[:2]) == hindi, "the usual two lines come first"
+    # No installed font has them, or FFmpeg failed: no card rather than boxes.
+    monkeypatch.setattr(rendering_service, "shaped_lines", lambda *_: None)
+    assert service._build_title_card(hindi, 1080, 0, str(path)) is None
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg not installed")
+def test_ffmpeg_draws_title_lines_as_masks_of_one_height(tmp_path):
+    from clip_engine.services.title_text import shaped_lines, stacked
+    service = title_service()
+    masks = shaped_lines(["Why this", "went so very wrong"], 56, str(tmp_path), service._caption_filter)
+    assert masks and masks[0].height == masks[1].height and masks[0].width < masks[1].width
+    text = stacked(masks, 56)
+    assert text.width == masks[1].width and 60 < text.height < 140
+    assert stacked(masks, 56, 0.5).width == round(text.width / 2)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_text_without_spaces_is_broken_between_letters():
+    from clip_engine.services.title_text import choose, layouts
+    text = "彼が突然会社を辞めた本当の理由とは何だったのか、誰も知らない"
+    options = layouts([text], [text])
+    index, fit = choose(options, [max(len(line) for line in option) * 42 for option in options], 960)
+    assert len(options[index]) == 2 and "".join(options[index]) == text and fit == 1.0
+    assert not any(line.startswith("、") for option in options for line in option)
+    # Words are only broken when nothing else is readable.
+    words = "one two three four five".split()
+    options = layouts(words, ["one two three", "four five"])
+    index, _ = choose(options, [max(len(line) for line in option) * 100 for option in options], 960)
+    assert " ".join(options[index]) == " ".join(words)
+
+
 @pytest.mark.parametrize("is_landscape", [False, True])
 def test_title_card_can_be_turned_off(tmp_path, is_landscape):
     service = RenderingService.__new__(RenderingService)

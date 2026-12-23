@@ -58,6 +58,7 @@ from clip_engine.services.layout_renderer import (
     per_shot_expr,
     title_y,
 )
+from clip_engine.services.title_text import choose, has_letters, layouts, shaped_lines, stacked, without_emoji
 from clip_engine.services.transcription_service import TranscriptSegment
 from clip_engine.services.video_speed import scaled_duration_ms, speed_video_filter, validate_video_speed
 
@@ -1073,7 +1074,8 @@ class RenderingService:
         # The planner is asked for 2-7 words; a runaway model title would
         # otherwise be rasterized at full length (a 20k character title is a
         # 1.4M px wide image and hundreds of MB before FFmpeg rejects it).
-        clean = " ".join(title_text.split())[:MAX_TITLE_CHARS]
+        # Emoji are left out of the card; the title elsewhere keeps them.
+        clean = without_emoji(" ".join(title_text.split())[:MAX_TITLE_CHARS])
 
         if not clean:
             return None
@@ -1095,13 +1097,45 @@ class RenderingService:
         line_spacing = int(font_size * 1.35)
         corner_radius = round(16 * scale)
 
-        try:
-            font = ImageFont.truetype(self._font_path, font_size)
-        except Exception:
-            font = ImageFont.load_default()
+        def font_of(size: int):
+            try:
+                return ImageFont.truetype(self._font_path, size)
+            except Exception:
+                return ImageFont.load_default()
 
+        font = font_of(font_size)
         temp_img = Image.new("RGBA", (1, 1))
         temp_draw = ImageDraw.Draw(temp_img)
+
+        def text_width(line: str) -> float:
+            box = temp_draw.textbbox((0, 0), line, font=font)
+            return box[2] - box[0]
+
+        # 960 of a 1080-wide frame (BUG-224): a longer title ran off both sides.
+        limit = target_width * 8 / 9
+        if not has_letters(font, "".join(words)):
+            options = layouts(words, lines)
+            drawn = shaped_lines([line for option in options for line in option], line_spacing, os.path.dirname(output_path) or ".",
+                                 self._caption_filter)
+            if drawn is None:
+                return None
+            of_option = [[drawn.pop(0) for _ in option] for option in options]
+            index, fit = choose(options, [max(mask.width for mask in masks) for masks in of_option], limit)
+            text = stacked(of_option[index], line_spacing, fit)
+            card = Image.new("RGBA", (text.width + pad_x * 2, text.height + pad_y * 2), (0, 0, 0, 0))
+            ImageDraw.Draw(card).rounded_rectangle([(0, 0), (card.width - 1, card.height - 1)], radius=corner_radius, fill=(255, 255, 255, 242))
+            card.paste((0, 0, 0, 255), (pad_x, pad_y), text)
+            card.save(output_path, "PNG")
+            return {"y": max(10, overlay_y // 2 - card.height // 2), "width": card.width, "height": card.height}
+
+        if max(text_width(line) for line in lines) > limit:
+            options = layouts(words, lines, text_width)
+            index, fit = choose(options, [max(text_width(line) for line in option) for option in options], limit)
+            lines = options[index]
+            if fit < 1.0:
+                font_size = max(8, int(font_size * fit))
+                line_spacing = int(font_size * 1.35)
+                font = font_of(font_size)
 
         line_widths = []
         for line in lines:
@@ -1162,8 +1196,18 @@ class RenderingService:
             font = ImageFont.truetype(self._font_path, font_size)
         except Exception:
             font = ImageFont.load_default()
-        bbox = ImageDraw.Draw(Image.new("RGBA", (1, 1))).textbbox((0, 0), text, font=font)
         shadow = 2
+        if not has_letters(font, text):
+            drawn = shaped_lines([text], int(font_size * 1.35), os.path.dirname(path) or ".", self._caption_filter)
+            if drawn is None:
+                return None
+            mask = stacked(drawn, 0)
+            image = Image.new("RGBA", (mask.width + shadow + 4, mask.height + shadow + 4), (0, 0, 0, 0))
+            image.paste((0, 0, 0, 128), (2 + shadow, 2 + shadow), mask)
+            image.paste((255, 255, 255, 255), (2, 2), mask)
+            image.save(path, "PNG")
+            return path, image.width, image.height
+        bbox = ImageDraw.Draw(Image.new("RGBA", (1, 1))).textbbox((0, 0), text, font=font)
         width = bbox[2] - bbox[0] + shadow + 4
         height = bbox[3] - bbox[1] + shadow + 4
         image = Image.new("RGBA", (width, height), (0, 0, 0, 0))
