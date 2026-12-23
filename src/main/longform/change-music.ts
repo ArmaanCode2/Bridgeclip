@@ -568,11 +568,14 @@ const namesTrack = (text: string, { title, author, source }: Credit): boolean =>
   return strong || (titled && (/\b(?:music|song|track|soundtrack|audio)\b/.test(line) || (author.length >= 3 && line.includes(author.toLowerCase()))))
 })
 
+/** The same track, also when only one of the two credits says where it comes from. */
+const isSame = (a: Credit, b: Credit): boolean => a.title === b.title && (a.source === b.source || !a.source || !b.source)
+
 /** The earlier music the description still names, although the video no longer has it; null when there is none. */
 function oldMusicNamed(folder: string, description: string): Credit | null {
   const [track] = musicCredits(readJson(creditsPath(folder), TEXT_MAX, folder))
   const rest = track ? description.split(creditLine(track)).join(' ') : description
-  return musicCredits(replacedTracks(folder)).find((old) => (old.title !== track?.title || old.source !== track?.source) && namesTrack(rest, old)) ?? null
+  return musicCredits(replacedTracks(folder)).find((old) => !(track && isSame(old, track)) && namesTrack(rest, old)) ?? null
 }
 
 /**

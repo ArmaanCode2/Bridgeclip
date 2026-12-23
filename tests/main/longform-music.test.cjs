@@ -655,6 +655,9 @@ test('music from several changes ago is still named as old, on both pages (BUG-2
     assert.match(old, /still names the old music, “Old Tune”/)
     fs.writeFileSync(at('upload', 'description.md'), 'What a day.\n')
     assert.equal((await app.changeMusic(id, { track: 'New Tune (1).wav', level: 'louder' }, null)).stale, false)
+    // The same track, whose credit had no link before the library filled it in, is not old music.
+    fs.writeFileSync(at('.work', 'music', 'replaced.json'), JSON.stringify([{ kind: 'music', title: 'New Tune', author: 'Cy' }]))
+    assert.deepEqual(app.musicCreditProblems(at(), 'The music is New Tune by Cy.\n'), [])
   } finally {
     cleanup()
   }
