@@ -25,7 +25,8 @@ export function SoundView({ videoId }: { videoId: string }): React.JSX.Element {
     videoId,
     (id) => getApi().longform.videoSound(id),
     'Could not read the sound plan.',
-    { signature: phaseSignature(phase) }
+    // The page plays the narration too, which Voice makes (BUG-263).
+    { signature: `${phaseSignature(phase)}|${phaseSignature(detail?.phases.find((entry) => entry.id === 'voice') ?? null)}` }
   )
   const { data: choices, error: choicesError, reload: reloadChoices } = useVideoData(
     videoId,
