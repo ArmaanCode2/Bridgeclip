@@ -2,6 +2,7 @@ import { randomUUID } from 'crypto'
 import { constants as fsConstants, existsSync, lstatSync, readdirSync } from 'fs'
 import { copyFile, mkdir, readFile, rename, rm, rmdir } from 'fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'path'
+import { flushFileAsync, readJsonFile, type JsonFile } from '../durable-file'
 import { logger, errorSummary } from '../logger'
 import { isWithinDirectory } from '../security'
 import { readJson, writeJsonAtomic } from './json-file'
@@ -74,10 +75,22 @@ export function trackedFiles(folder: string): Map<string, Tracked> {
   return files
 }
 
+const isIndex = (value: unknown): boolean => {
+  const raw = value as Partial<Index> | null
+  return !!raw && typeof raw === 'object' && typeof raw.next === 'number' && !!raw.tracked && typeof raw.tracked === 'object'
+}
+
+/** The list of versions and what is wrong with it: a list that is damaged or held by another program is not a missing one (BUG-215). */
+function indexFile(folder: string): JsonFile {
+  if (existsSync(versionsFolder(folder)) && !landsInside(versionsFolder(folder), folder)) throw refusedLink('.versions')
+  return readJsonFile(indexPath(folder), { maxBytes: 8 * 1024 * 1024, valid: isIndex })
+}
+
 function readIndex(folder: string): Index | null {
-  const raw = readJson(indexPath(folder), 8 * 1024 * 1024, folder) as Partial<Index> | null
-  if (!raw || typeof raw !== 'object' || typeof raw.next !== 'number' || !raw.tracked || typeof raw.tracked !== 'object') return null
-  return { tracked: raw.tracked as Record<string, Tracked>, next: Math.max(1, Math.floor(raw.next)), baselineAt: typeof raw.baselineAt === 'string' ? raw.baselineAt : new Date(0).toISOString() }
+  const read = isWithinDirectory(indexPath(folder), folder) ? readJsonFile(indexPath(folder), { maxBytes: 8 * 1024 * 1024, valid: isIndex }) : null
+  if (read?.state !== 'ok') return null
+  const raw = read.value as Partial<Index>
+  return { tracked: raw.tracked as Record<string, Tracked>, next: Math.max(1, Math.floor(raw.next!)), baselineAt: typeof raw.baselineAt === 'string' ? raw.baselineAt : new Date(0).toISOString() }
 }
 
 function checkedManifest(raw: unknown): Manifest | null {
@@ -139,6 +152,7 @@ async function copyInto(source: string, target: string, root: string): Promise<v
   try {
     await copyFile(source, temp, fsConstants.COPYFILE_EXCL)
     tempCreated = true
+    await flushFileAsync(temp)
     if (!landsInside(target, root)) throw refusedLink(basename(target))
     await rename(temp, target)
     tempCreated = false
@@ -148,14 +162,59 @@ async function copyInto(source: string, target: string, root: string): Promise<v
   }
 }
 
+const versionNames = (folder: string): string[] => {
+  try { return readdirSync(versionsFolder(folder)).filter((name) => /^\d{1,7}$/.test(name)) } catch { return [] }
+}
+const stamp = (): string => new Date().toISOString().replace(/[:.]/g, '-')
+
+/**
+ * The list is damaged (a power cut) but the versions are there (BUG-215): the list is made again from them. What the
+ * style's files are compared with is the last version, so a change made since is still seen as one. Versions that
+ * can't rebuild a state are moved aside inside .versions, where nothing copies them into a video, and never deleted.
+ */
+async function rebuildIndex(folder: string): Promise<boolean> {
+  const versions = versionsFolder(folder)
+  const names = versionNames(folder)
+  try {
+    assertIntact(folder)
+  } catch (error) {
+    logger.warn('longform.style_versions.kept_aside', errorSummary(error))
+    const aside = join(versions, `damaged-${stamp()}`)
+    await mkdir(aside, { recursive: true })
+    // The list goes last: stopped halfway, the next try still finds it damaged and moves the rest.
+    for (const name of [...names, 'baseline', 'index.json']) {
+      if (lstatSync(join(versions, name), { throwIfNoEntry: false })) await rename(join(versions, name), join(aside, name))
+    }
+    return false
+  }
+  const kept = manifests(folder)
+  const last = stateAt(folder, kept.length ? kept[kept.length - 1].n : 0)
+  const changed: Tracked = { size: -1, mtimeMs: -1 }
+  const tracked: Record<string, Tracked> = {}
+  const now = trackedFiles(folder)
+  for (const [path, source] of last) {
+    if (source === null) continue
+    const info = now.get(path)
+    tracked[path] = info && await sameContent(source, toDisk(folder, path)) ? info : changed
+  }
+  await copyFile(indexPath(folder), join(versions, `index.damaged-${stamp()}.json`))
+  writeJsonAtomic(indexPath(folder), {
+    tracked, next: Math.max(0, ...names.map(Number)) + 1, baselineAt: lstatSync(baselineFolder(folder)).mtime.toISOString()
+  } satisfies Index)
+  logger.warn('longform.style_versions.list_rebuilt', { versions: kept.length })
+  return true
+}
+
 /**
  * The starting copy, made the first time: every file of the style as it is now. Without an index,
  * older version folders can't be trusted (they would lay stale files over the new start), so they go.
  */
 export async function ensureBaseline(folder: string): Promise<void> {
-  if (readIndex(folder)) return
-  if (existsSync(versionsFolder(folder)) && !landsInside(versionsFolder(folder), folder)) throw refusedLink('.versions')
+  const index = indexFile(folder)
+  if (index.state === 'ok') return
+  if (index.state === 'unreadable') throw new Error('The saved versions of this style can’t be read right now, so nothing was changed. Try again in a moment.')
   if (!landsInside(baselineFolder(folder), folder)) throw refusedLink('.versions/baseline')
+  if (index.state === 'damaged' && await rebuildIndex(folder)) return
   const files = trackedFiles(folder)
   try {
     for (const name of readdirSync(versionsFolder(folder))) {
@@ -349,6 +408,8 @@ async function sameContent(a: string, b: string): Promise<boolean> {
  * the style already looked like that.
  */
 export async function restoreVersion(folder: string, n: number): Promise<number | null> {
+  // A damaged list is made again first, and one that can't be read now stops here.
+  if (indexFile(folder).state !== 'missing') await ensureBaseline(folder)
   if (readIndex(folder)) {
     assertIntact(folder)
     const preKept = manifests(folder)

@@ -291,6 +291,63 @@ test('damaged saved versions make going back refuse before any file changes', as
   }
 })
 
+test('a damaged list of versions is made again from the versions, and a locked one touches nothing (BUG-215)', async () => {
+  const damages = { zeros: Buffer.alloc(400), 'half a file': Buffer.from('{"tracked":{"frame.md"'), 'other JSON': Buffer.from('[]') }
+  for (const [what, damaged] of Object.entries(damages)) {
+    let held = false
+    const readFileSync = (target, ...rest) => {
+      if (held && String(target).endsWith('index.json')) throw Object.assign(new Error('busy'), { code: 'EBUSY' })
+      return fs.readFileSync(target, ...rest)
+    }
+    const { app, storage, cleanup } = workspace({ ...fs, readFileSync })
+    try {
+      app.chat.createStyle('cut', 'Cut')
+      const folder = path.join(storage, 'styles', 'cut')
+      const frame = path.join(folder, 'frame.md')
+      const index = path.join(folder, '.versions', 'index.json')
+      await app.versions.ensureBaseline(folder)
+      for (const text of ['one', 'two, longer', 'three, longer still']) {
+        fs.writeFileSync(frame, text)
+        await app.versions.recordVersion(folder, text)
+      }
+      const versions = () => app.versions.styleVersions(folder).versions.map(({ n }) => n)
+
+      // Held by another program for a moment: nothing is made again or removed.
+      const before = fs.readFileSync(index)
+      held = true
+      await assert.rejects(app.versions.ensureBaseline(folder), /can’t be read right now/, what)
+      await assert.rejects(app.versions.restoreVersion(folder, 1), /can’t be read right now/, what)
+      held = false
+      assert.deepEqual(fs.readFileSync(index), before)
+
+      fs.writeFileSync(index, damaged)
+      await app.versions.ensureBaseline(folder)
+      assert.deepEqual(versions(), [0, 1, 2, 3], what)
+      assert.equal(await app.versions.recordVersion(folder, 'nothing changed'), null, 'the files are still known')
+
+      // A change made while the list was damaged is one more version, and going back works.
+      fs.writeFileSync(index, damaged)
+      fs.writeFileSync(frame, 'changed meanwhile')
+      assert.equal(await app.versions.restoreVersion(folder, 1), 5, what)
+      assert.equal(fs.readFileSync(frame, 'utf8'), 'one')
+      await app.versions.restoreVersion(folder, 4)
+      assert.equal(fs.readFileSync(frame, 'utf8'), 'changed meanwhile')
+
+      // Versions that can't rebuild a state are kept aside, inside .versions, and the history starts again.
+      fs.rmSync(path.join(folder, '.versions', '2', 'files'), { recursive: true })
+      fs.writeFileSync(index, damaged)
+      await app.versions.ensureBaseline(folder)
+      assert.deepEqual(versions(), [0])
+      const [aside] = fs.readdirSync(path.join(folder, '.versions')).filter((name) => name.startsWith('damaged-'))
+      assert.equal(fs.readFileSync(path.join(folder, '.versions', aside, '1', 'files', 'frame.md'), 'utf8'), 'one')
+      assert.equal(fs.readFileSync(frame, 'utf8'), 'changed meanwhile', 'the style itself is untouched')
+      assert.deepEqual(fs.readdirSync(folder).filter((name) => name.startsWith('damaged')), [])
+    } finally {
+      await cleanup()
+    }
+  }
+})
+
 test('the skills list: user skills and enabled plugins’ skills, without armaan-longform', async () => {
   const { app, claude, cleanup } = workspace()
   try {
@@ -522,6 +579,29 @@ test('a video’s copy of a style leaves the workspace’s own folders out', asy
     assert.equal(app.styleCopyFilter(root, path.join(root, '.chat.', 'a.json')), false)
     assert.equal(app.styleCopyFilter(root, path.join(root, 'runner ', 'a.json')), false)
     assert.equal(app.styleCopyFilter(root, path.join(root, 'characters', '.chat')), true)
+  } finally {
+    await cleanup()
+  }
+})
+
+test('a new video that can’t be put in the list leaves no folder behind (BUG-272)', async () => {
+  let blocked = true
+  const renameSync = (from, to) => {
+    if (blocked && path.basename(to) === 'videos.json') throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' })
+    return fs.renameSync(from, to)
+  }
+  const { app, storage, cleanup } = workspace({ ...fs, renameSync })
+  try {
+    app.chat.createStyle('plain', 'Plain')
+    const request = {
+      topic: 'Never listed', style: 'plain', newStyle: false, format: 'landscape', targetMinutes: 6, audience: '', angle: '', notes: '',
+      researchMode: 'auto', youtube: false, runMode: 'phases', autonomous: false, voice: null, models: app.loadLongformSettings().tasks
+    }
+    await assert.rejects(() => app.createVideoFiles(request), /EBUSY/)
+    assert.deepEqual(fs.readdirSync(path.join(storage, 'projects')), [])
+    blocked = false
+    const video = await app.createVideoFiles(request)
+    assert.equal(path.basename(video.folder), 'never-listed', 'the name is free again')
   } finally {
     await cleanup()
   }
