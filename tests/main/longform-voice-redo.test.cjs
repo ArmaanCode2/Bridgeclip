@@ -138,7 +138,7 @@ function voiceVideo(t) {
     return { outcome, spoken: fs.existsSync(spoken) ? fs.readFileSync(spoken, 'utf8').trim().split(/\s+/) : [],
       manifest: JSON.parse(fs.readFileSync(path.join(video, 'audio', 'narration', 'manifest.json'), 'utf8')) }
   }
-  return { run, bad }
+  return { run, bad, video }
 }
 
 test('Redo speaks only the failed paragraph again; Continue after a stop goes on with the count', {
@@ -166,4 +166,19 @@ test('Redo speaks only the failed paragraph again; Continue after a stop goes on
   assert.equal(continued.manifest.entries.p02.status, 'passed')
   assert.equal(continued.manifest.entries.p02.seed, 11)
   assert.equal(continued.manifest.entries.p01.takes.length, 1, 'a paragraph that passed is never touched')
+})
+
+test('Voice waits while a [NEEDS SOURCE] mark is left, and says where (BUG-244)', {
+  skip: !(fs.existsSync(PYTHON) && fs.existsSync(FFMPEG)) && 'needs the engine Python and FFmpeg', timeout: 120_000
+}, async (t) => {
+  const { run, bad, video } = voiceVideo(t)
+  bad([])
+  const script = path.join(video, 'script', 'script.md')
+  const clean = fs.readFileSync(script, 'utf8')
+  assert.equal((await run()).outcome.status, 'done')
+  fs.writeFileSync(script, clean.replace('This line goes wrong.', 'This line goes wrong. [NEEDS SOURCE]'))
+  const waiting = await run()
+  assert.equal(waiting.outcome.status, 'blocked')
+  assert.match(waiting.outcome.reason, /NEEDS SOURCE\] in p02/)
+  assert.deepEqual(waiting.spoken, [])
 })

@@ -8,6 +8,7 @@ import { voiceChanging } from './qwen-turn'
 import { findVideo, phaseState, readFactcheck, readProject, revertWhereUnchanged, updateProject, videoPhases, type VideoEntry } from './videos'
 import { readJson } from './json-file'
 import { isWithinDirectory } from '../security'
+import { SOURCE_MARK } from '../../shared/longform-content'
 import { wordsPerMinute } from '../../shared/longform-videos'
 import type {
   ClaimVerdict, ScriptChapter, ScriptClaim, ScriptParagraph, ScriptView
@@ -126,9 +127,9 @@ function paragraphOf(parsed: ParsedScript, block: Block): ScriptParagraph {
 /** A claim tag in the spoken text: `[C1]`, `[C1, C2]`, `[C1; C2]` or `[C1-C3]`; `[C1][C2]` is two tags. Global, so use it with `replace`, not `test`. */
 export const CLAIM_TAG = /\[\s*C\d+(?:(?:\s*[,;&\-–]\s*|\s+)C?\d+)*\s*\]/gi
 
-/** Words as the voice and storyboard count them: split on spaces, claim tags left out. */
+/** Words as the voice and storyboard count them: split on spaces, claim tags and marks left out. */
 function spokenWords(text: string): number {
-  return text.replace(CLAIM_TAG, ' ').split(/\s+/).filter(Boolean).length
+  return text.replace(CLAIM_TAG, ' ').replace(SOURCE_MARK, ' ').split(/\s+/).filter(Boolean).length
 }
 
 /** The file as text and its revision (a sha1 of its bytes). A missing file is an empty script. */

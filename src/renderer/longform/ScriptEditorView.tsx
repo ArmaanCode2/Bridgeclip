@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type TextareaHTMLAttributes } from 'react'
 import { Check, RefreshCw, RotateCcw, Save, ShieldCheck } from 'lucide-react'
-import type { ScriptClaim, ScriptParagraph, ScriptView } from '../../shared/longform-content'
+import { SOURCE_MARK, type ScriptClaim, type ScriptParagraph, type ScriptView } from '../../shared/longform-content'
 import { lengthLabel } from '../../shared/longform-videos'
 import { getApi } from '../lib/ipc'
 import { registerUnsavedWork, reportUnsavedWork } from '../lib/unsaved-work'
@@ -28,7 +28,7 @@ const sameList = (a: string[], b: string[]): boolean => a.length === b.length &&
 
 /** Spoken words only: the [C#] claim tags are not spoken. */
 function spokenWords(text: string): number {
-  return text.replace(/\[\s*C\d+[^\]]*\]/gi, ' ').split(/\s+/).filter(Boolean).length
+  return text.replace(/\[\s*C\d+[^\]]*\]/gi, ' ').replace(SOURCE_MARK, ' ').split(/\s+/).filter(Boolean).length
 }
 
 function isChanged(paragraph: ScriptParagraph, draft: Draft | undefined): boolean {
@@ -95,6 +95,7 @@ const ParagraphCard = memo(function ParagraphCard({ paragraph, text, visuals, ch
         </span>
       </div>
       <AutoTextArea aria-label={`Spoken text for paragraph ${paragraph.id}`} value={text} spellCheck onChange={(event) => onText(paragraph.id, event.target.value)} />
+      {text.search(SOURCE_MARK) >= 0 && <p className="mt-1.5 text-xs text-warning">A fact here has no source yet. Give it one, or take the sentence and its [NEEDS SOURCE] mark out: Voice waits until the mark is gone.</p>}
 
       {claims.length > 0 && (
         <ul className="mt-2 flex flex-wrap gap-1.5" aria-label={`Claims in paragraph ${paragraph.id}`}>

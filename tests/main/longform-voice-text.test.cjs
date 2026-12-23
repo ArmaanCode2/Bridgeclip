@@ -106,3 +106,41 @@ test('a check that could not compare the line is read as not checked, not as a f
   assert.equal(readCheckAnswer(0, undefined).kind, 'failed')
   assert.equal(readCheckAnswer(0, { heard: 'x' }).kind, 'failed')
 })
+
+test('signs stay with their number in the word list, and the text to speak and its hash are as before (BUG-245)', () => {
+  const { app, cleanup } = voiceText()
+  try {
+    const script = app.parseScript(['## One', '<!-- p01 -->', 'It fell 96%, to $5 million (from −5° or -3), “not 40” — ok?'].join('\n'))
+    const [p] = script.paragraphs
+    assert.deepEqual(p.words, ['It', 'fell', '96%', 'to', '$5', 'million', 'from', '−5°', 'or', '-3', 'not', '40', '—', 'ok'])
+    assert.equal(p.text, 'It fell 96 percent, to $5 million (from −5 degrees or -3), not 40 — ok?')
+    assert.equal(p.hash, createHash('sha256').update(p.text).digest('hex').slice(0, 16), 'a finished narration doesn’t go out of date')
+    assert.deepEqual(p.written, ['It', 'fell', '96%,', 'to', '$5', 'million', '(from', '−5°', 'or', '-3),', 'not', '40', '—', 'ok?'])
+    assert.equal(p.written.length, p.words.length, 'one for one (BUG-260)')
+    assert.deepEqual(app.spokenWords('well-known 3-5 people’s, "x" #7'), ['well-known', '3-5', 'people’s', 'x', '7'])
+  } finally { cleanup() }
+})
+
+test('the writer’s [NEEDS SOURCE] mark is never spoken, and its paragraphs are named (BUG-244)', () => {
+  const { app, cleanup } = voiceText()
+  try {
+    const script = app.parseScript(['## One', '<!-- p01 -->', 'A fact. [NEEDS SOURCE]', '<!-- p02 -->', 'Another. [C1]', '> visual: [NEEDS SOURCE] a map', '<!-- p03 -->', 'Third [needs source: the year].'].join('\n'))
+    assert.deepEqual(script.paragraphs[0].words, ['A', 'fact'])
+    assert.doesNotMatch(script.paragraphs.map((p) => p.text).join(' '), /source/i)
+    assert.deepEqual(script.unsourced, ['p01', 'p03'])
+  } finally { cleanup() }
+})
+
+test('the pause check measures between the found words, not from a stray sound before them (BUG-259)', () => {
+  const { dir, cleanup } = tempDir('bridgeclip-voice-pause-')
+  try {
+    const app = loadMain("export * from './src/main/longform/voice/audio'", { electron: fakeElectron(dir).electron })
+    const rate = 24000
+    const part = (seconds, loud) => Array.from({ length: seconds * rate }, (_, i) => loud ? 0.3 * Math.sin(i * 0.06) : 0)
+    const take = Float32Array.from([...part(0.2, true), ...part(1, false), ...part(2, true)])
+    assert.ok(app.measureSamples(take, rate).longestPause > 0.9, 'the whole take has the quiet second in it')
+    assert.ok(app.longestPause(take, rate, 1.2, 3.2) < 0.1)
+    const paused = Float32Array.from([...part(1, true), ...part(1, false), ...part(1, true)])
+    assert.ok(app.longestPause(paused, rate, 0, 3) > 0.9, 'a pause between the words still counts')
+  } finally { cleanup() }
+})

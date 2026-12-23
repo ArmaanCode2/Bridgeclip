@@ -191,6 +191,9 @@ export async function runVoiceTask(context: TaskContext, onProgress: (progress: 
     if (!isWithinDirectory(scriptFile, folder)) return blocked('script/script.md is reached through a link to outside the video folder. Put the file itself there, then try again.')
     const script: VoiceScript = parseScript(readFileSync(scriptFile, 'utf8'))
     for (const skipped of script.skipped) report.notes.push(`Left out of the narration: ${skipped}.`)
+    if (script.unsourced.length) {
+      return blocked(`The script still has [NEEDS SOURCE] in ${script.unsourced.join(', ')}: a fact there has no source yet. Open the script, give the fact a source or take the sentence and its mark out, then start Voice again.`)
+    }
     if (!script.paragraphs.length) return blocked('The script has no narration paragraphs (<!-- p01 --> markers).')
     const empty = script.chapters.find((chapter) => !chapter.paragraphs.length)
     if (empty) return blocked(`The chapter “${empty.title}” has no narration paragraph, so it can’t be cut. Add one or remove the heading.`)
@@ -609,7 +612,7 @@ export async function runVoiceTask(context: TaskContext, onProgress: (progress: 
     // ---- 4. Join --------------------------------------------------------------------------------------------
     progress('Finding the first and last word of every paragraph')
     const takesList = join(work, 'extent-input.json')
-    writeJsonAtomic(takesList, script.paragraphs.map((paragraph) => ({ id: paragraph.id, wav: narrationFile(paragraph.id), words: paragraph.words })))
+    writeJsonAtomic(takesList, script.paragraphs.map((paragraph) => ({ id: paragraph.id, wav: narrationFile(paragraph.id), words: paragraph.written })))
     const extent = await runPython({
       python: enginePython,
       args: [voiceTools, 'extent', takesList, '--model', setup.whisper.small, '--language', setup.whisper.language],

@@ -691,7 +691,8 @@ def cut_is_safe(model, aligner, samples, words, start, end):
     levels = sound_levels(samples)
     loud = levels >= speech_level(levels) - PAUSE_UNDER_SPEECH_DB
     first, last = int(round(start / SNAP_STEP)), int(round(end / SNAP_STEP))
-    lost = (int(loud[:first].sum()) + int(loud[last:].sum())) * SNAP_STEP
+    before, after = int(loud[:first].sum()) * SNAP_STEP, int(loud[last:].sum()) * SNAP_STEP
+    lost = before + after
     if lost < CUT_SECONDS:
         return True
 
@@ -712,6 +713,10 @@ def cut_is_safe(model, aligner, samples, words, start, end):
     whole = matched(samples)
     if not any(whole):
         return lost < UNSURE_SECONDS
+    # A first or last word Whisper never recognised, an unusual name say, isn't missed in the cut take either:
+    # the sound before or after the found words may be that very word, so it stays (BUG-260).
+    if (not whole[0] and before >= CUT_SECONDS) or (not whole[-1] and after >= CUT_SECONDS):
+        return False
     kept = matched(samples[int(max(0.0, start - 0.05) * 16000):int((end + 0.12) * 16000)])
     edges = {0, 1, len(words) - 2, len(words) - 1} & set(range(len(words)))
     return all(kept[index] >= whole[index] for index in edges)

@@ -376,3 +376,19 @@ def test_symbols_between_words_and_a_failed_lookup():
         raise RuntimeError("no memory")
 
     assert voice_tools.paragraph_times(FakeAligner(broken), sound((1.1, -12)), ["cats"], 0.0, 1.1, []) is None
+
+
+def test_a_first_word_whisper_never_recognised_is_not_cut_away(monkeypatch):
+    # BUG-260. "Xochitl, she wrote it": the name is heard as nothing known, with the cut and without it.
+    samples = sound((0.5, -12), (0.5, -60), (1.0, -12))
+    pieces = [(" Xochitl", 0.95, 1.1), (",", 1.1, 1.15), (" she", 1.15, 1.4), (" wrote", 1.4, 1.7), (" it", 1.7, 2.0)]
+    words = ["Xochitl,", "she", "wrote", "it."]
+    model = FakeModel(pieces, ["ooh she wrote it", "she wrote it"])
+    assert voice_tools.take_extent(model, real_aligner(monkeypatch, model), samples, words) is None
+    # Recognised, or with only silence before it, it is cut as before.
+    model = FakeModel(pieces, ["xochitl she wrote it", "xochitl she wrote it"])
+    assert voice_tools.take_extent(model, real_aligner(monkeypatch, model), samples, words) is not None
+    # The same for a last word.
+    ends = [(" She", 0.0, 0.3), (" met", 0.3, 0.6), (" Xochitl", 0.6, 0.9)]
+    model = FakeModel(ends, ["she met", "she met"])
+    assert voice_tools.take_extent(model, real_aligner(monkeypatch, model), sound((0.9, -12), (0.6, -60), (0.5, -12)), ["She", "met", "Xochitl."]) is None

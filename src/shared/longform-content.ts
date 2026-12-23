@@ -72,6 +72,9 @@ export interface ResearchView {
 
 // ---- Script (Phase 3) --------------------------------------------------------------------------------
 
+/** The writer's mark for a fact without a source (BUG-244): never spoken, and Voice waits until it is gone. Global, so not for `test`. */
+export const SOURCE_MARK = /\[\s*NEEDS\s+SOURCE\b[^\]]*\]/gi
+
 export interface ScriptParagraph {
   /** p01, p02, … Never changes. */
   id: string

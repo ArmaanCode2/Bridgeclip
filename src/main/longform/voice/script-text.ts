@@ -1,5 +1,6 @@
 import { createHash } from 'crypto'
 import { cleanChapterTitle } from '../phases'
+import { SOURCE_MARK } from '../../../shared/longform-content'
 import { CLAIM_TAG } from '../script'
 
 /**
@@ -16,6 +17,8 @@ export interface VoiceParagraph {
   text: string
   /** The script's spoken words split on spaces (edge punctuation off), as the storyboard counts them. */
   words: string[]
+  /** The same words with their punctuation, one for one: a comma is a pause the word finder must know of (BUG-260). */
+  written: string[]
   /** Pieces of `text` split at sentence ends, each spoken as one item. One piece for most paragraphs. */
   pieces: string[]
   /** sha256 of `text`, so an edited paragraph is spoken again (marked for one the old sentence cut spoke wrong). */
@@ -34,6 +37,8 @@ export interface VoiceScript {
   paragraphs: VoiceParagraph[]
   /** Paragraph markers left out, each with the reason (nothing to speak, or a repeated id). */
   skipped: string[]
+  /** Paragraphs where the writer's [NEEDS SOURCE] mark is still in the text (BUG-244). */
+  unsourced: string[]
 }
 
 /** Longer paragraphs are split at sentence ends; the sample spoke 73 words in one take without trouble. */
@@ -63,6 +68,7 @@ function plainText(lines: string[]): string {
     .join(' ')
     .replace(/<!--[\s\S]*?-->/g, ' ')
     .replace(CLAIM_TAG, ' ')
+    .replace(SOURCE_MARK, ' ')
     .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
     .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/(\*\*|__|\*|`|~~)/g, '')
@@ -90,18 +96,27 @@ function spokenText(plain: string): string {
     .trim()
 }
 
+/** Split on spaces, as the storyboard counts them, so every token is a word. */
+function writtenWords(plain: string): string[] {
+  return plain.split(/\s+/).filter(Boolean)
+}
+
 /**
- * Split on spaces, as the storyboard counts them, so every token is a word. The punctuation at each
- * end comes off; a token with no letter or digit (a spaced "—" or "&") stays as written.
+ * A word without the punctuation at its ends. What belongs to a number stays with it: "$5", "-5", "96%", "40°"
+ * are other figures without their sign, and captions show these words (BUG-245). A token with no letter or
+ * digit (a spaced "—" or "&") stays as written.
  */
+function bareWord(token: string): string {
+  const word = token.replace(/^[^\p{L}\p{N}'’]+/u, '').replace(/[^\p{L}\p{N}'’]+$/u, '')
+  if (!/[\p{L}\p{N}]/u.test(word)) return token
+  const at = token.indexOf(word)
+  const before = /^\p{N}/u.test(word) ? /(?:[-−]\p{Sc}?|\p{Sc}[-−]?)$/u.exec(token.slice(0, at))?.[0] ?? '' : ''
+  const after = /\p{N}$/u.test(word) ? /^(?:[%‰°]|\p{Sc})/u.exec(token.slice(at + word.length))?.[0] ?? '' : ''
+  return before + word + after
+}
+
 export function spokenWords(plain: string): string[] {
-  const words: string[] = []
-  for (const token of plain.split(/\s+/)) {
-    if (!token) continue
-    const word = token.replace(/^[^\p{L}\p{N}'’]+/u, '').replace(/[^\p{L}\p{N}'’]+$/u, '')
-    words.push(/[\p{L}\p{N}]/u.test(word) ? word : token)
-  }
-  return words
+  return writtenWords(plain).map(bareWord)
 }
 
 function wordCount(text: string): number {
@@ -160,6 +175,7 @@ export function parseScript(markdown: string): VoiceScript {
   const chapters: VoiceChapter[] = []
   const paragraphs: VoiceParagraph[] = []
   const skipped: string[] = []
+  const unsourced: string[] = []
   let currentId: string | null = null
   let buffer: string[] = []
   let fenced = false
@@ -167,6 +183,7 @@ export function parseScript(markdown: string): VoiceScript {
   const flush = (): void => {
     if (!currentId) return
     const plain = plainText(buffer)
+    if (buffer.some((line) => !/^\s*>/.test(line) && line.search(SOURCE_MARK) >= 0)) unsourced.push(currentId)
     const text = spokenText(plain)
     if (!chapters.length) chapters.push({ id: 'ch00', title: 'Cold open', slug: 'cold-open', paragraphs: [] })
     const chapter = chapters[chapters.length - 1]
@@ -180,6 +197,7 @@ export function parseScript(markdown: string): VoiceScript {
         chapterIndex: chapters.length - 1,
         text,
         words: spokenWords(plain),
+        written: writtenWords(plain),
         pieces: splitAtSentences(text),
         hash: paragraphHash(text)
       })
@@ -213,5 +231,5 @@ export function parseScript(markdown: string): VoiceScript {
     if (currentId) buffer.push(line)
   }
   flush()
-  return { chapters, paragraphs, skipped }
+  return { chapters, paragraphs, skipped, unsourced }
 }
