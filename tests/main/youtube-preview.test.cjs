@@ -55,6 +55,7 @@ test('optional details use bounded metadata-only extraction and retain real dura
   assert.deepEqual(calls[0].args.slice(-2), ['--', url])
   assert.equal(calls[0].options.timeout, 20000)
   assert.equal(calls[0].options.maxBuffer, 65536)
+  assert.equal(calls[0].options.env.YTDLP_NO_PLUGINS, '1', 'no plugin code (BUG-309)')
 })
 
 test('missing or malformed optional metadata stays absent rather than becoming invented values', () => {

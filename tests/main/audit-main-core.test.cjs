@@ -58,6 +58,7 @@ function ipcWithLibrary(library) {
     './logger': {},
     './security': security,
     './network-policy': {},
+    './yt-dlp-env': {},
     './validation': {},
     './openrouter-models': {},
     './tools': {},

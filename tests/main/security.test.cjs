@@ -211,6 +211,7 @@ test('the native picker authorizes media and shell opening rejects aliased appli
       './openrouter-models': {},
       './youtube-preview': { getYouTubePreview: async () => ({ title: 'A video' }) },
       './tools': {},
+      './yt-dlp-env': {},
       './zernio/service': {},
       './zernio/posts': {},
       './longform/ipc': { registerLongformIpc() {} },

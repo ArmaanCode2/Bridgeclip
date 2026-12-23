@@ -6,6 +6,7 @@ import type { Agent } from 'undici'
 import { logger } from '../logger'
 import { assertPublicWebUrl } from '../network-policy'
 import { resolveBinary } from '../tools'
+import { ytDlpEnvironment } from '../yt-dlp-env'
 import { videoLinkKind, youtubeSourceUrl } from '../../shared/video-source'
 import { publicOnlyAgent } from './quote-check'
 import { easeOn } from './pc-limit'
@@ -67,7 +68,7 @@ export function toolEnvironment(): Record<string, string> {
   delete environment.Path
   const bundled = bundledToolFolder()
   environment.PATH = bundled ? [bundled, path].filter(Boolean).join(process.platform === 'win32' ? ';' : ':') : path
-  return environment
+  return ytDlpEnvironment(environment)
 }
 
 function yt(): string[] {

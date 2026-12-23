@@ -4,6 +4,7 @@ import { youtubeSourceUrl } from '../shared/video-source'
 import type { YouTubePreview } from '../shared/youtube-preview'
 import { readResponseText } from './http-response'
 import { resolveBinary } from './tools'
+import { ytDlpEnvironment } from './yt-dlp-env'
 
 const execFileAsync = promisify(execFile)
 const cache = new Map<string, { at: number; value: YouTubePreview }>()
@@ -45,7 +46,7 @@ async function fetchPreview(url: string, details: boolean): Promise<YouTubePrevi
     '--socket-timeout', '5', '--retries', '0', '--extractor-retries', '0',
     '--print', '{"title":%(title)j,"channel":%(channel)j,"uploader":%(uploader)j,"duration":%(duration)j,"view_count":%(view_count)j,"upload_date":%(upload_date)j,"is_live":%(is_live)j}',
     '--', url
-  ], { timeout: 20000, maxBuffer: 64 * 1024, windowsHide: true })
+  ], { timeout: 20000, maxBuffer: 64 * 1024, windowsHide: true, env: ytDlpEnvironment() })
   return parseYouTubePreview(JSON.parse(stdout.trim()), true)
 }
 

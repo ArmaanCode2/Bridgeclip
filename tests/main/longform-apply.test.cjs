@@ -480,6 +480,7 @@ test('Stop and the time limit end a tool with everything it started (yt-dlp.exe 
     // The tools get no proxy settings from BridgeClip's environment.
     process.env.HTTPS_PROXY = 'http://proxy.invalid:1'
     try { assert.equal(app.video.toolEnvironment().HTTPS_PROXY, undefined) } finally { delete process.env.HTTPS_PROXY }
+    assert.equal(app.video.toolEnvironment().YTDLP_NO_PLUGINS, '1', 'no plugin code (BUG-309)')
   } finally {
     cleanup()
   }

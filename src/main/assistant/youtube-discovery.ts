@@ -1,4 +1,5 @@
 import { execFile } from 'child_process'
+import { ytDlpEnvironment } from '../yt-dlp-env'
 import { AssistantToolError } from './tool-types'
 
 // Finding videos on YouTube for the assistant: a channel's newest uploads and
@@ -210,7 +211,7 @@ export async function findYouTubeVideos(input: FindVideosInput, run: YtDlpRunner
 /** Runs yt-dlp with a time and output limit; its errors are reduced to something the agent can act on. */
 export function ytDlpRunner(binary: string): YtDlpRunner {
   return (args) => new Promise((resolve, reject) => {
-    execFile(binary, args, { timeout: 30000, maxBuffer: 8 * 1024 * 1024, windowsHide: true }, (error, stdout, stderr) => {
+    execFile(binary, args, { timeout: 30000, maxBuffer: 8 * 1024 * 1024, windowsHide: true, env: ytDlpEnvironment() }, (error, stdout, stderr) => {
       if (!error) return resolve(stdout)
       const message = String(stderr || '').split('\n').find((line) => line.startsWith('ERROR:'))?.replace(/^ERROR:\s*(\[[^\]]+\]\s*)?/, '')
       reject(new AssistantToolError(message ? `YouTube: ${message.slice(0, 300)}` : 'YouTube couldn’t be reached. Check the connection and try again.'))

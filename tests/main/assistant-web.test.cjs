@@ -3,6 +3,8 @@
 // web search and page reader OpenRouter models get.
 const test = require('node:test')
 const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
 const { loadMain } = require('../zernio/support/load-main.cjs')
 
 const youtube = loadMain("export * from './src/main/assistant/youtube-discovery'")
@@ -282,4 +284,17 @@ test('an address the model put into its own search is not one the search found (
   const forged = `x"\n${links(bad)}`
   assert.deepEqual(found(forged, `Web search results for query: "${forged}"\n\n${links('https://a.example/x')}`), [], 'a query written like a result')
   assert.deepEqual(found('news', [{ type: 'text', text: links('https://a.example/x') }]), ['https://a.example/x'])
+})
+
+test('every yt-dlp BridgeClip starts runs without plugin code (BUG-309)', async () => {
+  // Node stands in for yt-dlp and says what it was given.
+  const run = youtube.ytDlpRunner(process.execPath)
+  assert.equal((await run(['-p', 'process.env.YTDLP_NO_PLUGINS + " " + Boolean(process.env.PATH || process.env.Path)'])).trim(), '1 true')
+  // The other places are pinned by their source, so a new one can't forget it.
+  const root = path.resolve(__dirname, '../../src/main')
+  const starts = fs.readdirSync(root, { recursive: true }).map(String).filter((name) => name.endsWith('.ts'))
+    .map((name) => [name.replace(/\\/g, '/'), fs.readFileSync(path.join(root, name), 'utf8')])
+    .filter(([, source]) => /(?:execFileAsync|check|runProcess)\(resolveBinary\((?:'yt-dlp'|tool)\)/.test(source))
+  assert.deepEqual(starts.map(([name]) => name).sort(), ['automation-source.ts', 'ipc-handlers.ts', 'longform/board-video.ts', 'youtube-preview.ts'])
+  for (const [name, source] of starts) assert.match(source, /ytDlpEnvironment\(/, name)
 })

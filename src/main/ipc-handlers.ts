@@ -28,6 +28,7 @@ import { assertAbsolutePath, assertMediaPath, assertTrustedSender, authorizeChat
 import { getModelCatalog } from './openrouter-models'
 import { getYouTubePreview } from './youtube-preview'
 import { captionFilterState, resolveBinary } from './tools'
+import { ytDlpEnvironment } from './yt-dlp-env'
 import { automationEnhancementGroups, enhanceAutomationBatch, automationContentSource, enhanceAutomationContent, resolveAutomationMetadataDraft, addAutomationContent, addLibraryClipsToAutomation, createAutomation, deleteAutomation, isAutomationMedia, listAutomations, removeAutomationContent, runAutomation, updateAutomation, updateAutomationContent, approveAutomationTikTokReview, prepareAutomationTikTokReview } from './automations'
 import { acknowledgeAutomationWarnings, retryAutomationContent, dismissAutomationMetadataError, automationLibraryClip, reorderAutomationContent, reviewAutomationContent, showAutomationContentInFolder } from './automations'
 import { libraryPostingStatus, libraryMetadataSource, enhanceLibraryMetadata } from './library-posting'
@@ -473,9 +474,9 @@ export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): 
 
     // ffmpeg/ffprobe only accept `-version`; `--version` exits non-zero and
     // made the check report them missing even when installed.
-    const check = async (cmd: string, flag = '--version'): Promise<boolean> => {
+    const check = async (cmd: string, flag = '--version', env = process.env): Promise<boolean> => {
       try {
-        await execFileAsync(cmd, [flag], { timeout: 5000, windowsHide: true })
+        await execFileAsync(cmd, [flag], { timeout: 5000, windowsHide: true, env })
         return true
       } catch {
         return false
@@ -488,7 +489,7 @@ export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): 
       check(resolveBinary('ffmpeg'), '-version'),
       captionFilterState(),
       check(resolveBinary('ffprobe'), '-version'),
-      check(resolveBinary('yt-dlp'))
+      check(resolveBinary('yt-dlp'), '--version', ytDlpEnvironment())
     ])
 
     const result = {
