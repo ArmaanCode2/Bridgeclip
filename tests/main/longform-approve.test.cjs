@@ -202,6 +202,19 @@ test('stopping a queued Continue of a paused phase forgets its resume time, so i
   } finally { cleanup() }
 })
 
+test('a step waiting for a limit’s reset can be stopped, also when no timer is set for it (BUG-219)', async () => {
+  const paused = { status: 'paused', task: 'sound', startedAt: '2026-11-21T09:00:00.000Z', reason: 'Waiting for a limit.', resumeAfter: '2099-01-01T00:00:00.000Z' }
+  // Nothing starts the runner here, so its timer was never armed: as after a start-up that couldn't read the video.
+  const { app, project, cleanup } = approveVideo({ phases: { sound: paused } })
+  try {
+    await app.stopPhase(VIDEO_ID, 'sound')
+    const sound = project().phases.sound
+    assert.deepEqual([sound.status, sound.resumeAfter], ['interrupted', null])
+    assert.match(sound.reason, /Stopped waiting for the reset/)
+    await assert.rejects(app.stopPhase(VIDEO_ID, 'sound'), /isn’t running/)
+  } finally { cleanup() }
+})
+
 // BUG-084: a redo refused before it starts changes nothing, and is remembered for the retry that runs it.
 test('a chapter redo refused before it starts changes nothing, and the retry that runs it marks later phases', async () => {
   const { app, dir, folder, project, status, cleanup } = approveVideo({ phases: { ch01: { ...DONE }, ending: { ...DONE } }, approvals: { final: APPROVED } })

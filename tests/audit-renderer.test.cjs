@@ -449,6 +449,14 @@ test('a blocked, interrupted or paused phase can be started over, not only conti
   assert.ok(!chapter.has('Start over'))
 })
 
+test('a step that waits for a limit’s reset can be stopped; one paused without a time can’t (BUG-219)', () => {
+  const waiting = phaseRow('paused', { resumeAfter: '2026-11-21T15:00:00.000Z' })
+  assert.ok(waiting.has('Stop'))
+  assert.ok(waiting.has('Continue'))
+  assert.ok(!phaseRow('paused').has('Stop'))
+  assert.ok(!phaseRow('blocked').has('Stop'))
+})
+
 test('a phase waiting for approval can be redone as well as approved (BUG-102)', () => {
   const row = phaseRow('waiting-approval')
   assert.ok(row.has('Approve'))

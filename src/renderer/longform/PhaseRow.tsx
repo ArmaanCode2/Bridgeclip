@@ -158,6 +158,8 @@ export function PhaseRow({ video, phase, primary, waits = null, planHeld = false
   // every paragraph that passed either way, so it only continues. A chapter is redone from its Chapter
   // view, which keeps its note and a stopped review fix run in view.
   const stopped = !renderNext && (phase.status === 'interrupted' || phase.status === 'paused' || phase.status === 'blocked')
+  // Paused by a limit, with a time to go on by itself: a redo of an earlier step asks to stop it first (BUG-219).
+  const waitsForReset = phase.status === 'paused' && phase.resumeAfter !== null
   const canStartOver = stopped && phase.kind !== 'voice' && !isChapter
   const blocked = approveBlock(phase)
   // An earlier step's work is out of date: nothing is made from it until that is redone or kept (BUG-201).
@@ -243,8 +245,9 @@ export function PhaseRow({ video, phase, primary, waits = null, planHeld = false
               Try now
             </Button>
           )}
-          {(phase.status === 'running' || phase.status === 'queued') && (
+          {(phase.status === 'running' || phase.status === 'queued' || waitsForReset) && (
             <Button size="sm" icon={<Square className="h-3 w-3" />} loading={busy === 'stop'} disabled={busy !== null}
+              tooltip={waitsForReset ? 'Stops waiting for the reset: it won’t continue by itself' : undefined}
               onClick={() => void run('stop', () => api.stopPhase(video.id, phase.id))}>
               Stop
             </Button>

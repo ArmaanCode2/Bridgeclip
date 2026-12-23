@@ -1943,7 +1943,7 @@ function moveRenderAside(folder: string, chapter: string): true | string {
 
 /** A Claude or voice task stops now. An agy run always finishes first; the phase stops after it. */
 export async function stopPhase(id: unknown, phaseId: unknown): Promise<VideoDetail> {
-  const { video, project, def } = loadPhase(id, phaseId)
+  const { video, project, def, status } = loadPhase(id, phaseId)
   const key = keyOf(video.id, def.id)
   const queued = queue.find((entry) => entry.videoId === video.id && entry.phaseId === def.id)
   const run = active.get(key)
@@ -1989,7 +1989,8 @@ export async function stopPhase(id: unknown, phaseId: unknown): Promise<VideoDet
       logActivity(video, def.id, 'stopped', { task: run.task, provider: providerOf(project, def, run.task), detail: agy ? 'Stops when the current agy run finishes.' : null })
       changed()
     }
-  } else if (clearTimer(video.id, def.id)) {
+  } else if (clearTimer(video.id, def.id) || (status.status === 'paused' && status.resumeAfter !== null)) {
+    // Also one whose timer isn't set (start-up couldn't read the video then): it would be armed at the next start.
     try {
       await updateProject(video, (file) => {
         Object.assign(phaseState(file, def.id), { status: 'interrupted', reason: 'Stopped waiting for the reset. Continue when you’re ready.', resumeAfter: null })
