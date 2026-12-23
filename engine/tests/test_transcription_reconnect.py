@@ -259,6 +259,7 @@ def local_pipeline(monkeypatch, tmp_path):
         async def transcribe(video_path, work_dir, keyterms=None, start_seconds=None, end_seconds=None, language=None, chunk_offset=0):
             calls.starts.append(start_seconds)
             calls.offsets = getattr(calls, "offsets", []) + [chunk_offset]
+            calls.language = language
             if stop_after_first_chunk:
                 # The first five minutes come back and are saved, then the connection stays down.
                 pipeline.transcription_service.chunk_callback([segment(1000, "First.")], "en", 300.0)
@@ -305,6 +306,23 @@ def test_a_run_stopped_mid_transcription_continues_after_the_saved_part(local_pi
     assert [s["text"] for s in whole["segments"]] == ["First.", "Second.", "Third."]
     assert not (out / "second" / stt.PARTIAL_TRANSCRIPT_NAME).exists()
     assert resumed.output.metrics["requested_settings"]["transcription_model"] != "saved transcript"
+
+
+@pytest.mark.parametrize("chosen, used", [("auto", "en"), ("de", "de")])
+def test_a_language_chosen_after_the_stop_names_the_whole_transcript(local_pipeline, monkeypatch, chosen, used):
+    """Local Whisper took a German video for English and stopped; the person chooses German and presses Continue."""
+    build, calls, out = local_pipeline
+    settings = pipeline_module.get_settings()
+    monkeypatch.setattr(settings, "transcription_source", "local")
+    monkeypatch.setattr(settings, "local_whisper_language", chosen)
+    (out / "stopped").mkdir(parents=True)
+    partial = write_partial(out / "stopped" / stt.PARTIAL_TRANSCRIPT_NAME, 300.0, [segment(1000, "First.")])
+    assert json.loads(open(partial, encoding="utf-8").read())["language"] == "en"
+    resumed = asyncio.run(build().process_video(ClippingJobRequest(
+        video_url="local.mp4", job_id="second", resume_transcript_path=str(partial))))
+    assert resumed.status == JobStatus.COMPLETED, resumed.error
+    assert calls.language == used
+    assert json.loads((out / "second" / "transcript.json").read_text(encoding="utf-8"))["language"] == used
 
 
 @pytest.mark.parametrize("partial_until, expected_offset", [(120.0, 1), (240.0, 2)])

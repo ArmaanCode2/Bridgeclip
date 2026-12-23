@@ -471,6 +471,10 @@ class AIClippingPipeline:
                     if resumed:
                         prefix, prefix_language, start_at, left_out = await asyncio.to_thread(
                             load_partial_transcript, request.resume_transcript_path, transcript_range, video_duration)
+                        # A language chosen in Settings since then is the one the video has, whatever the stopped run took it for.
+                        chosen = getattr(self.settings, "local_whisper_language", "auto")
+                        if self.settings.transcription_source == "local" and chosen not in (None, "", "auto"):
+                            prefix_language = chosen
 
                     def joined(segments):
                         # The continuation's audio starts a little before the stop: words already saved are dropped.
