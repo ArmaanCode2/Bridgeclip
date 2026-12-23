@@ -165,7 +165,8 @@ export interface NarrationView {
     description: string | null
     seconds: number | null
     /** `broken`: its clip and words don't match, because a change of voice didn't finish. */
-    saved: (VoiceUse & { broken: boolean }) | null
+    /** `outdated`: the saved voice of that name was made again since the video took it. */
+    saved: (VoiceUse & { broken: boolean; outdated: boolean }) | null
     /** The clip's modified time, so a player reloads a clip replaced at the same path. */
     version: number | null
   }

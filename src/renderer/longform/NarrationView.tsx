@@ -185,7 +185,7 @@ export function NarrationView({ videoId }: { videoId: string }): React.JSX.Eleme
             {data.ref.saved?.broken && (
               <p className="mt-3 text-xs text-warning" role="alert">The last change of voice didn’t finish, so the clip and its words don’t match. Pick the voice again below.</p>
             )}
-            <VoiceSwitch videoId={videoId} current={data.ref.saved?.name ?? null} broken={data.ref.saved?.broken === true} running={running} voiceDone={phase?.status === 'done'} onChanged={() => void load()} />
+            <VoiceSwitch videoId={videoId} current={data.ref.saved?.name ?? null} broken={data.ref.saved?.broken === true} outdated={data.ref.saved?.outdated === true} running={running} voiceDone={phase?.status === 'done'} onChanged={() => void load()} />
           </Panel>
 
           <Panel>
@@ -295,11 +295,13 @@ function ParagraphRow({ paragraph, playing, onToggle }: { paragraph: NarrationPa
 const STYLE_VOICE = '__style__'
 
 /** Picks a saved voice for this video, or goes back to the style's. Main refuses while the video runs. */
-function VoiceSwitch({ videoId, current, broken, running, voiceDone, onChanged }: {
+function VoiceSwitch({ videoId, current, broken, outdated, running, voiceDone, onChanged }: {
   videoId: string
   current: string | null
   /** The last change didn't finish: picking the same voice again finishes it. */
   broken: boolean
+  /** The saved voice of that name was made again since. */
+  outdated: boolean
   running: boolean
   voiceDone: boolean
   onChanged: () => void
@@ -318,6 +320,7 @@ function VoiceSwitch({ videoId, current, broken, running, voiceDone, onChanged }
     ...usable.map((voice) => ({ value: voice.name, label: voice.title, detail: voice.kind === 'designed' ? 'Designed' : 'Copied from a file' }))
   ]
   const next = choice === STYLE_VOICE ? null : choice
+  const updates = next !== null && next === current && outdated
 
   const apply = (): void => {
     setBusy(true)
@@ -340,10 +343,11 @@ function VoiceSwitch({ videoId, current, broken, running, voiceDone, onChanged }
   return (
     <div className="mt-3 space-y-2">
       <Select aria-label="Voice for this video" value={choice} options={options} placeholder={voices === null ? 'Loading voices…' : undefined} disabled={busy || running} onChange={setChoice} />
-      {voiceDone && next !== current && <p className="text-xs text-warning">The narration is finished, so it goes out of date, with every phase after it. The next Voice run reads every paragraph again.</p>}
+      {updates && <p className="text-xs text-ink-muted">This voice was made again since the video took it. The video still has the old clip.</p>}
+      {voiceDone && (next !== current || updates) && <p className="text-xs text-warning">The narration is finished, so it goes out of date, with every phase after it. The next Voice run reads every paragraph again.</p>}
       {error && <Callout tone="danger" onDismiss={() => setError(null)}>{error}</Callout>}
       <div className="flex flex-wrap gap-2">
-        <Button size="sm" variant="primary" loading={busy} disabled={running || (next === current && !broken)} onClick={apply}>Use this voice</Button>
+        <Button size="sm" variant="primary" loading={busy} disabled={running || (next === current && !broken && !updates)} onClick={apply}>{updates ? 'Update to the new version' : 'Use this voice'}</Button>
         <Button size="sm" variant="ghost" disabled={busy} onClick={() => setOpen(false)}>Cancel</Button>
       </div>
     </div>

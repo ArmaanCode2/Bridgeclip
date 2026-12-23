@@ -226,3 +226,31 @@ test('BUG-035: setVideoVoiceFiles preserves existing voice on invalid pick and r
     cleanup()
   }
 })
+
+test('a voice made again under its name is another voice for the videos that took the old one (BUG-258)', async () => {
+  const { dir, cleanup } = tempDir('bridgeclip-bug258-')
+  const storage = path.join(dir, 'storage')
+  const saved = path.join(storage, 'voices', 'calm')
+  const video = path.join(storage, 'projects', 'vid')
+  fs.mkdirSync(saved, { recursive: true })
+  fs.mkdirSync(video, { recursive: true })
+  const write = (clip, text) => { fs.writeFileSync(path.join(saved, 'ref.wav'), clip); fs.writeFileSync(path.join(saved, 'ref.txt'), `${text}\n`) }
+  write('OLD-WAV', 'the words')
+  fs.writeFileSync(path.join(saved, 'voice.json'), JSON.stringify({ title: 'Calm' }))
+  try {
+    const app = loadMain("export { setVideoVoiceFiles, videoVoice, videoVoiceOutdated } from './src/main/longform/voices'", {
+      electron: fakeElectron(dir).electron, './settings': { loadLongformSettings: () => ({ storageFolder: storage }) }
+    })
+    await app.setVideoVoiceFiles(video, 'calm')
+    const outdated = () => app.videoVoiceOutdated(app.videoVoice(video), video)
+    assert.equal(outdated(), false)
+    write('NEW-WAV', 'the words')
+    assert.equal(outdated(), true, 'another clip')
+    await app.setVideoVoiceFiles(video, 'calm')
+    assert.equal(outdated(), false)
+    write('NEW-WAV', 'other words')
+    assert.equal(outdated(), true, 'other words')
+    fs.rmSync(saved, { recursive: true })
+    assert.equal(outdated(), false, 'nothing to change to')
+  } finally { cleanup() }
+})

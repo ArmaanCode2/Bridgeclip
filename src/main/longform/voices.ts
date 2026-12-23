@@ -304,6 +304,21 @@ export function videoVoice(videoFolder: string): VideoVoice | null {
 }
 
 /**
+ * The video's copy is another clip, or has other words, than the saved voice of that name today: it was deleted
+ * and made again (BUG-258). False when that voice is gone; there is nothing to change to then.
+ */
+export function videoVoiceOutdated(voice: VideoVoice, videoFolder: string): boolean {
+  if (voice.broken) return false
+  try {
+    const saved = usableVoice(voice.name)
+    const mine = fingerprint(voice.wav, readWords(voice.txt, videoFolder)), theirs = fingerprint(join(saved.folder, 'ref.wav'), saved.text)
+    return mine.clipHash !== theirs.clipHash || mine.wordsHash !== theirs.wordsHash
+  } catch {
+    return false
+  }
+}
+
+/**
  * Puts a copy of the saved voice in `<video>/voice/`, or removes that copy when `name` is null.
  * The clip goes first (the page may hold it open, and a failure there changes nothing), then the
  * words, and voice.json last with the hashes of both. Until voice.json is written, the files don't

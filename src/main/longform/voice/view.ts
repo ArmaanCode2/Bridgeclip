@@ -4,7 +4,7 @@ import { authorizeAudio } from '../../security'
 import { readJson, readPlainText } from '../json-file'
 import { loadLongformSettings } from '../settings'
 import { findVideo } from '../videos'
-import { videoVoice } from '../voices'
+import { videoVoice, videoVoiceOutdated } from '../voices'
 import { wavSeconds } from './audio'
 import { readManifest } from './manifest'
 import { readVoiceLog } from './logs'
@@ -127,7 +127,7 @@ export function narrationView(id: unknown): NarrationView {
       text: saved ? readText(saved.txt) : readText(join(folder, 'style', 'voice', 'ref.txt')) ?? (typeof styleVoice.refText === 'string' ? styleVoice.refText : null),
       description,
       seconds: refFile ? wavSeconds(refFile) : null,
-      saved: saved ? { name: saved.name, title: saved.title, broken: saved.broken } : null,
+      saved: saved ? { name: saved.name, title: saved.title, broken: saved.broken, outdated: videoVoiceOutdated(saved, folder) } : null,
       version: refFile ? modifiedAt(refFile) : null
     },
     narration: narrationFile ? { file: narrationFile, seconds: wavSeconds(narrationFile) ?? 0, lufs: log.lufs } : null,

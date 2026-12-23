@@ -10,7 +10,7 @@ import { assertStyleWritable } from './style-busy'
 import { styleFolder, styleLibrary } from './styles'
 import { findVideo, revertWhereUnchanged, updateProject, videoPhases } from './videos'
 import { wavSeconds } from './voice/audio'
-import { VOICE_NAME, checkedTitle, createVoice, readWords, replaceFile, setVideoVoiceFiles, usableVoice, videoVoice } from './voices'
+import { VOICE_NAME, checkedTitle, createVoice, readWords, replaceFile, setVideoVoiceFiles, usableVoice, videoVoice, videoVoiceOutdated } from './voices'
 import { VOICE_LIMITS, type SavedVoice } from '../../shared/longform-voices'
 import type { StyleSummary } from '../../shared/longform-look'
 import type { VideoDetail } from '../../shared/longform-videos'
@@ -111,8 +111,8 @@ export async function setVideoVoice(id: unknown, voiceName: unknown): Promise<Vi
   if (voiceName !== null && (typeof voiceName !== 'string' || !VOICE_NAME.test(voiceName))) throw new Error('Invalid voice')
   if (isVideoBusy(video.id)) throw new Error(VIDEO_BUSY)
   const current = videoVoice(video.folder)
-  // An unfinished change is never "the same voice": picking it again finishes the copy.
-  if (voiceName === null ? !current : current?.name === voiceName && !current.broken) return getVideo(video.id)
+  // An unfinished change is never "the same voice": picking it again finishes the copy. Nor is one made again under its name.
+  if (voiceName === null ? !current : current?.name === voiceName && !current.broken && !videoVoiceOutdated(current, video.folder)) return getVideo(video.id)
   await whileVoiceChanges(`video:${video.id}`, async () => {
     if (isVideoBusy(video.id)) throw new Error(VIDEO_BUSY)
     // project.json first, then the files (BUG-093): if project.json can't be updated nothing changes, and
@@ -148,7 +148,7 @@ export async function setVideoVoice(id: unknown, voiceName: unknown): Promise<Vi
       // Files that already match the choice (going back to the style's voice got past removing ref.wav)
       // keep the record that says so; otherwise what this change set goes back.
       const now = videoVoice(video.folder)
-      const filesMatch = voiceName === null ? !now : now?.name === voiceName && !now.broken
+      const filesMatch = voiceName === null ? !now : now?.name === voiceName && !now.broken && !videoVoiceOutdated(now, video.folder)
       const was = before as Record<string, unknown> | null
       const set = after as Record<string, unknown> | null
       if (!filesMatch && was && set) await updateProject(video, (project) => { revertWhereUnchanged(project as unknown as Record<string, unknown>, was, set) }).catch(() => {})
