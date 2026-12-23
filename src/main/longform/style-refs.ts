@@ -152,7 +152,9 @@ export async function findColours(file: string): Promise<StyleRefColour[]> {
  */
 async function redrawBoard(folder: string, refs: Entry[]): Promise<void> {
   try {
-    const pictures = refs.map((ref) => refFile(folder, ref.name)).filter((file): file is string => !!file && !file.endsWith('.json'))
+    // The starred ones first, then the newest: what the chat should see best.
+    const inOrder = [...refs].reverse().sort((a, b) => Number(b.starred) - Number(a.starred))
+    const pictures = inOrder.map((ref) => refFile(folder, ref.name)).filter((file): file is string => !!file && !file.endsWith('.json'))
     const out = join(inputsFolder(folder), 'board.png')
     if (!pictures.length) {
       await rm(out, { force: true })

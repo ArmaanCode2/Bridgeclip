@@ -4,8 +4,8 @@ Colours and a board picture for Long-form's Style workspace, run with BridgeClip
     palette.py colours <image> [--count 6]
         The picture's main colours, most common first. Prints {"colours": [{"hex": "#1a2b3c", "share": 0.31}, ...]}.
     palette.py board <out.png> <image> [<image> ...]
-        One picture of the reference board: every image as a thumbnail in a grid, 1600 px wide.
-        Prints {"ok": true, "width": W, "height": H}.
+        One picture of the reference board: every image as a thumbnail in a grid, 1600 px wide, in the order given.
+        One that can't be read is left out. Prints {"ok": true, "width": W, "height": H, "skipped": N}.
 
 A seeded k-means on a small copy of the picture, so the same picture always gives the same colours.
 Pillow and numpy only; nothing is downloaded.
@@ -20,8 +20,9 @@ from PIL import Image
 
 MAX_SIDE = 160
 BOARD_WIDTH = 1600
-THUMB = 380
 GAP = 12
+# As many as a board holds (style-refs.ts). Past 24 the thumbnails get smaller, so the sheet stays readable.
+MAX_BOARD = 60
 # A small file can hold a huge picture: past this, decoding it would take gigabytes.
 MAX_PIXELS = 60_000_000
 
@@ -32,20 +33,23 @@ def fail(message):
 
 
 def load(path, side):
-    """The picture shrunk to fit side × side, checked for size before it is decoded."""
+    """The picture shrunk to fit side × side, checked for size before it is decoded; ValueError when it can't be read."""
     try:
         image = Image.open(path)
         if image.width * image.height > MAX_PIXELS:
-            fail("the picture is too large to read")
+            raise ValueError("the picture is too large to read")
         image.draft("RGB", (side, side))  # JPEGs decode straight at a smaller size
         image.thumbnail((side, side))
     except Exception as error:  # noqa: BLE001 - any unreadable picture is the same answer
-        fail(f"could not open the picture: {error}")
+        raise ValueError(f"could not open the picture: {error}") from error
     return image
 
 
 def colours(path, count):
-    image = load(path, MAX_SIDE).convert("RGBA")
+    try:
+        image = load(path, MAX_SIDE).convert("RGBA")
+    except ValueError as error:
+        fail(str(error))
     pixels = np.asarray(image, dtype=np.float32).reshape(-1, 4)
     pixels = pixels[pixels[:, 3] > 127][:, :3]  # transparent pixels don't count
     if len(pixels) == 0:
@@ -72,21 +76,26 @@ def colours(path, count):
 
 
 def board(out, paths):
+    paths = paths[:MAX_BOARD]
+    columns = 4 if len(paths) <= 24 else 6
+    side = (BOARD_WIDTH - GAP) // columns - GAP
     thumbs = []
-    for path in paths[:24]:
-        thumbs.append(load(path, THUMB).convert("RGB"))
+    for path in paths:
+        try:
+            thumbs.append(load(path, side).convert("RGB"))
+        except (ValueError, OSError):
+            continue
     if not thumbs:
         fail("no pictures to put on the board")
-    columns = max(1, (BOARD_WIDTH - GAP) // (THUMB + GAP))
     rows = (len(thumbs) + columns - 1) // columns
-    height = GAP + rows * (THUMB + GAP)
+    height = GAP + rows * (side + GAP)
     sheet = Image.new("RGB", (BOARD_WIDTH, height), (18, 18, 22))
     for index, thumb in enumerate(thumbs):
-        x = GAP + (index % columns) * (THUMB + GAP) + (THUMB - thumb.width) // 2
-        y = GAP + (index // columns) * (THUMB + GAP) + (THUMB - thumb.height) // 2
+        x = GAP + (index % columns) * (side + GAP) + (side - thumb.width) // 2
+        y = GAP + (index // columns) * (side + GAP) + (side - thumb.height) // 2
         sheet.paste(thumb, (x, y))
     sheet.save(out, "PNG")
-    return {"ok": True, "width": BOARD_WIDTH, "height": height}
+    return {"ok": True, "width": BOARD_WIDTH, "height": height, "skipped": len(paths) - len(thumbs)}
 
 
 def main():
