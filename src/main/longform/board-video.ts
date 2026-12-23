@@ -8,6 +8,7 @@ import { assertPublicWebUrl } from '../network-policy'
 import { resolveBinary } from '../tools'
 import { videoLinkKind, youtubeSourceUrl } from '../../shared/video-source'
 import { publicOnlyAgent } from './quote-check'
+import { easeOn } from './pc-limit'
 
 export { videoLinkKind }
 
@@ -104,6 +105,7 @@ export function runProcess(command: string, args: string[], { timeout, signal, e
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(namedError('AbortError', 'Stopped.'))
     const child = spawn(command, args, { env, windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] })
+    easeOn(child)
     running.add(child)
     child.once('close', () => running.delete(child))
     child.once('error', () => running.delete(child))

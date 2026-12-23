@@ -14,6 +14,7 @@ import type { AgyRunReport } from './task-common'
 import { checkAgy, parseAgyEmail } from './agy'
 import { skillFolder } from './skill'
 import { landsInside } from './style-versions'
+import { easeOn } from './pc-limit'
 
 /**
  * The `make_images` run (docs/LONGFORM_PHASE2.md, "make_images run"). BridgeClip runs `agy` under the
@@ -508,6 +509,7 @@ export async function makeImages(context: ImagesContext, requests: ImageRequest[
       const logFile = join(workFolder, `agy-images-${stampText}${suffix}.log`)
       const args = buildArgs(batch, settingsFile, logFile)
       const run = spawnCli(cli, args, { cwd: videoFolder, env: cliEnvironment(cli.pathValue, { TEMP: tempFolder, TMP: tempFolder, TMPDIR: tempFolder }) })
+      easeOn(run.child)
       let stdout = ''
       let stderr = ''
       run.child.stdout?.on('data', (chunk: Buffer) => { stdout = (stdout + chunk.toString('utf8')).slice(-MAX_OUTPUT_CHARS) })

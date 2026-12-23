@@ -2,6 +2,7 @@ import { randomUUID } from 'crypto'
 import { spawn } from 'child_process'
 import { closeSync, openSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'fs'
 import { resolveBinary } from '../../tools'
+import { easeOn } from '../pc-limit'
 
 /**
  * Audio measuring and joining for the voice task, with BridgeClip's own ffmpeg: decode to float
@@ -33,6 +34,7 @@ export function runFfmpeg(args: string[], signal?: AbortSignal, binary: 'ffmpeg'
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(new Error('Stopped'))
     const child = spawn(resolveBinary(binary), args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+    easeOn(child)
     const chunks: Buffer[] = []
     let stderr = ''
     const stop = (): void => { child.kill() }

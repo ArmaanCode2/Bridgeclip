@@ -16,6 +16,7 @@ import { captureSite, type SiteCapture } from './site-capture'
 import { assertStyleWritable, holdStyle, markVideoLinkRunning } from './style-busy'
 import { workspaceStyleFolder } from './styles'
 import { STYLE_IMAGE_MAX_BYTES, STYLE_STARRED_MAX, type StyleBoardView, type StyleRef, type StyleRefColour } from '../../shared/longform-style-chat'
+import { easeOn } from './pc-limit'
 
 /**
  * A style's reference board (docs/LONGFORM_NEXT_PLAN.md Phase 3): `refs/inputs/` holds the pictures,
@@ -128,6 +129,7 @@ async function runPalette(args: string[]): Promise<unknown> {
   env.PYTHONIOENCODING = 'utf-8'
   env.PYTHONDONTWRITEBYTECODE = '1'
   const run = spawnCli({ command: python, prefixArgs: [], pathValue: env.PATH ?? '' }, [script, ...args], { cwd: dirname(script), env })
+  easeOn(run.child)
   run.child.stdin?.end()
   let stdout = ''
   run.child.stdout?.on('data', (chunk: Buffer) => { if (stdout.length < 64 * 1024) stdout += chunk.toString('utf8') })

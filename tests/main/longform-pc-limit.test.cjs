@@ -17,12 +17,14 @@ async function limiter(run) {
   const told = path.join(dir, 'told.txt')
   fs.mkdirSync(path.join(engine, 'longform'), { recursive: true })
   fs.writeFileSync(path.join(engine, 'longform', 'pc_limit.py'), `
-import json, sys
+import json, os, sys
+cool = os.path.exists(${JSON.stringify(path.join(dir, 'cool'))})
 with open(${JSON.stringify(told)}, 'a') as out:
     out.write('started %s\\n' % sys.argv[1]); out.flush()
     for line in sys.stdin:
         out.write(line); out.flush()
         if line.startswith('add'): print(json.dumps({'hot': 91}), flush=True)
+        if line.startswith('add') and cool: print(json.dumps({'cool': None}), flush=True)
         if line.strip() == 'off': break
     out.write('ended\\n')
 `)
@@ -76,6 +78,22 @@ test('every program goes under one shared limit, those that already run too, and
   app.setEasyOnPc(false)
   assert.equal(app.pcHot(), null)
   assert.match(await said(/ended/), /off\nended/)
+}))
+
+test('the helper starts with the setting, and a PC that stops telling its temperature isn’t shown as hot', { skip: process.platform !== 'win32' }, () => limiter(async ({ app, program, said, dir }) => {
+  fs.writeFileSync(path.join(dir, 'cool'), '')
+  app.setEasyOnPc(true)
+  assert.match(await said(/started/), /started 50/, 'before the first program, which is limited from its first moment')
+  let heat = 0
+  app.onPcHeat(() => { heat++ })
+  const only = program()
+  app.easeOn(only)
+  for (let i = 0; i < 60 && heat < 2; i++) await wait(50)
+  assert.equal(heat, 2, 'hot, then not')
+  assert.equal(app.pcHot(), null)
+  assert.deepEqual(app.easyEnvironment(), { PRODUCER_MAX_WORKERS: '1', PRODUCER_PLAYER_READY_TIMEOUT_MS: '180000' })
+  app.setEasyOnPc(false)
+  assert.deepEqual(app.easyEnvironment(), {})
 }))
 
 test('the setting: off by default, a yes or no only, one worker and more patience when on', () => limiter(async ({ app, dir }) => {

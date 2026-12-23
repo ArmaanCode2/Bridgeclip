@@ -27,9 +27,14 @@ export function easyOnPc(): boolean {
   return on
 }
 
+/** What a run is told while the setting is on: one render worker, and a slower start of the page isn't taken for a hang. */
+export function easyEnvironment(): Record<string, string> {
+  return on ? { PRODUCER_MAX_WORKERS: '1', PRODUCER_PLAYER_READY_TIMEOUT_MS: '180000' } : {}
+}
+
 /** The temperature that made it slow down, or null while it isn't. */
 export function pcHot(): number | null {
-  return hot
+  return live.size > 0 ? hot : null
 }
 
 export function onPcHeat(listener: () => void): void {
@@ -68,7 +73,8 @@ function startHelper(): void {
       let said: Record<string, unknown>
       try { said = JSON.parse(line) as Record<string, unknown> } catch { continue }
       if (typeof said.hot === 'number') setHot(said.hot)
-      else if (typeof said.cool === 'number') setHot(null)
+      else if ('cool' in said) setHot(null) // null when the PC stopped telling its temperature
+      else if (typeof said.refused === 'number' && said.refused > 0) logger.warn('longform.pc_limit.refused', { programs: said.refused })
       else if (typeof said.failed === 'number' && live.has(said.failed)) logger.warn('longform.pc_limit.refused', { why: String(said.why).slice(0, 200) })
     }
   })
@@ -107,7 +113,9 @@ export function setEasyOnPc(value: boolean): void {
   if (value === on) return
   on = value
   if (on) {
-    for (const pid of live) ease(pid)
+    // At once, not with the first program: it needs half a second, and a program is limited best from its first moment.
+    if (process.platform === 'win32') startHelper()
+    else for (const pid of live) ease(pid)
     return
   }
   const child = helper

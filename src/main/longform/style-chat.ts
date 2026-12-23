@@ -26,6 +26,7 @@ import {
 import {
   STYLE_MESSAGE_MAX, STYLE_SKILLS_MAX, type StyleChatMessage, type StyleChatView, type StyleSkill, type StyleSkillsView, type StyleVersionsView
 } from '../../shared/longform-style-chat'
+import { easeOn, easyEnvironment } from './pc-limit'
 
 /**
  * The Style workspace's chat (docs/LONGFORM_NEXT_PLAN.md Phase 3): Claude Code on the user's plan,
@@ -449,10 +450,12 @@ async function runClaude(name: string, folder: string, conversation: Conversatio
       MCP_TOOL_TIMEOUT: String(MCP_TOOL_TIMEOUT_MS),
       TEMP: temp, TMP: temp, TMPDIR: temp,
       PYTHONIOENCODING: 'utf-8',
+      ...easyEnvironment(),
       ARMAAN_LONGFORM_ROOT: loadLongformSettings().storageFolder
     })
     const turnStartedAt = Date.now()
     const run = spawnCli(cli, args, { cwd: folder, env })
+    easeOn(run.child)
     const stop = (): void => run.stop()
     signal.addEventListener('abort', stop, { once: true })
     if (signal.aborted) run.stop()

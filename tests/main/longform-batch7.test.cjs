@@ -26,7 +26,7 @@ test('BUG-034: writeWav guards NaN/Infinity and writes atomically; level rejects
     const { electron } = fakeElectron(dir)
     const app = loadMain(`export { writeWav, level } from './src/main/longform/voice/audio'`, {
       electron,
-      child_process: { spawn: spawnMock },
+      child_process: { ...require('node:child_process'), spawn: spawnMock },
       '../../tools': { resolveBinary: () => 'ffmpeg' }
     })
     const wav = path.join(dir, 'nan.wav')

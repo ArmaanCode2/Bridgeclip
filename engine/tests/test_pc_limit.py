@@ -3,6 +3,7 @@
 import ctypes
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -21,9 +22,11 @@ windows_only = pytest.mark.skipif(sys.platform != "win32", reason="job objects a
 def test_goes_slow_when_hot_until_it_has_cooled_down():
     slow, seen = False, []
     for temperature in (70, 84, 85, 80, 78, 77, 80, None, 90, None):
-        slow = pc_limit.next_limit(slow, temperature)
+        slow = pc_limit.next_limit(slow, temperature, 1)
         seen.append(slow)
-    assert seen == [False, False, True, True, True, False, False, False, True, False]
+    assert seen == [False, False, True, True, True, False, False, False, True, True], "one failed reading doesn't lift the limit of a hot PC"
+    assert not pc_limit.next_limit(True, None, pc_limit.UNKNOWN), "but a PC that stopped telling isn't slow for ever"
+    assert [bin(pc_limit.share_of_cores(percent, 16)).count("1") for percent in (50, 20, 1)] == [8, 3, 1]
 
 
 class FakeJob:
@@ -37,7 +40,10 @@ class FakeJob:
         self.freed = True
 
     def add(self, pid):
-        return 0 if pid == 99 else 2
+        return (0, 0, 0) if pid == 99 else (2, 0, 0)
+
+    def renew(self):
+        pass
 
 
 class FakeThermometer:
@@ -61,9 +67,26 @@ def test_commands_and_heat(capsys):
 
     pc_limit.main(50, lines(), job, FakeThermometer(90, 91, 70), tick=0.02)
     said = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
-    assert {"added": 1234, "programs": 2} in said and any(line.get("failed") == 99 for line in said) and len([line for line in said if "added" in line]) == 1
+    assert {"added": 1234, "programs": 2, "beside": 0, "refused": 0} in said and any(line.get("failed") == 99 for line in said) and len([line for line in said if "added" in line]) == 1
     assert {"hot": 90} in said and {"cool": 70} in said
     assert job.limits == [50, pc_limit.SLOW, 50] and job.freed
+
+
+def used(pids):
+    times = 0.0
+    for pid in pids:
+        handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)
+        parts = [ctypes.c_uint64() for _ in range(4)]
+        ctypes.windll.kernel32.GetProcessTimes(ctypes.c_void_p(handle), *[ctypes.byref(part) for part in parts])
+        ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(handle))
+        times += (parts[2].value + parts[3].value) / 1e7
+    return times
+
+
+def share(pids, seconds):
+    before, began = used(pids), time.time()
+    time.sleep(seconds)
+    return (used(pids) - before) / (time.time() - began) / os.cpu_count()
 
 
 @windows_only
@@ -73,21 +96,6 @@ def test_programs_that_run_side_by_side_share_one_real_limit():
     script = Path(os.environ.get("TEMP", ".")) / f"pc-limit-burn-{os.getpid()}.py"
     script.write_text(burn, encoding="utf-8")
     helper = busy = None
-
-    def used(pids):
-        times = 0.0
-        for pid in pids:
-            handle = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)
-            parts = [ctypes.c_uint64() for _ in range(4)]
-            ctypes.windll.kernel32.GetProcessTimes(ctypes.c_void_p(handle), *[ctypes.byref(part) for part in parts])
-            ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(handle))
-            times += (parts[2].value + parts[3].value) / 1e7
-        return times
-
-    def share(pids, seconds):
-        before, began = used(pids), time.time()
-        time.sleep(seconds)
-        return (used(pids) - before) / (time.time() - began) / os.cpu_count()
 
     try:
         helper = subprocess.Popen([sys.executable, str(TOOL), "5"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
@@ -99,6 +107,7 @@ def test_programs_that_run_side_by_side_share_one_real_limit():
         answer = json.loads(helper.stdout.readline())
         assert answer["added"] == busy.pid and answer["programs"] >= 3
         family = pc_limit.Job().family(busy.pid)
+        assert len(family) >= 3
         time.sleep(0.5)
         limited = share(family, 2)
         helper.stdin.write("off\n")
@@ -112,3 +121,45 @@ def test_programs_that_run_side_by_side_share_one_real_limit():
             if process and process.poll() is None:
                 subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True)
         script.unlink(missing_ok=True)
+
+
+@windows_only
+@pytest.mark.skipif(not shutil.which("node"), reason="needs Node.js")
+def test_a_node_tree_that_already_runs_is_limited_too():
+    """npx starts HyperFrames, which starts Chrome: Node.js puts what it starts in a job of its own, which Windows doesn't let into ours."""
+    burn = "const end=Date.now()+15000;(function go(){const t=Date.now()+40;while(Date.now()<t);if(Date.now()<end)setTimeout(go,1)})();"
+    middle = f"require('child_process').spawn(process.execPath,['-e',{json.dumps(burn)}],{{stdio:'ignore'}});{burn}"
+    top = f"require('child_process').spawn(process.execPath,['-e',{json.dumps(middle)}],{{stdio:'ignore'}});{burn}"
+    late = f"setTimeout(()=>require('child_process').spawn(process.execPath,['-e',{json.dumps(burn)}],{{stdio:'ignore'}}),4200);{burn}"
+    job, trees = pc_limit.Job(), []
+    job.limit(5)
+    try:
+        trees = [subprocess.Popen(["node", "-e", script]) for script in (top, top, late)]
+        time.sleep(1)
+        counts = [job.add(tree.pid) for tree in trees]
+        job.basic()
+        assert [sum(count[:2]) for count in counts[:2]] == [3, 3] and all(count[2] == 0 for count in counts), counts
+        assert counts[1][1] > 0, "some of them could only be kept on the cores"
+        family = [pid for tree in trees for pid in job.family(tree.pid)]
+        # One core of the processor is the least there is.
+        most = max(0.05, 1 / os.cpu_count())
+        limited = share(family, 2)
+        assert limited < most * 1.4, f"the programs used {limited:.0%} of the processor"
+        time.sleep(1.8)
+        job.renew()
+        family = [pid for tree in trees for pid in job.family(tree.pid)]
+        assert len(family) == 8, "a program that started later"
+        limited = share(family, 1)
+        assert limited < most * 1.4, f"with a later one they used {limited:.0%}"
+        job.free()
+
+        def cores(pid):
+            handle, own, system = job.api.OpenProcess(0x1000, False, pid), ctypes.c_size_t(), ctypes.c_size_t()
+            job.api.GetProcessAffinityMask(handle, ctypes.byref(own), ctypes.byref(system))
+            job.api.CloseHandle(handle)
+            return own.value == system.value
+
+        assert all(cores(pid) for pid in family), "every program has all cores back"
+    finally:
+        for tree in trees:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(tree.pid)], capture_output=True)
