@@ -48,7 +48,7 @@ export function Question({ q }: { q: EditorQuestion }): React.JSX.Element {
   </details>
 }
 
-export function ClipEditor({ outputDir, leading, onExports }: { outputDir: string; leading?: ReactNode; onExports: () => Promise<void> }): React.JSX.Element {
+export function ClipEditor({ outputDir, leading, runNotice, onExports }: { outputDir: string; leading?: ReactNode; runNotice?: ReactNode; onExports: () => Promise<void> }): React.JSX.Element {
   // Jev reviews on OpenRouter; with another provider the person's own model does.
   const jev = useSettingsStore((s) => s.aiProvider === 'openrouter')
   const [session, setSession] = useState<EditorSession | null>(null)
@@ -461,10 +461,10 @@ export function ClipEditor({ outputDir, leading, onExports }: { outputDir: strin
       setSession(s); sessionRef.current = s; setUndo([]); setRedo([])
     } catch (e) { if (saved && mountedRef.current) setError(errorMessage(e)) } finally { if (mountedRef.current) setBusy(null) }
   }
-  if (session?.project.media_freed) return <div className="p-8 space-y-4">{leading}
+  if (session?.project.media_freed) return <div className="p-8 space-y-4">{leading}{runNotice}
     <p role="status" className="text-sm">Editor media for this project was freed to save disk space. Your exported clips are unchanged; the project is now read-only.</p>
     <Button onClick={() => { void onExports().catch((e) => { if (mountedRef.current) setError(errorMessage(e)) }) }}>View exports</Button>{error && <p role="alert" className="text-danger">{error}</p>}</div>
-  if (!session || !candidate || !currentScene) return <div className="p-8 space-y-4">{leading}<p role={error ? 'alert' : 'status'}>{error ?? 'Opening editor…'}</p><Button onClick={() => { void load() }}>Retry</Button></div>
+  if (!session || !candidate || !currentScene) return <div className="p-8 space-y-4">{leading}{runNotice}<p role={error ? 'alert' : 'status'}>{error ?? 'Opening editor…'}</p><Button onClick={() => { void load() }}>Retry</Button></div>
   const safeLeading = isValidElement<{ onClick?: () => void }>(leading) && leading.props.onClick
     ? cloneElement(leading, { onClick: () => { void save().then(() => { if (mountedRef.current) leading.props.onClick?.() }, () => {}) } }) : leading
   const project = session.project, aspect = project.aspect_ratio === '9:16' ? 9 / 16 : 16 / 9
@@ -646,10 +646,12 @@ export function ClipEditor({ outputDir, leading, onExports }: { outputDir: strin
           : <Button size="sm" disabled={!!busy} icon={<RotateCcw size={13} />} onClick={() => change({ status: 'refining' })}>{status === 'discarded' ? 'Restore clip' : status === 'baked' ? 'Refine again' : 'Keep refining'}</Button>}
       </div>
     </div>
+    {runNotice}
     {conflict ? <div role="alert" className="editor-notice text-danger">This project changed since the editor opened it, so your latest edits cannot be saved. Reload the project to continue from its saved state.
       <Button size="sm" variant="ghost" icon={<RotateCcw size={13} />} onClick={() => { setUndo([]); setRedo([]); book.clear(); void load() }}>Reload project</Button></div>
       : <>
-        {saveError && <div role="alert" className="editor-notice text-danger">{saveError}{key !== savedKey.current && <Button size="sm" variant="ghost" onClick={() => { setSaveError(null); void save().catch(() => {}) }}>Retry save</Button>}{dismissButton('save error', () => setSaveError(null))}</div>}
+        {/* Undone back to what is saved, there is nothing left that could not be saved (BUG-287). */}
+        {saveError && key !== savedKey.current && <div role="alert" className="editor-notice text-danger">{saveError}<Button size="sm" variant="ghost" onClick={() => { setSaveError(null); void save().catch(() => {}) }}>Retry save</Button>{dismissButton('save error', () => setSaveError(null))}</div>}
         {error && error !== saveError && <div role="alert" className="editor-notice text-danger">{error}{dismissButton('error', () => setError(null))}</div>}
       </>}
     {notice && !busy && <div role="status" className="editor-notice"><Check size={14} />{notice}<Button size="sm" variant="ghost" tooltip="Hide this completion message." aria-label="Dismiss bake notice" iconOnly icon={<X size={14} />} onClick={() => setNotice(null)} /></div>}

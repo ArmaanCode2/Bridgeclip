@@ -119,10 +119,9 @@ function ClipRun(props: ClipListProps): React.JSX.Element {
   }, [hasEditor, props.outputDir])
   if (opening) return <Page width="wide">{props.leading}<p className="mt-4 text-sm text-ink-muted" role="status">Opening clips…</p></Page>
   const unsearched = unsearchedNotice(output)
-  const editorLeading = unsearched
-    ? <>{props.leading}<Callout tone="warning" className="mt-3"><span className="text-ink-muted">{unsearched}</span></Callout></>
-    : props.leading
-  if (editing && props.outputDir) return <ClipEditor key={props.outputDir} outputDir={props.outputDir} leading={editorLeading} onExports={async () => {
+  // Beside Back, never around it: the editor takes Back's click to save first.
+  const notice = unsearched && <Callout tone="warning" className="mt-3"><span className="text-ink-muted">{unsearched}</span></Callout>
+  if (editing && props.outputDir) return <ClipEditor key={props.outputDir} outputDir={props.outputDir} leading={props.leading} runNotice={notice} onExports={async () => {
     const [raw, session] = await Promise.all([getApi().history.getJob(props.outputDir!), getApi().editor.open(props.outputDir!)])
     const fresh = parseJobOutput(raw)
     if (!fresh) throw new Error('Could not load the exported clips. Reopen this Library item to retry.')
@@ -657,9 +656,9 @@ function readCosts(value: unknown): ApiCosts | null {
 export function framingProblem(output: JobOutput, vertical: boolean): string | null {
   if (!vertical || output.clips.length === 0) return null
   const requested = output.metrics?.requested_settings
-  const requestedClassic = requested && typeof requested === 'object' && !Array.isArray(requested) &&
-    (requested as Record<string, unknown>).layout_style !== 'auto'
-  if (requestedClassic) return null
+  const style = requested && typeof requested === 'object' && !Array.isArray(requested) ? (requested as Record<string, unknown>).layout_style : 'auto'
+  // Full frame follows the speaker, so it needs the analysis as much as Auto does (BUG-313).
+  if (style !== 'auto' && style !== 'fill') return null
   if (output.metrics?.smart_framing_available === false) {
     return 'Smart framing was unavailable, so every clip used the classic whole-frame layout. OpenCV or the face model is missing from the engine; run Settings → System check.'
   }
@@ -686,7 +685,7 @@ export function framingProblem(output: JobOutput, vertical: boolean): string | n
   if (failed) {
     notices.push(`Smart framing couldn’t analyze the picture for ${failed}, so the whole frame is shown there. Run the video again, or set the framing yourself with Review & edit.`)
   }
-  const wholeFrame = clipsWith('whole_frame_auto')
+  const wholeFrame = style === 'auto' ? clipsWith('whole_frame_auto') : null
   if (wholeFrame) {
     notices.push(`Smart framing kept the whole frame for ${wholeFrame}. Review the framing if you expected a closer crop.`)
   }

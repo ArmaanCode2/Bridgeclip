@@ -247,6 +247,10 @@ test('clip list explains when smart framing intentionally keeps the whole frame'
     { clip_index: 0, framing_status: 'whole_frame_auto' }, { clip_index: 1, framing_status: 'analysis_failed' }
   ] } })
   assert.match(framingProblem(failed, true), /^Smart framing couldn’t analyze the picture for clip 2, .* kept the whole frame for clip 1\./)
+  // Full frame follows the speaker too, so it says the same; that it shows the whole frame is no choice of its own.
+  const filled = parseJobOutput({ clips: [clip(0), clip(1)], metrics: { requested_settings: { aspect_ratio: '9:16', layout_style: 'fill' },
+    clip_layouts: [{ clip_index: 0, framing_status: 'whole_frame_auto' }, { clip_index: 1, framing_status: 'analysis_failed' }] } })
+  assert.match(framingProblem(filled, true), /^Smart framing couldn’t analyze the picture for clip 2, [^.]*\.[^.]*\.$/)
   const missing = parseJobOutput({ clips: [clip(0)], metrics: { smart_framing_available: false, clip_layouts: [{ clip_index: 0, framing_status: 'analysis_failed' }] } })
   assert.match(framingProblem(missing, true), /^Smart framing was unavailable[^.]*\.[^.]*\.$/, 'one reason, once')
   const classic = parseJobOutput({ clips: [clip(0)], metrics: {

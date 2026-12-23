@@ -1714,6 +1714,16 @@ test('one Escape closes one dialog: only the one in front, and only a key nothin
   assert.match(source('longform/ClaimPanel.tsx'), /'Escape' && !event\.defaultPrevented && !modalOpen\(\)/)
 })
 
+test('Back in the editor saves first, also with a notice about minutes that were not searched (BUG-205)', () => {
+  // The editor wraps Back's own click, so Back must reach it bare: a notice around it hid the click, and a save that
+  // failed on leaving lost the edits without a word.
+  const source = (file) => fs.readFileSync(path.join(__dirname, '../src/renderer/components', file), 'utf8')
+  assert.match(source('ClipList.tsx'), /<ClipEditor [^\n]*leading=\{props\.leading\} runNotice=\{notice\}/)
+  assert.match(source('ClipEditor.tsx'), /const safeLeading = isValidElement[^\n]*leading\.props\.onClick\s*\n\s*\? cloneElement\(leading, \{ onClick: \(\) => \{ void save\(\)/)
+  // Undone to what is saved, a save that failed before is no news any more (BUG-287).
+  assert.match(source('ClipEditor.tsx'), /\{saveError && key !== savedKey\.current && <div role="alert"/)
+})
+
 test('the note about a framing that failed goes as soon as the framing set by hand is saved (BUG-313)', () => {
   // The editor needs a document, so this is pinned by its source: main takes the mark off the saved project, and the
   // editor's own copy of the clip keeps it until the project is opened again.
