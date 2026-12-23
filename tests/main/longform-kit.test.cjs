@@ -528,3 +528,20 @@ test('a piece the style has in a newer version is named before a video’s kit t
     cleanup()
   }
 })
+
+test('a bracket in a comment or in text doesn’t hide a changed piece (BUG-262)', () => {
+  const { app, storage, cleanup } = workspace()
+  try {
+    const mine = path.join(storage, 'mine')
+    const theirs = path.join(storage, 'theirs')
+    const kit = (size) => ['(function () {', '  K.dot = function (m) {', '    draw(m, ")"); // 1) first', '  };', '  K.line = function (m) {', `    draw(m, ${size});`, '  };', '})();', ''].join('\n')
+    for (const [folder, size] of [[mine, 2], [theirs, 1]]) {
+      fs.mkdirSync(folder, { recursive: true })
+      fs.writeFileSync(path.join(folder, 'kit.js'), kit(size))
+    }
+    assert.deepEqual(app.kit.replacedPieces(mine, path.join(theirs, 'kit.js')), ['line'])
+    assert.deepEqual(app.kit.replacedPieces(mine, path.join(mine, 'kit.js')), [])
+  } finally {
+    cleanup()
+  }
+})

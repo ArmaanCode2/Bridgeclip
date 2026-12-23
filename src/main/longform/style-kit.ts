@@ -237,6 +237,15 @@ function clip(text: string, max: number): string {
   return `${(space > max * 0.6 ? cut.slice(0, space) : cut).replace(/[\s,;:]+$/, '')}…`
 }
 
+/** Strings and comments of one line of kit.js: a bracket in "// 1) first" opens and closes nothing (BUG-262). */
+const NOT_CODE = /'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`|(?<![^\s;,{}()[\]])\/\/.*$/g
+
+/** How many more brackets a line of kit.js opens than it closes. */
+function balance(line: string): number {
+  const code = line.replace(NOT_CODE, '')
+  return (code.match(/[[{(]/g)?.length ?? 0) - (code.match(/[\]})]/g)?.length ?? 0)
+}
+
 /** The pieces kit.js defines, in order, with their arguments and the comment just above each (when it describes it). */
 function piecesOf(js: string): { name: string; settings: string; comment: string }[] {
   const pieces: { name: string; settings: string; comment: string }[] = []
@@ -244,7 +253,6 @@ function piecesOf(js: string): { name: string; settings: string; comment: string
   let fresh = false
   // Open brackets of a constant written over several lines (K.FOG = [ … ];): its lines keep the heading too.
   let depth = 0
-  const balance = (line: string): number => (line.match(/[[{(]/g)?.length ?? 0) - (line.match(/[\]})]/g)?.length ?? 0)
   for (const line of js.split(/\r?\n/)) {
     if (depth > 0) {
       depth = Math.max(0, depth + balance(line))
@@ -296,7 +304,7 @@ function codeOf(js: string): Map<string, string> {
     }
     if (!line || line.startsWith('//')) continue
     if (name && base !== null && (starts || depth > base)) code.set(name, `${starts ? '' : code.get(name) ?? ''}${line}\n`)
-    depth = Math.max(0, depth + (line.match(/[[{(]/g)?.length ?? 0) - (line.match(/[\]})]/g)?.length ?? 0))
+    depth = Math.max(0, depth + balance(line))
   }
   return code
 }
@@ -378,7 +386,7 @@ function droppedPieces(styleKit: string, incomingFile: string): string[] {
 }
 
 /** What both kits have under one name but not alike: replacing the style's kit would undo the style's version (BUG-262). */
-function replacedPieces(styleKit: string, incomingFile: string): string[] {
+export function replacedPieces(styleKit: string, incomingFile: string): string[] {
   const mine = codeOf(readText(join(styleKit, 'kit.js'), KIT_JS_MAX) ?? '')
   const theirs = codeOf(readText(incomingFile, KIT_JS_MAX) ?? '')
   return [...mine].filter(([name, code]) => theirs.has(name) && theirs.get(name) !== code).map(([name]) => name)
