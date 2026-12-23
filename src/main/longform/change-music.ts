@@ -878,6 +878,7 @@ export async function changeMusic(id: unknown, raw: unknown, previewId: unknown)
       } else {
         const now = texts(file, mix)
         described = now.described
+        noteReplaced(folder)
         await together(video, now.files, null, async (id) => {
           await updateProject(video, (project) => {
             if (isVideoBusy(video.id)) throw new Error(VIDEO_BUSY)

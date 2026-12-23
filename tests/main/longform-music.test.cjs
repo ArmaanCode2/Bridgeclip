@@ -151,7 +151,7 @@ test('new music goes under a finished video: heard first, same picture, and back
     assert.equal(json(at('project.json')).phases.review.outOfDate, false)
     const shown = (await app.reviewView(id)).final
     assert.ok(Math.abs(shown.lufs + 14) < 0.3 && shown.truePeak <= -1, `the Review page has the new sound’s numbers: ${shown.lufs}, ${shown.truePeak}`)
-    assert.deepEqual(fs.readdirSync(at('.work', 'music')).sort(), ['back', 'numbers.json'], 'no scratch files stay')
+    assert.deepEqual(fs.readdirSync(at('.work', 'music')).sort(), ['back', 'numbers.json', 'replaced.json'], 'no scratch files stay')
 
     // Normal means the plan's own level, not louder than the last change.
     await app.changeMusic(id, { track: 'New Tune (1).wav', level: 'normal' }, null)
