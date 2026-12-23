@@ -3,6 +3,7 @@ import { homedir } from 'os'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'path'
 import { randomUUID } from 'crypto'
 import { nativeImage } from 'electron'
+import { writeFlushed } from '../durable-file'
 import { AssistantToolError } from '../assistant/tool-types'
 import { cliEnvironment, resolveCli, spawnCli } from '../assistant/cli-process'
 import { logger } from '../logger'
@@ -349,7 +350,7 @@ function writePngAtomic(file: string, png: Buffer, root: string): void {
   const temp = `${file}.${randomUUID()}.tmp`
   let created = false
   try {
-    writeFileSync(temp, png, { flag: 'wx' })
+    writeFlushed(temp, png)
     created = true
     if (!landsInside(file, root)) throw new Error('the image path goes through a link or outside the folder')
     renameSync(temp, file)

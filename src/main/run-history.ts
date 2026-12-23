@@ -1,7 +1,7 @@
+import { writeFileDurable } from './durable-file'
 import { twitchVodId } from '../shared/video-source'
-import { constants, closeSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'fs'
+import { constants, closeSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync } from 'fs'
 import { basename, isAbsolute, join, relative, sep } from 'path'
-import { randomUUID } from 'crypto'
 
 export type StoredRunStatus = 'running' | 'completed' | 'failed' | 'cancelled'
 
@@ -89,14 +89,7 @@ export function readRunRecord(baseDir: string, jobId: string): RunRecord | null 
 }
 
 function writeRunRecord(baseDir: string, record: RunRecord): void {
-  const dir = checkedDirectory(baseDir, record.jobId)
-  const temp = join(dir, `${RUN_FILE}.${randomUUID()}.tmp`)
-  try {
-    writeFileSync(temp, JSON.stringify(record), { encoding: 'utf8', mode: 0o600, flag: 'wx' })
-    renameSync(temp, join(dir, RUN_FILE))
-  } finally {
-    try { unlinkSync(temp) } catch { /* The rename already moved it. */ }
-  }
+  writeFileDurable(join(checkedDirectory(baseDir, record.jobId), RUN_FILE), JSON.stringify(record), { mode: 0o600 })
 }
 
 export function createRunRecord(baseDir: string, jobId: string, source: string): void {
@@ -127,14 +120,7 @@ const MAX_REQUEST_FILE_BYTES = 64 * 1024
  * run's transcript that a continued run started from.
  */
 export function saveRunRequest(baseDir: string, jobId: string, saved: { request: object; resumeTranscript: string | null }): void {
-  const dir = checkedDirectory(baseDir, jobId)
-  const temp = join(dir, `${REQUEST_FILE}.${randomUUID()}.tmp`)
-  try {
-    writeFileSync(temp, JSON.stringify(saved), { encoding: 'utf8', mode: 0o600, flag: 'wx' })
-    renameSync(temp, join(dir, REQUEST_FILE))
-  } finally {
-    try { unlinkSync(temp) } catch { /* The rename already moved it. */ }
-  }
+  writeFileDurable(join(checkedDirectory(baseDir, jobId), REQUEST_FILE), JSON.stringify(saved), { mode: 0o600 })
 }
 
 function readRunRequest(baseDir: string, jobId: string): { request: object; resumeTranscript: string | null } | null {

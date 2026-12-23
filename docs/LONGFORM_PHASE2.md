@@ -24,7 +24,7 @@ Phase 2 of [LONGFORM_PLAN.md](LONGFORM_PLAN.md) covers videos, phases and the ta
 | `<userData>/longform/agy-runs.json` | The pacing gate's record (owned by `agy-gate.ts`). |
 | `<video>/project.json` | Schema 2 from the skill's `references/project-contract.md` § 2. Only the app writes it, atomically, one write at a time per video. |
 
-Write every JSON file atomically: a temp file in the same folder, then rename.
+Write every file atomically through `src/main/durable-file.ts`: a temp file in the same folder, flushed to the disk, then renamed, so a power cut leaves the old file or the new one (BUG-203). `project.json`, `videos.json` and `agy-runs.json` also keep `<name>.last-good.json`, what the file held before its last change. When the file turns out damaged (read, but not JSON), the copy takes its place, the damaged file stays beside it, and Activity says so. A file that only can't be read right now is never replaced.
 
 ## Creating a video
 

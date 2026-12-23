@@ -1,7 +1,8 @@
-import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'fs'
+import { existsSync } from 'fs'
 import { join } from 'path'
 import { randomUUID } from 'crypto'
 import { logger } from '../logger'
+import { isJsonObject, readRestoring, writeWithLastGood, type JsonRules } from '../durable-file'
 import { acquireAgyLock, agyPlanActive, endAgyPlanRun, holdAgyPlanForQuit, onAgyPlanChange } from '../agy-lock'
 import { agyConversationsSince } from './agy-transcript'
 import { clipsAgyConversationIds } from '../agy-plan/sessions'
@@ -41,24 +42,19 @@ function gatePath(): string {
   return join(longformDataFolder(), 'agy-runs.json')
 }
 
+const GATE_RULES: JsonRules = { maxBytes: 16 * 1024 * 1024, valid: isJsonObject }
+
 /**
  * Only a missing file reads as empty. A busy or damaged file is an error, because treating it as
  * empty would reset the counts and the limit's block, and the next save would make that permanent.
+ * A damaged one is put back from its good copy, which misses one run at most (BUG-203).
  */
 function readGate(): GateFile {
-  let text: string
-  try {
-    text = readFileSync(gatePath(), 'utf8')
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { runs: [], blockedUntil: null }
-    throw new Error(`Could not read the agy pacing record (${gatePath()}). Try again in a moment.`, { cause: error })
-  }
-  let raw: Partial<GateFile>
-  try {
-    raw = JSON.parse(text) as Partial<GateFile>
-  } catch (error) {
-    throw new Error(`The agy pacing record is damaged. Delete ${gatePath()} to start a fresh count.`, { cause: error })
-  }
+  const read = readRestoring(gatePath(), GATE_RULES)
+  if (read.state === 'missing') return { runs: [], blockedUntil: null }
+  if (read.state === 'unreadable') throw new Error(`Could not read the agy pacing record (${gatePath()}). Try again in a moment.`, { cause: read.error })
+  if (read.state === 'damaged') throw new Error(`The agy pacing record is damaged. Delete ${gatePath()} to start a fresh count.`)
+  const raw = read.value as Partial<GateFile>
   const runs = Array.isArray(raw.runs) ? raw.runs.filter((run): run is RunRecord => !!run && typeof run.startedAt === 'string') : []
   return { runs, blockedUntil: typeof raw.blockedUntil === 'string' ? raw.blockedUntil : null, blockedGuessed: raw.blockedGuessed === true }
 }
@@ -67,12 +63,9 @@ function writeGate(file: GateFile): void {
   const now = Date.now()
   file.runs = file.runs.filter((run) => now - Date.parse(run.startedAt) < KEEP_MS)
   const path = gatePath()
-  const temp = `${path}.${randomUUID()}.tmp`
   try {
-    writeFileSync(temp, JSON.stringify(file, null, 2), { encoding: 'utf8', mode: 0o600 })
-    renameSync(temp, path)
+    writeWithLastGood(path, JSON.stringify(file, null, 2), GATE_RULES, { mode: 0o600 })
   } catch (error) {
-    try { rmSync(temp, { force: true }) } catch { /* nothing more to clean up */ }
     // Shown as the phase's reason, so it says what happened and what to do (BUG-087).
     throw new Error(`BridgeClip couldn’t save the agy pacing record (${path}): ${error instanceof Error ? error.message : String(error)}. Try again in a moment.`, { cause: error })
   }

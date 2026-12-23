@@ -3,7 +3,8 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync
 import { basename, dirname, join } from 'path'
 import { logger, errorSummary } from '../logger'
 import { authorizeVideo } from '../security'
-import { readJson, writeJsonAtomic } from './json-file'
+import { readJson } from './json-file'
+import { flushFileAsync, onFileRestored, writeFileDurable, type RestoredFile } from '../durable-file'
 import { addActivity } from './activity'
 import { cancelAgySignIn } from './agy'
 import { agyPacingState, agyResumeGuessed, agyRunActive, endAgyRun, onAgyGateChange, recoverAgyGate } from './agy-gate'
@@ -118,6 +119,9 @@ function runnerPath(): string {
   return join(longformDataFolder(), 'runner.json')
 }
 
+/** What runner.json holds, as this run last wrote it. */
+let savedText: string | null = null
+
 export function runnerSnapshot(): RunnerSnapshot {
   return {
     running: [...active.values()].map(({ videoId, phaseId, task, slot, startedAt }) => ({ videoId, phaseId, task, slot, startedAt })),
@@ -134,7 +138,12 @@ function changed(): void {
   if (started) {
     try {
       // The hold after a plan limit is kept over a restart, or every queued phase would run into the limit again.
-      writeJsonAtomic(runnerPath(), { queue, running: snapshot.running, planHold: planHold ? holdUntil : trying ? 1 : 0 })
+      const text = JSON.stringify({ queue, running: snapshot.running, planHold: planHold ? holdUntil : trying ? 1 : 0 }, null, 2)
+      // Progress alone changes nothing in it, and every write waits for the disk.
+      if (text !== savedText) {
+        writeFileDurable(runnerPath(), text, { mode: 0o600 })
+        savedText = text
+      }
     } catch {
       logger.warn('longform.runner.not_saved', {})
     }
@@ -1195,6 +1204,8 @@ async function runRender(video: VideoEntry, run: ActiveRun, def: PhaseDef, defs:
     return
   }
   try {
+    // On the disk before project.json says that it is made.
+    await flushFileAsync(temp)
     rmSync(output, { force: true })
     renameSync(temp, output)
   } catch (error) {
@@ -2170,6 +2181,17 @@ function savedQueue(): SavedQueue {
  * Called once the window exists. A phase saved as running or stopping was cut short by a quit or
  * a crash, so it becomes interrupted. Queued phases stay queued, and waits for a reset are re-armed.
  */
+/** A damaged file was put back from its good copy (BUG-203): said in Activity, because its last change may be gone. */
+function tellRestored({ path, savedAt, keptAs }: RestoredFile): void {
+  logger.warn('durable_file.restored', { file: basename(path) })
+  let video: VideoEntry | undefined
+  try { video = loadRegistry().find((entry) => entry.folder === dirname(path)) } catch { /* said without its name */ }
+  addActivity({
+    videoId: video?.id ?? '', videoTitle: video?.title ?? 'BridgeClip', phaseId: '', task: null, provider: 'app', model: null, account: null, durationMs: null, tokens: null,
+    event: 'restored', detail: `${basename(path)} was damaged, as a power cut can do. BridgeClip put back its copy from ${savedAt.toLocaleString()}; the last change before that may be missing. The damaged file is kept beside it as ${basename(keptAs)}.`
+  })
+}
+
 /** Hooks into the window, the agy gate and the voice turn: set up once, even if start-up is tried again. */
 let wired = false
 /** The next start-up attempt after one that failed (BUG-088). */
@@ -2191,6 +2213,7 @@ export function startLongformRunner(getWindow: Parameters<typeof setLongformWind
     try { recoverAgyGate() } catch (error) { logger.warn('longform.agy_gate.recover_failed', errorSummary(error)) }
     onAgyGateChange(() => sendToWindow('longform:runner', runnerSnapshot()))
     onPcHeat(() => sendToWindow('longform:runner', runnerSnapshot()))
+    onFileRestored(tellRestored)
     onVoiceTurnFree(() => {
       changed()
       pump()

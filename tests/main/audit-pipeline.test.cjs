@@ -29,7 +29,7 @@ const WORK_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'bridgeclip-audit-pipeli
 process.on('exit', () => fs.rmSync(WORK_HOME, { recursive: true, force: true }))
 const jobOutput = loadShared('job-output.ts')
 const jobContract = loadShared('job-contract.ts')
-const runHistory = loadSource('run-history.ts', { '../shared/video-source': loadShared('video-source.ts') })
+const runHistory = loadSource('run-history.ts', { '../shared/video-source': loadShared('video-source.ts'), './durable-file': loadSource('durable-file.ts') })
 const SECRET = 'sk-or-v1-audit-secret'
 const jobGates = loadSource('job-gates.ts', { '../shared/providers': loadShared('providers.ts'), '../shared/whisper-models': loadShared('whisper-models.ts') })
 

@@ -3,6 +3,7 @@ import { extname, join } from 'path'
 import { randomUUID } from 'crypto'
 import { dialog, type BrowserWindow } from 'electron'
 import type { Agent } from 'undici'
+import { flushFile, writeFileDurable } from '../durable-file'
 import { assertPublicWebUrl } from '../network-policy'
 import { authorizeImage, isWithinDirectory } from '../security'
 import { plainText } from './chapter-notes'
@@ -380,13 +381,7 @@ function addRef(video: VideoEntry, chapter: string, noteId: unknown, bytes: Buff
   const name = `${note.id}-ref-${index}.${type}`
   const file = join(ensureFolders(video.folder, chapter), name)
   // Renamed into place: a file already there may be linked to one somewhere else (BUG-059).
-  const temp = `${file}.${randomUUID()}.tmp`
-  try {
-    writeFileSync(temp, bytes, { flag: 'wx' })
-    renameSync(temp, file)
-  } finally {
-    rmSync(temp, { force: true })
-  }
+  writeFileDurable(file, bytes)
   note.refs = [...note.refs, { name, kind, source }]
   note.updatedAt = new Date().toISOString()
   saveNotes(video.folder, chapter, notes)
@@ -510,6 +505,7 @@ export function backUpNotes(folder: string, chapter: string): void {
   const temp = `${copy}.${randomUUID()}.tmp`
   try {
     copyFileSync(file, temp, constants.COPYFILE_EXCL)
+    flushFile(temp)
     renameSync(temp, copy)
   } finally {
     rmSync(temp, { force: true })

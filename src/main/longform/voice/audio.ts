@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto'
 import { spawn } from 'child_process'
-import { closeSync, openSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'fs'
+import { closeSync, openSync, readSync, renameSync, rmSync, statSync } from 'fs'
+import { flushFileAsync, writeFlushed } from '../../durable-file'
 import { resolveBinary } from '../../tools'
 import { easeOn } from '../pc-limit'
 
@@ -145,7 +146,7 @@ export function writeWav(file: string, samples: Float32Array, rate: number): voi
   header.writeUInt32LE(data.length, 40)
   const temp = `${file}.${randomUUID()}.tmp`
   try {
-    writeFileSync(temp, Buffer.concat([header, data]))
+    writeFlushed(temp, Buffer.concat([header, data]))
     renameSync(temp, file)
   } catch (error) {
     try { rmSync(temp, { force: true }) } catch { /* best effort */ }
@@ -268,6 +269,7 @@ export async function level(input: string, output: string, lufs: number, truePea
   try {
     await runFfmpeg(['-hide_banner', '-nostdin', '-y', '-i', input, '-af', `loudnorm=${target}:${measured}`, '-ar', '48000', '-ac', '1', '-c:a', 'pcm_s16le', temp], signal)
     const result = await measureLoudness(temp, signal)
+    await flushFileAsync(temp)
     await renameWithRetry(temp, output)
     return result
   } catch (error) {

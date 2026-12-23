@@ -1,6 +1,6 @@
-import { existsSync, mkdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'fs'
+import { existsSync, mkdirSync, realpathSync, statSync } from 'fs'
 import { join, relative } from 'path'
-import { randomUUID } from 'crypto'
+import { writeFileDurable } from '../durable-file'
 import { isWithinDirectory } from '../security'
 import { readJson } from './json-file'
 import { loadLongformSettings } from './settings'
@@ -253,17 +253,6 @@ function today(): string {
   return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
 }
 
-function writeAtomic(file: string, data: Buffer | string): void {
-  const temp = `${file}.${randomUUID()}.tmp`
-  try {
-    writeFileSync(temp, data)
-    renameSync(temp, file)
-  } catch (error) {
-    rmSync(temp, { force: true })
-    throw error
-  }
-}
-
 type IndexEntry = Record<string, unknown>
 
 /**
@@ -322,7 +311,7 @@ export function addToIndex(indexPath: string, entry: IndexEntry): boolean {
     index = parsed as IndexEntry[]
   }
   if (index.some((existing) => existing && (existing.file === entry.file || (entry.id !== undefined && existing.id === entry.id)))) return false
-  writeAtomic(indexPath, JSON.stringify([...index, entry], null, 1))
+  writeFileDurable(indexPath, JSON.stringify([...index, entry], null, 1))
   return true
 }
 
@@ -342,7 +331,7 @@ export async function cachePreview(id: number, folder: string, signal?: AbortSig
     const bytes = await fetchPreview(new URL(link), signal)
     if (!looksLikeMp3(bytes)) throw new FreesoundError('Freesound sent something that is not an MP3. Try another sound.', undefined, true)
     mkdirSync(folder, { recursive: true })
-    writeAtomic(target, bytes)
+    writeFileDurable(target, bytes)
     return target
   } catch (error) {
     throw describeFailure(error, signal)
@@ -381,7 +370,7 @@ export async function downloadSound(request: SoundDownload, signal?: AbortSignal
     try {
       const bytes = await fetchPreview(link, signal)
       if (!looksLikeMp3(bytes)) throw new FreesoundError('Freesound sent something that is not an MP3. Try another sound.', undefined, true)
-      writeAtomic(target, bytes)
+      writeFileDurable(target, bytes)
     } catch (error) {
       throw describeFailure(error, signal)
     }

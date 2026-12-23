@@ -1,9 +1,10 @@
-import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'fs'
+import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync } from 'fs'
 import { isDeepStrictEqual } from 'util'
 import { basename, isAbsolute, join, relative, sep } from 'path'
 import { randomUUID } from 'crypto'
 import { shell } from 'electron'
-import { readJson, readPlainText, writeJsonAtomic, writeJsonAtomicAsync } from './json-file'
+import { readJson, readPlainText, writeJsonAtomicAsync } from './json-file'
+import { isJsonObject, readRestoring, writeFileDurable, writeWithLastGood, writeWithLastGoodAsync, type JsonRules } from '../durable-file'
 import { checkedChoice, loadLongformSettings, longformDataFolder } from './settings'
 import { shortsSkillProblem, skillInfo } from './skill'
 import { sendToWindow } from './events'
@@ -40,7 +41,9 @@ export const STYLE_NAME = /^[a-z0-9-]{1,40}$/
 export const APPROVAL_IDS: readonly ApprovalId[] = ['sources', 'style', 'script', 'storyboard', 'final']
 const PHASE_STATUSES: readonly SavedPhaseStatus[] = ['pending', 'running', 'stopping', 'done', 'paused', 'blocked', 'interrupted', 'skipped']
 export const SKILL_TASKS: readonly SkillTask[] = ['research', 'style', 'script', 'factcheck', 'storyboard', 'voice', 'images', 'sound', 'animate', 'review', 'youtube']
-const MAX_PROJECT_BYTES = 4 * 1024 * 1024
+/** The list of videos and each project.json can't be made again, so both keep a good copy (BUG-203). */
+const REGISTRY_RULES: JsonRules = { maxBytes: 4 * 1024 * 1024, valid: Array.isArray }
+const PROJECT_RULES: JsonRules = { maxBytes: 4 * 1024 * 1024, valid: isJsonObject }
 const MAX_SCRIPT_BYTES = 2 * 1024 * 1024
 const VIDEO_FOLDERS = [
   'research/imported', 'script', 'style', 'storyboard', 'assets/raw', 'assets/cut', 'audio/narration', 'audio/sfx', 'audio/music',
@@ -70,17 +73,18 @@ function registryPath(): string {
  */
 export function loadRegistry(): VideoEntry[] {
   const path = registryPath()
-  if (!existsSync(path)) return []
-  const raw = readJson(path)
-  if (!Array.isArray(raw)) throw new Error(`Could not read the list of Long-form videos (${path}). Try again in a moment; if it keeps failing, the file is damaged.`)
-  return raw.filter((entry): entry is VideoEntry => !!entry && typeof entry === 'object'
+  const read = readRestoring(path, REGISTRY_RULES)
+  if (read.state === 'missing') return []
+  if (read.state === 'unreadable') throw new Error(`Could not read the list of Long-form videos (${path}). Try again in a moment.`)
+  if (read.state === 'damaged') throw new Error(`The list of Long-form videos (${path}) is damaged. Your videos are still in their folders.`)
+  return (read.value as unknown[]).filter((entry): entry is VideoEntry => !!entry && typeof entry === 'object'
     && typeof entry.id === 'string' && VIDEO_ID.test(entry.id)
     && typeof entry.folder === 'string' && isAbsolute(entry.folder)
     && typeof entry.title === 'string' && typeof entry.createdAt === 'string')
 }
 
 function saveRegistry(entries: VideoEntry[]): void {
-  writeJsonAtomic(registryPath(), entries)
+  writeWithLastGood(registryPath(), JSON.stringify(entries, null, 2), REGISTRY_RULES, { mode: 0o600 })
 }
 
 export function removeFromRegistry(id: string): void {
@@ -196,8 +200,10 @@ export function normalizeProject(raw: unknown): ProjectFile | null {
 }
 
 export function readProject(folder: string): ProjectFile {
-  if (!existsSync(projectPath(folder))) throw new Error(`This video’s folder or its project.json is missing: ${folder}`)
-  const project = normalizeProject(readJson(projectPath(folder), MAX_PROJECT_BYTES))
+  const read = readRestoring(projectPath(folder), PROJECT_RULES)
+  if (read.state === 'missing') throw new Error(`This video’s folder or its project.json is missing: ${folder}`)
+  if (read.state === 'unreadable') throw new Error('This video’s project.json can’t be read right now. Try again in a moment.')
+  const project = read.state === 'ok' ? normalizeProject(read.value) : null
   if (!project) throw new Error('This video’s project.json could not be read. Fix or restore it, then try again.')
   return project
 }
@@ -234,7 +240,7 @@ export function updateProject(video: VideoEntry, change: (project: ProjectFile) 
   const next = previous.then(async () => {
     const project = readProject(video.folder)
     change(project)
-    await writeJsonAtomicAsync(projectPath(video.folder), project)
+    await writeWithLastGoodAsync(projectPath(video.folder), `${JSON.stringify(project, null, 2)}\n`, PROJECT_RULES)
     return project
   })
   const settled = next.then(() => undefined, () => undefined)
@@ -653,13 +659,14 @@ export async function createVideoFiles(raw: unknown): Promise<VideoEntry> {
     // A saved voice is copied too: deleting it from the list later never changes this video.
     if (request.voice) await setVideoVoiceFiles(claimed.folder, request.voice)
     await writeJsonAtomicAsync(projectPath(claimed.folder), projectFor(request, claimed.slug, skill.version, voiceTitle))
-    writeFileSync(join(claimed.folder, 'brief.md'), briefText(request, voiceTitle), 'utf8')
+    writeFileDurable(join(claimed.folder, 'brief.md'), briefText(request, voiceTitle))
+    // In here too (BUG-272): a video that can't be listed must not leave its folder and files behind, unseen.
+    const entry: VideoEntry = { id: randomUUID(), folder: claimed.folder, title: request.topic, createdAt: new Date().toISOString() }
+    saveRegistry([entry, ...loadRegistry()])
+    return entry
   } catch (error) {
     // The folder was made a moment ago by this call, so nothing else is in it.
     rmSync(claimed.folder, { recursive: true, force: true, maxRetries: 3 })
     throw error
   }
-  const entry: VideoEntry = { id: randomUUID(), folder: claimed.folder, title: request.topic, createdAt: new Date().toISOString() }
-  saveRegistry([entry, ...loadRegistry()])
-  return entry
 }

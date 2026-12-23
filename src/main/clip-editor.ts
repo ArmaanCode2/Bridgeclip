@@ -1,5 +1,5 @@
 import { execFile, spawn, type ChildProcess } from 'child_process'
-import { constants, closeSync, createWriteStream, fstatSync, lstatSync, openSync, readdirSync, readSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync, type Dirent } from 'fs'
+import { constants, closeSync, createWriteStream, fstatSync, lstatSync, openSync, readdirSync, readSync, realpathSync, rmSync, statSync, unlinkSync, type Dirent } from 'fs'
 import { pipeline } from 'stream/promises'
 import { delimiter, dirname, join } from 'path'
 import { createHash, randomUUID } from 'crypto'
@@ -17,6 +17,7 @@ import { getJobOutput } from './file-manager'
 import { getBridgeRunnerPath, getEnginePath, resolvePythonPath, runtimeEnvironment } from './pipeline-runner'
 import { resolveBinary } from './tools'
 import { logger } from './logger'
+import { isJsonObject, readRestoring, refreshLastGood, writeWithLastGood, type JsonRules } from './durable-file'
 
 type WorkerAction = 'review' | 'export' | 'export-all' | 'scan-cameras' | 'replace-source'
 interface EditorOperation { progress?: EditorSession['progress']; action: NonNullable<EditorSession['operation']>; child?: ChildProcess; cancelled?: boolean; abort?: AbortController; batch?: EditorBatch }
@@ -32,8 +33,22 @@ function runPath(path: unknown): string {
   if (dirname(run) !== library || lstatSync(path as string).isSymbolicLink()) throw new Error('Editor project is outside the library')
   return run
 }
+const EDITOR_RULES: JsonRules = { maxBytes: 32 * 1024 * 1024, valid: isJsonObject }
+/**
+ * A damaged editor project (a power cut) is put back from its good copy first (BUG-203). Also for Delete clips, which
+ * reads the file itself.
+ */
+export function restoreEditorProject(run: string): void { readRestoring(join(run, 'editor-project.json'), EDITOR_RULES) }
+
 function readProject(run: string): ReturnType<typeof parseEditorProject> {
   const path = join(run, 'editor-project.json')
+  try { return readProjectFile(run, path) } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error
+    restoreEditorProject(run)
+    return readProjectFile(run, path)
+  }
+}
+function readProjectFile(run: string, path: string): ReturnType<typeof parseEditorProject> {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   try {
     const stat = fstatSync(fd)
@@ -49,11 +64,7 @@ function writeProject(run: string, project: EditorProject): void {
   const data = JSON.stringify(project)
   if (Buffer.byteLength(data) > 32 * 1024 * 1024) throw new Error('This editor project has too many caption edits to save')
   if (runPath(run) !== run) throw new Error('Editor folder changed')
-  const temporary = join(run, `.editor-${randomUUID()}.tmp`)
-  try {
-    writeFileSync(temporary, data, { mode: 0o600, flag: 'wx' })
-    renameSync(temporary, join(run, 'editor-project.json'))
-  } finally { try { unlinkSync(temporary) } catch { /* Already committed. */ } }
+  writeWithLastGood(join(run, 'editor-project.json'), data, EDITOR_RULES, { mode: 0o600 })
 }
 function mediaNames(project: EditorProject): { source: string; preview: string } {
   const suffix = project.source_id ? `-${project.source_id}` : ''
@@ -92,6 +103,8 @@ export async function openEditor(path: unknown): Promise<EditorSession> {
   if (!(await getJobOutput(run, loadSettings().outputDirectory))?.editor_project) throw new Error('This run has no editor project')
   const project = readProject(run), names = mediaNames(project)
   sweepEditorFiles(run, project)
+  // The clipping engine writes the project too, and makes no copy of it.
+  if (!operations.has(run)) refreshLastGood(join(run, 'editor-project.json'), EDITOR_RULES, { mode: 0o600 })
   const operation = operations.get(run)
   const state = { progress: operation?.progress ? { ...operation.progress } : undefined, operation: operation?.action ?? null, batch: operation?.batch ? { ...operation.batch } : undefined }
   if (project.media_freed) return { project, sourcePath: '', previewPath: '', mediaBytes: 0, ...state }

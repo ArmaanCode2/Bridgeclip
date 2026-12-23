@@ -4,6 +4,7 @@ import { randomUUID } from 'crypto'
 import { execFile } from 'child_process'
 import { promisify } from 'util'
 import { dialog, shell, type BrowserWindow, type OpenDialogOptions } from 'electron'
+import { flushFile } from '../durable-file'
 import { errorSummary, logger } from '../logger'
 import { authorizeAudio, isAudioPath } from '../security'
 import { resolveBinary } from '../tools'
@@ -590,6 +591,7 @@ export async function addMusic(window: BrowserWindow | null): Promise<SoundLibra
       const temp = `${target}.${randomUUID()}.tmp`
       try {
         copyFileSync(source.path, temp)
+        flushFile(temp)
         for (let attempt = 1; ; attempt++) {
           try {
             renameSync(temp, target)

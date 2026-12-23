@@ -1,4 +1,5 @@
-import { editorBusy } from './clip-editor'
+import { editorBusy, restoreEditorProject } from './clip-editor'
+import { lastGoodPath, writeFlushed } from './durable-file'
 import { randomUUID } from 'crypto'
 import { closeSync, constants, type Dirent, fstatSync, lstatSync, mkdtempSync, openSync, readSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'fs'
 import { readdir, rm } from 'fs/promises'
@@ -186,6 +187,7 @@ export async function deleteLibraryClips(outputDir: unknown, indices: unknown): 
   }
   const changes: [string, Record<string, unknown>][] = []
   if (output.editor_project) {
+    restoreEditorProject(run)
     const project = readRunJson(run, 'editor-project.json')
     parseEditorProject(project)
     for (const c of project.candidates as Record<string, unknown>[]) {
@@ -207,10 +209,12 @@ export async function deleteLibraryClips(outputDir: unknown, indices: unknown): 
   changes.push(['job_output.json', raw])
   check()
   removeRunThumbnails(run, { ...output, clips: picked })
+  // The editor's good copy still names the clips that go: put back later, it would bring them back.
+  rmSync(lastGoodPath(join(run, 'editor-project.json')), { force: true })
   const staging = mkdtempSync(join(run, '.delete-clips-'))
   const moved: [string, string][] = [], installed: string[] = []
   try {
-    for (const [name, value] of changes) writeFileSync(join(staging, `new-${name}`), JSON.stringify(value), { mode: 0o600, flag: 'wx' })
+    for (const [name, value] of changes) writeFlushed(join(staging, `new-${name}`), JSON.stringify(value), { mode: 0o600 })
     for (const file of files) {
       const destination = join(staging, basename(file))
       renameSync(file, destination); moved.push([file, destination])

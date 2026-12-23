@@ -1,8 +1,9 @@
-import { closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'fs'
+import { closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, statSync } from 'fs'
 import { copyFile, rm } from 'fs/promises'
-import { createHash, randomUUID } from 'crypto'
+import { createHash } from 'crypto'
 import { basename, extname, join, parse } from 'path'
 import { BrowserWindow, dialog, shell, type OpenDialogOptions } from 'electron'
+import { writeFileDurable } from '../durable-file'
 import { readJson, writeJsonAtomicAsync } from './json-file'
 import { isVideoBusy } from './runner'
 import { checkSourceQuotes } from './quote-check'
@@ -85,15 +86,7 @@ export function readTextFile(path: string, max: number, within?: string): { text
 
 /** Writes next to the file and renames over it, so a reader never sees half a file. */
 export function writeTextAtomic(path: string, text: string): void {
-  const temp = `${path}.${randomUUID()}.tmp`
-  try {
-    writeFileSync(temp, text, 'utf8')
-    renameSync(temp, path)
-  } finally {
-    if (existsSync(temp)) {
-      try { unlinkSync(temp) } catch { /* left behind; harmless */ }
-    }
-  }
+  writeFileDurable(path, text)
 }
 
 function researchFolder(video: VideoEntry): string {

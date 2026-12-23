@@ -1,11 +1,10 @@
-import { existsSync, lstatSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'fs'
-import { rename, unlink, writeFile } from 'fs/promises'
-import { randomUUID } from 'crypto'
+import { lstatSync, readFileSync } from 'fs'
 import { isWithinDirectory } from '../security'
+import { writeFileDurable, writeFileDurableAsync } from '../durable-file'
 
 /**
  * Small JSON files for Long-form. Every write goes to a temp file in the same folder and is then
- * renamed over the old file, so a crash or a reader never sees half a file.
+ * renamed over the old file, so a crash, a power cut or a reader never sees half a file (durable-file.ts).
  */
 
 /**
@@ -34,42 +33,10 @@ export function readJson(path: string, maxBytes = 4 * 1024 * 1024, within?: stri
 
 /** For BridgeClip's own files in the app data folder, where nothing else holds them open. */
 export function writeJsonAtomic(path: string, value: unknown): void {
-  const temp = `${path}.${randomUUID()}.tmp`
-  try {
-    writeFileSync(temp, JSON.stringify(value, null, 2), { encoding: 'utf8', mode: 0o600 })
-    renameSync(temp, path)
-  } finally {
-    if (existsSync(temp)) {
-      try { unlinkSync(temp) } catch { /* left for the next start */ }
-    }
-  }
+  writeFileDurable(path, JSON.stringify(value, null, 2), { mode: 0o600 })
 }
 
-const RETRY_CODES = new Set(['EPERM', 'EBUSY', 'EACCES'])
-
-function wait(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms))
-}
-
-/**
- * For files a task may be reading at the same moment (project.json). On Windows a rename over a
- * file another process has open fails for a moment, so it tries a few more times.
- */
+/** For files a task may be reading at the same moment: it waits for that longer. */
 export async function writeJsonAtomicAsync(path: string, value: unknown): Promise<void> {
-  const temp = `${path}.${randomUUID()}.tmp`
-  try {
-    await writeFile(temp, `${JSON.stringify(value, null, 2)}\n`, { encoding: 'utf8' })
-    for (let attempt = 1; ; attempt++) {
-      try {
-        await rename(temp, path)
-        return
-      } catch (error) {
-        const code = (error as NodeJS.ErrnoException).code ?? ''
-        if (attempt >= 8 || !RETRY_CODES.has(code)) throw error
-        await wait(attempt * 75)
-      }
-    }
-  } finally {
-    await unlink(temp).catch(() => {})
-  }
+  await writeFileDurableAsync(path, `${JSON.stringify(value, null, 2)}\n`)
 }

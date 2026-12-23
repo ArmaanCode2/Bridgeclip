@@ -1,6 +1,6 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'fs'
+import { lstatSync, mkdirSync, readFileSync, rmSync } from 'fs'
 import { join } from 'path'
-import { randomUUID } from 'crypto'
+import { writeFileDurable } from '../durable-file'
 import { errorSummary, logger } from '../logger'
 import { isWithinDirectory } from '../security'
 import { readJson, writeJsonAtomic } from './json-file'
@@ -40,18 +40,6 @@ function notesFolder(folder: string): string {
     throw new Error('The video’s notes folder is not a plain folder inside the video folder.')
   }
   return notes
-}
-
-function writeTextAtomic(path: string, text: string): void {
-  const temp = `${path}.${randomUUID()}.tmp`
-  try {
-    writeFileSync(temp, text, 'utf8')
-    renameSync(temp, path)
-  } finally {
-    if (existsSync(temp)) {
-      try { unlinkSync(temp) } catch { /* left for the next save */ }
-    }
-  }
 }
 
 /** Line and paragraph separators (vertical tab, form feed, U+2028, U+2029): pasted soft breaks. */
@@ -120,7 +108,7 @@ export function saveChapterNote(folder: string, chapter: string, text: string, a
   if (text === readChapterNote(folder, chapter)) return false
   notesFolder(folder)
   const file = notePath(folder, chapter)
-  if (text) writeTextAtomic(file, `${text}\n`)
+  if (text) writeFileDurable(file, `${text}\n`)
   else rmSync(file, { force: true })
   // The note is saved; a history that can't be written (a file held open) must not report it as unsaved.
   try {

@@ -159,7 +159,7 @@ Its main-process code lives in `src/main/longform/`, and its IPC channels all st
 
 Phase 2 adds videos and the task runner (details in [LONGFORM_PHASE2.md](LONGFORM_PHASE2.md)).
 
-- **Videos** (`videos.ts`, `phases.ts`): each video is a folder `<storage>/projects/<slug>/` with the skill's `project.json` (schema 2). Only the app writes `project.json`, atomically and one write at a time per video. `<userData>/longform/videos.json` remembers every video's folder. The phase list and its rules (what each phase needs, approvals, chapters from the script, rewrite rounds, out of date after a redo) are pure functions.
+- **Videos** (`videos.ts`, `phases.ts`): each video is a folder `<storage>/projects/<slug>/` with the skill's `project.json` (schema 2). Only the app writes `project.json`, atomically, flushed to the disk, with a good copy beside it (`durable-file.ts`, BUG-203), and one write at a time per video. `<userData>/longform/videos.json` remembers every video's folder. The phase list and its rules (what each phase needs, approvals, chapters from the script, rewrite rounds, out of date after a redo) are pure functions.
 - **Runner** (`runner.ts`): one phase per slot across all videos, with slots `claude`, `agy`, `images` and `voice`, plus a FIFO queue saved in `runner.json`.
   - Run in one go chains ready phases and stops at approvals.
   - A phase paused by a limit continues at its reset time while BridgeClip is open.

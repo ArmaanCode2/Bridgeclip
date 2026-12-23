@@ -99,6 +99,8 @@ test('BUG-035: applyStyleToVideo rolls back new style when no previous style exi
     fs.mkdirSync(path.join(videoDir, '.work', 'previous', 'style-2026-11-23T10-00-00-000Z'), { recursive: true })
     fs.writeFileSync(path.join(videoDir, '.work', 'apply-style.json'), JSON.stringify({ stamp: '2026-11-23T10-00-00-000Z', style: 'newlook' }))
     fs.writeFileSync(path.join(videoDir, 'project.json'), '{not json')
+    // Without its good copy (BUG-203), or the project would simply be put back.
+    fs.rmSync(path.join(videoDir, 'project.last-good.json'), { force: true })
     app.recoverStyleApplies()
     assert.equal(fs.existsSync(path.join(videoDir, '.work', 'apply-style.json')), true, 'corrupt project.json must not discard journal')
 

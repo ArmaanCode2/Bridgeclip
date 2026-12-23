@@ -2,6 +2,7 @@ import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync,
 import { open, rename } from 'fs/promises'
 import { basename, delimiter, dirname, extname, isAbsolute, join, relative } from 'path'
 import { randomUUID } from 'crypto'
+import { flushFileAsync, writeFlushed } from '../durable-file'
 import { errorSummary, logger } from '../logger'
 import { getEnginePath, resolvePythonPath, runtimeEnvironment } from '../pipeline-runner'
 import { authorizeAudio, isWithinDirectory } from '../security'
@@ -124,7 +125,7 @@ async function writeText(path: string, text: string | null): Promise<void> {
   if (text === null) { rmSync(path, { force: true }); return }
   const temp = `${path}.${randomUUID()}.tmp`
   try {
-    writeFileSync(temp, text, 'utf8')
+    writeFlushed(temp, text)
     await moveOver(temp, path)
   } finally {
     rmSync(temp, { force: true })
@@ -570,7 +571,10 @@ async function together(video: VideoEntry, files: { path: string; text: string |
   finished.delete(folder)
   try {
     for (const file of files) await writeText(file.path, file.text)
-    if (out) await moveOver(out, finalPath(folder), 'The video')
+    if (out) {
+      await flushFileAsync(out)
+      await moveOver(out, finalPath(folder), 'The video')
+    }
     await last?.(swap.id)
   } catch (error) {
     await putBack(video, swap)

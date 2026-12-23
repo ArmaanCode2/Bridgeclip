@@ -240,7 +240,7 @@ export interface ActivityEntry {
   provider: LongformProvider | 'local' | 'app'
   model: string | null
   account: string | null
-  event: 'queued' | 'started' | 'finished' | 'kept' | 'paused' | 'blocked' | 'interrupted' | 'stopped' | 'waiting'
+  event: 'queued' | 'started' | 'finished' | 'kept' | 'paused' | 'blocked' | 'interrupted' | 'stopped' | 'waiting' | 'restored'
   durationMs: number | null
   tokens: number | null
   detail: string | null

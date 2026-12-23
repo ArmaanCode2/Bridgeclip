@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from 'crypto'
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, rmdirSync, writeFileSync } from 'fs'
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, rmdirSync } from 'fs'
 import { rename, rm } from 'fs/promises'
 import { dirname, join } from 'path'
 import { shell } from 'electron'
+import { flushFile, writeFlushed } from '../durable-file'
 import { readJson, writeJsonAtomic, writeJsonAtomicAsync } from './json-file'
 import { loadLongformSettings } from './settings'
 import { wavSeconds } from './voice/audio'
@@ -216,8 +217,12 @@ export async function createVoice(input: NewVoice): Promise<{ name: string; list
   try {
     mkdirSync(temp)
     copyFileSync(input.clip, join(temp, 'ref.wav'))
-    writeFileSync(join(temp, 'ref.txt'), `${input.text}\n`, 'utf8')
-    if (input.preview) copyFileSync(input.preview.file, join(temp, 'preview.wav'))
+    flushFile(join(temp, 'ref.wav'))
+    writeFlushed(join(temp, 'ref.txt'), `${input.text}\n`)
+    if (input.preview) {
+      copyFileSync(input.preview.file, join(temp, 'preview.wav'))
+      flushFile(join(temp, 'preview.wav'))
+    }
     writeJsonAtomic(join(temp, 'voice.json'), {
       title: input.title,
       kind: input.kind,
@@ -251,6 +256,7 @@ export async function replaceFile(from: string, to: string): Promise<void> {
   const temp = `${to}.${randomUUID()}.tmp`
   try {
     copyFileSync(from, temp)
+    flushFile(temp)
     await retry(() => rename(temp, to))
   } finally {
     try { rmSync(temp, { force: true }) } catch { /* best effort */ }
@@ -390,7 +396,7 @@ export async function setVideoVoiceFiles(videoFolder: string, name: string | nul
     touched.add('ref.txt')
     const words = join(folder, `ref.txt.${randomUUID()}.new`)
     try {
-      writeFileSync(words, `${voice.text}\n`, 'utf8')
+      writeFlushed(words, `${voice.text}\n`)
       await retry(() => rename(words, join(folder, 'ref.txt')))
     } finally {
       try { rmSync(words, { force: true }) } catch { /* best effort */ }

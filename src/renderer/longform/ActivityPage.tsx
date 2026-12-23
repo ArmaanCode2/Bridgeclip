@@ -32,7 +32,8 @@ const EVENT_TONE: Record<ActivityEntry['event'], Tone> = {
   blocked: 'danger',
   interrupted: 'warning',
   stopped: 'neutral',
-  waiting: 'warning'
+  waiting: 'warning',
+  restored: 'warning'
 }
 
 const PROVIDER_LABEL: Record<ActivityEntry['provider'], string> = { claude: 'Claude', antigravity: 'agy', local: 'Local', app: 'App' }

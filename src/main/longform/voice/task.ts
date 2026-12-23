@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'crypto'
 import { constants, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'fs'
 import { copyFile } from 'fs/promises'
 import { basename, isAbsolute, join, relative, resolve, sep } from 'path'
+import { flushFile, writeFlushed } from '../../durable-file'
 import { isWithinDirectory } from '../../security'
 import { readJson, writeJsonAtomic, writeJsonAtomicAsync } from '../json-file'
 import { loadLongformSettings } from '../settings'
@@ -119,6 +120,7 @@ async function copyAtomic(from: string, to: string): Promise<void> {
   const temp = `${to}.${randomUUID()}.tmp`
   try {
     copyFileSync(from, temp)
+    flushFile(temp)
     await moveIntoPlace(temp, to)
   } finally {
     rmSync(temp, { force: true })
@@ -128,7 +130,7 @@ async function copyAtomic(from: string, to: string): Promise<void> {
 async function writeTextAtomic(to: string, value: string): Promise<void> {
   const temp = `${to}.${randomUUID()}.tmp`
   try {
-    writeFileSync(temp, value, 'utf8')
+    writeFlushed(temp, value)
     await moveIntoPlace(temp, to)
   } finally {
     rmSync(temp, { force: true })
