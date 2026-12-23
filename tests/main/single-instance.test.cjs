@@ -62,6 +62,7 @@ const STARTUP = [
   './assistant/ipc registerAssistant',
   './automations startAutomationScheduler',
   './library-management sweepDeletingRuns',
+  './library-management sweepDeletedClips',
   './longform/runner startLongformRunner',
   'new BrowserWindow'
 ]

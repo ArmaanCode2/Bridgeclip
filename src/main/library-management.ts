@@ -1,7 +1,7 @@
 import { editorBusy, restoreEditorProject } from './clip-editor'
-import { lastGoodPath, writeFlushed } from './durable-file'
+import { isJsonObject, lastGoodPath, readJsonFile, writeFlushed, type JsonRules } from './durable-file'
 import { randomUUID } from 'crypto'
-import { closeSync, constants, type Dirent, fstatSync, lstatSync, mkdtempSync, openSync, readSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'fs'
+import { closeSync, constants, type Dirent, existsSync, fstatSync, lstatSync, mkdtempSync, openSync, readdirSync, readSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'fs'
 import { readdir, rm } from 'fs/promises'
 import { basename, dirname, isAbsolute, join, resolve } from 'path'
 import { clipsInRun, DELETING_RUN_PREFIX, getJobOutput, isManuallyPosted, isRunFavorite, LIBRARY_FAVORITE_FILE, manualPostedFile, removeRunThumbnails } from './file-manager'
@@ -124,6 +124,79 @@ export async function sweepDeletingRuns(): Promise<void> {
   }
 }
 
+/** Holds what "Delete clips" moves away until the run's lists no longer name it. */
+const CLIP_STAGING_PREFIX = '.delete-clips-'
+const STAGED_CLIP_FILE = /^(?:clip_(\d{2,3})\.(?:mp4|framing\.json|srt|youtube\.txt)|\.bridgeclip-posted-(\d{1,3}))$/
+const STAGED_LISTS = ['editor-project.json', 'job_output.json'] as const
+const STAGED_JSON: JsonRules = { maxBytes: 32 * 1024 * 1024, valid: isJsonObject }
+
+/**
+ * "Delete clips" that a crash or a power cut stopped half-way (BUG-307). The run's own job_output.json decides: when
+ * it no longer lists the moved clips, only the clean-up was left; otherwise every file goes back where it was.
+ * A folder with anything else in it, or whose lists can't be read now, is left for the next start.
+ */
+function settleDeletedClips(run: string, staging: string): 'finished' | 'undone' | 'left' {
+  const names = readdirSync(staging, { withFileTypes: true })
+  const lists: readonly string[] = STAGED_LISTS
+  if (!names.every((entry) => entry.isFile() && (STAGED_CLIP_FILE.test(entry.name) || lists.includes(entry.name.replace(/^new-/, ''))))) return 'left'
+  const files = names.map((entry) => entry.name)
+  const staged = new Set(files.flatMap((name) => {
+    const match = STAGED_CLIP_FILE.exec(name)
+    return match ? [Number(match[1] ?? match[2])] : []
+  }))
+  const current = readJsonFile(join(run, 'job_output.json'), STAGED_JSON)
+  if (current.state === 'unreadable') return 'left'
+  if (current.state === 'ok') {
+    const clips = (current.value as { clips?: unknown }).clips
+    const listed = Array.isArray(clips) && clips.some((clip) => staged.has((clip as { clip_index?: unknown } | null)?.clip_index as number))
+    // With no clip file moved, the new list still waiting here says that the run's own list was not replaced yet.
+    if (staged.size ? !listed : !files.includes('new-job_output.json')) {
+      rmSync(staging, { recursive: true })
+      return 'finished'
+    }
+  } else if (!files.includes('job_output.json')) return 'left'
+  for (const name of files) {
+    if (!STAGED_CLIP_FILE.test(name)) continue
+    if (existsSync(join(run, name))) return 'left'
+    renameSync(join(staging, name), join(run, name))
+  }
+  // The project the deletion wrote is one revision on. Anything newer was edited since, and stays.
+  if (files.includes('editor-project.json')) {
+    const [now, before] = [readJsonFile(join(run, 'editor-project.json'), STAGED_JSON), readJsonFile(join(staging, 'editor-project.json'), STAGED_JSON)]
+    if (now.state === 'unreadable' || before.state !== 'ok') return 'left'
+    const revision = (value: unknown): unknown => (value as { revision?: unknown }).revision
+    if (now.state !== 'ok' || revision(now.value) === (revision(before.value) as number) + 1) renameSync(join(staging, 'editor-project.json'), join(run, 'editor-project.json'))
+  }
+  if (current.state !== 'ok') renameSync(join(staging, 'job_output.json'), join(run, 'job_output.json'))
+  rmSync(staging, { recursive: true })
+  return 'undone'
+}
+
+/** Finishes or undoes every "Delete clips" that was cut off. Runs a job or the editor works in are left alone. */
+export async function sweepDeletedClips(): Promise<void> {
+  let library: string
+  try { library = realpathSync(loadSettings().outputDirectory) } catch { return }
+  let runs: Dirent[]
+  try { runs = await readdir(library, { withFileTypes: true }) } catch { return }
+  for (const entry of runs) {
+    if (!entry.isDirectory() || isDeletingRun(entry.name)) continue
+    const run = join(library, entry.name)
+    let inside: Dirent[]
+    try { inside = await readdir(run, { withFileTypes: true }) } catch { continue }
+    for (const folder of inside) {
+      if (!folder.isDirectory() || !folder.name.startsWith(CLIP_STAGING_PREFIX)) continue
+      let result: ReturnType<typeof settleDeletedClips> | 'failed' = 'left'
+      // No await from here on, so nothing in this process can change the run meanwhile.
+      try {
+        const staging = join(run, folder.name)
+        if (dirname(realpathSync(staging)) !== run || editorBusy(run) || liveJobIds().has(entry.name)) continue
+        result = settleDeletedClips(run, staging)
+      } catch { result = 'failed' }
+      logger.info('library.clips.interruptedDelete', { result })
+    }
+  }
+}
+
 export async function setLibraryPosted(outputDir: unknown, clipIndex: unknown, posted: unknown): Promise<boolean> {
   if (!Number.isSafeInteger(clipIndex) || (clipIndex as number) < 0 || (clipIndex as number) > 999 || typeof posted !== 'boolean') {
     throw new Error('Choose a clip and a valid posted status.')
@@ -220,7 +293,7 @@ export async function deleteLibraryClips(outputDir: unknown, indices: unknown): 
   removeRunThumbnails(run, { ...output, clips: picked })
   // The editor's good copy still names the clips that go: put back later, it would bring them back.
   rmSync(lastGoodPath(join(run, 'editor-project.json')), { force: true })
-  const staging = mkdtempSync(join(run, '.delete-clips-'))
+  const staging = mkdtempSync(join(run, CLIP_STAGING_PREFIX))
   const moved: [string, string][] = [], installed: string[] = []
   try {
     for (const [name, value] of changes) writeFlushed(join(staging, `new-${name}`), JSON.stringify(value), { mode: 0o600 })

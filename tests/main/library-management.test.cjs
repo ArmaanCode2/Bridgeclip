@@ -550,3 +550,96 @@ test('a run is deleted only once the process of its cancelled job has ended (BUG
     assert.equal(fs.existsSync(f.run), false)
   } finally { f.cleanup() }
 })
+
+/** What the run holds, without the staging folder: names and texts. */
+const runFiles = (run) => Object.fromEntries(fs.readdirSync(run).filter((name) => !name.startsWith('.delete-clips-')).sort()
+  .map((name) => [name, fs.readFileSync(path.join(run, name), 'utf8')]))
+const stagingLeft = (run) => fs.readdirSync(run).filter((name) => name.startsWith('.delete-clips-'))
+
+/**
+ * Deletes clips 2 and 9 with the power going at one step: from that step on nothing touches the disk, the app's own
+ * undo included. Returns the steps that ran.
+ */
+async function cutOffAt(step) {
+  let steps = 0, off = false
+  const cut = (name) => (...args) => {
+    if (off) throw new Error('no power')
+    if (args.some((arg) => String(arg).includes('.delete-clips-')) && steps++ === step) { off = true; throw new Error('no power') }
+    return fs[name](...args)
+  }
+  const f = clipFixture({ fs: { ...fs, renameSync: cut('renameSync'), rmSync: cut('rmSync'), unlinkSync: cut('unlinkSync') } })
+  const before = runFiles(f.run)
+  let done = null
+  try { await f.main.deleteLibraryClips(f.run, [2, 9]); done = runFiles(f.run) } catch { /* the power went */ }
+  return { f, before, steps, done }
+}
+
+test('a "Delete clips" cut off at any step is finished or undone at the next start (BUG-307)', async () => {
+  const whole = await cutOffAt(-1)
+  assert.ok(whole.done && whole.steps > 10, 'the deletion takes many steps')
+  whole.f.cleanup()
+  const names = Object.keys(whole.done).sort()
+  let undone = 0, finished = 0
+  for (let step = 0; step < whole.steps; step++) {
+    const { f, before } = await cutOffAt(step)
+    try {
+      assert.equal(stagingLeft(f.run).length, 1, `step ${step}`)
+      // A new start, with the power back.
+      const next = loadMain("export * from './src/main/library-management'; export * as settings from './src/main/settings-store'", {
+        electron: fakeElectron(f.dir).electron,
+        './job-manager': { liveJobIds: () => f.active, dismissJob() {}, liveResumeFolders: () => f.resuming, foldersInUse: () => f.inUse }
+      })
+      await next.sweepDeletedClips()
+      const after = runFiles(f.run)
+      assert.deepEqual(stagingLeft(f.run), [], `step ${step}`)
+      if (Object.keys(after).length === names.length) {
+        finished += 1
+        assert.deepEqual(Object.keys(after).sort(), names, `step ${step}`)
+        assert.deepEqual(JSON.parse(after['job_output.json']).clips.map((clip) => clip.clip_index), [0])
+      } else {
+        undone += 1
+        assert.deepEqual(after, before, `step ${step}: everything is back as it was`)
+      }
+    } finally { f.cleanup() }
+  }
+  assert.ok(undone > 5 && finished >= 1, `${undone} undone, ${finished} finished`)
+})
+
+test('a cut-off clean-up only finishes, whatever is left of it, and never brings deleted clips back (BUG-307)', async () => {
+  const f = clipFixture()
+  try {
+    await f.main.deleteLibraryClips(f.run, [2])
+    const staging = path.join(f.run, '.delete-clips-Abc123')
+    // The backup of the list is already gone, one clip isn't.
+    fs.mkdirSync(staging)
+    fs.writeFileSync(path.join(staging, 'clip_02.mp4'), 'clip 2')
+    await f.main.sweepDeletedClips()
+    assert.deepEqual(stagingLeft(f.run), [])
+    assert.equal(fs.existsSync(path.join(f.run, 'clip_02.mp4')), false)
+    assert.ok(fs.existsSync(path.join(f.run, 'clip_00.mp4')))
+  } finally { f.cleanup() }
+})
+
+test('an interrupted delete with files BridgeClip does not know, or in a run that is in use, is left alone (BUG-307)', async () => {
+  const f = clipFixture()
+  try {
+    const staging = path.join(f.run, '.delete-clips-Abc123')
+    fs.mkdirSync(staging)
+    fs.renameSync(path.join(f.run, 'clip_02.mp4'), path.join(staging, 'clip_02.mp4'))
+    fs.writeFileSync(path.join(staging, 'notes.txt'), 'mine')
+    await f.main.sweepDeletedClips()
+    assert.deepEqual(fs.readdirSync(staging).sort(), ['clip_02.mp4', 'notes.txt'])
+    fs.unlinkSync(path.join(staging, 'notes.txt'))
+    f.active.add('completed-run')
+    await f.main.sweepDeletedClips()
+    assert.deepEqual(fs.readdirSync(staging), ['clip_02.mp4'])
+    f.active.clear()
+    // A project edited since the deletion was cut off keeps its edits.
+    fs.writeFileSync(path.join(staging, 'editor-project.json'), JSON.stringify(f.project))
+    fs.writeFileSync(path.join(f.run, 'editor-project.json'), JSON.stringify({ ...f.project, revision: f.project.revision + 5 }))
+    await f.main.sweepDeletedClips()
+    assert.equal(fs.readFileSync(path.join(f.run, 'clip_02.mp4'), 'utf8'), 'clip 2')
+    assert.equal(JSON.parse(fs.readFileSync(path.join(f.run, 'editor-project.json'))).revision, f.project.revision + 5)
+    assert.deepEqual(stagingLeft(f.run), [])
+  } finally { f.cleanup() }
+})

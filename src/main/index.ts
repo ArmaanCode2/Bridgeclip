@@ -18,7 +18,7 @@ import { cancelQueuedJobsForQuit } from './job-manager'
 import { cancelZernioConnect } from './zernio/service'
 import { cancelWhisperSetup, stopLocalTranscriptions } from './whisper-setup'
 import { isAutomationMedia, startAutomationScheduler } from './automations'
-import { sweepDeletingRuns } from './library-management'
+import { sweepDeletedClips, sweepDeletingRuns } from './library-management'
 import { registerAssistant, type AssistantRuntime } from './assistant/ipc'
 import { callOffQuitAfterAgy, guardQuit, quittingAfterAgy, startLongformRunner, stopLongformForQuit } from './longform/runner'
 import { reapLeftoverCliRuns } from './cli-reaper'
@@ -354,6 +354,7 @@ app.whenReady().then(() => {
   assistant = registerAssistant(() => mainWindow)
   stopAutomations = startAutomationScheduler()
   void sweepDeletingRuns()
+  void sweepDeletedClips()
   createWindow()
   windowMayReopen = true
   // Restart to update is refused during an agy run and names other work it would stop (BUG-050).
