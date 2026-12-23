@@ -4,7 +4,7 @@ import {
   CLAUDE_MODEL_ALIASES, CLAUDE_MODEL_LABELS, COSTLY_EFFORTS, LONGFORM_EFFORTS, LONGFORM_EFFORT_LABELS, type LongformEffort
 } from '../../shared/longform'
 import {
-  STYLE_IMAGE_MAX_BYTES, STYLE_MESSAGE_MAX, STYLE_SKILLS_MAX, STYLE_STARRED_MAX, claudeNameAdvice, type ApplyStyleChoice, type ApplyStylePreview, type StyleBoardView, type StyleChatView, type SkillImportReview, type StyleKitPending, type StyleKitView, type StyleSkillsView, type StyleVersionLook, type StyleVersionsView
+  STYLE_IMAGE_MAX_BYTES, STYLE_MESSAGE_MAX, STYLE_SKILLS_MAX, STYLE_STARRED_MAX, claudeNameAdvice, type ApplyStyleChoice, type StyleBoardView, type StyleChatView, type SkillImportReview, type StyleKitPending, type StyleKitView, type StyleSkillsView, type StyleVersionLook, type StyleVersionsView
 } from '../../shared/longform-style-chat'
 import type { StyleSummary } from '../../shared/longform-look'
 import { videoLinkKind } from '../../shared/video-source'
@@ -17,6 +17,7 @@ import { TextArea, TextInput } from '../components/ui/Field'
 import { Panel, PanelHeader } from '../components/ui/Panel'
 import { Select, type SelectOption } from '../components/ui/Select'
 import { Dialog, DialogFooter } from '../components/ui/Dialog'
+import { answerFor, type AnsweredPreview, type ApplyQuestion } from './apply-preview'
 import { Disclosure, useDialogKeys } from './final-shared'
 import { clockWithDate, tokenCount } from './format'
 import { MediaImage, Swatch } from './look-shared'
@@ -649,7 +650,10 @@ export function StyleApplyPanel({ name, locked }: { name: string; locked: boolea
   const api = getApi().longform
   const [choices, setChoices] = useState<ApplyStyleChoice[] | null>(null)
   const [video, setVideo] = useState('')
-  const [preview, setPreview] = useState<ApplyStylePreview | null>(null)
+  const [answered, setAnswered] = useState<AnsweredPreview | null>(null)
+  const preview = answered?.style === name ? answered.preview : null
+  const picked = useRef<ApplyQuestion>({ style: name, videoId: video })
+  picked.current = { style: name, videoId: video }
   const [busy, setBusy] = useState<'check' | 'apply' | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [done, setDone] = useState<string | null>(null)
@@ -668,12 +672,15 @@ export function StyleApplyPanel({ name, locked }: { name: string; locked: boolea
     setDone(null)
     try {
       if (step === 'check') {
-        setPreview(await api.applyStylePreview(name, video))
-      } else {
-        const result = await api.applyStyleToVideo(name, video)
-        setPreview(null)
+        const asked = { ...picked.current }
+        const answer = await api.applyStylePreview(asked.style, asked.videoId)
+        setAnswered(answerFor(asked, picked.current, answer))
+      } else if (answered) {
+        const { style, videoId } = answered
+        const result = await api.applyStyleToVideo(style, videoId)
+        setAnswered(null)
         setDone(`Applied to “${result.title}”. Open the video to redo what’s out of date when you’re ready.`)
-        setChoices((list) => list?.map((entry) => (entry.videoId === result.videoId ? { ...entry, style: name } : entry)) ?? list)
+        setChoices((list) => list?.map((entry) => (entry.videoId === result.videoId ? { ...entry, style } : entry)) ?? list)
       }
     } catch (err) {
       setError(errorMessage(err, step === 'check' ? 'Could not check that video.' : 'Could not apply the style.'))
@@ -693,7 +700,7 @@ export function StyleApplyPanel({ name, locked }: { name: string; locked: boolea
       ) : (
         <div className="mt-3 flex flex-wrap items-center gap-2">
           <div className="min-w-[220px] flex-1">
-            <Select size="sm" aria-label="Video to apply this style to" value={video} options={options} placeholder="Pick a video" onChange={(value) => { setVideo(value); setPreview(null); setDone(null) }} />
+            <Select size="sm" aria-label="Video to apply this style to" value={video} options={options} placeholder="Pick a video" disabled={busy !== null} onChange={(value) => { setVideo(value); setAnswered(null); setDone(null) }} />
           </div>
           <Button size="sm" variant="secondary" loading={busy === 'check'} disabled={busy !== null || locked || !video} onClick={() => void run('check')}>Check what changes</Button>
         </div>
