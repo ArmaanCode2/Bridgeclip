@@ -927,6 +927,8 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
     // The render before an animate run (not a fix run, which never renders), to tell whether it made a new one.
     const guarded = current === 'animate' && def.chapter !== null && !fixing
     const before = guarded && def.chapter ? renderSignature(video.folder, def.chapter) : null
+    const finalVideo = current === 'review' ? join(video.folder, 'renders', 'final.mp4') : null
+    const finalBefore = finalVideo ? fileSignature(finalVideo) : null
     // Voice runs on this PC (Qwen3-TTS), the others on Claude Code or agy.
     const result = noImages
       ? await finishWithoutImages(video.folder, new Date(taskStartedAt).toISOString())
@@ -950,6 +952,13 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
       const wasted = await checkNewRender(video, def, def.chapter, before, runStartedAt ?? null)
       if (wasted) {
         await endPhase(video, defs, def, current, outcome('blocked', wasted), startedAt)
+        return
+      }
+    }
+    if (finalVideo) {
+      const problem = noFinalVideo(finalBefore, fileSignature(finalVideo), runStartedAt ?? null)
+      if (problem) {
+        await endPhase(video, defs, def, current, outcome('blocked', problem), startedAt)
         return
       }
     }
@@ -1209,14 +1218,39 @@ const NO_RENDER_LIMIT = 2
 /** Slack for coarse file times, as the frame scan allows (chapter-render.ts). */
 const RENDER_SLACK_MS = 5000
 
-/** The chapter render's size and modified time, or null when there is none. */
-function renderSignature(folder: string, chapter: string): { size: number; modified: number } | null {
+type FileSignature = { size: number; modified: number } | null
+
+/** The file's size and modified time, or null when there is none. */
+function fileSignature(path: string): FileSignature {
   try {
-    const info = lstatSync(join(folder, 'renders', 'chapters', `${chapter}.mp4`))
+    const info = lstatSync(path)
     return info.isFile() ? { size: info.size, modified: info.mtimeMs } : null
   } catch {
     return null
   }
+}
+
+/** The chapter render's size and modified time, or null when there is none. */
+function renderSignature(folder: string, chapter: string): FileSignature {
+  return fileSignature(join(folder, 'renders', 'chapters', `${chapter}.mp4`))
+}
+
+/**
+ * New: a different file than before this task started, or one made since the run began (a stopped run that had
+ * rendered, continued: the task rightly skips rendering again). The frame scan's own floor.
+ */
+function madeByRun(before: FileSignature, after: FileSignature, runStartedAt: string | null): boolean {
+  if (after === null) return false
+  if (before === null || after.size !== before.size || after.modified !== before.modified) return true
+  const since = Date.parse(runStartedAt ?? '')
+  return Number.isFinite(since) && after.modified >= since - RENDER_SLACK_MS
+}
+
+/** Review said it finished: why that isn't so, or null (BUG-213). Without a new final video the old one would be approved as the new. */
+function noFinalVideo(before: FileSignature, after: FileSignature, runStartedAt: string | null): string | null {
+  if (madeByRun(before, after, runStartedAt)) return null
+  if (after === null) return 'Review said it finished, but there is no renders/final.mp4. Start it over to make the final video.'
+  return `Review said it finished, but the final video is still the one from ${new Date(after.modified).toLocaleString()}. Start it over to make it again.`
 }
 
 /**
@@ -1242,13 +1276,9 @@ function restoreEarlierRender(folder: string, chapter: string): boolean {
  * and returns why the chapter blocks once there are two; null lets the run go on to the frame scan.
  * No retry and no chaining: the person decides.
  */
-async function checkNewRender(video: VideoEntry, def: PhaseDef, chapter: string, before: { size: number; modified: number } | null, runStartedAt: string | null): Promise<string | null> {
+async function checkNewRender(video: VideoEntry, def: PhaseDef, chapter: string, before: FileSignature, runStartedAt: string | null): Promise<string | null> {
   const after = renderSignature(video.folder, chapter)
-  // New: a different file than before this task started, or one made since the run began (a stopped
-  // run that had rendered, continued: the task rightly skips rendering again). The scan's own floor.
-  const since = Date.parse(runStartedAt ?? '')
-  const fresh = after !== null && (before === null || after.size !== before.size || after.modified !== before.modified
-    || (Number.isFinite(since) && after.modified >= since - RENDER_SLACK_MS))
+  const fresh = madeByRun(before, after, runStartedAt)
   let runs = 0
   await updateProject(video, (file) => {
     const phase = phaseState(file, def.id)

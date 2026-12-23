@@ -176,6 +176,69 @@ test('after a chapter is redone, the final video it replaces can no longer be ap
   }
 })
 
+/** A fake Claude Code whose Review says done; per mode.txt it also exports the final video, or stops halfway after exporting it. */
+function fakeReview(dir, mode) {
+  const claude = fakeClaude(dir)
+  fs.writeFileSync(path.join(claude.bin, 'mode.txt'), mode)
+  fs.writeFileSync(path.join(claude.bin, 'fake-claude.js'), `
+const fs = require('fs'), path = require('path')
+const args = process.argv.slice(2)
+if (!args.includes('-p')) { console.log('2.9.0 (Claude Code)'); process.exit(0) }
+const mode = fs.readFileSync(path.join(__dirname, 'mode.txt'), 'utf8')
+fs.appendFileSync(path.join(__dirname, 'runs.txt'), 'run\\n')
+console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: '11111111-2222-4333-8444-555555555513' }))
+fs.mkdirSync('logs', { recursive: true })
+if (mode === 'export' || mode === 'export-then-fail') {
+  fs.mkdirSync('renders', { recursive: true })
+  fs.writeFileSync('renders/final.mp4', 'a new final video')
+}
+if (mode === 'export-then-fail') { process.stderr.write('API Error: 529 overloaded\\n'); process.exit(1) }
+fs.writeFileSync('logs/review.json', JSON.stringify({ status: 'done' }))
+console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, usage: {} }))
+`)
+  return { ...claude, mode: (next) => fs.writeFileSync(path.join(claude.bin, 'mode.txt'), next) }
+}
+
+test('a Review that says done without a new final video stops, and doesn’t approve itself (BUG-213)', async () => {
+  const { app, dir, folder, project, status, cleanup } = approveVideo({ phases: { review: { ...DONE, outOfDate: true, inputsChanged: true } } })
+  const claude = fakeReview(dir, 'log-only')
+  try {
+    const cli = await app.resolveCli('claude')
+    assert.ok(cli && [cli.command, ...cli.prefixArgs].some((part) => path.resolve(part).startsWith(path.resolve(claude.bin))), 'the claude found must be the test’s fake')
+    const file = path.join(folder, 'project.json')
+    fs.writeFileSync(file, JSON.stringify({ ...project(), autonomous: true, runMode: 'phases' }))
+    writeFinal(folder)
+    const old = new Date('2026-11-21T09:05:00.000Z')
+    fs.utimesSync(path.join(folder, 'renders', 'final.mp4'), old, old)
+    const settled = (runs) => until('Review to settle', () => claude.runs() === runs && !['queued', 'running', 'stopping'].includes(status('review')))
+    app.startLongformRunner(() => null)
+    app.startPhase(VIDEO_ID, 'review')
+    await settled(1)
+    let review = project().phases.review
+    assert.equal(review.status, 'blocked')
+    assert.match(review.reason, /final video is still the one from/)
+    assert.equal(review.inputsChanged, true, 'the next run is still told to make it again')
+    assert.equal(project().approvals.final, null, 'a video that doesn’t stop for approvals doesn’t approve the old file')
+    assert.equal(fs.readFileSync(path.join(folder, 'renders', 'final.mp4'), 'utf8'), 'final video', 'the old one stays where it is')
+
+    // Exported, then cut short: Continue finds the file made in this attempt, whatever it does itself.
+    fs.utimesSync(path.join(folder, 'logs', 'review.json'), old, old)
+    claude.mode('export-then-fail')
+    app.startPhase(VIDEO_ID, 'review')
+    await settled(2)
+    assert.equal(status('review'), 'blocked')
+    claude.mode('log-only')
+    app.continuePhase(VIDEO_ID, 'review')
+    await until('Review to finish', () => status('review') === 'done')
+    review = project().phases.review
+    assert.deepEqual([review.outOfDate, review.inputsChanged], [false, undefined])
+    assert.equal(project().approvals.final.by, 'autonomous')
+  } finally {
+    claude.restore()
+    cleanup()
+  }
+})
+
 // BUG-083: Stop on a queued phase holds. Nothing here starts the runner, so queued phases stay queued.
 test('a phase stopped while queued in Run in one go is not queued again by the next approval', async () => {
   const { app, project, status, cleanup } = approveVideo({ approvals: { sources: null, final: APPROVED } })
