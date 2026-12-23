@@ -225,10 +225,11 @@ export async function runEditor(path: unknown, revision: unknown, candidateId: u
 /**
  * Worker output can contain private paths and keys: log only a short, redacted tail. The whole tail goes through the
  * engine's rules at once, so a key on the line after its name is found too (BUG-310). `cut`: the output's start is
- * missing, and with it perhaps the name of a key in the first line, so that line goes.
+ * missing, and with it perhaps the name of a key in the first line, so that line goes, once the rules have read it.
  */
 function safeTail(stderr: string, cut: boolean): Record<string, string> {
-  const text = safeLogText(cut ? stderr.slice(stderr.indexOf('\n') + 1 || stderr.length) : stderr)
+  const safe = safeLogText(stderr)
+  const text = cut ? safe.slice(safe.indexOf('\n') + 1 || safe.length) : safe
   const lines = text.split(/\r?\n/).map((line) => line
     .replace(/^\d{4}-\d{2}-\d{2} [\d:,.]+ - [\w.]+ - [A-Z]+ - /, '')
     .replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, '[url]')

@@ -994,6 +994,10 @@ test('the editor log hides a key after "Bearer", on the next line and in a line 
     line = await failWith(`api_key = ${'s'.repeat(3)}${'hunter2'.repeat(1200)}\n`, 'Last words\n')
     assert.doesNotMatch(line, /hunter2/)
     assert.match(line, /Last words/)
+    // What is left of that line can still name the key on the next one.
+    line = await failWith(`${'x'.repeat(9000)} password:\n`, 'hunter2xyzQ\nLast words\n')
+    assert.doesNotMatch(line, /hunter2/)
+    assert.match(line, /Last words/)
   } finally { f.cleanup() }
 })
 

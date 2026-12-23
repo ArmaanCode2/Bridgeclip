@@ -1698,3 +1698,11 @@ test('only the dialog in front takes the keys: a notice over "Keep or skip" hide
   const source = fs.readFileSync(path.resolve(__dirname, '../src/renderer/components/ClipSorter.tsx'), 'utf8').replace(/\r\n/g, '\n')
   assert.match(source, /const onKeyDown = [^\n]*\n(?:\s*\/\/[^\n]*\n)*\s*if \(!isTopDialog\(panel\.current\)\) return\n/)
 })
+
+test('the note about a framing that failed goes as soon as the framing set by hand is saved (BUG-313)', () => {
+  // The editor needs a document, so this is pinned by its source: main takes the mark off the saved project, and the
+  // editor's own copy of the clip keeps it until the project is opened again.
+  const editor = fs.readFileSync(path.join(__dirname, '../src/renderer/components/ClipEditor.tsx'), 'utf8')
+  assert.match(editor, /session\?\.project\.candidates\[selected\]\?\.framing_failed && <p/)
+  assert.doesNotMatch(editor, /[{ (]candidate\.framing_failed/)
+})
