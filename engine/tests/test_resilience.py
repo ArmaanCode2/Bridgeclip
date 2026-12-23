@@ -395,5 +395,10 @@ def test_a_full_output_drive_stops_the_job_before_anything_is_paid_for(monkeypat
         free[0] += 1000 + 60 * pipeline_module.PREVIEW_BYTES_PER_SECOND
         pipeline._check_output_space(str(folder), str(video), True, 60)
         free[0] = pipeline_module.MIN_OUTPUT_FREE_BYTES
-    # A download on the same drive is moved, not copied.
-    pipeline._check_output_space(str(same_drive), str(video), False, 60)
+    # A download on the same drive is moved, not copied, but its preview needs room too, more of it at 60 fps.
+    for fps, size in ((30, 60 * pipeline_module.PREVIEW_BYTES_PER_SECOND), (60, 90 * pipeline_module.PREVIEW_BYTES_PER_SECOND)):
+        free[0] = pipeline_module.MIN_OUTPUT_FREE_BYTES + size - 1
+        with pytest.raises(OSError):
+            pipeline._check_output_space(str(same_drive), str(video), False, 60, fps)
+        free[0] += 1
+        pipeline._check_output_space(str(same_drive), str(video), False, 60, fps)

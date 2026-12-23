@@ -240,7 +240,7 @@ def render_count(made: int, total: int, failed: int = 0, rejected: int = 0) -> s
 
 # Free space the output drive must have before anything is paid for: about ten one-minute clips.
 MIN_OUTPUT_FREE_BYTES = 300 * 1024 * 1024
-# The editor's preview: about 3 Mbps (capture_framing_source).
+# The editor's preview: about 3 Mbps, and half as much again above 31 fps (capture_framing_source).
 PREVIEW_BYTES_PER_SECOND = 400_000
 # The review checks each cut of a clip and then the whole clip, once or twice, with two questions each time.
 REVIEW_QUESTIONS_PER_CLIP = MAX_CUTS + 4
@@ -410,7 +410,8 @@ class AIClippingPipeline:
             if self.local_mode:
                 # Review & edit keeps the video with the clips: a local one is copied there, at the very end.
                 review_source = download_result.video_path if request.workflow == 'review' else None
-                self._check_output_space(work_dir, review_source, getattr(download_result, "source_type", "local") == "local", video_duration)
+                self._check_output_space(work_dir, review_source, getattr(download_result, "source_type", "local") == "local", video_duration,
+                                         getattr(download_result.metadata, "fps", None) or 30.0)
 
             # A source or range shorter than the shortest clip can't give one. Say so now, with the planner's own
             # test, rather than after paying for transcription (BUG-031). With Jev, length is a preference.
@@ -492,10 +493,9 @@ class AIClippingPipeline:
                     else:
                         chunk_seconds = GEMINI_CHUNK_SECONDS if self.settings.transcription_source == "gemini" else TRANSCRIPTION_CHUNK_SECONDS
                         continuing = {
-                            # Local Whisper keeps the language the stopped run settled on, unless one is chosen in
+                            # Local Whisper keeps the language the stopped run settled on, or the one chosen in
                             # Settings now. Another service's name for it ("English") is no code Whisper knows.
                             "language": prefix_language if self.settings.transcription_source == "local"
-                                and getattr(self.settings, "local_whisper_language", "auto") in (None, "", "auto")
                                 and re.fullmatch(r"[a-z]{2,3}", prefix_language or "") else None,
                             # Speaker labels of the continued chunks don't reuse the saved chunks' numbers.
                             "chunk_offset": max(0, round((start_at - (transcript_range[0] or 0)) / chunk_seconds)),
@@ -1967,22 +1967,25 @@ class AIClippingPipeline:
         logger.info(f"Saved {name}.json locally: {path}")
         return path
 
-    def _check_output_space(self, work_dir: str, review_source: Optional[str] = None, local: bool = False, duration: float = 0.0) -> None:
+    def _check_output_space(self, work_dir: str, review_source: Optional[str] = None, local: bool = False, duration: float = 0.0,
+                            fps: float = 30.0) -> None:
         """Stop before anything is paid for when the output drive has no room for clips (BUG-234).
 
         On the work folder's own drive clips are linked, not copied, and a download has just shown there is room.
         `review_source`: the video Review & edit will keep beside its project. It is copied there when it is the
-        person's own file (`local`) or lies on another drive, and a preview of it is made.
+        person's own file (`local`) or lies on another drive, and a preview of it is always made.
         """
         needed = MIN_OUTPUT_FREE_BYTES
         try:
             output_dir = os.path.abspath(self.settings.local_output_dir)
             os.makedirs(output_dir, exist_ok=True)
             same_drive = os.stat(output_dir).st_dev == os.stat(work_dir).st_dev
-            if same_drive and not (review_source and local):
+            if same_drive and not review_source:
                 return
             if review_source:
-                needed += os.path.getsize(review_source) + int(max(0.0, duration) * PREVIEW_BYTES_PER_SECOND)
+                needed += int(max(0.0, duration) * PREVIEW_BYTES_PER_SECOND * (1.5 if fps > 31 else 1))
+                if local or not same_drive:
+                    needed += os.path.getsize(review_source)
             free = shutil.disk_usage(output_dir).free
         except OSError as error:
             logger.warning("Free space of the output drive could not be read: %s", type(error).__name__)
