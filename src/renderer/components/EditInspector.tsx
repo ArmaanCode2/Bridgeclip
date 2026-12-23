@@ -9,6 +9,7 @@ import { JsonViewer } from './ui/JsonViewer'
 import { Segmented } from './ui/Segmented'
 import { Callout } from './ui/Callout'
 import { JevTrace } from './JevTrace'
+import { keyIsFor } from '../lib/navigation'
 import { useNewest } from '../lib/use-newest'
 
 export function EditInspector({ outputDir, onClose }: { outputDir: string; onClose: () => void }): React.JSX.Element {
@@ -27,6 +28,7 @@ export function EditInspector({ outputDir, onClose }: { outputDir: string; onClo
     const previous = document.activeElement as HTMLElement | null
     panel.current?.focus()
     const key = (e: KeyboardEvent): void => {
+      if (!keyIsFor(panel.current, e)) return
       if (e.key === 'Escape') { e.preventDefault(); closeRef.current() }
       if (e.key === 'Tab') {
         const items = [...(panel.current?.querySelectorAll<HTMLElement>('button:not(:disabled):not([tabindex="-1"]), input, textarea, select, summary, [tabindex="0"]') ?? [])].filter(item => item.getClientRects().length > 0)

@@ -45,7 +45,7 @@ const bundled = buildSync({
       export { OutputStorage } from './src/renderer/components/OutputStorage';
       export { ApprovalCard, UserMessage, AssistantReply } from './src/renderer/components/assistant/MessageView';
       export { AssistantMarkdown } from './src/renderer/components/assistant/AssistantMarkdown';
-      export { modalOpen, isTopDialog } from './src/renderer/lib/navigation';
+      export { modalOpen, isTopDialog, keyIsFor } from './src/renderer/lib/navigation';
       export { modelOptions } from './src/renderer/longform/StyleWorkspace';
       export { useAssistantStore } from './src/renderer/store/use-assistant-store';
       export { AssistantSettings } from './src/renderer/components/assistant/AssistantSettings';
@@ -92,7 +92,7 @@ const {
   localFileUrl, youtubeId, sourceLabel, errorMessage, clipFilePath, SourcePicker, chooseLocalVideo, ClipList, PostsPage, AccountsPage, SettingsPage,
   SettingsLoadError, UnreadableKeysNotice, AutomationAccountChips, PhaseRow, approveBlock, ModelRow, canDeleteRun, restartRequestFor,
   usePostsStore, useAccountsStore, useSettingsStore, parseJobOutput, formatScheduled, postSendingStage, rebaseDraft, changedElsewhere, withEnabled,
-  registerUnsavedWork, unsavedKinds, saveAllUnsavedWork, unsavedProblems, keptDraft, showDraft, keyDrafts, keyDraftState, showKeyDrafts, checkEndpointUrl, SettingDraft, createKeyDrafts, OutputStorage, ApprovalCard, modalOpen, isTopDialog, modelOptions, useAssistantStore, AssistantSettings, DeleteResultView, playFile, LibraryPage, useJobStore,
+  registerUnsavedWork, unsavedKinds, saveAllUnsavedWork, unsavedProblems, keptDraft, showDraft, keyDrafts, keyDraftState, showKeyDrafts, checkEndpointUrl, SettingDraft, createKeyDrafts, OutputStorage, ApprovalCard, modalOpen, isTopDialog, keyIsFor, modelOptions, useAssistantStore, AssistantSettings, DeleteResultView, playFile, LibraryPage, useJobStore,
   UserMessage, AssistantReply, AssistantMarkdown, AgyCard, useLongformStore, VideoDetailView, useVideosStore, PageErrorBoundary
 } = mod.exports
 
@@ -1697,6 +1697,21 @@ test('only the dialog in front takes the keys: a notice over "Keep or skip" hide
   // it does with a key.
   const source = fs.readFileSync(path.resolve(__dirname, '../src/renderer/components/ClipSorter.tsx'), 'utf8').replace(/\r\n/g, '\n')
   assert.match(source, /const onKeyDown = [^\n]*\n(?:\s*\/\/[^\n]*\n)*\s*if \(!isTopDialog\(panel\.current\)\) return\n/)
+})
+
+test('one Escape closes one dialog: only the one in front, and only a key nothing else has used', () => {
+  const sorter = { closest: () => null }, notice = { closest: () => null }
+  const page = (...open) => ({ querySelectorAll: () => open })
+  const pressed = { defaultPrevented: false }, used = { defaultPrevented: true }
+  assert.equal(keyIsFor(notice, pressed, page(sorter, notice)), true)
+  assert.equal(keyIsFor(sorter, pressed, page(sorter, notice)), false)
+  assert.equal(keyIsFor(sorter, used, page(sorter)), false, 'the notice has closed itself with this key already')
+  // The dialogs need a document to be drawn, so each is pinned by its source: the check comes before anything else.
+  const source = (file) => fs.readFileSync(path.resolve(__dirname, '../src/renderer', file), 'utf8').replace(/\r\n/g, '\n')
+  for (const file of ['components/ui/ConfirmDialog.tsx', 'components/Changelog.tsx', 'components/EditInspector.tsx', 'longform/DeleteVideoDialog.tsx', 'longform/final-shared.tsx']) {
+    assert.match(source(file), /const (?:onKeyDown|key) = \(\w+: KeyboardEvent\): void => \{\n\s*if \(!keyIsFor\(panel(?:Ref)?\.current, \w+\)\) return\n/, file)
+  }
+  assert.match(source('longform/ClaimPanel.tsx'), /'Escape' && !event\.defaultPrevented && !modalOpen\(\)/)
 })
 
 test('the note about a framing that failed goes as soon as the framing set by hand is saved (BUG-313)', () => {

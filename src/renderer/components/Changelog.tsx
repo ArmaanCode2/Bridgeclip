@@ -4,6 +4,7 @@ import changelogMarkdown from '../../../CHANGELOG.md?raw'
 import { UNRELEASED, hasChanges, parseChangelog, parseChangelogText, type ChangelogRelease } from '../../shared/changelog'
 import { APP_NAME, APP_VERSION, RELEASES_URL } from '../config/brand'
 import { getApi } from '../lib/ipc'
+import { keyIsFor } from '../lib/navigation'
 import { openOrTell } from '../lib/open-or-tell'
 import { useNewest } from '../lib/use-newest'
 import { Badge } from './ui/Badge'
@@ -68,6 +69,7 @@ export function ChangelogDialog({ onClose }: { onClose: () => void }): React.JSX
     // The scrolling list takes focus so arrow keys and Page Down read it right away.
     bodyRef.current?.focus()
     const onKeyDown = (event: KeyboardEvent): void => {
+      if (!keyIsFor(panelRef.current, event)) return
       if (event.key === 'Escape') { event.preventDefault(); closeRef.current(); return }
       if (event.key !== 'Tab') return
       const controls = panelRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled), [tabindex="0"]')

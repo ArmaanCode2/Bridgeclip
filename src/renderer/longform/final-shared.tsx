@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { Check, ChevronDown, Copy, ImageOff, Maximize2, X } from 'lucide-react'
 import { getApi } from '../lib/ipc'
+import { keyIsFor } from '../lib/navigation'
 import { useNewest } from '../lib/use-newest'
 import type { SheetImage } from '../../shared/longform-final'
 import type { VideoDetail } from '../../shared/longform-videos'
@@ -22,7 +23,8 @@ const FOCUSABLE = 'button:not(:disabled), a[href], input:not(:disabled), textare
 
 /**
  * Focus and keys for a dialog, like ConfirmDialog: focus moves to `initialRef`, Tab stays inside the
- * panel, Escape closes (but not while a video is full screen), and focus returns to where it was.
+ * panel, Escape closes (but not while a video is full screen), and focus returns to where it was. With a notice in
+ * front, the keys are the notice's.
  */
 export function useDialogKeys(panelRef: RefObject<HTMLElement | null>, initialRef: RefObject<HTMLElement | null>, onClose: () => void): void {
   const closeRef = useNewest(onClose)
@@ -30,6 +32,7 @@ export function useDialogKeys(panelRef: RefObject<HTMLElement | null>, initialRe
     const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
     initialRef.current?.focus()
     const onKeyDown = (event: KeyboardEvent): void => {
+      if (!keyIsFor(panelRef.current, event)) return
       if (event.key === 'Escape') {
         if (document.fullscreenElement) return
         event.preventDefault()

@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, type ReactNode } from 'react'
 import { Button } from './Button'
 import { Dialog, DialogFooter } from './Dialog'
+import { keyIsFor } from '../../lib/navigation'
 import { useNewest } from '../../lib/use-newest'
 
 export interface ConfirmRequest {
@@ -26,6 +27,7 @@ export function ConfirmDialog({ request, onClose }: { request: ConfirmRequest; o
     const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
     cancelRef.current?.focus()
     const onKeyDown = (event: KeyboardEvent): void => {
+      if (!keyIsFor(panelRef.current, event)) return
       if (event.key === 'Escape') { event.preventDefault(); closeRef.current(); return }
       if (event.key !== 'Tab') return
       const controls = panelRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled), a[href], input:not(:disabled), [tabindex="0"]')

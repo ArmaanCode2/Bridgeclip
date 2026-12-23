@@ -25,3 +25,11 @@ export function isTopDialog(panel: Element | null, doc: Pick<Document, 'querySel
   const top = [...doc.querySelectorAll('[aria-modal="true"]')].reduce<Element | null>((front, dialog) => (front && layer(front) > layer(dialog) ? front : dialog), null)
   return top !== null && top === panel
 }
+
+/**
+ * Whether a key pressed anywhere is for this dialog: it is the one in front, and nothing has used the key yet. The
+ * front one marks the key as used and can be gone before the one below hears of it, so both are asked.
+ */
+export function keyIsFor(panel: Element | null, event: Pick<Event, 'defaultPrevented'>, doc?: Pick<Document, 'querySelectorAll'>): boolean {
+  return !event.defaultPrevented && isTopDialog(panel, doc)
+}

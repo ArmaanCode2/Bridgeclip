@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import type { DeletePreview, DeleteResult } from '../../shared/longform-videos'
 import { getApi } from '../lib/ipc'
+import { keyIsFor } from '../lib/navigation'
 import { errorMessage } from '../lib/utils'
 import { Button } from '../components/ui/Button'
 import { Callout } from '../components/ui/Callout'
@@ -82,6 +83,7 @@ export function DeleteVideoDialog({ videoId, title, onClose, onDeleted }: {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
+      if (!keyIsFor(panelRef.current, event)) return
       if (event.key === 'Escape') { event.preventDefault(); close(); return }
       if (event.key !== 'Tab') return
       const controls = panelRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled), a[href], input:not(:disabled), [tabindex="0"]')

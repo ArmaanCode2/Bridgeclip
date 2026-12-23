@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Check, Copy, X } from 'lucide-react'
 import { getApi } from '../lib/ipc'
+import { modalOpen } from '../lib/navigation'
 import type { ScriptClaim } from '../../shared/longform-content'
 import { Badge } from '../components/ui/Badge'
 import { Button } from '../components/ui/Button'
@@ -25,7 +26,7 @@ export function ClaimPanel({ claim, onClose }: { claim: ScriptClaim; onClose: ()
 
   useEffect(() => {
     panelRef.current?.focus()
-    const onKeyDown = (event: KeyboardEvent): void => { if (event.key === 'Escape') onClose() }
+    const onKeyDown = (event: KeyboardEvent): void => { if (event.key === 'Escape' && !event.defaultPrevented && !modalOpen()) onClose() }
     document.addEventListener('keydown', onKeyDown)
     return () => { document.removeEventListener('keydown', onKeyDown); window.clearTimeout(timer.current) }
   }, [onClose])
