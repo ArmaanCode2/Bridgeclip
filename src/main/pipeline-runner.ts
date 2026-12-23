@@ -2,7 +2,7 @@ import { parseRunDiagnostics } from '../shared/run-diagnostics'
 import { parseStages } from '../shared/job-progress'
 import { ChildProcess, spawn, execFile, execFileSync } from 'child_process'
 import { app } from 'electron'
-import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, rmSync, writeSync } from 'fs'
+import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeSync } from 'fs'
 import { delimiter, dirname, join, resolve } from 'path'
 import { promisify } from 'util'
 const execFileAsync = promisify(execFile)
@@ -330,6 +330,14 @@ print(json.dumps(result))
     }
     return failure('The clipping engine check failed before it could report a result.', 'Select Re-check. If it continues to fail, verify the Python path below, reinstall the locked dependencies with this command, and restart the app.', true)
   }
+}
+
+/** Whether the run's file on disk holds the result the engine sent. */
+function runSaved(runDir: string, output: JobOutput): boolean {
+  try {
+    const saved = parseJobOutput(JSON.parse(readFileSync(join(runDir, 'job_output.json'), 'utf8')))
+    return saved !== null && saved.job_id === output.job_id && saved.clips.length === output.clips.length
+  } catch { return false }
 }
 
 export interface PreflightResult {
@@ -744,7 +752,10 @@ export function startClipJob(
     // it by emitting a second job:error with the cryptic libuv errno that
     // Node passes through as `code` on spawn failure.
     if (cancelledJobs.delete(jobId) || errored) return
-    if (code === 0 && pendingOutput) {
+    // The run's file is written before the result line. A native library that then crashes while the
+    // engine closes takes nothing away from the saved clips, and Run again would cost twice (BUG-254).
+    if (pendingOutput && (code === 0 || runSaved(join(settings.outputDirectory, jobId), pendingOutput))) {
+      if (code !== 0) logger.warn('job.close.after_result', { jobId, code, signal })
       completed = true
       finishHistory('completed')
       send('job:complete', { type: 'result', status: 'completed', jobId, job_id: jobId, output: pendingOutput })

@@ -381,3 +381,23 @@ test('an Advanced job with local Whisper sends the planner model and no transcri
   assert.equal(config.planner_model, 'a/planner')
   assert.equal(Object.hasOwn(config, 'transcription_model'), false)
 })
+
+test('a crash after the clips were saved is a finished job, not "Clipping failed" (BUG-254)', async () => {
+  const close = async (jobId, savedId) => {
+    const child = fakeChild()
+    const { runner, window, sent } = startRunner({ child })
+    runner.startClipJob(jobId, { videoUrl: path.join(WORK_HOME, 'video.mp4') }, window)
+    const output = (id) => ({ job_id: id, clips: [{ clip_index: 0, s3_url: '/clips/clip_00.mp4', duration_ms: 1, start_time_ms: 0, end_time_ms: 1, virality_score: 1 }] })
+    if (savedId) {
+      fs.mkdirSync(path.join(WORK_HOME, jobId), { recursive: true })
+      fs.writeFileSync(path.join(WORK_HOME, jobId, 'job_output.json'), JSON.stringify(output(savedId)))
+    }
+    child.stdout.write(JSON.stringify({ type: 'result', status: 'completed', job_id: jobId, output: output(jobId) }) + '\n')
+    await tick()
+    child.emit('close', 0xC0000005, null)
+    return sent.map((event) => event.channel).filter((channel) => channel !== 'job:progress')
+  }
+  assert.deepEqual(await close('saved-job', 'saved-job'), ['job:complete'])
+  assert.deepEqual(await close('unsaved-job', null), ['job:error'])
+  assert.deepEqual(await close('other-job', 'someone-else'), ['job:error'])
+})
