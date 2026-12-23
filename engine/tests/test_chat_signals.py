@@ -12,7 +12,7 @@ from clip_engine.services import ai_clipping_pipeline as pipeline_module
 from clip_engine.services import chat_signals as chat
 from clip_engine.services.ai_client import AiClientError
 from clip_engine.services.ai_clipping_pipeline import AIClippingPipeline
-from clip_engine.services.intelligence_planner import ClipPlanResponse, IntelligencePlannerService
+from clip_engine.services.intelligence_planner import ClipPlanResponse, IntelligencePlannerService, IntelligencePlanningError
 from clip_engine.services.rendering_service import RenderingService
 from clip_engine.services.transcription_service import TranscriptSegment
 
@@ -388,6 +388,9 @@ def test_chat_signals_handles_overflow_deep_nesting_huge_ids_and_user_cap(tmp_pa
      'Stopped looking at chat moments: the usage limit or credit of your AI service is used up.'),
     (AiClientError('No such model', reason='model_not_found'), 1, 'refused',
      'Stopped looking at chat moments: the AI service refused the requests.'),
+    # A rate limit that lasts longer than a job waits.
+    (IntelligencePlanningError('Too many requests', rate_limited=True, retry_after=1800, kind='limit'), 1, 'usage_limit',
+     'Stopped looking at chat moments: the usage limit or credit of your AI service is used up.'),
     (RuntimeError('odd answer'), 3, 'failures', 'Stopped looking at chat moments: 3 checks in a row failed.'),
 ])
 def test_the_run_says_why_and_when_its_chat_checks_stopped(chat_check, error, asked, reason, said):

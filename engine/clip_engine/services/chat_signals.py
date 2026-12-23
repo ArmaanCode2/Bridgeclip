@@ -529,15 +529,15 @@ def _provider_reason(error: BaseException) -> Optional[str]:
 
 
 def fails_every_request(error: BaseException) -> bool:
-    """A provider error that no other request would avoid."""
+    """A provider error that no other request would avoid, such as a limit that lasts longer than a job waits."""
     text = str(error)
-    return _provider_reason(error) in EVERY_REQUEST_FAILS or 'out of credits' in text or bool(re.search(r'\((401|402|404)\)', text))
+    return getattr(error, 'kind', None) == 'limit' or _provider_reason(error) in EVERY_REQUEST_FAILS or 'out of credits' in text or bool(re.search(r'\((401|402|404)\)', text))
 
 
 def stop_reason(error: BaseException) -> str:
     """Why an error ended the checks for good: one of STOP_REASONS (BUG-316)."""
     text = str(error)
-    used_up = _provider_reason(error) in LIMITS or 'out of credits' in text or '(402)' in text
+    used_up = getattr(error, 'kind', None) == 'limit' or _provider_reason(error) in LIMITS or 'out of credits' in text or '(402)' in text
     return 'usage_limit' if used_up else 'refused'
 
 

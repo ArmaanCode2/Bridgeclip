@@ -128,7 +128,7 @@ FAILURES = (
      "Check the endpoint URL in Settings → AI & transcription against the example shown under that field."),
     (("ai provider rate limit or quota reached",),
      "The AI provider's rate limit or quota was reached.",
-     "Wait a minute, then press Continue. Free Gemini keys have low limits; a paid key helps."),
+     "Wait a few minutes, then press Continue. Some limits last a few hours. Free Gemini keys have low limits; a paid key helps."),
     (("ai provider daily limit reached",),
      "Your AI provider's daily limit is used up.",
      "Press Continue after it resets (for Gemini, midnight in California), or pick another AI provider in Settings → AI & transcription and press Continue. The transcript is kept; the searched parts are kept only for the same provider and model."),
