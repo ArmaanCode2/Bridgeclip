@@ -336,14 +336,22 @@ function onlyScans(def: PhaseDef, saved: ProjectFile['phases'][string] | undefin
 }
 
 /** The earlier steps that hold this one because their work is out of date (BUG-201). */
-function heldBy(project: ProjectFile, defs: PhaseDef[], def: PhaseDef, mode: QueueEntry['mode']): string[] {
-  return onlyScans(def, project.phases[def.id], mode) ? [] : oldInputs(project, defs, def).map((up) => up.label)
+function heldBy(project: ProjectFile, defs: PhaseDef[], def: PhaseDef, mode: QueueEntry['mode']): PhaseDef[] {
+  return onlyScans(def, project.phases[def.id], mode) ? [] : oldInputs(project, defs, def)
 }
 
-function heldReason(def: PhaseDef, old: string[]): string {
+function heldReason(project: ProjectFile, def: PhaseDef, old: PhaseDef[]): string {
   const one = old.length === 1
-  return `${def.label} waits, because ${old.join(', ')} ${one ? 'is' : 'are'} out of date and would go into it as ${one ? 'it is' : 'they are'}. Redo ${one ? 'it' : 'them'}, or choose Keep as it is.`
+  // Only finished work can be kept, and the final video never is.
+  const way = old.some((up) => up.kind === 'review') ? 'Run Review again first.'
+    : old.every((up) => project.phases[up.id]?.status === 'done') ? `Redo ${one ? 'it' : 'them'}, or choose Keep as it is.`
+      : `Finish ${one ? 'it' : 'them'} first, with Continue or by starting over.`
+  return `${def.label} waits, because ${old.map((up) => up.label).join(', ')} ${one ? 'is' : 'are'} out of date and would go into it as ${one ? 'it is' : 'they are'}. ${way}`
 }
+
+/** Being made, waiting for its turn, or waiting for a limit's reset, after which it goes on by itself. */
+const onItsWay = (videoId: string, view: PhaseView): boolean =>
+  LIVE_STATUSES.includes(view.status) || (view.status === 'paused' && timers.has(keyOf(videoId, view.id)))
 
 /** Run in one go: every phase that is ready now, in table order (or only the first). One made from old work waits for the person (BUG-201). */
 function queueReady(video: VideoEntry, by: QueueEntry['by'], firstOnly = false): void {
@@ -559,10 +567,9 @@ function unmetNeeds(entry: QueueEntry): { missing: string[]; reason: string; onT
   const again = defs.filter((up) => up.id !== def.id && project.phases[up.id]?.status === 'done' && chapterLive(entry.videoId, up.id) && downstreamOf(defs, up.id).includes(def.id)).map((up) => up.label)
   const unfinished = [...new Set([...missingNeeds(project, def, defs, inputs), ...again])]
   const old = heldBy(project, defs, def, entry.mode)
-  const missing = [...new Set([...unfinished, ...old])]
-  const onTheWay = missing.some((label) => views.some((view) => view.label === label
-    && (LIVE_STATUSES.includes(view.status) || (view.status === 'paused' && timers.has(keyOf(entry.videoId, view.id))))))
-  return { missing, reason: unfinished.length ? `Needs ${unfinished.join(', ')}.` : heldReason(def, old), onTheWay, video, project, def }
+  const missing = [...new Set([...unfinished, ...old.map((up) => up.label)])]
+  const onTheWay = missing.some((label) => views.some((view) => view.label === label && onItsWay(entry.videoId, view)))
+  return { missing, reason: unfinished.length ? `Needs ${unfinished.join(', ')}.` : heldReason(project, def, old), onTheWay, video, project, def }
 }
 
 /** After this many others went first, the next free place is kept for a chapter that has to be made alone. */
@@ -790,7 +797,7 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
   }
   const old = heldBy(project, defs, def, entry.mode)
   if (old.length) {
-    logActivity(video, def.id, 'blocked', { provider: providerOf(project, def, null), detail: heldReason(def, old) })
+    logActivity(video, def.id, 'blocked', { provider: providerOf(project, def, null), detail: heldReason(project, def, old) })
     return
   }
   // A one-go chain reaches here without startPhase's check.
@@ -879,6 +886,11 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
         delete phase.fixRun
         delete phase.renderPending
       }
+    }
+    // Kept while this step was stopped half-way: what it makes from here on is new to them too (BUG-201). A
+    // fact-check alone changes no words.
+    if (!fresh && !scanOnly && !phase.recheck && downstreamOf(defs, def.id).some((id) => file.phases[id]?.status === 'done' && file.phases[id]?.kept)) {
+      redoMarks(file, defs, def.id, false)
     }
     if (scanOnly) phase.task = null
     // Only continues the timer starts count as in a row (BUG-090): the person starting it begins again.
@@ -1620,9 +1632,7 @@ export function startPhase(id: unknown, phaseId: unknown): VideoDetail {
  */
 function assertNeedsMet(video: VideoEntry, project: ProjectFile, def: PhaseDef): void {
   const { defs, views, inputs } = videoPhases(video, project, liveFor(video.id))
-  // One that waits for a limit's reset goes on by itself, as the queue knows too.
-  const onItsWay = (view: PhaseView): boolean => LIVE_STATUSES.includes(view.status) || (view.status === 'paused' && timers.has(keyOf(video.id, view.id)))
-  const unfinished = missingNeeds(project, def, defs, inputs).filter((label) => !views.some((view) => view.label === label && onItsWay(view)))
+  const unfinished = missingNeeds(project, def, defs, inputs).filter((label) => !views.some((view) => view.label === label && onItsWay(video.id, view)))
   if (unfinished.length) throw new Error(`${def.label} needs ${unfinished.join(', ')} finished first.`)
 }
 
@@ -1632,8 +1642,8 @@ function assertNeedsMet(video: VideoEntry, project: ProjectFile, def: PhaseDef):
  */
 function assertInputsCurrent(video: VideoEntry, project: ProjectFile, def: PhaseDef, mode: QueueEntry['mode']): void {
   const { defs, views } = videoPhases(video, project, liveFor(video.id))
-  const old = heldBy(project, defs, def, mode).filter((label) => !views.some((view) => view.label === label && LIVE_STATUSES.includes(view.status)))
-  if (old.length) throw new Error(heldReason(def, old))
+  const old = heldBy(project, defs, def, mode).filter((up) => !views.some((view) => view.id === up.id && onItsWay(video.id, view)))
+  if (old.length) throw new Error(heldReason(project, def, old))
 }
 
 /**
@@ -1838,6 +1848,8 @@ function reviewableChapter(id: unknown, phaseId: unknown, action: string, built:
 function assertSourcesCurrent(video: VideoEntry, project: ProjectFile, def: PhaseDef, mode: QueueEntry['mode']): void {
   const old = oldSources(project.phases[def.id])
   if (old) throw new Error(project.phases[def.id]?.status === 'done' ? `${old} Or choose Keep as it is on its step.` : old)
+  // The queue would drop it without a word on the page (BUG-270).
+  assertNeedsMet(video, project, def)
   assertInputsCurrent(video, project, def, mode)
 }
 

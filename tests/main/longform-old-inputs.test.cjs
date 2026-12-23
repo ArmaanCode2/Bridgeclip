@@ -113,7 +113,7 @@ test('no chapter starts on the pictures of a half-made Images step whose storybo
     try {
       await app.keepSteps(VIDEO_ID, ['storyboard'])
       assert.equal(status('ch01'), 'ready', 'every picture its shots name is there')
-      assert.throws(() => app.startPhase(VIDEO_ID, 'ch01'), /Images is out of date/)
+      assert.throws(() => app.startPhase(VIDEO_ID, 'ch01'), /Images is out of date.*Finish it first, with Continue or by starting over/)
       await assert.rejects(app.keepSteps(VIDEO_ID, ['images']), /Images isn’t (finished|out of date)/)
     } finally { cleanup() }
   }
@@ -126,6 +126,9 @@ test('kept Images still hold a chapter that needs a picture they don’t have', 
     await app.keepSteps(VIDEO_ID, ['images'])
     assert.equal(status('ch01'), 'locked')
     assert.deepEqual(view('ch01').needs, ['Images'])
+    // One that Images could not make holds nothing up, as after an Images step that is current.
+    write('assets/manifest.json', { pic: { status: 'failed' } })
+    assert.equal(status('ch01'), 'ready')
   } finally { cleanup() }
 })
 
@@ -203,5 +206,25 @@ test('a kept step that is redone later is made again from the current files, and
     const sound = project().phases.sound
     assert.equal(sound.status, 'done', sound.reason)
     assert.deepEqual([sound.kept, sound.inputsChanged, sound.outOfDate], [undefined, undefined, false])
+  } finally { cleanup() }
+})
+
+test('a step kept while an earlier one was stopped half-way is out of date again once that one goes on', async () => {
+  const half = { status: 'interrupted', task: 'storyboard', startedAt: '2026-11-21T10:00:00.000Z', reason: 'Stopped by you.' }
+  const { app, dir, project, cleanup } = oldVideo({ runMode: 'phases', phases: { storyboard: half, ch01: OLD }, approvals: { storyboard: null } })
+  const claude = fakeClaude(dir)
+  try {
+    const cli = await app.resolveCli('claude')
+    assert.ok(cli && [cli.command, ...cli.prefixArgs].some((part) => path.resolve(part).startsWith(path.resolve(claude.bin))), 'the claude found must be the test’s fake')
+    await app.keepSteps(VIDEO_ID, ['ch01'])
+    assert.equal(project().phases.ch01.kept, true)
+    app.startLongformRunner(() => null)
+    app.continuePhase(VIDEO_ID, 'storyboard')
+    const end = Date.now() + 30000
+    while (!claude.prompts().length) {
+      if (Date.now() > end) throw new Error('Timed out waiting for Storyboard')
+      await new Promise((resolve) => setTimeout(resolve, 100))
+    }
+    assert.deepEqual([project().phases.ch01.outOfDate, project().phases.ch01.kept], [true, undefined], 'its storyboard is a new one now')
   } finally { cleanup() }
 })

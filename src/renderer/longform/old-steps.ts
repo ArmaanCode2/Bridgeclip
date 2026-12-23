@@ -17,7 +17,13 @@ export function stepNames(steps: Pick<PhaseView, 'kind' | 'label'>[]): string {
 /** The out-of-date steps that hold this one (BUG-201), or null. One being made again now is only waited for. */
 export function heldHint(video: Pick<VideoDetail, 'phases'>, phase: Pick<PhaseView, 'oldInputs'>): string | null {
   const old = video.phases.filter((step) => phase.oldInputs.includes(step.id) && !LIVE_STEP.includes(step.status))
-  return old.length === 0 ? null : `${stepNames(old)} ${old.length === 1 ? 'is' : 'are'} out of date. Redo ${old.length === 1 ? 'it' : 'them'} first, or choose Keep as it is.`
+  if (old.length === 0) return null
+  const them = old.length === 1 ? 'it' : 'them'
+  // Only finished work can be kept, and the final video never is.
+  const way = old.some((step) => step.kind === 'review') ? 'Run Review again first.'
+    : old.every((step) => step.status === 'done' || step.status === 'waiting-approval') ? `Redo ${them} first, or choose Keep as it is.`
+      : `Finish ${them} first, with Continue or by starting over.`
+  return `${stepNames(old)} ${old.length === 1 ? 'is' : 'are'} out of date. ${way}`
 }
 
 /** What the person agrees to with Keep as it is. */

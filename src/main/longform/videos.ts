@@ -261,13 +261,13 @@ export function phaseInputs(folder: string): PhaseInputs {
   let files: { storyboard: unknown; assets: unknown; manifest: unknown } | null = null
   return {
     chapters,
-    chapterAssetsReady: (chapterId) => {
+    chapterAssetsReady: (chapterId, failedIsSettled) => {
       files ??= {
         storyboard: readJson(join(folder, 'storyboard', 'storyboard.json'), undefined, folder),
         assets: readJson(join(folder, 'storyboard', 'assets.json'), undefined, folder),
         manifest: readJson(join(folder, 'assets', 'manifest.json'), undefined, folder)
       }
-      return chapterAssetsReady(chapterId, files.storyboard, files.assets, files.manifest)
+      return chapterAssetsReady(chapterId, files.storyboard, files.assets, files.manifest, failedIsSettled)
     },
     // A note that can't be read shows as none here; the run itself reports why (taskPrompt reads it again).
     chapterNote: (chapterId) => {

@@ -189,7 +189,8 @@ export interface PhaseDef {
 export interface PhaseInputs {
   chapters: ChapterInfo[] | null
   /** Every image the chapter's shots use is done or skipped in assets/manifest.json. */
-  chapterAssetsReady: (chapterId: string) => boolean
+  /** `failedIsSettled`: a picture Images could not make holds nothing up, as after an Images step that is current. */
+  chapterAssetsReady: (chapterId: string, failedIsSettled?: boolean) => boolean
   /** The chapter's note, or null when there is none or it can't be read. */
   chapterNote: (chapterId: string) => string | null
   /** What the phase's last run found wrong in other steps, from its log and the reason it stopped with, and when it said so (ms). */
@@ -254,7 +255,7 @@ export function chaptersFromScript(text: string): ChapterInfo[] | null {
 }
 
 /** Shot ids per chapter from storyboard.json, and the generated images each shot uses from assets.json. */
-export function chapterAssetsReady(chapterId: string, storyboard: unknown, assets: unknown, manifest: unknown): boolean {
+export function chapterAssetsReady(chapterId: string, storyboard: unknown, assets: unknown, manifest: unknown, failedIsSettled = false): boolean {
   const chapters = storyboard && typeof storyboard === 'object' ? (storyboard as { chapters?: unknown }).chapters : null
   if (!Array.isArray(chapters) || !Array.isArray(assets)) return false
   const chapter = chapters.find((entry) => entry && typeof entry === 'object' && (entry as { id?: unknown }).id === chapterId) as { shots?: unknown } | undefined
@@ -274,7 +275,7 @@ export function chapterAssetsReady(chapterId: string, storyboard: unknown, asset
     if (typeof id !== 'string' || typeof reuse === 'string' || !Array.isArray(usedIn) || !usedIn.some(usedHere)) continue
     const entry = status[id]
     const state = entry && typeof entry === 'object' ? (entry as { status?: unknown }).status : null
-    if (state !== 'done' && state !== 'skipped') return false
+    if (state !== 'done' && state !== 'skipped' && !(failedIsSettled && state === 'failed')) return false
   }
   return true
 }
@@ -331,9 +332,10 @@ export function missingNeeds(project: ProjectFile, def: PhaseDef, defs: PhaseDef
     const images = defs.find((entry) => entry.id === 'images')!
     const saved = project.phases.images
     // Finished for an earlier storyboard: a picture the new one asks for may not exist.
-    const complete = isSatisfied(project, images) && !saved?.outOfDate && !saved?.kept
+    const current = isSatisfied(project, images) && !saved?.outOfDate
+    const complete = current && !saved?.kept
     // Being made again: the pictures there are the old ones, however complete they look.
-    if (!complete && (saved?.remaking === true || !inputs.chapterAssetsReady(def.chapter))) missing.push('Images')
+    if (!complete && (saved?.remaking === true || !inputs.chapterAssetsReady(def.chapter, current))) missing.push('Images')
   }
   return missing
 }
@@ -635,13 +637,14 @@ export function usedByLater(project: ProjectFile, defs: PhaseDef[], phaseId: str
 
 /**
  * A later phase was made (or begun) before `changedAt`, when the file it was made from last changed, and nothing
- * has said so yet. One without a time counts, since it can't be shown to be newer.
+ * has said so yet. One without a time counts, since it can't be shown to be newer. One the person kept has been
+ * decided about, and one that never started has used nothing.
  */
 export function madeBefore(project: ProjectFile, defs: PhaseDef[], phaseId: string, changedAt: number): boolean {
   return downstreamOf(defs, phaseId).some((id) => {
     const saved = project.phases[id]
-    if (!saved || saved.outOfDate) return false
-    if (saved.status !== 'done' && !PART_WAY.includes(saved.status)) return false
+    if (!saved || saved.outOfDate || saved.kept) return false
+    if (saved.status !== 'done' && (!PART_WAY.includes(saved.status) || !saved.startedAt)) return false
     return !(Date.parse((saved.status === 'done' ? saved.finishedAt : saved.startedAt) ?? '') >= changedAt)
   })
 }

@@ -349,6 +349,15 @@ test('Render chapter is refused for a chapter whose inputs changed since it was 
   } finally { cleanup() }
 })
 
+test('Render chapter says what it waits for, instead of being dropped from the queue without a word (BUG-270)', async () => {
+  const { app, folder, status, cleanup } = approveVideo({ approvals: { storyboard: null } })
+  try {
+    builtChapter(folder)
+    assert.throws(() => app.renderChapter(VIDEO_ID, 'ch01'), /needs Storyboard finished first/)
+    assert.notEqual(status('ch01'), 'queued')
+  } finally { cleanup() }
+})
+
 test('a Stop that can’t be saved says so instead of claiming the phase is stopped (BUG-083)', async () => {
   const paused = { status: 'paused', task: 'sound', startedAt: '2026-11-21T09:00:00.000Z', reason: 'Waiting for a limit.', resumeAfter: '2099-01-01T00:00:00.000Z' }
   const { app, folder, cleanup } = approveVideo({ phases: { sound: paused } })
@@ -447,6 +456,11 @@ test('a fact-check run again marks only what is older than the script it checks 
     fs.utimesSync(file, new Date('2026-11-21T10:00:00.000Z'), new Date('2026-11-21T10:00:00.000Z'))
     await app.recheckScript(VIDEO_ID)
     assert.equal(project().phases.voice.outOfDate, true)
+    // Kept as it is: another fact-check changes no words, so it takes nothing back.
+    await app.stopPhase(VIDEO_ID, 'script')
+    await app.keepSteps(VIDEO_ID, ['voice'])
+    await app.recheckScript(VIDEO_ID)
+    assert.deepEqual([project().phases.voice.outOfDate, project().phases.voice.kept], [false, true])
   } finally { cleanup() }
 })
 

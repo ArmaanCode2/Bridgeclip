@@ -430,6 +430,10 @@ test('an out-of-date step offers Keep as it is, and holds the steps made from it
   const next = phaseRow('ready', { id: 'sound', kind: 'sound', label: 'Sound', approval: null, oldInputs: ['voice'] }, undefined, [voice])
   assert.match(next.html, /Waits: Voice is out of date\. Redo it first, or choose Keep as it is\./)
   assert.ok(disabled(next, 'Start'))
+  // Unfinished work can't be kept, and nor can the final video: only what really helps is named.
+  const held = (step) => phaseRow('ready', { id: 'sound', kind: 'sound', label: 'Sound', approval: null, oldInputs: [step.id] }, undefined, [step]).html
+  assert.match(held({ ...voice, status: 'interrupted' }), /Voice is out of date\. Finish it first, with Continue or by starting over\./)
+  assert.match(held({ id: 'review', kind: 'review', label: 'Review', status: 'done', outOfDate: true }), /Review is out of date\. Run Review again first\./)
   assert.ok(disabled(phaseRow('interrupted', { oldInputs: ['voice'] }, undefined, [voice]), 'Continue'))
   // Being made again now: it is only waited for.
   assert.ok(!disabled(phaseRow('ready', { oldInputs: ['voice'] }, undefined, [{ ...voice, status: 'running' }]), 'Start'))
