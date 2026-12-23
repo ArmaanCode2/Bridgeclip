@@ -5,10 +5,11 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron'
 import { existsSync, realpathSync } from 'fs'
 import { extname } from 'path'
 import {
+  DEFAULT_OUTPUT_DIRECTORY,
   deleteModelPreset, forgetUnreadableKeys, getSettingsPath, loadSettings, publicSettings, replaceApiKey, saveModelPreset, savePublicSettings, setAsideSettingsFile,
   settingsFileProblem, settingsWithModelPreset, type ApiKeyName, type PublicSettings
 } from './settings-store'
-import { getJobHistory, getJobOutput, generateThumbnail } from './file-manager'
+import { assertLibraryFolder, getJobHistory, getJobOutput, generateThumbnail } from './file-manager'
 import { measureOutputStorage } from './output-storage'
 import { inspectEdits } from './edit-inspector'
 import { getEnginePath, getBridgeRunnerPath, hasActiveJobs, resolvePythonPath, runtimeEnvironment, validatePython } from './pipeline-runner'
@@ -287,6 +288,7 @@ export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): 
 
   handle('history:list', () => {
     const settings = loadSettings()
+    assertLibraryFolder(settings.outputDirectory, DEFAULT_OUTPUT_DIRECTORY)
     return getJobHistory(settings.outputDirectory, liveJobIds())
   })
 

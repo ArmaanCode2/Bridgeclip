@@ -42,6 +42,8 @@ export function LibraryPage({ onNavigate, initialRun, initialClipIndex }: { onNa
   const requestId = useRef(0)
   const openRequestId = useRef(0)
   const [error, setError] = useState<string | null>(null)
+  // The list could not be read: "No clips yet" would be wrong (BUG-251).
+  const [unread, setUnread] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
   const [confirm, setConfirm] = useState<ConfirmRequest | null>(null)
   const closeConfirm = useCallback(() => setConfirm(null), [])
@@ -68,9 +70,11 @@ export function LibraryPage({ onNavigate, initialRun, initialClipIndex }: { onNa
         setEntries(result.filter((entry) => entry.status === 'completed').map(entry =>
           pendingBookmarks.current.has(entry.outputDir) ? { ...entry, favorite: pendingBookmarks.current.get(entry.outputDir)! } : entry))
         setPreviewRevision(revision => revision + 1)
+        setUnread(false)
       }
     } catch (err) {
       if (request === requestId.current) {
+        setUnread(true)
         setEntries((previous) => previous ?? [])
         setError(errorMessage(err, 'Could not load the library. Please refresh to retry.'))
       }
@@ -306,6 +310,13 @@ export function LibraryPage({ onNavigate, initialRun, initialClipIndex }: { onNa
               </div>
             ))}
           </div>
+        ) : entries.length === 0 && unread ? (
+          <EmptyState
+            icon={<FolderOpen />}
+            title="Your clips can’t be shown right now"
+            description="They are still where they were saved. Fix the folder, then refresh."
+            action={<Button variant="primary" onClick={() => onNavigate('settings')}>Open Settings</Button>}
+          />
         ) : entries.length === 0 ? (
           <EmptyState
             icon={<Clapperboard />}

@@ -212,6 +212,9 @@ const DEFAULT_SETTINGS: AppSettings = {
   customVocabulary: ''
 }
 
+/** Where clips go until another folder is chosen; made by the first job. */
+export const DEFAULT_OUTPUT_DIRECTORY = DEFAULT_SETTINGS.outputDirectory
+
 /** 15: the Google plan's model and effort. 14: the Claude plan's model, effort and image switch. 13: saved models (modelPresets); the endpoint fields are filled from the chosen one. */
 const SETTINGS_VERSION = 15
 /**

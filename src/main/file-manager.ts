@@ -144,6 +144,15 @@ export function ensureOutputDir(baseDir: string): void {
   }
 }
 
+/**
+ * An output folder that is gone (its drive isn't connected, or it was renamed) must not look like an
+ * empty Library (BUG-251). Only the default folder may be missing: the first job makes it.
+ */
+export function assertLibraryFolder(baseDir: string, defaultDir: string): void {
+  if (existsSync(baseDir) || resolve(baseDir) === resolve(defaultDir)) return
+  throw new Error(`Your output folder can’t be found: ${baseDir}. Connect its drive, or choose the folder’s new place in Settings. Your clips are not deleted.`)
+}
+
 export async function getJobHistory(baseDir: string, activeJobIds: ReadonlySet<string> = new Set()): Promise<JobHistoryEntry[]> {
   if (!existsSync(baseDir)) return []
 

@@ -71,6 +71,8 @@ export function JobsPage({ onNavigate, onViewLibrary }: {
   // Kept apart: the list reloads every minute and on every return to the window, and that must only
   // clear its own message, never the reason a click didn't work (BUG-252).
   const [loadError, setLoadError] = useState<string | null>(null)
+  // The list of earlier jobs could not be read: "No clipping jobs yet" would be wrong (BUG-251).
+  const [unread, setUnread] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
   const { starting, error: startError } = useJobStartStore((s) => s.jobs)
   const setStartError = useJobStartStore((s) => s.setError)
@@ -94,6 +96,7 @@ export function JobsPage({ onNavigate, onViewLibrary }: {
         }
         if (history.status === 'fulfilled') setEntries(history.value)
         else setEntries((previous) => previous ?? [])
+        setUnread(history.status === 'rejected')
         setLoadError(live.status === 'rejected' ? 'Could not refresh active jobs. Try Refresh jobs.'
           : history.status === 'rejected' ? errorMessage(history.reason, 'Could not load previous jobs.') : null)
       }
@@ -217,6 +220,7 @@ export function JobsPage({ onNavigate, onViewLibrary }: {
       filter={filter}
       query={query}
       errors={errors}
+      unread={unread}
       refreshing={refreshing}
       onFilter={setFilter}
       onQuery={setQuery}
@@ -246,12 +250,13 @@ function PageErrors({ errors }: { errors: PageError[] }): React.JSX.Element {
   return <div className="space-y-2">{errors.map(({ text, dismiss }) => <Callout key={text} tone="danger" onDismiss={dismiss}><span className="whitespace-pre-line">{text}</span></Callout>)}</div>
 }
 
-function JobsList({ active, entries, filter, query, errors, refreshing, progressKey, onFilter, onQuery, onRefresh, onNew, onOpenJob, onCancel, onOpenEntry, onOpenFolder, onRunEntryAgain, onDeleteEntry }: {
+function JobsList({ active, entries, filter, query, errors, unread, refreshing, progressKey, onFilter, onQuery, onRefresh, onNew, onOpenJob, onCancel, onOpenEntry, onOpenFolder, onRunEntryAgain, onDeleteEntry }: {
   active: Job[]
   entries: HistoryEntry[] | null
   filter: Filter
   query: string
   errors: PageError[]
+  unread: boolean
   refreshing: boolean
   progressKey: number
   onFilter: (filter: Filter) => void
@@ -334,8 +339,8 @@ function JobsList({ active, entries, filter, query, errors, refreshing, progress
         {nothingYet ? (
           <EmptyState
             icon={<ListVideo />}
-            title="No clipping jobs yet"
-            description="Jobs appear here as soon as you generate clips. Queue as many videos as you like; up to two run at once."
+            title={unread ? 'Your earlier jobs can’t be shown right now' : 'No clipping jobs yet'}
+            description={unread ? 'They are still where they were saved. The message above says what to do.' : 'Jobs appear here as soon as you generate clips. Queue as many videos as you like; up to two run at once.'}
             action={<Button variant="primary" onClick={onNew}>Create clips</Button>}
           />
         ) : (

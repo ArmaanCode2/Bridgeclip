@@ -704,6 +704,7 @@ export function createBridgeClipTools(host: ToolHost): AssistantToolSpec[] {
       }),
       readOnly: true,
       run: async (input) => {
+        assertLibraryFolder(loadSettings().outputDirectory, DEFAULT_OUTPUT_DIRECTORY)
         const history = await getJobHistory(loadSettings().outputDirectory, liveJobIds())
         const search = typeof input.search === 'string' ? input.search.toLowerCase() : ''
         const matching = history.filter((entry) =>
