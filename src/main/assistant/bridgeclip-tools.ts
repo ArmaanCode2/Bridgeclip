@@ -13,7 +13,7 @@ import type { CandidateEdit } from '../../shared/clip-editor'
 import { defaultCaption, defaultFacebookFormat, isValidTimeZone, scheduleError, youtubeTitleFor, type PostClipRequest, type PostRecord } from '../../shared/zernio-posts'
 import { parsePostClipRequest } from '../zernio/posts-payload'
 import { isPostableAccount, ZERNIO_PLATFORM_NAMES, type ZernioAccount, type ZernioPlatform } from '../../shared/zernio'
-import { DEFAULT_OUTPUT_DIRECTORY, loadSettings, publicSettings, savePublicSettings } from '../settings-store'
+import { DEFAULT_OUTPUT_DIRECTORY, loadSettings, publicSettings, savePublicSettings, vocabularyTerms } from '../settings-store'
 import { assertLibraryFolder, clipsInRun, getJobHistory, getJobOutput } from '../file-manager'
 import { cancelTrackedJob, getJob, listJobs, liveJobIds, onJobUpdate } from '../job-manager'
 import { startClipJobRequest } from '../job-start'
@@ -476,6 +476,29 @@ export function clipJobRequestFromInput(input: Record<string, unknown>): ClipJob
     bannerPlatform: null,
     bannerChannelUrl: null
   }
+}
+
+const termKey = (term: string): string => term.replace(/\s+/g, ' ').trim().toLocaleLowerCase()
+
+/**
+ * The vocabulary after update_settings (BUG-247). Adding a word keeps the others: the tool once took only a
+ * whole list, so "add this word" could wipe it. A term that can't be kept is an error, not a silent loss.
+ */
+export function vocabularyChange(current: string, input: Record<string, unknown>): string {
+  const removed = new Set(((input.removeVocabulary as string[] | undefined) ?? []).map(termKey))
+  const base = vocabularyTerms(typeof input.replaceVocabulary === 'string' ? input.replaceVocabulary : current)
+    .filter((term) => !removed.has(termKey(term)))
+  const added = ((input.addVocabulary as string[] | undefined) ?? []).map((term) => term.trim())
+  const next = vocabularyTerms([...base, ...added].join('\n'))
+  const kept = new Set(next.map(termKey))
+  const refused = added.filter((term) => !kept.has(termKey(term)))
+  if (refused.length) throw new AssistantToolError(`Not saved: ${refused.join(', ')}. A term has at most five words and 49 characters, without commas, and the list holds 200.`)
+  return next.join('\n')
+}
+
+function lostTerms(before: string, after: string): string[] {
+  const kept = new Set(vocabularyTerms(after).map(termKey))
+  return vocabularyTerms(before).filter((term) => !kept.has(termKey(term)))
 }
 
 /** Background review-project exports: the tool returns at once and reports progress later. */
@@ -1434,9 +1457,11 @@ export function createBridgeClipTools(host: ToolHost): AssistantToolSpec[] {
     {
       name: 'update_settings',
       title: 'Update settings',
-      description: 'Change custom vocabulary (names and terms to help transcription; one per line), Jev editorial review, Jev visual context, or web research for source context. API keys and the Library folder can only be changed by the user in Settings.',
+      description: 'Change custom vocabulary (names and terms that help transcription), Jev editorial review, Jev visual context, or web research for source context. API keys and the Library folder can only be changed by the user in Settings.',
       inputSchema: object({
-        customVocabulary: { type: 'string', maxLength: 8000 },
+        addVocabulary: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 49 }, minItems: 1, maxItems: 200, description: 'Terms to add; the others stay. Use this to add a word.' },
+        removeVocabulary: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 49 }, minItems: 1, maxItems: 200, description: 'Terms to take off; the others stay.' },
+        replaceVocabulary: { type: 'string', maxLength: 8000, description: 'The whole new list, one term per line, only when the user wants a new list. Terms that are not in it are lost, so the user is asked first.' },
         jevEditorialReview: { type: 'boolean' },
         jevVisualContext: { type: 'boolean' },
         sourceWebResearch: { type: 'boolean' }
@@ -1448,22 +1473,28 @@ export function createBridgeClipTools(host: ToolHost): AssistantToolSpec[] {
           input.jevVisualContext === true && current.jevVisualContext !== 'on' ? 'Jev visual context' : null,
           input.sourceWebResearch === true && current.sourceContextWebResearch !== 'on' ? 'web research for source context' : null
         ].filter(Boolean)
-        return enabling.length ? [`Turn on ${enabling.join(', ')}.`, 'These make extra OpenRouter requests on every job, which costs more credit.'] : null
+        const lost = typeof input.replaceVocabulary === 'string' ? lostTerms(current.customVocabulary, vocabularyChange(current.customVocabulary, input)) : []
+        const lines = [
+          ...(enabling.length ? [`Turn on ${enabling.join(', ')}.`, 'These make extra OpenRouter requests on every job, which costs more credit.'] : []),
+          ...(lost.length ? [`Replace your custom vocabulary. ${lost.length === 1 ? 'This term goes' : `These ${lost.length} terms go`}: ${lost.join(', ')}.`] : [])
+        ]
+        return lines.length ? lines : null
       },
       run: async (input) => {
         const current = loadSettings()
+        const customVocabulary = vocabularyChange(current.customVocabulary, input)
         const flag = (value: unknown, fallback: string): string => typeof value === 'boolean' ? (value ? 'on' : 'off') : fallback
         savePublicSettings({
           ...publicSettings(current),
           outputDirectory: current.outputDirectory,
           pythonPath: current.pythonPath,
-          customVocabulary: (input.customVocabulary as string | undefined) ?? current.customVocabulary,
+          customVocabulary,
           jevEnabled: flag(input.jevEditorialReview, current.jevEnabled),
           jevVisualContext: flag(input.jevVisualContext, current.jevVisualContext),
           sourceContextWebResearch: flag(input.sourceWebResearch, current.sourceContextWebResearch)
         })
         host.dataChanged('settings')
-        return { saved: true, summary: 'Settings saved' }
+        return { saved: true, customVocabulary, summary: 'Settings saved' }
       }
     }
   ]

@@ -462,3 +462,33 @@ test('post_clip lets a finished attempt start clean, and starts a new post only 
   assert.deepEqual(released[1], [published[1].attemptId, { startNew: true }])
   assert.match((await post.confirm({ ...input, newPost: true })).join(' '), /A new post: the earlier one Zernio didn’t confirm is not replayed/)
 })
+
+test('adding a word keeps the vocabulary, and a new list names what goes (BUG-247)', async (t) => {
+  const { tools, mod } = loadTools(t)
+  const tool = tools.find((entry) => entry.name === 'update_settings')
+  assert.equal(tool.inputSchema.properties.customVocabulary, undefined, 'no field that reads like adding and replaces')
+  const change = mod.vocabularyChange
+  assert.equal(change('BridgeClip\nZernio', { addVocabulary: ['BridgeMind', 'zernio'] }), 'BridgeClip\nZernio\nBridgeMind')
+  assert.equal(change('BridgeClip\nZernio', { removeVocabulary: ['ZERNIO'] }), 'BridgeClip')
+  assert.equal(change('BridgeClip\nZernio', {}), 'BridgeClip\nZernio')
+  assert.throws(() => change('BridgeClip', { addVocabulary: ['one two three four five six'] }), /Not saved: one two three/)
+  assert.throws(() => change(Array.from({ length: 200 }, (_, i) => `term ${i}`).join('\n'), { addVocabulary: ['another'] }), /holds 200/)
+  await tool.run({ addVocabulary: ['BridgeClip', 'Zernio'] })
+  assert.equal(tool.confirm({ addVocabulary: ['BridgeMind'] }), null)
+  assert.equal(tool.confirm({ replaceVocabulary: 'BridgeClip\nZernio\nMore' }), null, 'nothing is lost')
+  assert.match(tool.confirm({ replaceVocabulary: 'BridgeMind' }).join(' '), /These 2 terms go: BridgeClip, Zernio/)
+  assert.equal((await tool.run({ addVocabulary: ['BridgeMind'] })).customVocabulary, 'BridgeClip\nZernio\nBridgeMind')
+})
+
+test('the clip-job card shows the part of the video, and what isn’t the default (BUG-292)', async (t) => {
+  const { tools, mod } = loadTools(t)
+  const card = async (input) => tools.find((entry) => entry.name === 'start_clip_job').confirm({ source: 'https://example.com/video.mp4', ...input })
+  assert.ok((await card({})).includes('Part: the whole video'))
+  assert.ok((await card({ startSeconds: 600, endSeconds: 1200 })).includes('Part: 10:00 to 20:00'))
+  assert.equal(mod.clipRangeLine(undefined, 4000), 'Part: the start to 1:06:40')
+  assert.equal(mod.clipRangeLine(90, undefined), 'Part: 1:30 to the end')
+  const plain = (await card({ layout: 'auto', pacing: 'tight', titleCard: true })).join('\n')
+  assert.doesNotMatch(plain, /Layout|Pacing|title card/)
+  const other = (await card({ layout: 'fit', pacing: 'natural', titleCard: false })).join('\n')
+  for (const line of [/^Layout: the whole picture/m, /^Pacing: natural/m, /^No title card$/m]) assert.match(other, line)
+})
