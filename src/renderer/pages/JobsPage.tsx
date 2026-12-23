@@ -21,6 +21,7 @@ import { Skeleton } from '../components/ui/Skeleton'
 import { getApi } from '../lib/ipc'
 import { cn, errorMessage, formatDate, formatDuration, formatRelativeDate, formatTimecode, formatUsd, sourceLabel } from '../lib/utils'
 import { isJobActive, useActiveJobs, useJobStore, type Job } from '../store/use-job-store'
+import { useJobStartStore, type StartResult } from '../store/use-job-start-store'
 
 type Filter = 'all' | HistoryEntry['status']
 
@@ -32,7 +33,6 @@ type Filter = 'all' | HistoryEntry['status']
 export function canDeleteRun(entry: Pick<HistoryEntry, 'status'>): boolean {
   return entry.status === 'failed' || entry.status === 'cancelled' || entry.status === 'interrupted'
 }
-type StartResult = Awaited<ReturnType<ReturnType<typeof getApi>['job']['resume']>>
 
 const FILTERS: { id: Filter; label: string }[] = [
   { id: 'all', label: 'All' },
@@ -68,13 +68,16 @@ export function JobsPage({ onNavigate, onViewLibrary }: {
   const [entries, setEntries] = useState<HistoryEntry[] | null>(null)
   const [filter, setFilter] = useState<Filter>('all')
   const [query, setQuery] = useState('')
-  const [error, setError] = useState<string | null>(null)
+  // Kept apart: the list reloads every minute and on every return to the window, and that must only
+  // clear its own message, never the reason a click didn't work (BUG-252).
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [actionError, setActionError] = useState<string | null>(null)
+  const { starting, error: startError } = useJobStartStore((s) => s.jobs)
+  const setStartError = useJobStartStore((s) => s.setError)
   const [refreshing, setRefreshing] = useState(false)
   const [jobsLoaded, setJobsLoaded] = useState(false)
-  const [starting, setStarting] = useState(false)
   const [confirm, setConfirm] = useState<ConfirmRequest | null>(null)
-  // A double click lands before the state update renders; the ref stops the second start.
-  const startingRef = useRef(false)
+  const closeConfirm = useCallback(() => setConfirm(null), [])
   const requestId = useRef(0)
   // Rows read editor progress again on Refresh jobs, not on every history reload (BUG-061).
   const [progressKey, setProgressKey] = useState(0)
@@ -91,13 +94,13 @@ export function JobsPage({ onNavigate, onViewLibrary }: {
         }
         if (history.status === 'fulfilled') setEntries(history.value)
         else setEntries((previous) => previous ?? [])
-        setError(live.status === 'rejected' ? 'Could not refresh active jobs. Try Refresh jobs.'
+        setLoadError(live.status === 'rejected' ? 'Could not refresh active jobs. Try Refresh jobs.'
           : history.status === 'rejected' ? errorMessage(history.reason, 'Could not load previous jobs.') : null)
       }
     } catch (err) {
       if (request === requestId.current) {
         setEntries((previous) => previous ?? [])
-        setError(errorMessage(err, 'Could not load previous jobs.'))
+        setLoadError(errorMessage(err, 'Could not load previous jobs.'))
       }
     } finally {
       if (request === requestId.current) setRefreshing(false)
@@ -133,32 +136,21 @@ export function JobsPage({ onNavigate, onViewLibrary }: {
   }, [completedRun, focusJob, onViewLibrary])
 
   const cancel = async (job: Job): Promise<void> => {
+    setActionError(null)
     try {
-      if (!await getApi().job.cancel(job.id)) setError('This job already finished.')
+      if (!await getApi().job.cancel(job.id)) setActionError('This job already finished.')
     } catch (err) {
-      setError(errorMessage(err, 'Could not cancel this job.'))
+      setActionError(errorMessage(err, 'Could not cancel this job.'))
     }
   }
 
   const startAgain = async (start: () => Promise<StartResult>): Promise<void> => {
-    if (startingRef.current) return
-    startingRef.current = true
-    setStarting(true)
-    setError(null)
-    try {
-      const result = await start()
-      if (result.error) setError(result.error)
-      else if (result.jobId) {
-        if (result.job) useJobStore.getState().upsert(result.job)
-        else await getApi().job.list().then(useJobStore.getState().hydrate)
-        focusJob(result.jobId)
-      }
-    } catch (err) {
-      setError(errorMessage(err, 'Could not start this job again.'))
-    } finally {
-      startingRef.current = false
-      setStarting(false)
-    }
+    setActionError(null)
+    const result = await useJobStartStore.getState().start('jobs', start, 'Could not start this job again.')
+    if (!result?.jobId) return
+    if (result.job) useJobStore.getState().upsert(result.job)
+    else await getApi().job.list().then(useJobStore.getState().hydrate).catch(() => {})
+    focusJob(result.jobId)
   }
 
   const runAgain = (job: Job, fromTranscript = false): Promise<void> =>
@@ -168,17 +160,23 @@ export function JobsPage({ onNavigate, onViewLibrary }: {
     startAgain(() => fromTranscript ? getApi().job.resume(entry.jobId) : getApi().job.rerun(entry.jobId))
 
   const openFolder = async (outputDir: string): Promise<void> => {
+    setActionError(null)
     try {
-      if (!await getApi().shell.openPath(outputDir)) setError('This run folder is unavailable.')
+      if (!await getApi().shell.openPath(outputDir)) setActionError('This run folder is unavailable.')
     } catch (err) {
-      setError(errorMessage(err, 'Could not open this run folder.'))
+      setActionError(errorMessage(err, 'Could not open this run folder.'))
     }
   }
 
   const back = <BackLink label="All jobs" onClick={() => focusJob(null)} />
-  const errorCallout = error && (
+  const errors: PageError[] = [
+    { text: actionError, dismiss: () => setActionError(null) },
+    { text: startError, dismiss: () => setStartError('jobs', null) },
+    { text: loadError, dismiss: () => setLoadError(null) }
+  ].filter((entry): entry is PageError => !!entry.text)
+  const errorCallout = errors.length > 0 && (
     <Page width="focus" className="pb-0">
-      <Callout tone="danger" onDismiss={() => setError(null)}>{error}</Callout>
+      <PageErrors errors={errors} />
     </Page>
   )
 
@@ -196,11 +194,12 @@ export function JobsPage({ onNavigate, onViewLibrary }: {
   }
 
   const deleteRun = async (entry: HistoryEntry): Promise<void> => {
+    setActionError(null)
     try {
       await getApi().history.delete(entry.outputDir)
       setEntries((current) => current?.filter((item) => item.outputDir !== entry.outputDir) ?? null)
     } catch (cause) {
-      setError(errorMessage(cause, 'Could not delete this run. Refresh jobs to check its files.'))
+      setActionError(errorMessage(cause, 'Could not delete this run. Refresh jobs to check its files.'))
     }
   }
   const confirmDelete = (entry: HistoryEntry): void => setConfirm({
@@ -217,11 +216,10 @@ export function JobsPage({ onNavigate, onViewLibrary }: {
       entries={entries}
       filter={filter}
       query={query}
-      error={error}
+      errors={errors}
       refreshing={refreshing}
       onFilter={setFilter}
       onQuery={setQuery}
-      onDismissError={() => setError(null)}
       progressKey={progressKey}
       onRefresh={() => { setProgressKey((key) => key + 1); void load(true) }}
       onNew={() => onNavigate('clip')}
@@ -237,22 +235,27 @@ export function JobsPage({ onNavigate, onViewLibrary }: {
       onRunEntryAgain={(entry, fromTranscript) => { void runEntryAgain(entry, fromTranscript) }}
       onDeleteEntry={confirmDelete}
     />
-    {confirm && <ConfirmDialog request={confirm} onClose={() => setConfirm(null)} />}
+    {confirm && <ConfirmDialog request={confirm} onClose={closeConfirm} />}
     </>
   )
 }
 
-function JobsList({ active, entries, filter, query, error, refreshing, progressKey, onFilter, onQuery, onDismissError, onRefresh, onNew, onOpenJob, onCancel, onOpenEntry, onOpenFolder, onRunEntryAgain, onDeleteEntry }: {
+interface PageError { text: string; dismiss: () => void }
+
+function PageErrors({ errors }: { errors: PageError[] }): React.JSX.Element {
+  return <div className="space-y-2">{errors.map(({ text, dismiss }) => <Callout key={text} tone="danger" onDismiss={dismiss}><span className="whitespace-pre-line">{text}</span></Callout>)}</div>
+}
+
+function JobsList({ active, entries, filter, query, errors, refreshing, progressKey, onFilter, onQuery, onRefresh, onNew, onOpenJob, onCancel, onOpenEntry, onOpenFolder, onRunEntryAgain, onDeleteEntry }: {
   active: Job[]
   entries: HistoryEntry[] | null
   filter: Filter
   query: string
-  error: string | null
+  errors: PageError[]
   refreshing: boolean
   progressKey: number
   onFilter: (filter: Filter) => void
   onQuery: (query: string) => void
-  onDismissError: () => void
   onRefresh: () => void
   onNew: () => void
   onOpenJob: (job: Job) => void
@@ -302,7 +305,7 @@ function JobsList({ active, entries, filter, query, error, refreshing, progressK
       />
 
       <div className="mt-4 space-y-3">
-        {error && <Callout tone="danger" onDismiss={onDismissError}>{error}</Callout>}
+        {errors.length > 0 && <PageErrors errors={errors} />}
 
         {active.length > 0 && (
           <Panel padded={false} className="overflow-hidden">

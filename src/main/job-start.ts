@@ -26,12 +26,36 @@ let lastEngineCheck: { key: string; at: number } | null = null
 
 export type StartJobResult = { jobId: string; queued: boolean; job: JobSnapshot } | { error: string }
 
+/** Starts still being checked, by what they start. */
+const starting = new Map<string, Promise<StartJobResult>>()
+
+/** The same video, options and transcript, whatever order the options came in; null when it can't be told. */
+function startKey(request: unknown, resumeTranscript: string | undefined): string | null {
+  const sorted = (_key: string, value: unknown): unknown => (value && typeof value === 'object' && !Array.isArray(value)
+    ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1)))
+    : value)
+  try { return JSON.stringify([request, resumeTranscript ?? null], sorted) } catch { return null }
+}
+
 /**
  * Validate a clipping request, check the engine and keys, create its run
  * folder and queue it. Used by the Create page and the assistant alike; it
  * needs no window, so jobs can start while every window is closed.
+ *
+ * The checks can take many seconds. Asked again for the very same job meanwhile, both
+ * get the one job that starts (BUG-207); once it has started, the same video can start again.
  */
-export async function startClipJobRequest(request: unknown, options: { resumeTranscript?: string } = {}): Promise<StartJobResult> {
+export function startClipJobRequest(request: unknown, options: { resumeTranscript?: string } = {}): Promise<StartJobResult> {
+  const key = startKey(request, options.resumeTranscript)
+  if (key === null) return startNow(request, options)
+  const already = starting.get(key)
+  if (already) return already
+  const started = startNow(request, options).finally(() => { starting.delete(key) })
+  starting.set(key, started)
+  return started
+}
+
+async function startNow(request: unknown, options: { resumeTranscript?: string }): Promise<StartJobResult> {
   let config: ClipJobConfig
   const settings = loadSettings()
   // Continuing from a whole saved transcript skips transcription, so nothing it needs is checked. A partial

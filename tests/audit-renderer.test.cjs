@@ -50,6 +50,8 @@ const bundled = buildSync({
       export { AssistantSettings } from './src/renderer/components/assistant/AssistantSettings';
       export { DeleteResultView } from './src/renderer/longform/DeleteVideoDialog';
       export { answerFor } from './src/renderer/longform/apply-preview';
+      export { useJobStartStore } from './src/renderer/store/use-job-start-store';
+      export { chosenProvider, providerProblem } from './src/renderer/store/use-assistant-store';
       export { playFile } from './src/renderer/longform/look-shared';
       export { LibraryPage } from './src/renderer/pages/LibraryPage';
       export { useJobStore } from './src/renderer/store/use-job-store';
@@ -1604,4 +1606,45 @@ test('an answer about one video never becomes the warning for another (BUG-214)'
   assert.deepEqual(mod.exports.answerFor(asked, { style: 'warm', videoId: 'video-a' }, preview), { ...asked, preview }, 'Apply uses the video the answer is about')
   assert.equal(mod.exports.answerFor(asked, { style: 'warm', videoId: 'video-b' }, preview), null, 'another video was picked meanwhile')
   assert.equal(mod.exports.answerFor(asked, { style: 'cold', videoId: 'video-a' }, preview), null, 'another style was opened meanwhile')
+})
+
+test('a start goes on when its page is left: "starting" and the reason it was refused are still there (BUG-207)', async () => {
+  const { useJobStartStore } = mod.exports
+  const at = (place) => useJobStartStore.getState()[place]
+  let answer
+  let asked = 0
+  const slow = () => { asked++; return new Promise((resolve) => { answer = resolve }) }
+  const first = useJobStartStore.getState().start('create', slow, 'x')
+  assert.equal(at('create').starting, true)
+  assert.equal(await useJobStartStore.getState().start('create', slow, 'x'), null, 'a second click, also from the page opened again, starts nothing')
+  assert.equal(asked, 1)
+  assert.equal(at('jobs').starting, false, 'Jobs has its own')
+  answer({ error: 'Add an OpenRouter key.' })
+  assert.equal(await first, null)
+  assert.deepEqual(at('create'), { starting: false, error: 'Add an OpenRouter key.' })
+  const started = await useJobStartStore.getState().start('create', async () => ({ jobId: 'job-1' }), 'x')
+  assert.deepEqual([started.jobId, at('create').error], ['job-1', null])
+  await useJobStartStore.getState().start('jobs', async () => { throw new Error('') }, 'Could not start this job again.')
+  assert.ok(at('jobs').error)
+  useJobStartStore.getState().setError('jobs', null)
+  assert.deepEqual(at('jobs'), { starting: false, error: null })
+})
+
+test('the chat stays with the saved choice, whatever its state, and never moves to a paid model by itself (BUG-208)', () => {
+  const { chosenProvider, providerProblem } = mod.exports
+  const state = (provider, statuses) => ({
+    preferences: { provider, models: { claude: '', codex: '', openrouter: 'some/model' } },
+    statuses: Object.fromEntries(['claude', 'codex', 'openrouter'].map((id) => [id, statuses[id] ? { id, state: statuses[id] } : null]))
+  })
+  for (const claude of ['unknown', 'signed-out', 'not-installed', 'connected', undefined]) {
+    assert.equal(chosenProvider(state('claude', { claude, codex: 'connected', openrouter: 'connected' })), 'claude', String(claude))
+  }
+  assert.equal(providerProblem(state('claude', { claude: 'unknown', openrouter: 'connected' })), null, 'the message may be sent; Claude answers or says why not')
+  assert.match(providerProblem(state('claude', { claude: 'signed-out', openrouter: 'connected' })), /isn’t signed in/)
+  assert.match(providerProblem(state('claude', { claude: 'not-installed', openrouter: 'connected' })), /isn’t installed/)
+  assert.equal(chosenProvider(state('openrouter', { claude: 'connected', openrouter: 'connected' })), 'openrouter', 'picked by the person')
+  // Nothing chosen yet: the first connected one, OpenRouter only once the others have been checked.
+  assert.equal(chosenProvider(state(null, { claude: 'signed-out', codex: 'connected', openrouter: 'connected' })), 'codex')
+  assert.equal(chosenProvider(state(null, { openrouter: 'connected' })), null)
+  assert.equal(chosenProvider(state(null, { claude: 'signed-out', codex: 'not-installed', openrouter: 'connected' })), 'openrouter')
 })

@@ -1,8 +1,8 @@
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef } from 'react'
 import { useSetupState } from '../store/use-settings-store'
 import { useDraftStore } from '../store/use-draft-store'
 import { useJobStore } from '../store/use-job-store'
-import { errorMessage } from '../lib/utils'
+import { useJobStartStore } from '../store/use-job-start-store'
 import { getApi } from '../lib/ipc'
 import type { ClipJobRequest } from '../../shared/jobs'
 import { JobForm } from '../components/JobForm'
@@ -19,31 +19,23 @@ import type { Page as PageId } from '../components/Sidebar'
  */
 export function ClipPage({ onNavigate }: { onNavigate: (page: PageId) => void }): React.JSX.Element {
   const setup = useSetupState()
-  const startingRef = useRef(false)
-  const [starting, setStarting] = useState(false)
-  const [startError, setStartError] = useState<string | null>(null)
+  const { starting, error: startError } = useJobStartStore((s) => s.create)
+  const setStartError = useJobStartStore((s) => s.setError)
+  const here = useRef(true)
+  useEffect(() => {
+    here.current = true
+    return () => { here.current = false }
+  }, [])
 
   const handleSubmit = useCallback(async (config: ClipJobRequest) => {
-    if (startingRef.current) return
-    startingRef.current = true
-    setStarting(true)
-    setStartError(null)
-    try {
-      const result = await getApi().job.start(config)
-      if (result.error) setStartError(result.error)
-      else if (result.jobId) {
-        // Starting must not depend on an event arriving before navigation.
-        if (result.job) useJobStore.getState().upsert(result.job)
-        else await getApi().job.list().then(useJobStore.getState().hydrate).catch(() => {})
-        useDraftStore.getState().markStarted({ jobId: result.jobId, source: config.videoUrl, queued: Boolean(result.queued) })
-        if (config.workflow === 'review') { useJobStore.getState().focusJob(result.jobId); onNavigate('jobs') }
-      }
-    } catch (err) {
-      setStartError(errorMessage(err, 'Could not start the job. Please try again.'))
-    } finally {
-      startingRef.current = false
-      setStarting(false)
-    }
+    const result = await useJobStartStore.getState().start('create', () => getApi().job.start(config), 'Could not start the job. Please try again.')
+    if (!result?.jobId) return
+    // Starting must not depend on an event arriving before navigation.
+    if (result.job) useJobStore.getState().upsert(result.job)
+    else await getApi().job.list().then(useJobStore.getState().hydrate).catch(() => {})
+    useDraftStore.getState().markStarted({ jobId: result.jobId, source: config.videoUrl, queued: Boolean(result.queued) })
+    // Only from this page: whoever went on to another one isn't taken away from it.
+    if (config.workflow === 'review' && here.current) { useJobStore.getState().focusJob(result.jobId); onNavigate('jobs') }
   }, [onNavigate])
 
   const viewJob = useCallback((jobId: string) => {
@@ -69,7 +61,7 @@ export function ClipPage({ onNavigate }: { onNavigate: (page: PageId) => void })
       <SetupCard className="mt-4" onOpenSettings={() => onNavigate('settings')} />
 
       {startError && (
-        <Callout tone="danger" className="mt-3" onDismiss={() => setStartError(null)}>
+        <Callout tone="danger" className="mt-3" onDismiss={() => setStartError('create', null)}>
           <span className="whitespace-pre-line">{startError}</span>
         </Callout>
       )}

@@ -303,3 +303,23 @@ test('a blocked job logs why under a field the log filter keeps (BUG-107)', asyn
   // Spread: the object comes from the module's own realm.
   assert.deepEqual({ ...blocked[0][1] }, { blockedBy: 'claude-plan' })
 })
+
+test('the same job asked for twice while its start is still being checked becomes one job (BUG-207)', async () => {
+  const { mod, calls } = setup()
+  const from = { resumeTranscript: '/clips/earlier/transcript.json' }
+  const reversed = Object.fromEntries(Object.entries(REQUEST).reverse())
+  const [one, two, other, whole] = await Promise.all([
+    mod.startClipJobRequest(REQUEST, from), mod.startClipJobRequest(reversed, from),
+    mod.startClipJobRequest({ ...REQUEST, videoUrl: '/videos/other.mp4' }, from), mod.startClipJobRequest(REQUEST, { resumeTranscript: '/clips/another/transcript.json' })
+  ])
+  assert.equal(one.jobId, two.jobId)
+  assert.equal(new Set([one.jobId, other.jobId, whole.jobId]).size, 3, 'another video, or another transcript, is another job')
+  assert.equal(calls.enqueued.length, 3)
+  // Once it has started, the person can start the same video again.
+  const again = await mod.startClipJobRequest(REQUEST, from)
+  assert.notEqual(again.jobId, one.jobId)
+  // A refused start isn't remembered either.
+  const refused = setup({ geminiApiKey: '' })
+  assert.ok((await refused.mod.startClipJobRequest(REQUEST, from)).error)
+  assert.ok((await refused.mod.startClipJobRequest(REQUEST, from)).error)
+})
