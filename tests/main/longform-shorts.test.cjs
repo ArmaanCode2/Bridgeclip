@@ -199,7 +199,7 @@ test('YouTube files: a 16:9 video still needs chapters and a thumbnail; a short 
   assert.deepEqual(app.youtubeView(short.id).problems, ['cover.png is not 1080×1920'])
 })
 
-/** The New video form and the Projects list, rendered statically (no effects run). `frame` is the form's first choice. */
+/** The New video form and the Projects list, rendered statically (no effects run). `frame` is what the kept form says (BUG-209). */
 function renderLongform(frame = 'landscape') {
   const { buildSync } = require('esbuild')
   const React = require('react')
@@ -211,6 +211,7 @@ function renderLongform(frame = 'landscape') {
         export { CaptionsSwitch } from './src/renderer/longform/CaptionsSwitch';
         export { useLongformStore } from './src/renderer/longform/use-longform-store';
         export { useVideosStore } from './src/renderer/longform/use-videos-store';
+        export { useDraftsStore, NEW_VIDEO_DRAFT } from './src/renderer/longform/use-drafts-store';
         export { lengthLabel } from './src/shared/longform-videos';`,
       resolveDir: path.resolve(__dirname, '..', '..'),
       loader: 'ts'
@@ -220,15 +221,8 @@ function renderLongform(frame = 'landscape') {
     define: { __APP_VERSION__: JSON.stringify(require('../../package.json').version) }
   }).outputFiles[0].text
   globalThis.window = globalThis.window ?? { bridgeclip: {} }
-  // The form's frame starts as `frame` and its length as that frame's first choice; what their setters get is recorded,
-  // and the Frame control's onChange is kept, so a test can press it.
-  const set = []
+  // The Frame control's onChange is kept, so a test can press it.
   const handlers = {}
-  const reactFor = { ...React, useState: (initial) => {
-    if (initial === 'landscape') return [frame, (value) => set.push(['format', value])]
-    if (initial === '7') return [frame === 'vertical' ? '1' : '7', (value) => set.push(['minutes', value])]
-    return React.useState(initial)
-  } }
   const runtime = require('react/jsx-runtime')
   const keep = (make) => (type, props, key) => {
     if (props && props.label === 'Frame' && typeof props.onChange === 'function') handlers.frame = props.onChange
@@ -236,14 +230,16 @@ function renderLongform(frame = 'landscape') {
   }
   const jsxFor = { ...runtime, jsx: keep(runtime.jsx), jsxs: keep(runtime.jsxs) }
   const mod = { exports: {} }
-  new Function('module', 'exports', 'require', bundled)(mod, mod.exports, (id) => (id === 'react' ? reactFor : id === 'react/jsx-runtime' ? jsxFor : require(id)))
+  new Function('module', 'exports', 'require', bundled)(mod, mod.exports, (id) => (id === 'react/jsx-runtime' ? jsxFor : require(id)))
+  if (frame === 'vertical') mod.exports.useDraftsStore.getState().keep(mod.exports.NEW_VIDEO_DRAFT, { format: 'vertical', minutes: '1' })
+  const form = () => mod.exports.useDraftsStore.getState().drafts[mod.exports.NEW_VIDEO_DRAFT]
   // zustand 5 shows a store's initial state on a static render; for one render, its live state is shown instead.
   const html = (element) => {
     const real = React.useSyncExternalStore
     React.useSyncExternalStore = (subscribe, snapshot) => real(subscribe, snapshot, snapshot)
     try { return renderToStaticMarkup(element) } finally { React.useSyncExternalStore = real }
   }
-  return { ...mod.exports, html, React, set, handlers }
+  return { ...mod.exports, html, React, form, handlers }
 }
 
 test('the New video form offers a 16:9 video or a vertical short, each with its own lengths', () => {
@@ -260,8 +256,11 @@ test('the New video form offers a 16:9 video or a vertical short, each with its 
   assert.doesNotMatch(html, /aria-label="Captions"/, 'a 16:9 video has no Captions switch')
   // Pressing Vertical short sets the frame and resets the length to 1 minute; pressing 16:9 back resets it to 7.
   landscape.handlers.frame('vertical')
+  assert.deepEqual([landscape.form().format, landscape.form().minutes], ['vertical', '1'])
+  assert.match(landscape.html(page(landscape)), /aria-checked="true"[^>]*>1 min</)
   landscape.handlers.frame('landscape')
-  assert.deepEqual(landscape.set, [['format', 'vertical'], ['minutes', '1'], ['format', 'landscape'], ['minutes', '7']])
+  assert.equal(landscape.form(), undefined, 'as empty as at the start, so nothing is kept')
+  assert.match(landscape.html(page(landscape)), /aria-checked="true"[^>]*>7</)
 
   const vertical = renderLongform('vertical')
   const copies = (version) => [{ dir: 'a', version, matches: version === '1.9.0' }, { dir: 'b', version, matches: version === '1.9.0' }]
