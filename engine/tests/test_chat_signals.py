@@ -10,6 +10,7 @@ import pytest
 
 from clip_engine.services import ai_clipping_pipeline as pipeline_module
 from clip_engine.services import chat_signals as chat
+from clip_engine.services.ai_client import AiClientError
 from clip_engine.services.ai_clipping_pipeline import AIClippingPipeline
 from clip_engine.services.intelligence_planner import ClipPlanResponse, IntelligencePlannerService
 from clip_engine.services.rendering_service import RenderingService
@@ -196,8 +197,8 @@ def chat_check(monkeypatch, tmp_path):
     planning_args = {'duration_ranges': None, 'min_duration_seconds': 15, 'max_duration_seconds': 60, 'aspect_ratio': '9:16',
                      'start_time_seconds': None, 'end_time_seconds': None, 'transcript_result': transcript}
 
-    def run():
-        report = {'status': 'checked', 'spikes': [reaction(1500, 8.0)]}
+    def run(*spikes):
+        report = {'status': 'checked', 'spikes': list(spikes) or [reaction(1500, 8.0)]}
         plan = ClipPlanResponse(segments=[], total_clips=0, target_platform='tiktok')
         found = asyncio.run(pipeline._find_chat_clips('job', report, [], planning_args, plan, str(tmp_path / 'v.mp4'),
                                                       str(tmp_path), 3600.0, False, 'planning', AsyncMock(return_value=None)))
@@ -380,3 +381,22 @@ def test_chat_signals_handles_overflow_deep_nesting_huge_ids_and_user_cap(tmp_pa
     )
     capped = chat._collect(many, 60.0, set())
     assert len(capped.users[1]) <= chat.MAX_BIN_USERS
+
+
+@pytest.mark.parametrize('error, asked, reason, said', [
+    (AiClientError('Your Claude plan reached its usage limit', reason='plan_limit'), 1, 'usage_limit',
+     'Stopped looking at chat moments after 1 of 4: the usage limit or credit of your AI service is used up.'),
+    (AiClientError('No such model', reason='model_not_found'), 1, 'refused',
+     'Stopped looking at chat moments after 1 of 4: the AI service refused the requests.'),
+    (RuntimeError('odd answer'), 3, 'failures', 'Stopped looking at chat moments after 3 of 4: 3 checks in a row failed.'),
+])
+def test_the_run_says_why_and_when_its_chat_checks_stopped(chat_check, error, asked, reason, said):
+    """BUG-316: the finished run read as if every moment had been looked at."""
+    chat_check.asked.side_effect = error
+    _, report = chat_check.run(*(reaction(t, 8.0) for t in (600, 1200, 1800, 2400)))
+    assert chat_check.asked.await_count == asked
+    assert report['checks'] == {'status': 'done', 'checked': asked, 'clips_found': 0, 'reason': reason, 'left': 4 - asked}
+    assert chat.chat_summary(report).endswith(said)
+    # With every moment looked at, there is nothing to say.
+    _, report = chat_check.run(reaction(600, 8.0))
+    assert 'reason' not in report['checks'] and 'Stopped' not in chat.chat_summary(report)

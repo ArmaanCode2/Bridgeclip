@@ -47,6 +47,7 @@ from clip_engine.services.chat_signals import (
     clip_chat,
     covers_moment,
     fails_every_request,
+    stop_reason,
     frame_times,
     match_spikes,
     near_clip,
@@ -1609,8 +1610,8 @@ class AIClippingPipeline:
                       jev_enabled: bool) -> dict:
         """Reactions heard in the job's sound, saved as sound_reactions.json. Without Jev, only the chosen
         range is listened to (clips come only from it); with Jev and a range, the range and 5 minutes either
-        side (its picks may reach past it). A job continued in the same folder reuses a saved scan of the same
-        video and range. It never fails the job."""
+        side (its picks may reach past it). A continued job reuses the scan of the same video and range that its own
+        folder or the earlier run's holds. It never fails the job."""
         if jev_enabled:
             start = None if request.start_time_seconds is None else max(0.0, request.start_time_seconds - JEV_LISTEN_MARGIN_SECONDS)
             end = None if request.end_time_seconds is None else request.end_time_seconds + JEV_LISTEN_MARGIN_SECONDS
@@ -1620,7 +1621,10 @@ class AIClippingPipeline:
             size = os.path.getsize(video_path)
         except OSError:
             size = None
-        saved = self._saved_sound_report(job_id, start, end, size) if self.local_mode else None
+        own = self._saved_sound_report(os.path.join(self._get_local_output_dir(job_id), 'sound_reactions.json'),
+                                       start, end, size) if self.local_mode else None
+        saved = own or (self._saved_sound_report(self._earlier_file(request, 'sound_reactions'), start, end, size)
+                        if self.local_mode else None)
         if saved is not None:
             report = saved
         else:
@@ -1644,18 +1648,19 @@ class AIClippingPipeline:
             report = {**report, 'video_bytes': size, 'requested': [start, end]}
         self._last_progress_key = None
         self._update_progress(job_id, JobStatus.PLANNING, 28, sound_summary(report))
-        if self.local_mode and saved is None:
+        # An earlier run's scan is kept here too, for this job's own Continue (BUG-316).
+        if self.local_mode and own is None:
             try:
                 self._save_local_json(job_id, 'sound_reactions', report)
             except Exception:
                 logger.warning("Could not save sound_reactions.json", exc_info=True)
         return report
 
-    def _saved_sound_report(self, job_id: str, start: Optional[float], end: Optional[float], size: Optional[int]) -> Optional[dict]:
-        """A scan this job folder already holds for the same video and range (a continued job), or None."""
+    @staticmethod
+    def _saved_sound_report(path: Optional[str], start: Optional[float], end: Optional[float], size: Optional[int]) -> Optional[dict]:
+        """The scan saved at `path` when it is of the same video and range (a continued job), or None."""
         try:
-            path = os.path.join(self._get_local_output_dir(job_id), 'sound_reactions.json')
-            if not os.path.isfile(path) or os.path.getsize(path) > 2 * 1024 * 1024:
+            if not path or not os.path.isfile(path) or os.path.getsize(path) > 2 * 1024 * 1024:
                 return None
             with open(path, encoding='utf-8') as file:
                 report = json.load(file)
@@ -1732,11 +1737,12 @@ class AIClippingPipeline:
 
         failures_in_a_row = 0
         on_plan = provider_of(self.settings) == 'claude-plan'
-        near = False
+        # Why the checks end before every moment was looked at: a key of STOP_REASONS (BUG-316).
+        stopped: Optional[str] = None
         for number, spike in enumerate(todo, 1):
             if on_plan and claude_plan.near_limit():
                 # The plan warned it's close to its limit: these checks are optional, the rest of the job isn't.
-                near = True
+                stopped = 'plan_near_limit'
                 break
             if any(near_clip(spike, c.start_time_ms, c.end_time_ms) for c in found):
                 spike['check'] = {'status': 'skipped', 'reason': 'near_a_found_clip'}
@@ -1800,11 +1806,16 @@ class AIClippingPipeline:
                 failures_in_a_row += 1
                 try:
                     raise_if_stopped()
-                except Exception:
+                except Exception as stop:
                     # The Claude plan stopped answering: spend nothing more on optional checks.
+                    stopped = stop_reason(stop)
                     break
                 # A bad key, no credits or a missing model fails every check alike; one refused moment does not.
-                if fails_every_request(error) or failures_in_a_row >= MAX_FAILED_CHECKS_IN_A_ROW:
+                if fails_every_request(error):
+                    stopped = stop_reason(error)
+                    break
+                if failures_in_a_row >= MAX_FAILED_CHECKS_IN_A_ROW:
+                    stopped = 'failures'
                     break
                 continue
             finally:
@@ -1820,6 +1831,7 @@ class AIClippingPipeline:
             if reason:
                 spike['check'] = {'status': 'no_clip', 'reason': reason}
                 if reason == 'review_budget':
+                    stopped = reason
                     break
                 continue
             segment.chat = clip_chat(spike, found=True)
@@ -1831,8 +1843,10 @@ class AIClippingPipeline:
             spike['check'] = {'status': 'clip', 'clip_ms': [segment.start_time_ms, segment.end_time_ms],
                               'score': round(segment.virality_score, 3), 'title': segment.summary}
             found.append(segment)
-        report['checks'] = {'status': 'done', 'checked': sum(1 for s in todo if 'check' in s), 'clips_found': len(found),
-                            **({'reason': 'plan_near_limit'} if near else {})}
+        checked = sum(1 for s in todo if 'check' in s)
+        # A stop at the very last moment left nothing out.
+        report['checks'] = {'status': 'done', 'checked': checked, 'clips_found': len(found),
+                            **({'reason': stopped, 'left': len(todo) - checked} if stopped and checked < len(todo) else {})}
         if found:
             self._update_progress(job_id, JobStatus.PLANNING, 39,
                 f"Found {len(found)} more clip{'s' if len(found) != 1 else ''} from Twitch chat", stage_id=stage)

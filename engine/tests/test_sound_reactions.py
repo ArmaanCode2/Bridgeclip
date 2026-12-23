@@ -363,3 +363,31 @@ def test_the_engine_listens_by_default_and_reads_the_switch(monkeypatch):
     assert Settings(_env_file=None).listen_for_reactions is True
     monkeypatch.setenv('LISTEN_FOR_REACTIONS', 'false')
     assert Settings(_env_file=None).listen_for_reactions is False
+
+
+def test_a_job_continued_in_a_new_folder_uses_the_earlier_scan_and_keeps_a_copy(monkeypatch, tmp_path):
+    """BUG-316: Continue starts a new folder, so the scan was never found and the whole video was listened to again."""
+    from clip_engine.services import ai_clipping_pipeline as pipeline_module
+    from clip_engine.services.ai_clipping_pipeline import ClippingJobRequest
+    from tests.test_plan_boundaries import _pipeline_fixture
+
+    pipeline, tr, _context, _transcribed, _rendered = _pipeline_fixture(monkeypatch, tmp_path, jev_enabled=False)
+    run = job_runner(monkeypatch, pipeline, pipeline_module, tr, listening=True)
+    source = tmp_path / 'source.mp4'
+
+    def listen(job_id, earlier=None, **span):
+        resume = {'resume_transcript_path': str(tmp_path / 'out' / earlier / 'transcript.json')} if earlier else {}
+        return asyncio.run(pipeline._listen(job_id, ClippingJobRequest(video_url='x', job_id=job_id, **resume, **span), str(source), 700.0, False))
+
+    first = listen('first')
+    assert len(run.listened) == 1
+    assert listen('second', earlier='first') == first and len(run.listened) == 1
+    # Its own copy serves the next Continue, even when the first folder is gone.
+    (tmp_path / 'out' / 'first' / 'sound_reactions.json').unlink()
+    assert listen('third', earlier='second') == first and len(run.listened) == 1
+    # Another part of the video, or another file, is listened to.
+    listen('fourth', earlier='third', start_time_seconds=10.0, end_time_seconds=300.0)
+    assert len(run.listened) == 2
+    source.write_bytes(b'other video')
+    listen('fifth', earlier='third')
+    assert len(run.listened) == 3

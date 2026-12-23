@@ -73,6 +73,16 @@ MAX_FAILED_CHECKS_IN_A_ROW = 3
 # The Claude plan's usage limit (plan_limit) too: the checks stop at once instead of spending what's left.
 EVERY_REQUEST_FAILS = frozenset({'auth', 'quota', 'model_not_found', 'endpoint_not_found', 'model_missing', 'url_missing', 'plan_limit', 'daily_limit',
                                  'agy_auth', 'agy_limit', 'agy_model', 'agy_not_installed'})
+# Of those, the ones that mean "used up", which the finished run says in words of its own.
+LIMITS = frozenset({'quota', 'plan_limit', 'daily_limit', 'agy_limit'})
+# Why the checks ended before every moment was looked at, as the finished run says it.
+STOP_REASONS = {
+    'plan_near_limit': 'your Claude plan is near its usage limit',
+    'usage_limit': 'the usage limit or credit of your AI service is used up',
+    'refused': 'the AI service refused the requests',
+    'failures': f'{MAX_FAILED_CHECKS_IN_A_ROW} checks in a row failed',
+    'review_budget': 'the review reached its limit for this run',
+}
 MAX_SAMPLES = 8
 
 # Planner checks for reactions no clip covers: 10 per job, rising to 15 for streams of five hours or more.
@@ -512,12 +522,23 @@ def near_clip(spike: dict, start_ms: int, end_ms: int) -> bool:
     return start_ms - NEAR_CLIP_MS < b and a < end_ms + NEAR_CLIP_MS
 
 
+def _provider_reason(error: BaseException) -> Optional[str]:
+    """The provider's own reason; a planner error keeps the provider's error as its cause."""
+    cause = getattr(error, '__cause__', None)
+    return getattr(error, 'reason', None) or getattr(cause, 'reason', None) or getattr(cause, 'openrouter_reason', None)
+
+
 def fails_every_request(error: BaseException) -> bool:
-    """A provider error that no other request would avoid (a planner error keeps the provider's as its cause)."""
-    reason = (getattr(error, 'reason', None) or getattr(error.__cause__, 'reason', None)
-              or getattr(error.__cause__, 'openrouter_reason', None))
+    """A provider error that no other request would avoid."""
     text = str(error)
-    return reason in EVERY_REQUEST_FAILS or 'out of credits' in text or bool(re.search(r'\((401|402|404)\)', text))
+    return _provider_reason(error) in EVERY_REQUEST_FAILS or 'out of credits' in text or bool(re.search(r'\((401|402|404)\)', text))
+
+
+def stop_reason(error: BaseException) -> str:
+    """Why an error ended the checks for good: one of STOP_REASONS (BUG-316)."""
+    text = str(error)
+    used_up = _provider_reason(error) in LIMITS or 'out of credits' in text or '(402)' in text
+    return 'usage_limit' if used_up else 'refused'
 
 
 def analyze_chat(path: str, video_url: str, video_duration: float, clips: list[tuple[int, int]],
@@ -689,8 +710,9 @@ def chat_summary(report: dict) -> str:
         line += f", {found} more clip{'s' if found != 1 else ''} found from chat"
     if checks.get('reason') == 'turned_off':
         line += '. Looking at chat moments no clip covers is turned off in Settings'
-    elif checks.get('reason') == 'plan_near_limit':
-        line += '. Stopped looking at chat moments: your Claude plan is near its usage limit'
+    elif checks.get('reason') in STOP_REASONS:
+        looked, left = checks.get('checked', 0), checks.get('left')
+        line += f". Stopped looking at chat moments{f' after {looked} of {looked + left}' if left else ''}: {STOP_REASONS[checks['reason']]}"
     elif checks.get('reason') == 'claude_plan':
         line += '. Extra clips from chat are not searched on the Claude plan, to protect its usage limit'
     return line + '.' + warning
