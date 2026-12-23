@@ -526,6 +526,16 @@ function newCredits(raw: unknown, track: MusicTrack | null, file: string | null,
 
 type Credit = Pick<MusicTrack, 'title' | 'author' | 'source'>
 
+/**
+ * The credit of a track the video uses already, at another level: the video's own details stay, and the library
+ * only fills what they leave open (BUG-216). A library entry added by hand often has no author or link.
+ */
+export function keptCredit<T extends MusicTrack>(track: T, credits: Raw[]): T {
+  const own = credits.find((credit) => soundNumber(str(credit.source)) !== null && soundNumber(str(credit.source)) === (soundNumber(track.source) ?? soundNumber(track.name))) ?? credits[0]
+  if (!own) return track
+  return { ...track, title: str(own.title) || track.title, author: str(own.author) || track.author, source: str(own.source) || track.source, license: str(own.license) || track.license }
+}
+
 const creditLine = (track: Credit): string => `Music: "${track.title}"${track.author ? ` by ${track.author}` : ''}${track.source ? `: ${track.source}` : ''}`
 
 /**
@@ -551,9 +561,13 @@ function parsedCredits(text: string | null): unknown {
   try { return JSON.parse(text.replace(/^\uFEFF/, '')) } catch { throw new Error('This video’s sound credits (credits.json) can’t be read, so nothing was changed.') }
 }
 
-function musicCredits(raw: unknown): Credit[] {
+function musicEntries(raw: unknown): Raw[] {
   const list = Array.isArray(raw) ? raw : Array.isArray(record(raw).files) ? record(raw).files as unknown[] : []
-  return list.map(record).filter((item) => item.kind === 'music').map((item) => ({ title: str(item.title), author: str(item.author), source: str(item.source) }))
+  return list.map(record).filter((item) => item.kind === 'music')
+}
+
+function musicCredits(raw: unknown): Credit[] {
+  return musicEntries(raw).map((item) => ({ title: str(item.title), author: str(item.author), source: str(item.source) }))
 }
 
 interface Stamp { size: number; time: number }
@@ -753,16 +767,18 @@ export async function changeMusic(id: unknown, raw: unknown, previewId: unknown)
     const state = stateOf(video)
     assertCanChange(video, state)
     const track = choice.track === null ? null : libraryTrack(choice.track)
+    const sameTrack = track !== null && currentTrack(folder, state.cues, soundLibraryView().music) === track.name
     /** The files that will say so, worked out from what they hold at that moment: the person may edit the description while the music is mixed. */
     const texts = (file: string | null, mix: Prepared): { files: { path: string; text: string | null }[]; described: ReturnType<typeof describeMusic> | null } => {
       const credits = parsedCredits(textOrNone(creditsPath(folder), folder))
       const description = textOrNone(descriptionPath(folder), folder)
-      const described = description === null ? null : describeMusic(description, musicCredits(credits), track)
+      const credited = track && sameTrack ? keptCredit(track, musicEntries(credits)) : track
+      const described = description === null ? null : describeMusic(description, musicCredits(credits), credited)
       return {
         described,
         files: [
           { path: cuesPath(folder), text: json(newCues(state.cues, choice, track, file, mix.facts, state.samples)) },
-          { path: creditsPath(folder), text: json(newCredits(credits, track, file, mix.facts?.looped === true)) },
+          { path: creditsPath(folder), text: json(newCredits(credits, credited, file, mix.facts?.looped === true)) },
           ...(described && described.text !== description ? [{ path: descriptionPath(folder), text: described.text }] : [])
         ]
       }

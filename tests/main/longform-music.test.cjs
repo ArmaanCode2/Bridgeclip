@@ -616,6 +616,29 @@ test('only one change at a time, only library tracks, only known levels', mixer,
   }
 })
 
+test('another level keeps the credit the video has, when the library knows less about the track (BUG-216)', mixer, async () => {
+  const { app, id, at, storage, cleanup } = workspace({ review: 'pending', stems: null })
+  try {
+    // The same Freesound sound in the library, added by hand: no author, no link.
+    fs.copyFileSync(at(OLD.file), path.join(storage, 'library', 'music', '111111_old.wav'))
+    const known = { ...OLD, source: 'https://freesound.org/people/Ann/sounds/111111/' }
+    fs.writeFileSync(at('audio', 'credits.json'), JSON.stringify([known]))
+    const line = 'Music: "Old Tune" by Ann: https://freesound.org/people/Ann/sounds/111111/ (thank you!)'
+    fs.writeFileSync(at('upload', 'description.md'), `What a day.\n${line}\n`)
+    await app.changeMusic(id, { track: '111111_old.wav', level: 'louder' }, null)
+    const [credit] = json(at('audio', 'credits.json')).filter((entry) => entry.kind === 'music')
+    assert.deepEqual([credit.title, credit.author, credit.source, credit.license], ['Old Tune', 'Ann', known.source, 'Creative Commons 0'])
+    assert.ok(read(at('upload', 'description.md')).includes(line))
+    assert.equal(json(at('audio', 'cues.json')).music.userLevel, 'louder')
+    // Another track still brings its own credit.
+    await app.changeMusic(id, { track: 'New Tune (1).wav', level: 'normal' }, null)
+    assert.equal(json(at('audio', 'credits.json')).find((entry) => entry.kind === 'music').author, 'Cy')
+    assert.equal(read(at('upload', 'description.md')).includes('Ann'), false)
+  } finally {
+    cleanup()
+  }
+})
+
 test('the description changes only when one line is clearly the old credit', () => {
   const { app, cleanup } = (() => { const { dir, cleanup } = tempDir(); const { electron } = fakeElectron(dir); return { app: loadMain(`export { describeMusic } from './src/main/longform/change-music'`, { electron }), cleanup } })()
   try {
