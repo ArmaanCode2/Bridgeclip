@@ -321,6 +321,19 @@ class TestGeometry:
         assert expr.startswith("if(lt(t,2.000),0.0+(200.0)*(t-0.000)/2.000,")
         assert step_expr([3.0], [10, 20]) == "if(lt(t,3.000),10,20)"
 
+    def test_many_steps_stay_within_the_depth_ffmpeg_reads(self):
+        boundaries = [float(i + 1) for i in range(300)]
+        values = [i * 3 % 7 for i in range(301)]
+        expr = step_expr(boundaries, values)
+        depth = deepest = 0
+        for char in expr:
+            depth += {"(": 1, ")": -1}.get(char, 0)
+            deepest = max(deepest, depth)
+        assert deepest < 90
+        # The same steps, read as Python.
+        read = eval("lambda t, lt, IF: " + expr.replace("if(", "IF("))  # noqa: S307
+        assert [read(i + .5, lambda a, b: a < b, lambda c, a, b: a if c else b) for i in range(301)] == values
+
     def test_person_crop_stays_on_its_side(self):
         left, right = Box(0.2, 0.25, 0.12, 0.25), Box(0.68, 0.5, 0.12, 0.25)
         mid = (left.cx + right.cx) / 2 * SRC_W

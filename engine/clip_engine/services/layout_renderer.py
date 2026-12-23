@@ -88,8 +88,17 @@ def piecewise_expr(points: list[tuple[float, float]]) -> str:
     return expr
 
 
+# Clips with fewer steps keep the expression they always had.
+MAX_NESTED_STEPS = 60
+
+
 def step_expr(boundaries: list[float], values: list[float]) -> str:
     """Step-function expression: values[i] until boundaries[i], last value after."""
+    if len(boundaries) > MAX_NESTED_STEPS:
+        # FFmpeg reads an expression only about 100 levels deep: halves instead of one long chain.
+        middle = len(boundaries) // 2
+        early = step_expr(boundaries[:middle], values[:middle + 1])
+        return f"if(lt(t,{boundaries[middle]:.3f}),{early},{step_expr(boundaries[middle + 1:], values[middle + 1:])})"
     expr = f"{values[-1]:.0f}"
     for boundary, value in reversed(list(zip(boundaries, values[:-1]))):
         expr = f"if(lt(t,{boundary:.3f}),{value:.0f},{expr})"
