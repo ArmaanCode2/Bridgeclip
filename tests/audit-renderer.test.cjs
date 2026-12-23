@@ -1178,7 +1178,7 @@ test('the sound library tab and the narration player use the fixed calls (BUG-10
   assert.match(tab, /getApi\(\)\.longform\.openSoundLibraryFolder\(\)/)
   assert.doesNotMatch(tab, /shell\.openPath/, 'the general channel refuses folders outside the Clips output folder')
   const narration = source('NarrationView.tsx')
-  assert.match(narration, /playFile\(audio, localFileUrl\(paragraph\.file\)/)
+  assert.match(narration, /playFile\(audio, localFileUrl\(paragraph\.file, paragraph\.version/)
   assert.doesNotMatch(narration, /\.play\(\)/, 'no play() of its own without the interrupted-play check')
 })
 

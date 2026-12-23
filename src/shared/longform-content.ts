@@ -158,6 +158,8 @@ export interface NarrationParagraph {
   note: string | null
   /** Absolute path of audio/narration/pNN.wav, authorized for playback, or null. */
   file: string | null
+  /** When it last changed (ms), so a new take under the same name is the one that plays. */
+  version: number | null
 }
 
 export interface NarrationView {

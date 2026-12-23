@@ -85,7 +85,7 @@ export function NarrationView({ videoId }: { videoId: string }): React.JSX.Eleme
     setPlayError(null)
     if (playing === paragraph.id) { audio.pause(); return }
     setPlaying(paragraph.id)
-    playFile(audio, localFileUrl(paragraph.file), (err) => {
+    playFile(audio, localFileUrl(paragraph.file, paragraph.version ?? undefined), (err) => {
       setPlaying(null)
       setPlayError(`Could not play ${paragraph.id}: ${errorMessage(err, 'the file may be missing or not finished.')}`)
     })

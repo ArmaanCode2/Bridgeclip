@@ -70,10 +70,11 @@ export function narrationView(id: unknown): NarrationView {
   const paragraphs: NarrationParagraph[] = ids.map(({ id: paragraphId, chapter, hash }) => {
     const file = playable(join(folder, 'audio', 'narration', `${paragraphId}.wav`), audioFolders)
     const entry = manifest.entries[paragraphId]
+    const version = file ? fileTime(file) : null
     if (entry && (hash === null || entry.hash === hash)) {
       return {
         id: paragraphId, chapter, status: entry.status, seconds: entry.seconds ?? (file ? wavSeconds(file) : null), wps: entry.wps,
-        match: entry.match, seed: entry.seed, tries: entry.tries, note: entry.note, file
+        match: entry.match, seed: entry.seed, tries: entry.tries, note: entry.note, file, version
       }
     }
     const fromLog = loggedParagraphs.get(paragraphId)
@@ -88,7 +89,8 @@ export function narrationView(id: unknown): NarrationView {
       seed: null,
       tries: num(fromLog?.retriesUsed) !== null ? (num(fromLog?.retriesUsed) as number) + 1 : 0,
       note: changed ? 'The text changed since this take; it will be spoken again.' : null,
-      file
+      file,
+      version
     }
   })
 
