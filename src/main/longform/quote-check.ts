@@ -186,6 +186,27 @@ export function normalizeForMatch(text: string): string {
     .trim()
 }
 
+const DIGIT = /\d/
+
+/**
+ * Whether a number at the edge of the found words goes on beyond them (BUG-243): "5 million" is not in
+ * "25 million" or "1.5 million", nor "250" in "1,250" or "250,000".
+ */
+function cutsNumber(page: string, at: number, end: number): boolean {
+  const before = DIGIT.test(page[at]) && (DIGIT.test(page[at - 1] ?? '') || (/[.,]/.test(page[at - 1] ?? '') && DIGIT.test(page[at - 2] ?? '')))
+  return before || (DIGIT.test(page[end - 1]) && (DIGIT.test(page[end] ?? '') || (/[.,]/.test(page[end] ?? '') && DIGIT.test(page[end + 1] ?? ''))))
+}
+
+/** Where the words stand on the page from `from` on, with no number cut; -1 when they don't. */
+function findWords(page: string, words: string, from: number): number {
+  let at = page.indexOf(words, from)
+  while (at >= 0 && cutsNumber(page, at, at + words.length)) at = page.indexOf(words, at + 1)
+  return at
+}
+
+/** The words between two "…" need this much, or almost any page has them somewhere. */
+const MIN_PART_LETTERS = 6
+
 /**
  * Whether the quote is on the page word for word. A quote with an ellipsis (… or ...) is split there:
  * every part must appear, in order. Both texts must already be normalized.
@@ -195,7 +216,10 @@ export function findQuote(page: string, quote: string): { found: boolean; detail
   if (!parts.length) return { found: false, detail: 'The quote is empty.' }
   let from = 0
   for (const [index, part] of parts.entries()) {
-    const at = page.indexOf(part, from)
+    if (parts.length > 1 && part.replace(/[^\p{L}\p{N}]/gu, '').length < MIN_PART_LETTERS) {
+      return { found: false, detail: `Part ${index + 1} of ${parts.length} of the quote (“${part}”) is too short to look for on its own. Quote more words around the “…”.` }
+    }
+    const at = findWords(page, part, from)
     if (at < 0) {
       if (parts.length === 1) return { found: false, detail: 'These words aren’t on the page as written.' }
       return { found: false, detail: `Part ${index + 1} of ${parts.length} of the quote (the words between its “…”) isn’t on the page, or comes out of order.` }

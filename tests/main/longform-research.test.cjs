@@ -201,3 +201,19 @@ test('a one-go video that expects a report starts nothing until the report is th
   assert.equal(statusOf(automatic, 'research'), 'queued')
   assert.equal(automatic.reportWait, null)
 })
+
+test('a number on the page that goes on beyond the quote is another number (BUG-243)', () => {
+  const check = quoteCheck()
+  const find = (text, quote) => check.findQuote(check.normalizeForMatch(text), quote)
+  for (const page of ['About 25 million people live there.', 'About 1.5 million people live there.', 'About 1,5 million people live there.']) {
+    assert.equal(find(page, '5 million people').found, false, page)
+  }
+  assert.equal(find('It cost 250,000 dollars in 1,250 places.', 'It cost 250').found, false)
+  assert.equal(find('In 1,250 places.', '250 places').found, false)
+  assert.equal(find('It took 25 million, then 5 million people came.', '5 million people').found, true, 'the next one is found')
+  assert.equal(find('It was 1932. People came.', 'It was 1932').found, true, 'a full stop ends a number')
+  assert.equal(find('The total: 250, no more.', 'total: 250').found, true)
+  const short = find('5 of them, and far away a million others.', '5 ... million others')
+  assert.equal(short.found, false)
+  assert.match(short.detail, /too short/)
+})
