@@ -83,7 +83,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Mai
 - A louder or quieter track in a Long-form video keeps its music credit in the description.
 - **Apply to this video** on a style’s page always changes the video named in the warning.
 - **New video** no longer offers a style that another video is still making.
-- A second click on **Create clips**, **Run again** or **Continue** no longer starts the same job twice, and the reason a job couldn’t start is still there when you come back to the page.
+- A second click on **Generate clips**, **Run again** or **Continue** no longer starts the same job twice, and the reason a job couldn’t start is still there when you come back to the page.
 - The Assistant stays with the one you chose. It no longer moves to a paid OpenRouter model when Claude or Codex can’t be reached; it says what is wrong instead.
 - Closing BridgeClip asks about changes to a script that aren’t saved. What you fill in on **New video**, and the notes and style messages you are writing, are still there after another page, a restart or a crash.
 - Dialogs no longer take the cursor out of the box you are typing in when the page behind them updates.
