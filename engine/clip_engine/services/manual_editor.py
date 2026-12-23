@@ -26,6 +26,8 @@ from clip_engine.services.media_process import MEDIA_INPUT_OPTIONS, PROBE_TIMEOU
 # Fixed failure codes; the only failure detail that crosses the bridge.
 # A corrected caption line may be as long as the line itself (BUG-278); the app has the same limit.
 CAPTION_TEXT_CHARS = 20000
+# Layout sections of one clip; also MAX_SCENES in src/shared/clip-editor.ts.
+MAX_SCENES = 240
 EDITOR_ERROR_CODES = frozenset({'duration', 'geometry', 'audio', 'invalid', 'project_changed', 'invalid_edit', 'not_ready',
     'source_missing', 'source_incompatible', 'render_failed', 'scan_too_long', 'review_unavailable', 'engine_unavailable',
     'gemini_decision'})
@@ -183,6 +185,23 @@ def final_review_questions(decision, policy):
             for item in questions(CLIP_QUESTIONS, [decision], policy=policy)]
 
 
+def fit_scenes(scenes):
+    """At most MAX_SCENES sections, and from when on the framing is no longer the clip's own (or None) (BUG-279).
+
+    Only a clip with more shots is touched: neighbours framed nearly alike become one section first.
+    """
+    if len(scenes) <= MAX_SCENES:
+        return scenes, None
+    joined = [scenes[0]]
+    for scene in scenes[1:]:
+        last = joined[-1]
+        alike = (scene['layout'], scene.get('kind')) == (last['layout'], last.get('kind')) and all(
+            abs(a - b) <= .02 for one, other in zip(scene['crops'], last['crops']) for a, b in zip(one, other))
+        if not alike:
+            joined.append(scene)
+    return joined[:MAX_SCENES], joined[MAX_SCENES]['at_ms'] if len(joined) > MAX_SCENES else None
+
+
 def default_crop(w, h, aspect, cx=.5):
     cw, ch = min(1, h * aspect / w), min(1, w / aspect / h)
     return [max(0, min(1 - cw, cx - cw / 2)), (1 - ch) / 2, cw, ch]
@@ -223,7 +242,7 @@ async def prepare_project(request, segments, transcript, download, renderer, rev
                 layout_progress(detail, percent)
             else:
                 loop.call_soon_threadsafe(layout_progress, detail, percent)
-        plan = None
+        plan = framed_until_ms = None
         scenes = [{'at_ms': 0, 'layout': 'fit' if request.layout_style == 'fit' else 'fill', 'crops': [default_crop(w, h, aspect)]}]
         # Suggested shot layouts stay editable; no pacing cuts or captions are baked.
         if request.aspect_ratio == '9:16' and request.layout_style != 'fit':
@@ -231,7 +250,7 @@ async def prepare_project(request, segments, transcript, download, renderer, rev
                 plan = await renderer.layout_analyzer.analyze(download.video_path, a, b - a, w, h, request.layout_style,
                     progress=report_layout)
                 scenes = []
-                for j, shot in enumerate(plan.shots[:60]):
+                for j, shot in enumerate(plan.shots):
                     views = shot_views(shot, (shot.start_ms + shot.end_ms) // 2, w, h, 1080, 1920)
                     normalized = []
                     for ((x, y, cw, ch), _) in views[:2]:
@@ -246,6 +265,7 @@ async def prepare_project(request, segments, transcript, download, renderer, rev
                         # Which Split this is, so "Use in all clips" can leave two people alone.
                         scene['kind'] = 'two_shot' if shot.layout == LayoutType.TWO_SHOT else 'screen_cam'
                     scenes.append(scene)
+                scenes, framed_until_ms = fit_scenes(scenes)
                 if not scenes:
                     scenes = [{'at_ms': 0, 'layout': 'fill', 'crops': [default_crop(w, h, aspect)]}]
             except asyncio.CancelledError:
@@ -258,6 +278,8 @@ async def prepare_project(request, segments, transcript, download, renderer, rev
             'reason': utf16_prefix(getattr(segment, 'reasoning', '') or '', 4000), 'captions': request.include_captions,
             'caption_preset': request.caption_preset, 'video_speed': request.video_speed, 'exports': [], 'review': None,
             'status': 'refining', 'caption_edits': [], 'caption_suppression_ranges': []}
+        if framed_until_ms is not None:
+            c['framed_until_ms'] = framed_until_ms
         if plan is not None and getattr(plan, 'camera_scan', None):
             c['camera_scan'] = plan.camera_scan
             c['dismissed_camera_markers'] = []
@@ -365,7 +387,7 @@ def validate_candidate(c, duration, transcript_count=100000):
         if not number(a, previous, duration) or not number(b, a + 100, duration):
             raise ValueError('Invalid cut interval')
         previous = b
-    if not 1 <= len(c['scenes']) <= 60 or c['scenes'][0]['at_ms'] != 0:
+    if not 1 <= len(c['scenes']) <= MAX_SCENES or c['scenes'][0]['at_ms'] != 0:
         raise ValueError('Invalid layouts')
     previous = -1
     for i, s in enumerate(c['scenes']):

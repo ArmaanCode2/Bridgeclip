@@ -37,6 +37,8 @@ export interface CandidateEdit {
 }
 export interface EditorCandidate extends CandidateEdit {
   camera_scan?: CameraScan
+  /** Engine-owned: the clip had more shots than sections fit. From here on it keeps the last framing. */
+  framed_until_ms?: number
   requires_visual_context?: boolean; score: number; reason: string; review: EditorReview | null; exports: number[]
   /** Main-owned: SHA-256 of the last baked render identity, so undoing "Refine again" can restore Baked. */
   baked_hash?: string
@@ -138,6 +140,8 @@ export function editorProgress(candidates: Pick<CandidateEdit, 'status'>[]): { r
 
 /** A corrected caption line may be as long as the line itself (BUG-278). The engine has the same limit. */
 export const CAPTION_TEXT_MAX = 20000
+/** Layout sections of one clip; also MAX_SCENES in the engine's manual_editor.py. */
+export const MAX_SCENES = 240
 
 const fail = (): never => { throw new Error('Invalid editor project') }
 const record = (x: unknown): Record<string, unknown> => x && typeof x === 'object' && !Array.isArray(x) ? x as Record<string, unknown> : fail()
@@ -158,7 +162,7 @@ export function parseCandidateEdit(value: unknown, duration: number, transcriptC
     return [Math.round(num(a[0], 0, duration)), Math.round(num(a[1], 0, duration))] as EditorRange
   })
   if (!ranges.length || ranges.some(([a, b], i) => b - a < 100 || (i > 0 && a < ranges[i - 1][1]))) fail()
-  const scenes = arr(v.scenes, 60).map((s): EditorScene => {
+  const scenes = arr(v.scenes, MAX_SCENES).map((s): EditorScene => {
     const x = record(s)
     if (!['fill', 'split', 'fit'].includes(x.layout as string)) fail()
     const crops = arr(x.crops, 2).map((r): Crop => {
@@ -237,7 +241,8 @@ export function parseEditorProject(value: unknown): EditorProject {
     const baked_hash = typeof c.baked_hash === 'string' && /^[a-f0-9]{64}$/.test(c.baked_hash) ? c.baked_hash : undefined
     // Kept through saves: parsing rewrites the project, so a field left out here would be lost.
     const chat = parseClipChat(c.chat)
-    return { ...edit, ...(camera_scan ? { camera_scan } : {}), ...(baked_hash ? { baked_hash } : {}), ...(chat ? { chat } : {}), requires_visual_context: c.requires_visual_context === true, score: num(c.score, 0, 100), reason: clampText(c.reason, 4000), review,
+    return { ...edit, ...(camera_scan ? { camera_scan } : {}), ...(baked_hash ? { baked_hash } : {}), ...(chat ? { chat } : {}),
+      ...(typeof c.framed_until_ms === 'number' && c.framed_until_ms >= 0 && c.framed_until_ms <= duration ? { framed_until_ms: c.framed_until_ms } : {}), requires_visual_context: c.requires_visual_context === true, score: num(c.score, 0, 100), reason: clampText(c.reason, 4000), review,
       exports: arr(c.exports, 1000).map((n) => num(n, 0, 999)) }
   })
   if (!candidates.length) fail()

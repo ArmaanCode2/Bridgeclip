@@ -270,3 +270,23 @@ def test_the_editor_suggests_the_webcam_split_and_filled_screens_as_rendered(tmp
     # The first crop of the split is the top panel: the webcam, on the right of the source.
     top, bottom = scenes[0]["crops"]
     assert top[0] > 0.5 > bottom[0]
+
+
+def test_review_and_edit_keeps_the_framing_of_every_shot_or_says_where_it_stops(tmp_path):
+    # BUG-279: shots after the 60th lost their framing without a word.
+    from clip_engine.services.manual_editor import MAX_SCENES, fit_scenes, validate_candidate
+
+    def scene(i, x, layout="fill"):
+        return {"at_ms": i * 1000, "layout": layout, "crops": [[x, 0, .3, 1]]}
+
+    eighty = [scene(i, .1 + .5 * (i % 2)) for i in range(80)]
+    assert fit_scenes(eighty) == (eighty, None)
+    # Too many, but most look alike: joined, and each real change stays where it was.
+    many = [scene(i, .1 + .5 * (i // 10 % 2) + .001 * (i % 3)) for i in range(600)]
+    joined, until = fit_scenes(many)
+    assert until is None and [s["at_ms"] for s in joined] == [i * 10_000 for i in range(60)]
+    # Another layout is never joined.
+    assert len(fit_scenes([scene(i, .1, "fill" if i % 2 else "fit") for i in range(MAX_SCENES + 5)])[0]) == MAX_SCENES
+    kept, until = fit_scenes([scene(i, .1 + .5 * (i % 2)) for i in range(300)])
+    assert len(kept) == MAX_SCENES and until == MAX_SCENES * 1000
+    validate_candidate({"title": "T", "ranges": [[0, 300_000]], "scenes": kept, "video_speed": 1, "captions": True}, 300_000)

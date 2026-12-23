@@ -933,3 +933,16 @@ test('a suggested Split keeps what kind it is, and only a Split can have one', (
   Object.assign(scene, { layout: 'fill', crops: [[0, 0, 0.5, 0.5]], kind: 'screen_cam' })
   assert.equal(schema.parseEditorProject(p).candidates[0].scenes[0].kind, undefined)
 })
+
+test('a clip keeps up to 240 layouts, and says from when on its framing stops (BUG-279)', () => {
+  const p = clone(), c = p.candidates[0]
+  c.scenes = Array.from({ length: 240 }, (_, i) => ({ at_ms: i, layout: 'fill', crops: [[.1, 0, .3, 1]] }))
+  c.framed_until_ms = 240
+  const parsed = schema.parseEditorProject(p).candidates[0]
+  assert.equal(parsed.scenes.length, 240)
+  assert.equal(parsed.framed_until_ms, 240, 'kept when the project is saved again')
+  c.scenes.push({ at_ms: 240, layout: 'fill', crops: [[.1, 0, .3, 1]] })
+  assert.throws(() => schema.parseEditorProject(p))
+  c.scenes.pop(); c.framed_until_ms = -1
+  assert.ok(!('framed_until_ms' in schema.parseEditorProject(p).candidates[0]))
+})
