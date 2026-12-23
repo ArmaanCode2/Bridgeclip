@@ -173,6 +173,8 @@ function settleDeletedClips(run: string, staging: string): 'finished' | 'undone'
   }
   // The project the deletion wrote is one revision on. Anything newer was edited since, and stays.
   if (files.includes('editor-project.json')) {
+    // Damaged by a power cut since, it comes back from its own copy first: that is newer than what is staged here.
+    restoreEditorProject(run)
     const [now, before] = [readJsonFile(join(run, 'editor-project.json'), STAGED_JSON), readJsonFile(join(staging, 'editor-project.json'), STAGED_JSON)]
     if (now.state === 'unreadable' || before.state !== 'ok') return 'left'
     const revision = (value: unknown): unknown => (value as { revision?: unknown }).revision

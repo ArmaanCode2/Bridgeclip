@@ -679,5 +679,16 @@ test('what happened after a deletion that failed half-way is kept when it is set
     staged('Ccc444', { 'clip_00.srt': 'words' })
     await f.main.sweepDeletedClips()
     assert.equal(stagingLeft(f.run).length, 1)
+    fs.rmSync(path.join(f.run, '.delete-clips-Ccc444'), { recursive: true })
+
+    // Edited since, and damaged by another power cut: the editor's own copy is newer than the staged project.
+    const project = path.join(f.run, 'editor-project.json')
+    fs.writeFileSync(list, older)
+    fs.unlinkSync(path.join(f.run, 'clip_09.mp4'))
+    fs.writeFileSync(project, Buffer.alloc(50))
+    fs.writeFileSync(path.join(f.run, 'editor-project.last-good.json'), '{"revision":7}')
+    staged('Ddd555', { 'clip_09.mp4': 'clip 9', 'editor-project.json': '{"revision":3}' })
+    await f.main.sweepDeletedClips()
+    assert.deepEqual([JSON.parse(fs.readFileSync(project, 'utf8')).revision, stagingLeft(f.run)], [7, []])
   } finally { f.cleanup() }
 })
