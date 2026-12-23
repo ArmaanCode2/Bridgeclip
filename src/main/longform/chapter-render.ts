@@ -1,15 +1,11 @@
 import { lstatSync, readdirSync } from 'fs'
-import { delimiter, dirname, isAbsolute, join } from 'path'
-import { spawnCli } from '../assistant/cli-process'
-import { getEnginePath, resolvePythonPath, runtimeEnvironment } from '../pipeline-runner'
+import { join } from 'path'
 import { isWithinDirectory, authorizeImage, authorizeVideo } from '../security'
-import { loadSettings } from '../settings-store'
-import { resolveBinary } from '../tools'
 import { readJson } from './json-file'
 import { readNoteHistory } from './chapter-notes'
 import { chapterSource } from './hyperframes-cli'
 import { isVideoBusy } from './runner'
-import { skillFolder } from './skill'
+import { runSkillScript } from './skill-script'
 import { findVideo, phaseState, tryReadProject, updateProject } from './videos'
 import { formatOf } from './phases'
 import { frameCountMismatch, type ChapterRenderView, type ChapterScan, type SheetImage } from '../../shared/longform-final'
@@ -22,7 +18,6 @@ import { frameCountMismatch, type ChapterRenderView, type ChapterScan, type Shee
 
 const CHAPTER_ID = /^ch\d{2}$/
 const SCAN_TIMEOUT_MS = 15 * 60 * 1000
-const OUTPUT_LIMIT = 256 * 1024
 const DETAIL_LIMIT = 2000
 const MAX_SHEETS = 30
 const MAX_JSON_BYTES = 4 * 1024 * 1024
@@ -175,58 +170,16 @@ export async function scanChapterRender(videoFolder: string, chapter: string, si
   if (notBefore !== undefined && rendered.modified < notBefore - STALE_SLACK_MS) {
     return { ...failed(`${relative} is older than this run, so the animate task didn’t render it again.`), stale: true }
   }
-  if (signal?.aborted) return failed('The scan was stopped.')
-
-  const script = join(skillFolder(), 'scripts', 'frame_scan.py')
-  if (!plainFile(skillFolder(), script)) return failed(`The armaan-longform skill’s scripts/frame_scan.py was not found (${script}).`)
-
-  let python: string
-  try {
-    python = resolvePythonPath(getEnginePath(), loadSettings().pythonPath)
-  } catch (error) {
-    return failed(`BridgeClip’s Python could not be found: ${error instanceof Error ? error.message : 'unknown error'}`)
-  }
-
-  const env: Record<string, string> = {}
-  for (const [key, value] of Object.entries(runtimeEnvironment())) if (typeof value === 'string') env[key] = value
-  // frame_scan.py starts `ffmpeg` by name, so BridgeClip’s own copy goes first on PATH.
-  const ffmpeg = resolveBinary('ffmpeg')
-  const path = env.PATH ?? ''
-  env.PATH = isAbsolute(ffmpeg) ? `${dirname(ffmpeg)}${path ? delimiter : ''}${path}` : path
-  env.PYTHONIOENCODING = 'utf-8'
-  env.PYTHONDONTWRITEBYTECODE = '1'
-
   const frames = number(chapterEntry(videoFolder, id)?.frames)
   // A vertical short is scanned at its own shape (9:16); a 16:9 video keeps the script's default, 240x135.
   const vertical = formatOf(tryReadProject(videoFolder)) === 'vertical'
-  const args = [script, relative, ...(frames !== null && Number.isInteger(frames) && frames > 0 ? ['--frames', String(frames)] : []), ...(vertical ? ['--size', '135x240'] : [])]
-  const run = spawnCli({ command: python, prefixArgs: [], pathValue: env.PATH }, args, { cwd: videoFolder, env })
-  run.child.stdin?.on('error', () => {})
-  run.child.stdin?.end()
-
-  let stdout = ''
-  let stderr = ''
-  run.child.stdout?.setEncoding('utf8')
-  run.child.stderr?.setEncoding('utf8')
-  run.child.stdout?.on('data', (chunk: string) => { if (stdout.length < OUTPUT_LIMIT) stdout += chunk })
-  run.child.stderr?.on('data', (chunk: string) => { if (stderr.length < OUTPUT_LIMIT) stderr += chunk })
-
-  let timedOut = false
-  const onAbort = (): void => run.stop()
-  signal?.addEventListener('abort', onAbort, { once: true })
-  const timer = setTimeout(() => {
-    timedOut = true
-    run.stop()
-  }, SCAN_TIMEOUT_MS)
-  const { code } = await run.exited
-  clearTimeout(timer)
-  signal?.removeEventListener('abort', onAbort)
-
-  if (signal?.aborted) return failed('The scan was stopped.')
-  if (timedOut) return failed('The scan took longer than 15 minutes and was stopped.')
+  const args = [relative, ...(frames !== null && Number.isInteger(frames) && frames > 0 ? ['--frames', String(frames)] : []), ...(vertical ? ['--size', '135x240'] : [])]
+  const { code, stdout, stderr, problem } = await runSkillScript('frame_scan.py', args, { cwd: videoFolder, timeoutMs: SCAN_TIMEOUT_MS, signal })
+  if (problem?.kind === 'stopped') return failed('The scan was stopped.')
+  if (problem?.kind === 'timeout') return failed('The scan took longer than 15 minutes and was stopped.')
+  if (problem || code === null) return failed(problem?.detail ?? 'The scan could not start.')
   const counted = Number(stdout.match(/frames decoded:\s*(\d+)/i)?.[1])
   const framesSeen = Number.isFinite(counted) ? counted : null
-  if (code === null) return failed(stderr.trim() || `Could not start Python (${python}).`)
   // A clean scan's stderr can hold ffmpeg or numpy warnings; it is only the explanation when something went wrong.
   const detail = code === 0 ? stdout : [stdout.trim(), stderr.trim()].filter(Boolean).join('\n')
   const glitch = code === 1 && GLITCH_VERDICT.test(stdout)

@@ -19,7 +19,8 @@ import { interruptedOutcome, outcome, type AgyRunReport, type TaskContext, type 
 import { chapterRenderView, glitchReason, glitchWhere, rescanInFlight, rescansRunning, scanChapterRender, stopRescans } from './chapter-render'
 import { frameCountMismatch } from '../../shared/longform-final'
 import { checkedNoteText, markNoteUsed, readChapterNote, saveChapterNote } from './chapter-notes'
-import { chapterSource, RENDER_WAITS, renderChapterVideo, rendersTakeTurns, renderWorkers } from './hyperframes-cli'
+import { canRenderParts, chapterSource, RENDER_WAITS, renderChapterVideo, rendersTakeTurns, renderWorkers, type RenderResult } from './hyperframes-cli'
+import { joinParts, noteSources, planParts, sourcesRendered, type PartPlan, type RenderPart } from './part-render'
 import { backUpNotes, markFixRun, notesProblem, openNoteCount } from './review-notes'
 import { forgetReviewVideo, reviewChanged, stopReviewForQuit } from './review-preview'
 import { angleProblem } from './research'
@@ -1035,13 +1036,41 @@ async function finishFix(video: VideoEntry, def: PhaseDef, chapter: string, star
   reviewChanged(video.id, chapter)
 }
 
+/** Renders the changed parts and joins them into the earlier render. Null when `output` is made, otherwise why not. */
+async function renderParts(
+  folder: string, chapter: string, plan: PartPlan, earlier: string, output: string, signal: AbortSignal,
+  render: (file: string, part: RenderPart) => ReturnType<typeof renderChapterVideo>
+): Promise<string | null> {
+  const made: { part: RenderPart; file: string }[] = []
+  try {
+    for (const [index, part] of plan.parts.entries()) {
+      const file = join(folder, '.work', `app-render-${chapter}-part-${index}.mp4`)
+      made.push({ part, file })
+      const result = await render(file, part)
+      if (!result.ok) return result.detail || 'a part did not render'
+    }
+    return await joinParts(folder, earlier, output, made, signal)
+  } finally {
+    for (const { file } of made) {
+      try { rmSync(file, { force: true }) } catch { /* in use: the next render replaces it */ }
+    }
+  }
+}
+
 /**
  * Render chapter: BridgeClip renders the chapter's current sources itself, with the command
- * tasks/animate.md documents and no Claude run, then scans it like any chapter render. The old render
+ * tasks/animate.md documents and no Claude run, then scans it like any chapter render. When only some
+ * shots changed since the last render, only those are rendered and joined into it. The old render
  * waits in .work/previous. Until a render succeeds the chapter stays "render pending".
  */
 async function runRender(video: VideoEntry, run: ActiveRun, def: PhaseDef, defs: PhaseDef[], chapter: string): Promise<void> {
   const startedAt = Date.now()
+  // Asked while the old render is still in its place: which shots changed since it was made.
+  const output = join(video.folder, 'renders', 'chapters', `${chapter}.mp4`)
+  const earlier = join(video.folder, '.work', 'previous', `${chapter}.mp4`)
+  const plan = canRenderParts(video.folder, chapter)
+    ? await planParts(video.folder, chapter, existsSync(output) ? output : earlier, run.abort.signal)
+    : null
   const moved = moveRenderAside(video.folder, chapter)
   if (moved !== true) {
     await refuseRun(video, def, 'render', moved, 'app')
@@ -1060,29 +1089,43 @@ async function runRender(video: VideoEntry, run: ActiveRun, def: PhaseDef, defs:
   })
   afterRedo(video, defs, def, restarted)
   logActivity(video, def.id, 'started', { provider: 'app', model: 'HyperFrames', detail: 'Render chapter: BridgeClip renders it, no Claude run' })
-  const label = 'Rendering the chapter with HyperFrames'
-  setProgress(video.id, def.id, { done: 0, total: 1, label })
+  setProgress(video.id, def.id, { done: 0, total: 1, label: 'Starting the render' })
   // Into .work first: only a finished render takes the chapter's place, so a failed one can't later be moved over the last good one.
-  const output = join(video.folder, 'renders', 'chapters', `${chapter}.mp4`)
   const temp = join(video.folder, '.work', `app-render-${chapter}.mp4`)
   mkdirSync(dirname(output), { recursive: true })
   mkdirSync(dirname(temp), { recursive: true })
-  const result = await renderChapterVideo({
+  await noteSources(video.folder, chapter, run.abort.signal)
+  const render = (file: string, label: string, part: RenderPart | null): ReturnType<typeof renderChapterVideo> => renderChapterVideo({
     videoFolder: video.folder,
     storageFolder: storageOf(video),
     chapter,
     quality: 'delivery',
-    output: temp,
+    output: file,
     workers: renderWorkers(video.folder, chapter),
+    part,
     signal: run.abort.signal,
     onLine: (line) => setProgress(video.id, def.id, { done: 0, total: 1, label: `${label}: ${line}` })
   })
+  let result: RenderResult | null = null
+  if (plan) {
+    const shots = plan.parts.flatMap((part) => part.shots)
+    const label = `Rendering only what changed (${shots.slice(0, 4).join(', ')}${shots.length > 4 ? '…' : ''}: ${plan.renderFrames} of ${plan.frames} frames)`
+    setProgress(video.id, def.id, { done: 0, total: 1, label })
+    const problem = await renderParts(video.folder, chapter, plan, earlier, temp, run.abort.signal, (file, part) => render(file, label, part))
+    if (problem === null) result = { ok: true, detail: '' }
+    else if (!run.abort.signal.aborted) logActivity(video, def.id, 'waiting', { provider: 'app', detail: `The changed part could not be put into the earlier render (${problem}), so the whole chapter is rendered.` })
+  }
+  if (!result && !run.abort.signal.aborted) {
+    const label = 'Rendering the chapter with HyperFrames'
+    setProgress(video.id, def.id, { done: 0, total: 1, label })
+    result = await render(temp, label, null)
+  }
   if (run.abort.signal.aborted) {
     await endScan(video, def, outcome('interrupted', quitting ? 'BridgeClip closed during the render.' : 'Stopped during the render. Render chapter again when you’re ready.'), startedAt)
     return
   }
-  if (!result.ok) {
-    await endScan(video, def, outcome('blocked', `The render failed: ${result.detail} The previous render is in .work/previous.`), startedAt)
+  if (!result?.ok) {
+    await endScan(video, def, outcome('blocked', `The render failed: ${result?.detail ?? 'it did not start.'} The previous render is in .work/previous.`), startedAt)
     return
   }
   try {
@@ -1092,6 +1135,7 @@ async function runRender(video: VideoEntry, run: ActiveRun, def: PhaseDef, defs:
     await endScan(video, def, outcome('blocked', `The render finished but couldn’t be moved into renders/chapters: ${error instanceof Error ? error.message : 'unknown error'}. It is in .work/app-render-${chapter}.mp4.`), startedAt)
     return
   }
+  await sourcesRendered(video.folder, chapter, output)
   // A new render: the count of runs that made none starts again.
   await updateProject(video, (file) => {
     const phase = phaseState(file, def.id)

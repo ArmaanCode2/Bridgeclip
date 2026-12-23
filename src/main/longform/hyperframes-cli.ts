@@ -173,11 +173,28 @@ export function renderWorkers(videoFolder: string, chapter: string): number | nu
  * The render arguments: the command tasks/animate.md documents, built here rather than read from a
  * file, so nothing a task wrote is ever run as a command. Only a checked worker count is taken over.
  */
-export function renderArgs(quality: 'delivery' | 'draft', output: string, workers: number | null): string[] {
+export function renderArgs(quality: 'delivery' | 'draft', output: string, workers: number | null, options: { part?: { start: string; end: string } | null; keyFrames?: boolean } = {}): string[] {
   if (!isAbsolute(output)) throw new Error('Invalid render output')
   const args = ['render', '--fps', '30', '--quality', quality, '--output', output]
   if (workers !== null && Number.isInteger(workers) && workers >= 1 && workers <= MAX_WORKERS) args.push('--workers', String(workers))
+  // A key frame each second, so that a later change renders only the seconds it touches.
+  if (options.keyFrames) args.push('--keyframe-interval', '1')
+  if (options.part) {
+    if (!/^\d{1,5}\.\d{6}$/.test(options.part.start) || !/^\d{1,5}\.\d{6}$/.test(options.part.end)) throw new Error('Invalid part of a chapter')
+    args.push('--start', options.part.start, '--end', options.part.end)
+  }
   return args
+}
+
+/** HyperFrames 0.9.65 and later can render a part of a film, and set how often a key frame comes. */
+const PARTS_SINCE = [0, 9, 65]
+
+export function canRenderParts(videoFolder: string, chapter: string): boolean {
+  const folder = chapterSource(videoFolder, chapter)
+  const version = folder ? hyperframesVersion(folder)?.split('.').map(Number) : null
+  if (!version) return false
+  const at = version.findIndex((value, index) => value !== PARTS_SINCE[index])
+  return at < 0 || version[at] > PARTS_SINCE[at]
 }
 
 export interface RenderResult {
@@ -194,12 +211,14 @@ export async function renderChapterVideo(options: {
   quality: 'delivery' | 'draft'
   output: string
   workers: number | null
+  /** Only these seconds of the chapter; all of it without one. */
+  part?: { start: string; end: string } | null
   signal: AbortSignal
   onLine?: (line: string) => void
 }): Promise<RenderResult> {
   let run: CliRun
   try {
-    run = startHyperframes({ ...options, args: renderArgs(options.quality, options.output, options.workers) })
+    run = startHyperframes({ ...options, args: renderArgs(options.quality, options.output, options.workers, { part: options.part, keyFrames: options.quality === 'delivery' && canRenderParts(options.videoFolder, options.chapter) }) })
   } catch (error) {
     return { ok: false, detail: error instanceof Error ? error.message : 'The render could not start.' }
   }
