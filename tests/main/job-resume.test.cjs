@@ -340,6 +340,7 @@ test('a busy PC is told to try again, and a real fault keeps its own reason (BUG
 test('a link the engine can’t open is refused with the reason, and no job starts (BUG-317)', async () => {
   const start = async (linkProblem) => {
     const { mod, calls } = setup({ openrouterApiKey: 'sk-or' }, {}, undefined, {}, { linkProblem })
+    calls.setupTask = null
     return [await mod.startClipJobRequest({ ...REQUEST, videoUrl: 'https://video.example.com:8443/talk.mp4' }), calls.enqueued.length]
   }
   const [refused, jobs] = await start('It uses port 8443.')
