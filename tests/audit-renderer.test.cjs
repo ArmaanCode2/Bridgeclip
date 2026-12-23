@@ -49,6 +49,7 @@ const bundled = buildSync({
       export { useAssistantStore } from './src/renderer/store/use-assistant-store';
       export { AssistantSettings } from './src/renderer/components/assistant/AssistantSettings';
       export { DeleteResultView } from './src/renderer/longform/DeleteVideoDialog';
+      export { answerFor } from './src/renderer/longform/apply-preview';
       export { playFile } from './src/renderer/longform/look-shared';
       export { LibraryPage } from './src/renderer/pages/LibraryPage';
       export { useJobStore } from './src/renderer/store/use-job-store';
@@ -1595,4 +1596,12 @@ test('BUG-053: SkillImportDialog guards close/unmount mid-install and StyleBoard
   assert.match(ws, /addingRef\.current/)
   assert.match(ws, /pictures\.find\(\(file\) => file\.size > STYLE_IMAGE_MAX_BYTES\)/)
   assert.ok(ws.indexOf('file.size > STYLE_IMAGE_MAX_BYTES') < ws.indexOf('await file.arrayBuffer()'))
+})
+
+test('an answer about one video never becomes the warning for another (BUG-214)', () => {
+  const asked = { style: 'warm', videoId: 'video-a' }
+  const preview = { videoId: 'video-a', title: 'Video A', refused: null }
+  assert.deepEqual(mod.exports.answerFor(asked, { style: 'warm', videoId: 'video-a' }, preview), { ...asked, preview }, 'Apply uses the video the answer is about')
+  assert.equal(mod.exports.answerFor(asked, { style: 'warm', videoId: 'video-b' }, preview), null, 'another video was picked meanwhile')
+  assert.equal(mod.exports.answerFor(asked, { style: 'cold', videoId: 'video-a' }, preview), null, 'another style was opened meanwhile')
 })
