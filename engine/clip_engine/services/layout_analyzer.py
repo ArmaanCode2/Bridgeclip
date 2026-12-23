@@ -24,8 +24,9 @@ heuristic classification is used.
 
 import asyncio
 import base64
-import json
 import hashlib
+import heapq
+import json
 import logging
 import math
 import os
@@ -168,7 +169,10 @@ INSET_FILL_MIN_ASPECT = 1.2
 # width, and cap how fast the virtual camera pans (crop widths per second).
 CAMERA_DEADZONE = 0.12
 CAMERA_MAX_SPEED = 0.9
+# Keyframes of one crop expression, which is all FFmpeg can nest, and of a minute of a shot. The renderer
+# cuts a longer path into pieces (layout_renderer.path_pieces).
 MAX_PATH_KEYFRAMES = 40
+MAX_LONG_PATH_KEYFRAMES = 1200
 
 
 class LayoutType:
@@ -1595,27 +1599,37 @@ def simplify_path(path: list[tuple[float, float, float]]) -> list[tuple[float, f
     Preserve the shape in BOTH axes. Keeping only moving/still transitions
     erased reversals and vertical motion, sometimes leaving a static crop.
     Insert the point with the largest interpolation error until the path is
-    accurate to 0.2% of the source or reaches FFmpeg's expression budget.
+    accurate to 0.2% of the source or has MAX_PATH_KEYFRAMES for each minute:
+    with that many for any length, the crop of a ten-minute shot moved in
+    straight lines of 15 seconds and lost a walking speaker (BUG-290).
     """
-    keep = sorted({0, len(path) - 1})
-    while len(keep) < MAX_PATH_KEYFRAMES:
+    minutes = (path[-1][0] - path[0][0]) / 60_000
+    limit = max(MAX_PATH_KEYFRAMES, min(MAX_LONG_PATH_KEYFRAMES, math.ceil(MAX_PATH_KEYFRAMES * minutes)))
+
+    def worst(a: int, b: int) -> Optional[tuple[float, int, int, int]]:
+        """The largest error between two kept points, the first one of equals, as a heap entry."""
+        t0, x0, y0 = path[a]
+        t1, x1, y1 = path[b]
         worst_error, worst_index = 0.002, None
-        for a, b in zip(keep, keep[1:]):
-            t0, x0, y0 = path[a]
-            t1, x1, y1 = path[b]
-            for i in range(a + 1, b):
-                t, x, y = path[i]
-                # Two keyframes at the same time must not divide by zero (as in _path_at).
-                fraction = (t - t0) / max(t1 - t0, 1e-3)
-                error = max(abs(x - (x0 + (x1 - x0) * fraction)),
-                            abs(y - (y0 + (y1 - y0) * fraction)))
-                if error > worst_error:
-                    worst_error, worst_index = error, i
-        if worst_index is None:
-            break
-        keep.append(worst_index)
-        keep.sort()
-    return [path[i] for i in keep]
+        for i in range(a + 1, b):
+            t, x, y = path[i]
+            # Two keyframes at the same time must not divide by zero (as in _path_at).
+            fraction = (t - t0) / max(t1 - t0, 1e-3)
+            error = max(abs(x - (x0 + (x1 - x0) * fraction)),
+                        abs(y - (y0 + (y1 - y0) * fraction)))
+            if error > worst_error:
+                worst_error, worst_index = error, i
+        return None if worst_index is None else (-worst_error, worst_index, a, b)
+
+    keep = {0, len(path) - 1}
+    errors = [entry for entry in [worst(0, len(path) - 1)] if entry]
+    while errors and len(keep) < limit:
+        _, index, a, b = heapq.heappop(errors)
+        keep.add(index)
+        for entry in (worst(a, index), worst(index, b)):
+            if entry:
+                heapq.heappush(errors, entry)
+    return [path[i] for i in sorted(keep)]
 
 
 def apply_style(shot: ShotLayout, style: str, src_w: int, src_h: int) -> ShotLayout:

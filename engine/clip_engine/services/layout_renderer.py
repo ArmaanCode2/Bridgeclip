@@ -19,12 +19,12 @@ FFmpeg.
 """
 
 from bisect import bisect_left
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fractions import Fraction
 from math import ceil, isfinite
 from typing import Optional
 
-from clip_engine.services.layout_analyzer import Box, ClipLayoutPlan, LayoutType, ShotLayout, fills_screen_layout
+from clip_engine.services.layout_analyzer import MAX_PATH_KEYFRAMES, Box, ClipLayoutPlan, LayoutType, ShotLayout, fills_screen_layout
 from clip_engine.services.video_speed import speed_audio_filter, validate_video_speed
 
 # Two people get equal space. Screen shares start with more room for the
@@ -729,6 +729,27 @@ def video_frame_pieces(plan: ClipLayoutPlan, keeps: Optional[list[tuple[int, int
     return video_pieces
 
 
+def path_pieces(shot: ShotLayout, start_frame: int, count: int, fps: str) -> list[tuple[ShotLayout, int, int]]:
+    """A piece of a shot whose camera path is too long for one FFmpeg expression, as shorter pieces (BUG-290).
+
+    Each piece has its own part of the path, and neighbours share a keyframe, so the crop moves on
+    without a step. Frames are only divided, never added: (shot, start frame, frame count).
+    """
+    path = shot.focus_path or []
+    if len(path) <= MAX_PATH_KEYFRAMES:
+        return [(shot, start_frame, count)]
+    rate, end = Fraction(fps), start_frame + count
+    pieces, cursor = [], start_frame
+    for first in range(0, len(path) - 1, MAX_PATH_KEYFRAMES - 1):
+        part = path[first: first + MAX_PATH_KEYFRAMES]
+        last = first + MAX_PATH_KEYFRAMES >= len(path)
+        until = end if last else min(end, ceil(Fraction(str(shot.start_ms + part[-1][0])) / 1000 * rate))
+        if until > cursor:
+            pieces.append((replace(shot, focus_path=part), cursor, until - cursor))
+            cursor = until
+    return pieces
+
+
 def build_layout_graph(
     plan: ClipLayoutPlan,
     out_w: int,
@@ -753,7 +774,8 @@ def build_layout_graph(
     validate_video_speed(video_speed)
     src_w, src_h = plan.source_width, plan.source_height
     window_end = plan.shots[-1].end_ms
-    video_pieces = video_frame_pieces(plan, keeps, fps)
+    video_pieces = [part for i, start_frame, count in video_frame_pieces(plan, keeps, fps)
+                    for part in path_pieces(plan.shots[i], start_frame, count, fps)]
     n = len(video_pieces)
     # Fill delayed/sparse video using its timestamps, without speeding it up.
     # Tail padding is bounded by the requested window and trimmed per piece.
@@ -766,9 +788,9 @@ def build_layout_graph(
         parts.append("[clocked]null[s0]")
     else:
         parts.append(f"[clocked]split={n}" + "".join(f"[s{k}]" for k in range(n)))
-    for k, (i, start_frame, count) in enumerate(video_pieces):
+    for k, (shot, start_frame, count) in enumerate(video_pieces):
         parts.append(f"[s{k}]trim=start_frame={start_frame}:end_frame={start_frame + count}[t{k}]")
-        chain = shot_chain(k, plan.shots[i], src_w, src_h, out_w, out_h, landscape, fps, start_frame)
+        chain = shot_chain(k, shot, src_w, src_h, out_w, out_h, landscape, fps, start_frame)
         parts.append(chain[: chain.rindex(f"[v{k}]")] + f"[c{k}]")
         parts.append(f"[c{k}]setpts=PTS-STARTPTS[v{k}]")
 

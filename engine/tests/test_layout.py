@@ -28,6 +28,7 @@ from clip_engine.services.layout_analyzer import (
     merge_vision_result,
     screen_box_excluding_cam,
     segment_shots,
+    simplify_path,
     smooth_focus_path,
     split_overlay_segments,
     track_faces,
@@ -246,6 +247,60 @@ class TestFocusPath:
         for (t0, x0, _), (t1, x1, _) in zip(path, path[1:]):
             assert abs(x1 - x0) / max((t1 - t0) / 1000, 1e-3) <= 0.9 * 0.316 + 1e-6
         assert len(path) <= MAX_PATH_KEYFRAMES + 1
+
+
+class TestLongShots:
+    """BUG-290: one shot had 40 camera points whatever its length, so a walking speaker left the frame."""
+
+    @staticmethod
+    def zigzag(minutes, step=250, turn=12_000):
+        points = []
+        for t in range(0, int(minutes * 60_000) + 1, step):
+            phase = t % (2 * turn) / turn
+            points.append((t, .2 + .6 * (phase if phase < 1 else 2 - phase), .4))
+        return points
+
+    @staticmethod
+    def worst(path, kept):
+        from clip_engine.services.layout_renderer import path_value_at
+        points = [(t, x) for t, x, _ in kept]
+        return max(abs(path_value_at(points, t) - x) for t, x, _ in path)
+
+    def test_a_ten_minute_path_follows_the_speaker(self):
+        path = self.zigzag(10)
+        kept = simplify_path(path)
+        assert MAX_PATH_KEYFRAMES < len(kept) <= 10 * MAX_PATH_KEYFRAMES
+        assert self.worst(path, kept) <= .01
+        # Up to a minute nothing changes, and no shot gets more than the total.
+        noisy = [(t, .5 + .3 * ((t * 7919) % 97) / 97, .4) for t in range(0, 60_001, 250)]
+        assert len(simplify_path(noisy)) == MAX_PATH_KEYFRAMES
+        assert len(simplify_path([(t * 6, x, y) for t, x, y in noisy])) <= 6 * MAX_PATH_KEYFRAMES
+
+    @pytest.mark.parametrize("fps", ["30", "30000/1001", "60"])
+    def test_every_piece_has_a_short_expression_and_no_frame_is_added_or_lost(self, fps):
+        from clip_engine.services.layout_renderer import build_layout_graph, path_pieces, video_frame_pieces
+        shot = ShotLayout(2000, 602_000, LayoutType.TALKING_HEAD, focus_path=simplify_path(self.zigzag(10)))
+        plan = ClipLayoutPlan([ShotLayout(0, 2000, LayoutType.TALKING_HEAD, focus_path=[(0, .5, .4)]), shot], SRC_W, SRC_H)
+        for keeps in (None, [(0, 50_000), (70_000, 602_000)]):
+            whole = video_frame_pieces(plan, keeps, fps)
+            for i, start, count in whole:
+                pieces = path_pieces(plan.shots[i], start, count, fps)
+                assert sum(n for _, _, n in pieces) == count and pieces[0][1] == start
+                assert all(a + n == b for (_, a, n), (_, b, _) in zip(pieces, pieces[1:]))
+                assert all(len(part.focus_path) <= MAX_PATH_KEYFRAMES for part, _, _ in pieces)
+            graph = build_layout_graph(plan, 1080, 1920, keeps, fps=fps)
+            assert max(line.count("if(lt(t,") for line in graph.split(";")) <= 2 * MAX_PATH_KEYFRAMES
+        # A path that fits is passed on untouched.
+        assert path_pieces(plan.shots[0], 0, 60, fps) == [(plan.shots[0], 0, 60)]
+
+    def test_neighbouring_pieces_meet_at_the_same_crop(self):
+        from clip_engine.services.layout_renderer import path_pieces, path_value_at
+        shot = ShotLayout(0, 600_000, LayoutType.TALKING_HEAD, focus_path=simplify_path(self.zigzag(10)))
+        full = [(t, x) for t, x, _ in shot.focus_path]
+        for part, start, count in path_pieces(shot, 0, 18_000, "30"):
+            own = [(t, x) for t, x, _ in part.focus_path]
+            for frame in (start, start + count // 2, start + count - 1):
+                assert path_value_at(own, frame / 30 * 1000) == pytest.approx(path_value_at(full, frame / 30 * 1000), abs=1e-6)
 
 
 class TestStyles:
