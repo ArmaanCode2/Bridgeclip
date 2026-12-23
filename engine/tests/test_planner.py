@@ -232,6 +232,14 @@ class TestParsing:
         assert usable([{"start_time": 1, "virality_score": "92"}, {"start_time": 2, "virality_score": 7}]) == [
             {"start_time": 1, "virality_score": 0.92}, {"start_time": 2, "virality_score": 0.07}]
         assert usable([{"start_time": 1, "virality_score": 8}]) == [{"start_time": 1, "virality_score": 0.8}]
+        # One odd number doesn't move the scale: an eager 1.05 of 1, a 10.5 of 10, or a stray 85 among sevens.
+        eager = [{"start_time": 1, "virality_score": 0.9}, {"start_time": 2, "virality_score": 1.05}]
+        assert usable(eager) is eager
+        assert usable([{"start_time": 1, "virality_score": 9}, {"start_time": 2, "virality_score": 10.5}]) == [
+            {"start_time": 1, "virality_score": 0.9}, {"start_time": 2, "virality_score": 1.0}]
+        stray = [rated(7), rated(8)]
+        stray[0]["scores"][RUBRIC_DIMENSIONS[0]] = 85
+        assert usable(stray) is stray and IntelligencePlannerService._score_clip(stray[0]) == 0.76
 
     def test_unclosed_hostile_json_fails_in_linear_time(self):
         import time

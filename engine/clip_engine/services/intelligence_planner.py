@@ -2233,7 +2233,8 @@ Do not overlap clips by more than 5 seconds."""
         picks = [clip for clip in clips_data if isinstance(clip, dict)]
         rubric_top = clip_judge.scale_of([clip["scores"] for clip in picks if cls._has_rubric_scores(clip)], RUBRIC_DIMENSIONS)
         highest = max((number for clip in picks if (number := whole(clip)) is not None), default=0.0)
-        whole_top = next((top for top in (1.0, clip_judge.MAX_SCORE, 100.0) if highest <= top), None)
+        # Slightly above the top is only an eager score, as in the rubric: 1.05 is still out of 1.
+        whole_top = next((top for top in (1.0, clip_judge.MAX_SCORE, 100.0) if highest <= (top * 1.5 if top < 100 else top)), None)
         if rubric_top == clip_judge.MAX_SCORE and whole_top == 1.0:
             return clips_data
         logger.warning("Planner scores are not on the scale asked for: rubric out of %s, whole score out of %s", rubric_top, whole_top)
@@ -2250,7 +2251,7 @@ Do not overlap clips by more than 5 seconds."""
                 if rubric_top is not None:
                     score = clip_judge.rubric_mean(clip["scores"], RUBRIC_DIMENSIONS, fraction_scale=False, top=rubric_top)
             elif (number := whole(clip)) is not None and whole_top is not None:
-                score = max(0.0, number / whole_top)
+                score = min(1.0, max(0.0, number / whole_top))
             result.append({**without_scores(clip), **({} if score is None else {"virality_score": score})})
         return result
 

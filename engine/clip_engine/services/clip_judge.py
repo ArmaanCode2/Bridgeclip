@@ -117,10 +117,13 @@ def scale_of(reply: Iterable[Any], dimensions: tuple[str, ...]) -> Optional[floa
     """The top of the scale the scores of one reply use: 10 as asked, 100, or None for neither (BUG-315).
 
     Small models often score out of 100. Cut to 10, every clip had full marks. The whole reply decides, because a low
-    score on that scale (7 of 100) can't be told from a good one on ours.
+    score on that scale (7 of 100) can't be told from a good one on ours. Only a clip whose scores are mostly that high
+    says so: one stray 85 among sevens is a slip, and is read as 10.
     """
-    highest = max((value for scores in reply for value in _scores(scores, dimensions)), default=0.0)
-    return MAX_SCORE if highest <= EAGER_SCORE else 100.0 if highest <= 100 else None
+    clips = [values for scores in reply if (values := _scores(scores, dimensions))]
+    if not any(sum(value > EAGER_SCORE for value in values) * 2 > len(values) for values in clips):
+        return MAX_SCORE
+    return 100.0 if max(value for values in clips for value in values) <= 100 else None
 
 
 def _scores(scores: Any, dimensions: Iterable[str]) -> list[float]:
