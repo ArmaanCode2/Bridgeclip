@@ -8,7 +8,7 @@ import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { createMenu } from './menu'
 import { registerIpcHandlers } from './ipc-handlers'
 import { initAutoUpdater, installingUpdate } from './auto-updater'
-import { restartBlocker, restartStops } from './restart-checks'
+import { restartBlocker, restartStops, runningWork, type RunningWork } from './restart-checks'
 import { logger, getLogFilePath, errorSummary } from './logger'
 import { pruneUsageLog } from './gemini-limits'
 import { authorizeMedia, isAudioPath, isLongformAuthorized, isTrustedExternalUrl, openAuthorizedAudio, openAuthorizedMedia } from './security'
@@ -26,7 +26,7 @@ import { setCliLedgerPath } from './assistant/cli-ledger'
 import { stopAllCliRuns } from './assistant/cli-process'
 import { closeReview } from './longform/review-preview'
 import { agyRunActive, holdAgyGateForQuit } from './longform/agy-gate'
-import { clipJobsHoldQuit, guardClipJobsQuit } from './clip-jobs-quit'
+import { guardWorkQuit, workHoldsQuit } from './quit-work'
 
 // Catch crashes anywhere in the main process so we get a log line instead
 // of a silent exit. Without these, an unhandled rejection in an IPC handler
@@ -118,10 +118,13 @@ function reopenWindow(): void {
 
 // What a close blocked by unsaved editor changes should resume after saving.
 let closeIntent: 'quit' | 'close' | null = null
-// Long-form holds a quit while an agy run is going (the person chooses to wait for it or end it), and running clip jobs
-// hold it until the person says they may be stopped (BUG-006; never in scripted test runs). The
+// Long-form holds a quit while an agy run is going (the person chooses to wait for it or end it), and other running work
+// holds it until the person says it may be stopped (BUG-006, BUG-236; never in scripted test runs). The
 // quit handlers below do nothing until that quit really goes ahead.
-const quitHeld = (): boolean => agyRunActive() || (!hiddenForTests && !installingUpdate() && clipJobsHoldQuit())
+const workGoingOn = (): RunningWork[] => runningWork(assistant?.replying() ?? 0)
+  // Who chose "Quit when this agy run finishes" was told there that other Long-form steps stop.
+  .filter((work) => work.kind !== 'longform' || !quittingAfterAgy())
+const quitHeld = (): boolean => agyRunActive() || (!hiddenForTests && !installingUpdate() && workHoldsQuit(workGoingOn()))
 app.on('before-quit', () => {
   if (quitHeld()) return
   closeIntent = 'quit'
@@ -352,10 +355,10 @@ app.whenReady().then(() => {
   // The quit guards come before Long-form starts, so a start-up failure can't leave quitting unguarded (BUG-088).
   // With an agy run going, quitting asks first: wait for it, end it, or stay open (BUG-026).
   app.on('before-quit', (event) => guardQuit(event, () => { if (!mainWindow) createWindow() }))
-  // Running or queued clip jobs are killed by a quit, so it asks first. An agy run asks on its own
+  // Clip jobs, exports, uploads and the like are stopped by a quit, so it asks first. An agy run asks on its own
   // first; its quit, once the run ends, comes back here.
   app.on('before-quit', (event) => {
-    if (!agyRunActive() && !hiddenForTests && !installingUpdate()) guardClipJobsQuit(event, mainWindow, () => { closeIntent = null; if (!mainWindow) createWindow() })
+    if (!agyRunActive() && !hiddenForTests && !installingUpdate()) guardWorkQuit(event, workGoingOn(), mainWindow, () => { closeIntent = null; if (!mainWindow) createWindow() })
   })
   // CLI processes a crash left running are ended first (BUG-091). Then Long-form recovers what a quit cut
   // short, re-arms waits for limits and starts queued phases. It tries again by itself if it can't;

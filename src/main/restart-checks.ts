@@ -22,19 +22,26 @@ function count(n: number, one: string, many: string): string | null {
   return n <= 0 ? null : n === 1 ? one : `${n} ${many}`
 }
 
+/** One kind of work that is going on, and how much of it, in words. */
+export interface RunningWork { kind: 'clips' | 'longform' | 'uploads' | 'editor' | 'other'; text: string }
+
 /**
- * Work a restart stops, in words, for the person to confirm first. `assistantReplies`: the Assistant's
- * replies in progress (its runtime lives in index.ts).
+ * Work that closing BridgeClip stops: named before Restart to update, and before an ordinary quit (BUG-236).
+ * `assistantReplies`: the Assistant's replies in progress (its runtime lives in index.ts).
  */
-export function restartStops(assistantReplies = 0): string[] {
-  return [
-    count(liveJobIds().size, 'a clipping job', 'clipping jobs'),
-    count(longformTasksRunning(), 'a Long-form task', 'Long-form tasks'),
-    anyStyleChatRunning() ? 'a style chat' : null,
-    count(uploadsRunning(), 'an upload', 'uploads'),
-    count(editorOperationsRunning(), 'an editor task', 'editor tasks'),
-    whisperSetupRunning() ? 'a Whisper download' : null,
-    count(localTranscriptionsRunning(), 'a Whisper transcription', 'Whisper transcriptions'),
-    count(assistantReplies, 'an Assistant reply', 'Assistant replies')
-  ].filter((item): item is string => item !== null)
+export function runningWork(assistantReplies = 0): RunningWork[] {
+  const work: [RunningWork['kind'], string | null][] = [
+    ['clips', count(liveJobIds().size, 'a clipping job', 'clipping jobs')],
+    ['longform', count(longformTasksRunning(), 'a Long-form task', 'Long-form tasks')],
+    ['other', anyStyleChatRunning() ? 'a style chat' : null],
+    ['uploads', count(uploadsRunning(), 'an upload', 'uploads')],
+    ['editor', count(editorOperationsRunning(), 'an editor task', 'editor tasks')],
+    ['other', whisperSetupRunning() ? 'a Whisper download' : null],
+    ['other', count(localTranscriptionsRunning(), 'a Whisper transcription', 'Whisper transcriptions')],
+    ['other', count(assistantReplies, 'an Assistant reply', 'Assistant replies')]
+  ]
+  return work.flatMap(([kind, text]) => text === null ? [] : [{ kind, text }])
 }
+
+/** The same in words only, for Restart to update to have confirmed first. */
+export const restartStops = (assistantReplies = 0): string[] => runningWork(assistantReplies).map((work) => work.text)

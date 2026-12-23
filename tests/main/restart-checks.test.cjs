@@ -36,6 +36,7 @@ test('every kind of work a restart stops is named, counted in words', () => {
   assert.deepEqual(checks.restartStops(3), ['2 clipping jobs', 'a Long-form task', 'a style chat', 'an upload', '2 editor tasks',
     'a Whisper download', 'a Whisper transcription', '3 Assistant replies'])
   assert.deepEqual(checks.restartStops(1).slice(-1), ['an Assistant reply'])
+  assert.deepEqual(checks.runningWork(1).map((work) => work.kind), ['clips', 'longform', 'other', 'uploads', 'editor', 'other', 'other', 'other'])
   Object.assign(state, { transcriptions: 0 })
   Object.assign(state, { jobs: 1, tasks: 3, chat: false, uploads: 0, exports: 0, whisper: false })
   assert.deepEqual(checks.restartStops(), ['a clipping job', '3 Long-form tasks'])

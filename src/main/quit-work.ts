@@ -1,5 +1,5 @@
 import { app, dialog, type BrowserWindow, type MessageBoxOptions } from 'electron'
-import { liveJobIds } from './job-manager'
+import type { RunningWork } from './restart-checks'
 
 /** Still running this long after the person chose to quit: something (the unsaved-edits prompt) cancelled it. */
 const QUIT_CANCELLED_MS = 10_000
@@ -8,32 +8,44 @@ let confirmed = false
 let asking = false
 
 /**
- * True while a quit waits for the person to say whether running or queued clip jobs may be stopped
- * (BUG-006). The other before-quit handlers check it, so a quit that is held stops nothing.
+ * True while a quit waits for the person to say whether the work going on may be stopped (BUG-006, and
+ * since BUG-236 everything Restart to update asks about). The other before-quit handlers check it, so a
+ * quit that is held stops nothing.
  */
-export function clipJobsHoldQuit(): boolean {
-  return !confirmed && liveJobIds().size > 0
+export function workHoldsQuit(work: readonly RunningWork[]): boolean {
+  return !confirmed && work.length > 0
 }
 
+/** What becomes of each kind of work, and how to go on with it. */
+const AFTER: Record<RunningWork['kind'], string> = {
+  clips: 'Clipping jobs: after BridgeClip opens again, Jobs can start a job from a link or a Library video again, and continue it from its transcript if transcription had finished. A video chosen from elsewhere has to be chosen again in Create.',
+  longform: 'Long-form: a step that was cut short shows Interrupted and can be continued.',
+  editor: 'Clip editor: your edits and finished exports are kept. The clip being made is lost, and the clips after it stay ready.',
+  uploads: 'Uploads are cut off and have to be started again.',
+  other: 'Downloads, transcriptions and replies have to be started again.'
+}
+
+const listed = (items: readonly string[]): string =>
+  items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`
+
 /**
- * before-quit: quitting kills every clip worker and cancels the queue, so with clip jobs going
- * BridgeClip asks first. Closing the last window quits on Windows and Linux, so "Keep BridgeClip
- * open" brings a window back.
+ * before-quit: with work going on BridgeClip asks first. Closing the last window quits on Windows and
+ * Linux, so "Keep BridgeClip open" brings a window back.
  */
-export function guardClipJobsQuit(event: { preventDefault: () => void }, window: BrowserWindow | null, reopenWindow: () => void): void {
-  if (!clipJobsHoldQuit()) return
+export function guardWorkQuit(event: { preventDefault: () => void }, work: readonly RunningWork[], window: BrowserWindow | null, reopenWindow: () => void): void {
+  if (!workHoldsQuit(work)) return
   event.preventDefault()
   if (asking) return
   asking = true
-  const count = liveJobIds().size
+  const kinds = [...new Set(work.map((item) => item.kind))]
   const options: MessageBoxOptions = {
     type: 'warning',
-    buttons: ['Quit and stop them', 'Keep BridgeClip open'],
+    buttons: ['Quit and stop this work', 'Keep BridgeClip open'],
     defaultId: 1,
     cancelId: 1,
     noLink: true,
-    message: count === 1 ? 'A clip job is still running or waiting.' : `${count} clip jobs are still running or waiting.`,
-    detail: 'Quitting stops them. After BridgeClip opens again, Jobs can start a job from a link or a Library video again, and continue it from its transcript if transcription had finished. A video chosen from elsewhere has to be chosen again in Create.'
+    message: `BridgeClip is still working on ${listed(work.map((item) => item.text))}.`,
+    detail: `Quitting stops this.\n\n${kinds.map((kind) => AFTER[kind]).join('\n\n')}`
   }
   void (window ? dialog.showMessageBox(window, options) : dialog.showMessageBox(options)).then(({ response }) => {
     asking = false

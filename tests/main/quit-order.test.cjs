@@ -30,7 +30,7 @@ function launch({ installing = false, runnerThrows = false } = {}) {
   // Nothing holds the quit: no agy run, no clip jobs. `installing`: Restart to update started the installer.
   const overrides = {
     './longform/agy-gate': { agyRunActive: () => false, holdAgyGateForQuit: () => {} },
-    './clip-jobs-quit': { clipJobsHoldQuit: () => false, guardClipJobsQuit: () => { guards.push('guardClipJobsQuit') } },
+    './quit-work': { workHoldsQuit: () => false, guardWorkQuit: () => { guards.push('guardWorkQuit') } },
     './auto-updater': { initAutoUpdater: () => {}, installingUpdate: () => installing },
     './longform/runner': {
       guardQuit: () => { guards.push('guardQuit') },
@@ -90,7 +90,7 @@ test('a Long-form start-up that throws still leaves both quit guards in place (B
   const { guards, emit, startError } = launch({ runnerThrows: true })
   assert.equal(startError, null, 'start-up carries on past the Long-form failure')
   emit('before-quit')
-  assert.deepEqual(guards, ['guardQuit', 'guardClipJobsQuit'])
+  assert.deepEqual(guards, ['guardQuit', 'guardWorkQuit'])
 })
 
 test('a quit the unsaved-edits prompt can still cancel leaves automations and a Zernio sign-in running (BUG-051)', () => {

@@ -2328,6 +2328,7 @@ export function guardQuit(event: { preventDefault: () => void }, reopenWindow: (
     noLink: true,
     message: 'An agy run is going.',
     detail: 'BridgeClip can quit as soon as this run finishes. If it seems stuck, end it now: what it has done so far is lost, and its phase can be continued later.'
+      + (longformTasksRunning() > 1 ? ' Other Long-form steps still running then are stopped too, and can be continued.' : '')
   }
   const window = longformWindow()
   void (window ? dialog.showMessageBox(window, options) : dialog.showMessageBox(options)).then(({ response }) => {
