@@ -15,7 +15,7 @@ BridgeClip renders on your computer and calls providers directly with your keys.
 | Planning with the Claude plan | Transcript text, plus sampled frames for planning, AI framing checks and the review when **Read images** is on | Anthropic, through Claude Code on your computer and under your plan's terms |
 | Local transcription | Nothing. Whisper runs on your computer. Installing a model in Settings downloads it (Hugging Face for faster-whisper, OpenAI's model host for openai-whisper) | None. With a Whisper server, audio goes only to the server URL you entered |
 | Visual-only planning or enabled AI framing checks | Sampled source frames | OpenRouter |
-| A Twitch chat file, if you add one | When chat reacted, how many people did, and up to three short messages, without usernames, for each big reaction | The provider that plans your clips |
+| A Twitch chat file, if you add one | When chat reacted, how many people did, and a few short messages, without usernames, for each big reaction (three with every planning request, up to eight when a single reaction is looked at) | The provider that plans your clips |
 | Review by Gemini Decision, if turned on | The clip’s transcript excerpts, title and diagnostic text, for each clip checked | Google Gemini |
 | Jev review | Bounded transcript excerpts, titles and diagnostic text | TypeSafe Jev through OpenRouter, or your Gemini, OpenAI-compatible or Claude plan model |
 | Optional source research | Public video title, description and channel | OpenRouter web search and brief generation |
