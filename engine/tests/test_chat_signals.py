@@ -385,18 +385,27 @@ def test_chat_signals_handles_overflow_deep_nesting_huge_ids_and_user_cap(tmp_pa
 
 @pytest.mark.parametrize('error, asked, reason, said', [
     (AiClientError('Your Claude plan reached its usage limit', reason='plan_limit'), 1, 'usage_limit',
-     'Stopped looking at chat moments after 1 of 4: the usage limit or credit of your AI service is used up.'),
+     'Stopped looking at chat moments: the usage limit or credit of your AI service is used up.'),
     (AiClientError('No such model', reason='model_not_found'), 1, 'refused',
-     'Stopped looking at chat moments after 1 of 4: the AI service refused the requests.'),
-    (RuntimeError('odd answer'), 3, 'failures', 'Stopped looking at chat moments after 3 of 4: 3 checks in a row failed.'),
+     'Stopped looking at chat moments: the AI service refused the requests.'),
+    (RuntimeError('odd answer'), 3, 'failures', 'Stopped looking at chat moments: 3 checks in a row failed.'),
 ])
 def test_the_run_says_why_and_when_its_chat_checks_stopped(chat_check, error, asked, reason, said):
     """BUG-316: the finished run read as if every moment had been looked at."""
     chat_check.asked.side_effect = error
     _, report = chat_check.run(*(reaction(t, 8.0) for t in (600, 1200, 1800, 2400)))
     assert chat_check.asked.await_count == asked
-    assert report['checks'] == {'status': 'done', 'checked': asked, 'clips_found': 0, 'reason': reason, 'left': 4 - asked}
+    assert report['checks'] == {'status': 'done', 'checked': 0, 'clips_found': 0, 'reason': reason, 'left': 4}
     assert chat.chat_summary(report).endswith(said)
-    # With every moment looked at, there is nothing to say.
+    # Also when the check that failed was the only one, or the last.
+    _, report = chat_check.run(*(reaction(t, 8.0) for t in range(600, 600 + 600 * asked, 600)))
+    assert report['checks']['reason'] == reason
+
+    # Some were looked at before it stopped; with all of them looked at there is nothing to say.
+    nothing = ClipPlanResponse(segments=[], total_clips=0, target_platform='tiktok')
+    chat_check.asked.side_effect = [nothing, nothing, *[error] * 3]
+    _, report = chat_check.run(*(reaction(t, 8.0) for t in (600, 1200, 1800, 2400, 3000)))
+    assert 'Stopped looking at chat moments after 2 of 5: ' in chat.chat_summary(report)
+    chat_check.asked.side_effect = [nothing]
     _, report = chat_check.run(reaction(600, 8.0))
     assert 'reason' not in report['checks'] and 'Stopped' not in chat.chat_summary(report)

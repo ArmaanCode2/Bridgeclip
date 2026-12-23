@@ -712,7 +712,7 @@ def chat_summary(report: dict) -> str:
         line += '. Looking at chat moments no clip covers is turned off in Settings'
     elif checks.get('reason') in STOP_REASONS:
         looked, left = checks.get('checked', 0), checks.get('left')
-        line += f". Stopped looking at chat moments{f' after {looked} of {looked + left}' if left else ''}: {STOP_REASONS[checks['reason']]}"
+        line += f". Stopped looking at chat moments{f' after {looked} of {looked + left}' if looked and left else ''}: {STOP_REASONS[checks['reason']]}"
     elif checks.get('reason') == 'claude_plan':
         line += '. Extra clips from chat are not searched on the Claude plan, to protect its usage limit'
     return line + '.' + warning

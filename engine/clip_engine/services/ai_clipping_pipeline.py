@@ -1843,8 +1843,8 @@ class AIClippingPipeline:
             spike['check'] = {'status': 'clip', 'clip_ms': [segment.start_time_ms, segment.end_time_ms],
                               'score': round(segment.virality_score, 3), 'title': segment.summary}
             found.append(segment)
-        checked = sum(1 for s in todo if 'check' in s)
-        # A stop at the very last moment left nothing out.
+        # A check that failed didn't look at its moment.
+        checked = sum(1 for s in todo if s.get('check', {}).get('status') not in (None, 'failed'))
         report['checks'] = {'status': 'done', 'checked': checked, 'clips_found': len(found),
                             **({'reason': stopped, 'left': len(todo) - checked} if stopped and checked < len(todo) else {})}
         if found:
