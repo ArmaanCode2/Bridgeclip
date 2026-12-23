@@ -91,7 +91,7 @@ def retry_after_seconds(headers: Any) -> Optional[float]:
 
 
 # A limit per day, in the words services use: OpenRouter's "free-models-per-day", OpenAI's "requests per day (RPD)".
-_DAILY = re.compile(r"per[\s_-]?day\b|\b[RT]PD\b|\bdaily (?:\w+ )?(?:limit|quota)", re.IGNORECASE)
+_DAILY = re.compile(r"per[\s_-]?day\b|(?<![A-Za-z])[RT]PD(?![A-Za-z])|\bdaily (?:\w+ )?(?:limit|quota)", re.IGNORECASE)
 # A wait this long is a day's or a plan's limit whatever the service calls it.
 DAILY_WAIT_SECONDS = 4 * 3600.0
 

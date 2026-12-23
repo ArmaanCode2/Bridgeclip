@@ -73,26 +73,29 @@ class PlanParts:
 
     def __init__(self, save: Callable[[dict], Any], earlier: Optional[str] = None):
         self._save = save
-        self._earlier = read_parts(earlier)
-        self._parts: dict[str, Picks] = {}
+        # All of them, not only those asked for: this run can stop before it plans, or be continued with the
+        # provider the earlier one had.
+        self._parts: dict[str, Picks] = read_parts(earlier)
+        if self._parts:
+            self._write()
 
     def get(self, key: str) -> Optional[Picks]:
-        """Picks of the same question, from the earlier run. They are kept for this run too."""
-        picks = self._earlier.get(key)
-        if picks is not None:
-            self.put(key, *picks)
-        return picks
+        """Picks of the same question, when an earlier run has them."""
+        return self._parts.get(key)
 
     def put(self, key: str, clips: list, insights: Optional[str]) -> None:
         picks = _checked(clips, insights[:MAX_INSIGHTS_CHARS] if isinstance(insights, str) else None)
-        if picks is None or len(self._parts) >= MAX_PARTS:
+        if picks is None:
             return
+        self._parts.pop(key, None)
+        while len(self._parts) >= MAX_PARTS:
+            # The oldest go first: picks of another model or range from many runs ago.
+            del self._parts[next(iter(self._parts))]
         self._parts[key] = picks
         self._write()
 
     def clear(self) -> None:
         """The plan led to no clips: asking the same again must not give the same picks for free, for ever."""
-        self._earlier = {}
         if self._parts:
             self._parts = {}
             self._write()

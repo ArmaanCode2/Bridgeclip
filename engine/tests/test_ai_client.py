@@ -631,12 +631,24 @@ class TestReviewFixes:
         ("Rate limit reached for gpt-5 on requests per day (RPD): Limit 200", "daily_limit"),
         ("You reached your daily limit", "daily_limit"),
         ("Rate limit reached on requests per min (RPM): Limit 3", "rate_limit"),
+        ("Rate limit exceeded: limit_rpd/some-model", "daily_limit"),
     ])
     def test_a_daily_limit_is_told_from_a_short_one_by_its_words(self, message, reason):
         with pytest.raises(AiClientError) as raised:
             run(ai_chat_completion(client_for(lambda _request: reply(429, json={"error": {"message": message}})),
                                    prepare_payload(settings(ai_provider="openai-compatible"), request_payload())))
         assert raised.value.reason == reason
+
+    def test_an_account_without_credit_is_not_waited_for(self):
+        calls = []
+
+        def handler(_request):
+            calls.append(1)
+            return reply(429, json={"error": {"message": "You exceeded your current quota", "type": "insufficient_quota", "code": "insufficient_quota"}})
+
+        with pytest.raises(AiClientError) as raised:
+            run(ai_chat_completion(client_for(handler), prepare_payload(settings(ai_provider="openai-compatible"), request_payload())))
+        assert (raised.value.reason, raised.value.retryable, len(calls)) == ("quota", False, 1)
 
     def test_a_rate_limit_that_names_no_wait_gets_two_waits_long_enough(self, monkeypatch):
         # BUG-205: three tries within three seconds only met the same limit, and the part was skipped.

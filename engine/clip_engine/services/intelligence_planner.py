@@ -1043,9 +1043,11 @@ class IntelligencePlannerService:
             # Parts this service would not answer: too slow, too long, or their text refused.
             unanswered: list[IntelligencePlanningError] = []
             answered = 0
+            # In a row: with answers in between, the service is only slow now and then.
+            timeouts = 0
 
             async def search(part: int) -> tuple[ClipPlanResponse, tuple[int, int]]:
-                nonlocal answered
+                nonlocal answered, timeouts
                 key = part_key(part)
                 kept = picks_kept(key)
                 if kept is not None:
@@ -1066,6 +1068,7 @@ class IntelligencePlannerService:
                             lambda with_strips: messages if with_strips else messages_for(part)[0], bool(strips),
                             max_attempts, tally, 1, span if repairing else None, insights)
                         answered += 1
+                        timeouts = 0
                         keep_picks(key, result)
                         return result, span
                     except IntelligencePlanningError as e:
@@ -1073,9 +1076,10 @@ class IntelligencePlannerService:
                             stop.set()  # a bad key, a missing model or a used-up plan fails every part: spend no more
                         elif e.kind == "part":
                             unanswered.append(e)
+                            timeouts = timeouts + 1 if e.timed_out else timeouts
                             # A slow service would keep every part waiting as long, and one that refuses
                             # everything would refuse the rest too.
-                            if sum(error.timed_out for error in unanswered) >= MAX_PART_TIMEOUTS \
+                            if timeouts >= MAX_PART_TIMEOUTS \
                                     or (len(unanswered) >= MAX_PART_TIMEOUTS and not answered):
                                 stop.set()
                         raise
@@ -2879,7 +2883,10 @@ def _provider_reason(error: BaseException) -> Optional[str]:
 
 def _failure_kind(error: OpenRouterError) -> str:
     reason = _provider_reason(error)
-    if reason in LIMIT_REASONS:
+    # A limit that asks for longer than a job waits is met by every later part as well: the job stops with its
+    # finished parts, and Continue does the rest (BUG-205).
+    wait = getattr(error, "retry_after", None)
+    if reason in LIMIT_REASONS or (reason == "rate_limit" and wait is not None and wait > MAX_RATE_LIMIT_WAIT_SECONDS):
         return "limit"
     if reason in PART_REASONS or getattr(error, "status", None) in (400, 413, 422):
         return "part"

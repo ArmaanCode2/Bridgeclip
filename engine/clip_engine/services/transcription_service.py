@@ -973,7 +973,9 @@ class TranscriptionService:
                         logger.warning("Could not save the transcript so far", exc_info=True)
         costs.estimated_cost_usd = round(costs.estimated_cost_usd, 8)
         return TranscriptionResult(
-            segments=split_long_lines(segments), full_text=" ".join(segment.text for segment in segments),
+            # Every word with a length, as when a saved transcript is read: Continue then asks the planner the same
+            # questions, whose answers it has.
+            segments=split_long_lines(_with_lengths(segments)), full_text=" ".join(segment.text for segment in segments),
             language=locked_language or detected_language, duration_seconds=duration,
             model=costs.model,
             api_costs=costs,

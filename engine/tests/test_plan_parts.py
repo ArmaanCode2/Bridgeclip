@@ -72,6 +72,14 @@ def test_after_two_timeouts_no_more_parts_are_asked(no_sleep, monkeypatch):
     assert result.insights.count("could not be searched: OpenRouter took too long to answer") == 3
 
 
+def test_timeouts_with_answers_in_between_do_not_end_the_search(no_sleep, monkeypatch):
+    monkeypatch.setattr(planner_module, "provider_of", lambda _settings: "openai-compatible")
+    service = Service({1: httpx.ReadTimeout("slow"), 3: httpx.ReadTimeout("slow")})
+    result = run(service)
+    assert service.asked == [1, 2, 3, 4]
+    assert len(result.segments) == 4
+
+
 def test_when_every_part_times_out_the_job_says_so(no_sleep):
     service = Service({n: httpx.ReadTimeout("slow") for n in range(1, 5)})
     with pytest.raises(IntelligencePlanningError) as caught:
@@ -105,6 +113,10 @@ def test_a_wrong_key_still_stops_at_once(no_sleep, monkeypatch):
     (OpenRouterError("x", retryable=True, openrouter_reason="timeout"), "part", False), (OpenRouterError("x", openrouter_reason="quota"), "job", False),
     (OpenRouterError("x", openrouter_reason="no_endpoint"), "job", False), (OpenRouterError("x", openrouter_reason="refused"), "part", False),
     (OpenRouterError("x", retryable=True, openrouter_reason="unavailable"), "passing", True),
+    # A limit that asks for longer than a job waits meets every later part too: the job stops, Continue does the rest.
+    (AiClientError("x", retryable=True, reason="rate_limit", retry_after=1800.0), "limit", False),
+    (OpenRouterError("x", retryable=True, openrouter_reason="rate_limit", retry_after=1800.0), "limit", True),
+    (OpenRouterError("x", retryable=True, openrouter_reason="rate_limit", retry_after=20.0), "passing", True),
 ])
 def test_what_each_failure_means_for_the_other_parts(monkeypatch, error, kind, again):
     import asyncio
@@ -166,6 +178,18 @@ class TestContinue:
         run(service, stored(tmp_path / "second.json", first), planner=make_planner(clip_judge=False, planner_model="other/model"))
         assert service.asked == [1, 2, 3, 4]
 
+    def test_a_continued_run_that_stops_before_it_plans_still_hands_everything_on(self, tmp_path, monkeypatch, no_sleep):
+        # Stopped while it read chat or listened: its folder is the one the next Continue looks in.
+        first = self.stopped(tmp_path, monkeypatch)
+        second = tmp_path / "second.json"
+        stored(second, first)
+        # Continued with another model in between, and then with the first one again.
+        third = tmp_path / "third.json"
+        run(Service(), stored(third, second), planner=make_planner(clip_judge=False, planner_model="other/model"))
+        service = Service()
+        run(service, stored(tmp_path / "fourth.json", third))
+        assert service.asked == [3, 4]
+
     def test_run_again_starts_from_nothing(self, tmp_path, monkeypatch, no_sleep):
         self.stopped(tmp_path, monkeypatch)
         service = Service()
@@ -216,6 +240,14 @@ class TestSavedFile:
         big = tmp_path / "big.json"
         big.write_bytes(b" " * (MAX_FILE_BYTES + 1))
         assert read_parts(str(big)) == {}
+
+    def test_when_it_is_full_the_oldest_picks_go(self, monkeypatch):
+        from clip_engine.services import plan_parts
+        monkeypatch.setattr(plan_parts, "MAX_PARTS", 2)
+        store = PlanParts(lambda _data: None)
+        for number in range(3):
+            store.put(str(number) * 64, [{"n": number}], None)
+        assert [store.get(str(number) * 64) for number in range(3)] == [None, ([{"n": 1}], None), ([{"n": 2}], None)]
 
     def test_a_failed_save_never_fails_the_plan(self):
         def fails(_data):

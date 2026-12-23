@@ -545,6 +545,7 @@ class AIClippingPipeline:
                 "source_duration_seconds": video_duration,
             }
 
+            saved_parts = None
             if self.local_mode:
                 transcript_url = self._save_local_json(job_id, "transcript", transcript_data)
                 # The whole transcript is saved: the one saved chunk by chunk is no longer needed.
@@ -554,6 +555,10 @@ class AIClippingPipeline:
                     pass
                 except OSError:
                     logger.warning("Could not remove the partial transcript", exc_info=True)
+                # Each finished part's picks, so a job that stops here goes on where it was (BUG-210). What the earlier
+                # run had is in this folder from now on: this one can stop before it plans anything.
+                saved_parts = PlanParts(lambda data: self._save_local_json(job_id, PLAN_PARTS_NAME, data, compact=True),
+                                        self._earlier_file(request, PLAN_PARTS_NAME))
                 transcript_upload = UploadResult(
                     s3_url=transcript_url, bucket="local", key=transcript_url,
                     file_size_bytes=0, content_type="application/json",
@@ -592,9 +597,6 @@ class AIClippingPipeline:
             # Reactions heard in the sound (docs/CLIP_PICKING_PLAN.md Phase 3): on this computer, before picking.
             self._sound_report = (await self._listen(job_id, request, download_result.video_path, video_duration, jev_enabled)
                                   if getattr(self.settings, 'listen_for_reactions', True) else None)
-            # Each finished part's picks, so a job that stops here goes on where it was (BUG-210).
-            saved_parts = PlanParts(lambda data: self._save_local_json(job_id, PLAN_PARTS_NAME, data, compact=True),
-                                    self._earlier_file(request, PLAN_PARTS_NAME)) if self.local_mode else None
             planning_args = dict(
                 saved_parts=saved_parts,
                 transcript_result=transcription_result,

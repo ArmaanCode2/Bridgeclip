@@ -479,6 +479,17 @@ async def _send_with_rate_limit_retry(client: httpx.AsyncClient, payload: dict[s
     raise AiClientError("AI provider rate limit reached", retryable=True, reason="rate_limit")
 
 
+def _out_of_credit(content: bytes) -> bool:
+    """OpenAI and services like it say 429 for an account without credit too; only the error's code tells (BUG-205)."""
+    try:
+        error = json.loads(content).get("error")
+    except (ValueError, UnicodeError, RecursionError, AttributeError):
+        return False
+    named = {error.get("code"), error.get("type")} if isinstance(error, dict) and all(
+        isinstance(error.get(key), (str, int, type(None))) for key in ("code", "type")) else set()
+    return bool(named & {"insufficient_quota", "billing_hard_limit_reached", "billing_not_active"})
+
+
 def _provider_detail(content: bytes) -> str:
     try:
         body = json.loads(content)
@@ -608,6 +619,8 @@ async def _send_chat_completion(client: httpx.AsyncClient, payload: dict[str, An
                 raise AiClientError("AI model was not found", reason="model_not_found", status=status, detail=detail)
             raise AiClientError("AI endpoint was not found", reason="endpoint_not_found", status=status, detail=detail)
         if status == 429:
+            if _out_of_credit(bytes(content)):
+                raise AiClientError("AI provider account is out of credit", reason="quota", status=status, detail=detail)
             if retry_after is None:
                 retry_after = _retry_delay_from_body(bytes(content))
             if _names_a_daily_quota(bytes(content)) or is_daily_limit(detail, retry_after):
