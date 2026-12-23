@@ -3,6 +3,7 @@ import { useSettingDraft } from '../hooks/use-setting-draft'
 import { Check, CircleAlert, CircleCheck, Loader2, Minus, Pencil, PlugZap, Plus, Trash2, X } from 'lucide-react'
 import { useSettingsStore, whenSettingsSaved, type SettingsPatch } from '../store/use-settings-store'
 import type { useApiKeyDrafts } from '../hooks/use-api-key-drafts'
+import { keyDraftState } from '../lib/kept-key-drafts'
 import { getApi } from '../lib/ipc'
 import { cn, errorMessage } from '../lib/utils'
 import { PROVIDER_LINKS } from '../config/brand'
@@ -326,6 +327,12 @@ export function CheckList({ checks }: { checks: ProviderCheck[] }): React.JSX.El
   )
 }
 
+/** Which key a test sent: it changes when that key is saved, replaced or removed, also while the test runs (BUG-250). */
+function keyMark(configured: 'geminiConfigured' | 'openrouterConfigured' | 'transcriptionEndpointConfigured'): string {
+  const settings = useSettingsStore.getState()
+  return [keyDraftState.getState().savedAt, settings[configured], settings.presetKeySaves].join(' ')
+}
+
 /**
  * Tries the saved provider: its model list, a short JSON request with the saved model and, for a
  * custom endpoint, a small image. Saves anything still being typed first.
@@ -374,7 +381,9 @@ function TestConnection({ provider, keys, onModels, preset }: {
         return
       }
       await whenSettingsSaved()
+      const sent = keyMark(provider === 'gemini' ? 'geminiConfigured' : 'openrouterConfigured')
       const outcome = await getApi().settings.testAiProvider(provider, preset?.id)
+      if (keyMark(provider === 'gemini' ? 'geminiConfigured' : 'openrouterConfigured') !== sent) return
       setResult(outcome)
       onModels?.(outcome.models)
     } catch (err) {
@@ -684,7 +693,9 @@ function TestTranscription({ keys }: { keys: Keys }): React.JSX.Element {
         return
       }
       await whenSettingsSaved()
-      setResult(await getApi().settings.testTranscriptionEndpoint())
+      const sent = keyMark(gemini ? 'geminiConfigured' : 'transcriptionEndpointConfigured')
+      const outcome = await getApi().settings.testTranscriptionEndpoint()
+      if (keyMark(gemini ? 'geminiConfigured' : 'transcriptionEndpointConfigured') === sent) setResult(outcome)
     } catch (err) {
       setResult({ ok: false, message: errorMessage(err, 'Could not run the test.'), checks: [], words: [], subject: '' })
     } finally {
