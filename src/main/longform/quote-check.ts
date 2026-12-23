@@ -102,6 +102,14 @@ function closingTagEnd(html: string, name: string, from: number): number {
  */
 const SUP_FOOTNOTE = /^[\s,\-–[\]]*\d[\s\d,\-–[\]]{0,23}$/
 
+/** Whether the text up to a tag ends in a number, with or without a full stop or comma. `run` follows what is in `kept`. */
+function endsInNumber(kept: string[], run: string): boolean {
+  let text = run
+  // Between the number and its footnote there are a few tags at most, such as the link around it.
+  for (let back = 1; !text && back <= 6 && back <= kept.length; back++) text = kept[kept.length - back]
+  return /\d[.,]?$/.test(text.slice(-2))
+}
+
 function stripMarkup(html: string): string {
   const kept: string[] = []
   // Where the text of an open <sup> starts in `kept`, or -1; and whether it holds a link.
@@ -149,7 +157,7 @@ function stripMarkup(html: string): string {
         gap = ''
       }
     }
-    if (tagName === 'sup' && !closing && /\d/.test(html[at - 1] ?? '') && /\d/.test(html[end] ?? '')) gap = '^'
+    if (tagName === 'sup' && !closing && /\d/.test(html[end] ?? '') && endsInNumber(kept, html.slice(textFrom, at))) gap = '^'
     if (tagName === 'a' && !closing && supFrom >= 0) supLink = true
     if (tagName === 'sup' && closing && supFrom >= 0 && supLink && SUP_FOOTNOTE.test(kept.slice(supFrom).join('') + html.slice(textFrom, at))) {
       kept.length = supFrom
@@ -177,7 +185,7 @@ export function htmlToText(html: string): string {
 /** Lowercase, NFKC, curly quotes and dashes made plain, spacing around hyphens and runs of spaces collapsed. */
 export function normalizeForMatch(text: string): string {
   // A superscript after a number is not part of it: "2019³" is a footnote and "10⁶" a power, never 20193 or 106.
-  return text.replace(/(\d)(?=[⁰¹²³⁴-⁹])/g, '$1^').normalize('NFKC').toLowerCase()
+  return text.replace(/(\d[.,]?)(?=[⁰¹²³⁴-⁹])/g, '$1^').normalize('NFKC').toLowerCase()
     .replace(/[\u00ad\u200b-\u200d\u2060\ufeff]/g, '')
     .replace(/[‘’‚‛′`´]/g, "'")
     .replace(/[“”„‟″«»]/g, '"')

@@ -223,6 +223,11 @@ test('a footnote number after a number doesn’t hide a quote, and a power stays
   const found = (html, quote) => check.findQuote(check.normalizeForMatch(check.htmlToText(html)), quote).found
   assert.equal(found('<p>It ended in 2019<sup>3</sup>. Peace came.</p>', 'It ended in 2019'), true)
   assert.equal(found('<p>It ended in 2019³ at last.</p>', 'It ended in 2019'), true)
+  // A link around the footnote, or a full stop before it.
+  assert.equal(found('<p>It ended in 2019<a href="#n3"><sup>3</sup></a> at last.</p>', 'It ended in 2019'), true)
+  assert.equal(found('<p>It ended in 2019.<sup>3</sup> Peace came.</p>', 'It ended in 2019'), true)
+  assert.equal(found('<p>It ended in 2019.³ Peace came.</p>', 'It ended in 2019'), true)
+  assert.equal(found('<p>It fell to <b>1.5</b><sup>3</sup> points.</p>', 'It fell to 1'), false, 'still another number')
   assert.equal(found('<p>It ended in 2019<sup>3</sup> at last.</p>', 'ended in 20193 at last'), true, 'copied with its footnote')
   assert.equal(found('<p>It ended in 2019<sup><a href="#n3">3</a></sup> at last.</p>', 'ended in 2019 at last'), true)
   assert.equal(found('<p>About 10<sup>6</sup> people live there.</p>', 'About 10'), false)
