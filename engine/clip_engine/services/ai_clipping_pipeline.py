@@ -239,6 +239,8 @@ def render_count(made: int, total: int, failed: int = 0, rejected: int = 0) -> s
 
 # Free space the output drive must have before anything is paid for: about ten one-minute clips.
 MIN_OUTPUT_FREE_BYTES = 300 * 1024 * 1024
+# The editor's preview: about 3 Mbps (capture_framing_source).
+PREVIEW_BYTES_PER_SECOND = 400_000
 # The review checks each cut of a clip and then the whole clip, once or twice, with two questions each time.
 REVIEW_QUESTIONS_PER_CLIP = MAX_CUTS + 4
 MAX_REVIEW_QUESTIONS = 1024
@@ -405,7 +407,9 @@ class AIClippingPipeline:
 
             capture_memory("after_download")
             if self.local_mode:
-                self._check_output_space(work_dir)
+                # Review & edit keeps the video with the clips: a local one is copied there, at the very end.
+                review_source = download_result.video_path if request.workflow == 'review' else None
+                self._check_output_space(work_dir, review_source, getattr(download_result, "source_type", "local") == "local", video_duration)
 
             # A source or range shorter than the shortest clip can't give one. Say so now, with the planner's own
             # test, rather than after paying for transcription (BUG-031). With Jev, length is a preference.
@@ -1933,22 +1937,26 @@ class AIClippingPipeline:
         logger.info(f"Saved {name}.json locally: {path}")
         return path
 
-    def _check_output_space(self, work_dir: str) -> None:
+    def _check_output_space(self, work_dir: str, review_source: Optional[str] = None, local: bool = False, duration: float = 0.0) -> None:
         """Stop before anything is paid for when the output drive has no room for clips (BUG-234).
 
-        Only when it is another drive than the work folder's: on the same one clips are linked, not copied,
-        and the download has just shown there is room.
+        On the work folder's own drive clips are linked, not copied, and a download has just shown there is room.
+        `review_source`: the video Review & edit will keep beside its project. It is copied there when it is the
+        person's own file (`local`) or lies on another drive, and a preview of it is made.
         """
         try:
             output_dir = os.path.abspath(self.settings.local_output_dir)
             os.makedirs(output_dir, exist_ok=True)
-            if os.stat(output_dir).st_dev == os.stat(work_dir).st_dev:
+            same_drive = os.stat(output_dir).st_dev == os.stat(work_dir).st_dev
+            if same_drive and not (review_source and local):
                 return
+            if review_source:
+                needed += os.path.getsize(review_source) + int(max(0.0, duration) * PREVIEW_BYTES_PER_SECOND)
             free = shutil.disk_usage(output_dir).free
         except OSError as error:
             logger.warning("Free space of the output drive could not be read: %s", type(error).__name__)
             return
-        if free < MIN_OUTPUT_FREE_BYTES:
+        if free < needed:
             raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
 
     def _save_clips_locally(
