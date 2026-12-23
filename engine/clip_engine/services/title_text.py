@@ -59,6 +59,8 @@ def _clusters(text: str) -> list[str]:
     clusters: list[str] = []
     for char in text:
         if clusters and (unicodedata.category(char) in ("Mn", "Mc", "Me") or unicodedata.combining(char)
+                         # The joiner makes one letter of the two beside it.
+                         or char == "\u200d" or clusters[-1].endswith("\u200d")
                          # Closing marks never start a line.
                          or char in "，。、！？；：）」』】》…,.!?;:)"):
             clusters[-1] += char

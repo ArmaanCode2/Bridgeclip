@@ -357,7 +357,9 @@ def test_a_long_title_stays_inside_the_frame(tmp_path):
 
 def test_the_joiner_inside_a_word_is_kept_and_between_emoji_it_goes():
     """BUG-224: Sinhala and Nepali words were split where they hold the invisible joiner."""
-    from clip_engine.services.title_text import without_emoji
+    from clip_engine.services.title_text import _clusters, without_emoji
+    # A word too long for a line is never broken at the joiner either.
+    assert _clusters("a\u0DC1\u0DCA\u200D\u0DBBb") == ["a", "\u0DC1\u0DCA\u200D\u0DBB", "b"]
     for word in ("\u0DC1\u0DCA\u200D\u0DBB\u0DD3 \u0DBD\u0D82\u0D9A\u0DCF", "\u0917\u0930\u094D\u200D\u092F\u094B"):
         assert without_emoji(word) == word
     family = "\U0001F468\u200D\U0001F469\u200D\U0001F467"
