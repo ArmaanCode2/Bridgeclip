@@ -128,7 +128,7 @@ const seconds = (value: unknown): number | null => {
   return match ? Number(match[1]) : null
 }
 
-/** A completed interaction's transcript and its timed words, or null when it isn't one. */
+/** A completed interaction's transcript and its timed words, or null when it isn't one. No text at all is a part without speech. */
 function readReply(value: unknown): GeminiReply | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
   const reply = value as { status?: unknown; steps?: unknown }
@@ -154,7 +154,6 @@ function readReply(value: unknown): GeminiReply | null {
       }
     }
   }
-  if (!texts.length) return null
   return { text: texts.map((text) => text.trim()).filter(Boolean).join(' '), words, untimed }
 }
 
@@ -199,7 +198,9 @@ export async function transcribeWithGemini(settings: GeminiTranscriptionSettings
     reply = readReply(JSON.parse(await readResponseText(response, MAX_RESPONSE_BYTES, 'too large')))
   } catch { reply = null }
   if (!reply) throw new Error('Gemini returned a transcript BridgeClip could not read.')
-  return reply.text
+  // Silence, music or only a sound tag such as [music]: an empty part, as for clip jobs (gemini_reply_words in
+  // engine/clip_engine/services/transcription_service.py). One silent part must not fail the whole clip (BUG-314).
+  return /[^\s.,!?…-]/.test(reply.text.replace(/\[[^\]]*\]|\([^)]*\)/g, '')) ? reply.text : ''
 }
 
 export interface GeminiTestDeps {
@@ -264,7 +265,8 @@ export async function testGeminiTranscription(settings: GeminiTranscriptionSetti
   try {
     reply = readReply(JSON.parse(await readResponseText(response, MAX_RESPONSE_BYTES, 'too large')))
   } catch { reply = null }
-  if (!reply) {
+  // The test clip is speech, so no text is not a pass here.
+  if (!reply?.text) {
     const message = 'The reply wasn’t a transcript BridgeClip can read.'
     return result(false, message, [server, keyCheck, { id: 'model', state: 'failed', message }])
   }

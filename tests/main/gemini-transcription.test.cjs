@@ -287,3 +287,23 @@ test('every place that branches on the transcription source knows Gemini', () =>
   }
   assert.match(read('src/main/library-posting.ts'), /settings\.geminiTranscriptionModel/, 'a new model makes a new metadata draft')
 })
+
+test('a silent part of a clip is empty text for titles and captions, not a failure (BUG-314)', async () => {
+  const { dir, cleanup } = tempDir('bridgeclip-gemini-silent-')
+  try {
+    const file = path.join(dir, 'speech.wav')
+    fs.writeFileSync(file, SAMPLE)
+    const heard = (reply) => gemini.transcribeWithGemini(settings(), file, { fetch: fakeFetch(json(reply)) })
+    const text = (value) => ({ status: 'completed', steps: [{ type: 'model_output', content: [{ type: 'text', text: value }] }] })
+    // The same rule as gemini_reply_words in the engine (engine/tests/test_gemini_transcription.py).
+    for (const silent of [{ status: 'completed', steps: [] }, { status: 'completed', steps: [{ type: 'model_output', content: [] }] }, text(''), text(' \n'), text('[music]'), text('(applause) …')]) {
+      assert.equal(await heard(silent), '', JSON.stringify(silent))
+    }
+    assert.equal(await heard(text('[music] Hello there.')), '[music] Hello there.')
+    for (const broken of [{ status: 'failed', steps: [] }, { status: 'completed' }, [], null]) await assert.rejects(heard(broken), /could not read/)
+    // Settings → Test sends speech, so hearing nothing is not a pass there.
+    const checked = await gemini.testGeminiTranscription(settings(), { fetch: fakeFetch(json({ status: 'completed', steps: [] })), sample: SAMPLE })
+    assert.equal(checked.ok, false)
+    assert.match(checked.message, /wasn’t a transcript/)
+  } finally { cleanup() }
+})
