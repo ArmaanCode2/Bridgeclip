@@ -423,7 +423,7 @@ class LimitsTest(GeminiTest):
         log = os.path.join(self.folder, "usage.log")
         svc = service(gemini_usage_log=log, gemini_transcription_rpd=1)
         saved = []
-        svc.chunk_callback = lambda segments, language, until: saved.append((len(segments), until))
+        svc.chunk_callback = lambda segments, language, until, left_out: saved.append((len(segments), until))
         with self.assertRaises(stt.TranscriptionProviderError) as raised:
             asyncio.run(svc.transcribe_audio(silent_wav(self.folder, 5.0)))
         self.assertEqual(raised.exception.reason, "daily_limit")

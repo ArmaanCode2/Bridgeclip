@@ -204,6 +204,17 @@ def test_a_word_across_a_chunk_cut_is_kept_exactly_once(service, monkeypatch, tm
     assert spoken(result) == ["before", "boundary", "after"]
 
 
+def test_the_words_left_to_the_next_part_are_handed_on_with_what_is_saved(service, monkeypatch, tmp_path):
+    """BUG-312: a run that continues here needs them (join_after)."""
+    saved = []
+    service.chunk_callback = lambda segments, language, until, left_out: saved.append(left_out)
+    transcribe(service, monkeypatch, tmp_path, [
+        words_reply(("before", 298.0, 298.5), ("Boundary,", 299.98, 300.10)),
+        words_reply(("boundary", 0.90, 1.04), ("after", 2.5, 3.0)),
+    ], duration=600)
+    assert saved == [[{"word": "boundary", "at": 300.04}]]
+
+
 def test_a_word_said_twice_across_the_cut_stays_twice(service, monkeypatch, tmp_path):
     """Two real repeats a third of a second apart are not one word timed twice."""
     result, _ = transcribe(service, monkeypatch, tmp_path, [

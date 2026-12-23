@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Iterable, Optional
 
 from clip_engine.config import get_settings
 from clip_engine.services.media_process import MEDIA_INPUT_OPTIONS, run_media
@@ -965,7 +965,10 @@ class TranscriptionService:
                 saved = getattr(self, "chunk_callback", None)
                 if saved and index + 1 < chunk_count:
                     try:
-                        saved(list(segments), locked_language or detected_language, timeline_offset_seconds + core_end)
+                        # With the words near the cut that were heard but left to the next chunk: without them a run
+                        # that continues can't tell a word nobody kept from one that is saved already (BUG-312).
+                        left_out = [{"word": word["token"], "at": round(word["mid"] + timeline_offset_seconds, 3)} for word in tail if not word["kept"]]
+                        saved(list(segments), locked_language or detected_language, timeline_offset_seconds + core_end, left_out)
                     except Exception:
                         logger.warning("Could not save the transcript so far", exc_info=True)
         costs.estimated_cost_usd = round(costs.estimated_cost_usd, 8)
@@ -1703,12 +1706,13 @@ def is_partial_transcript(path: Optional[str]) -> bool:
 
 
 def load_partial_transcript(path: str, wanted_range: tuple[Optional[float], Optional[float]],
-                            duration_seconds: float) -> tuple[list[TranscriptSegment], Optional[str], float]:
+                            duration_seconds: float) -> tuple[list[TranscriptSegment], Optional[str], float, list[dict]]:
     """Read the transcript.partial.json a stopped run saved: the words up to where it stopped.
 
     It must be for a video of ``duration_seconds`` and start where this run's range
-    starts. Returns its segments, its language and the source second transcription
-    continues from.
+    starts. Returns its segments, its language, the source second transcription
+    continues from and the words near there that the stopped run heard but left out
+    (none in a file from an older version).
     """
     data = _read_saved_transcript(path, duration_seconds)
     until = data.get("partial_until_seconds")
@@ -1728,43 +1732,41 @@ def load_partial_transcript(path: str, wanted_range: tuple[Optional[float], Opti
     # a segment may still end a little after it. Only segments wholly before this run's range are left out.
     start_ms = round(wanted_start * 1000)
     segments = [segment for segment in _with_lengths([_saved_segment(raw) for raw in data["segments"]]) if segment.end_time_ms > start_ms]
-    return split_long_lines(segments), language, float(until)
+    # Only a help at the cut: an odd entry is skipped, it never stops the run.
+    raw = data.get("left_out")
+    left_out = [{"word": word["word"][:200], "at": float(word["at"])} for word in (raw[:200] if isinstance(raw, list) else [])
+                if isinstance(word, dict) and isinstance(word.get("word"), str) and _nonnegative_number(word.get("at"))]
+    return split_long_lines(segments), language, float(until), left_out
 
 
 def _midpoint(word: "TranscriptWord") -> float:
     return (word.start_time_ms + word.end_time_ms) / 2000
 
 
-def _same_place(word: "TranscriptWord", other: "TranscriptWord") -> bool:
-    """Whether two timed words share most of the shorter one's time. Neighbours can touch by a few hundredths."""
-    shared = min(word.end_time_ms, other.end_time_ms) - max(word.start_time_ms, other.start_time_ms)
-    return shared * 2 > min(word.end_time_ms - word.start_time_ms, other.end_time_ms - other.start_time_ms)
-
-
-def join_after(prefix: list["TranscriptSegment"], continuation: list["TranscriptSegment"], until: float) -> list["TranscriptSegment"]:
+def join_after(prefix: list["TranscriptSegment"], continuation: list["TranscriptSegment"], until: float,
+               left_out: Iterable[dict] = ()) -> list["TranscriptSegment"]:
     """A saved partial transcript followed by the rest, with every word once.
 
     The continuation's audio starts a little before ``until`` (transcribe() pads its window), so its
     words with a midpoint before ``until`` are already in the prefix and are dropped. The two requests time
-    the words at the cut on their own, so near it the saved words are looked at too, as between two chunks
-    of one run (BUG-043, BUG-312): a word that is saved already is dropped, and one that both requests gave
-    to the other side is kept.
+    the words at the cut on their own, so near it each word is paired with the stopped run's copy, as between
+    two chunks of one run (BUG-043, BUG-312): one that is saved already is dropped, and one that the stopped
+    run heard and left out (``left_out``) is kept, on whichever side of the cut it is now.
     """
     joined = list(prefix)
-    near = [word for segment in prefix for word in segment.words if abs(_midpoint(word) - until) <= CUT_WINDOW_SECONDS]
-    saved = [{"token": _word_token(word.word), "mid": _midpoint(word)} for word in near]
+    tail = [{"token": _word_token(word.word), "mid": _midpoint(word), "kept": True}
+            for segment in prefix for word in segment.words if abs(_midpoint(word) - until) <= CUT_WINDOW_SECONDS]
+    tail += [{"token": _word_token(word["word"]), "mid": word["at"], "kept": False} for word in left_out]
     matched: set[int] = set()
 
     def belongs(word: "TranscriptWord") -> bool:
         midpoint = _midpoint(word)
         if abs(midpoint - until) <= CUT_WINDOW_SECONDS:
-            twin = _boundary_twin(saved, word.word, midpoint, matched)
+            twin = _boundary_twin(tail, word.word, midpoint, matched)
             if twin is not None:
                 matched.add(twin)
-                return False
-        # Just before the cut and not saved: the first run timed it after the cut and left it to this one. With a saved
-        # word in the same place it is that word, written another way.
-        return midpoint >= until or (until - midpoint <= SAME_WORD_SECONDS and not any(_same_place(word, other) for other in near))
+                return not tail[twin]["kept"]
+        return midpoint >= until
 
     for segment in continuation:
         words = [word for word in segment.words if belongs(word)]

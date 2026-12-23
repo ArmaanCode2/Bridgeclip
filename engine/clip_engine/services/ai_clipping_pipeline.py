@@ -22,7 +22,7 @@ import time
 import uuid
 from dataclasses import asdict, dataclass, replace
 from enum import Enum
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 from clip_engine.config import CaptionStyle, LayoutStyle, get_settings, is_longform, resolve_clip_duration_bounds
 from clip_engine.services.video_speed import validate_video_speed
@@ -461,20 +461,20 @@ class AIClippingPipeline:
                 else:
                     # A run that stopped part-way through transcription saved the words up to there:
                     # only the rest is transcribed (BUG-029).
-                    prefix, prefix_language, start_at = [], None, transcript_range[0]
+                    prefix, prefix_language, start_at, left_out = [], None, transcript_range[0], []
                     resumed = bool(request.resume_transcript_path)
                     if resumed:
-                        prefix, prefix_language, start_at = await asyncio.to_thread(
+                        prefix, prefix_language, start_at, left_out = await asyncio.to_thread(
                             load_partial_transcript, request.resume_transcript_path, transcript_range, video_duration)
 
                     def joined(segments):
                         # The continuation's audio starts a little before the stop: words already saved are dropped.
-                        return join_after(prefix, segments, start_at) if resumed else segments
+                        return join_after(prefix, segments, start_at, left_out) if resumed else segments
 
                     if self.local_mode:
                         # After each chunk, what is transcribed so far, so a run that stops can continue from it.
-                        self.transcription_service.chunk_callback = lambda segments, language, until: self._save_partial_transcript(
-                            job_id, joined(segments), prefix_language or language, transcript_range, until, video_duration)
+                        self.transcription_service.chunk_callback = lambda segments, language, until, near_cut=(): self._save_partial_transcript(
+                            job_id, joined(segments), prefix_language or language, transcript_range, until, video_duration, near_cut)
                     end_at = video_duration if transcript_range[1] is None else transcript_range[1]
                     if prefix and end_at - start_at <= 0.5:
                         transcription_result = TranscriptionResult(
@@ -1895,7 +1895,7 @@ class AIClippingPipeline:
         return output_dir
 
     def _save_partial_transcript(self, job_id: str, segments: list, language: Optional[str],
-                                 transcript_range: tuple, until: float, duration: float) -> None:
+                                 transcript_range: tuple, until: float, duration: float, left_out: Iterable[dict] = ()) -> None:
         """The words transcribed so far, so a run that stops can continue after them (BUG-029)."""
         self._save_local_json(job_id, "transcript.partial", {
             "segments": [asdict(segment) for segment in segments],
@@ -1905,6 +1905,7 @@ class AIClippingPipeline:
             "captions_available": bool(segments),
             "source_range": [transcript_range[0], until],
             "partial_until_seconds": until,
+            "left_out": list(left_out),
             "source_duration_seconds": duration,
         }, compact=True)
 

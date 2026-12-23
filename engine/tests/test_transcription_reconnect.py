@@ -131,7 +131,7 @@ def test_connect_failures_are_marked_as_dropped_connections(tmp_path):
 
 def test_each_finished_chunk_but_the_last_is_handed_on_with_where_it_ends(service, monkeypatch, tmp_path):
     saved = []
-    service.chunk_callback = lambda segments, language, until: saved.append((len(segments), until))
+    service.chunk_callback = lambda segments, language, until, left_out: saved.append((len(segments), until))
     responses = [reply("One.", 10, 11), reply("Two.", 10, 11), reply("Three.", 10, 11)]
     path = tmp_path / "source.wav"
     path.write_bytes(b"audio")
@@ -158,9 +158,9 @@ def write_partial(path, until, rows, start=None, duration=900.0):
 def test_a_partial_transcript_gives_its_words_and_where_to_continue(tmp_path):
     path = write_partial(tmp_path / stt.PARTIAL_TRANSCRIPT_NAME, 600.0, [segment(1000, "One."), segment(400_000, "Two.")])
     assert stt.is_partial_transcript(path)
-    rows, language, until = stt.load_partial_transcript(path, (None, None), 900.0)
+    rows, language, until, left_out = stt.load_partial_transcript(path, (None, None), 900.0)
     assert [r.text for r in rows] == ["One.", "Two."]
-    assert (language, until) == ("en", 600.0)
+    assert (language, until, left_out) == ("en", 600.0, [])
     # Another video length, or a range ending before where it stopped, is refused.
     for wanted, duration in [((None, None), 1200.0), ((None, 500.0), 900.0)]:
         with pytest.raises(stt.SavedTranscriptError):
@@ -177,10 +177,10 @@ def test_a_segment_crossing_the_stop_point_is_kept_and_a_partial_may_start_earli
     crossing = TranscriptSegment(290_000, 300_200, "Long sentence", words=[TranscriptWord("Long", 290_000, 291_000),
                                                                           TranscriptWord("sentence", 299_000, 300_200)])
     path = write_partial(tmp_path / stt.PARTIAL_TRANSCRIPT_NAME, 300.0, [segment(1000, "Early."), crossing])
-    rows, _, _ = stt.load_partial_transcript(path, (None, None), 900.0)
+    rows, _, _, _ = stt.load_partial_transcript(path, (None, None), 900.0)
     assert [r.text for r in rows] == ["Early.", "Long sentence"]
     # Saved by a full-source run, continued for a range starting at 60 s: what comes before it is left out.
-    rows, _, until = stt.load_partial_transcript(path, (60.0, None), 900.0)
+    rows, _, until, _ = stt.load_partial_transcript(path, (60.0, None), 900.0)
     assert [r.text for r in rows] == ["Long sentence"] and until == 300.0
 
 
@@ -200,8 +200,8 @@ def _line(*words):
     return TranscriptSegment(timed[0].start_time_ms, timed[-1].end_time_ms, " ".join(w.word for w in timed), words=timed)
 
 
-def _joined_words(saved, continued):
-    return [w.word for s in stt.join_after([saved], [continued], 300.0) for w in s.words]
+def _joined_words(saved, continued, left_out=()):
+    return [w.word for s in stt.join_after([saved], [continued], 300.0, left_out) for w in s.words]
 
 
 def test_a_word_at_the_stop_that_both_runs_time_a_little_differently_stays_once():
@@ -212,10 +212,13 @@ def test_a_word_at_the_stop_that_both_runs_time_a_little_differently_stays_once(
                          _line(("the", 299_320, 299_620), ("Stock,", 299_900, 300_200), after)) == ["the", "stock", "market"]
     # The first run heard it just after the stop and left it to the next one, which hears it just before.
     assert _joined_words(_line(("the", 299_300, 299_600)),
-                         _line(("the", 299_320, 299_620), ("stock", 299_800, 300_100), after)) == ["the", "stock", "market"]
-    # Its neighbour may touch it by a few hundredths of a second.
-    assert _joined_words(_line(("the", 299_500, 299_850)),
-                         _line(("the", 299_480, 299_830), ("stock", 299_800, 300_100), after)) == ["the", "stock", "market"]
+                         _line(("the", 299_320, 299_620), ("stock", 299_800, 300_100), after),
+                         [{"word": "stock", "at": 300.05}]) == ["the", "stock", "market"]
+    # Heard and left out, and on the same side now: once.
+    assert _joined_words(_line(("the", 299_300, 299_600)),
+                         _line(("stock", 299_900, 300_200), after), [{"word": "stock", "at": 300.02}]) == ["the", "stock", "market"]
+    # A saved word that the second run times a little further away is not taken for one that was left out.
+    assert _joined_words(_line(("stock", 299_400, 299_700)), _line(("stock", 299_670, 299_970), after)) == ["stock", "market"]
 
 
 def test_a_word_written_another_way_and_a_real_repeat_are_told_apart_at_the_stop():
@@ -224,6 +227,15 @@ def test_a_word_written_another_way_and_a_real_repeat_are_told_apart_at_the_stop
     # "no no": each saved word answers for one word only.
     assert _joined_words(_line(("no", 299_800, 299_980)),
                          _line(("no", 299_810, 299_990), ("no", 300_020, 300_200), after)) == ["no", "no", "dollars"]
+
+
+def test_a_stopped_run_saves_the_words_it_left_to_the_next_part(tmp_path):
+    """BUG-312: without them, Continue can't tell a word nobody kept from one that is there already."""
+    path = write_partial(tmp_path / stt.PARTIAL_TRANSCRIPT_NAME, 300.0, [segment(1000, "One.")])
+    data = json.loads((tmp_path / stt.PARTIAL_TRANSCRIPT_NAME).read_text(encoding="utf-8"))
+    data["left_out"] = [{"word": "stock", "at": 300.05}, {"word": 3, "at": 1}, {"word": "x", "at": -1}, "odd"]
+    (tmp_path / stt.PARTIAL_TRANSCRIPT_NAME).write_text(json.dumps(data), encoding="utf-8")
+    assert stt.load_partial_transcript(path, (None, None), 900.0)[3] == [{"word": "stock", "at": 300.05}]
 
 
 @pytest.fixture
