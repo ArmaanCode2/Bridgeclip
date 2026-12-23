@@ -242,6 +242,13 @@ test('clip list explains when smart framing intentionally keeps the whole frame'
   assert.ok(output)
   assert.match(framingProblem(output, true), /whole frame for clip 1/)
   assert.equal(framingProblem(output, false), null)
+  // Smart framing that failed isn't told as a choice (BUG-313).
+  const failed = parseJobOutput({ clips: [clip(0), clip(1)], metrics: { clip_layouts: [
+    { clip_index: 0, framing_status: 'whole_frame_auto' }, { clip_index: 1, framing_status: 'analysis_failed' }
+  ] } })
+  assert.match(framingProblem(failed, true), /^Smart framing couldn’t analyze the picture for clip 2, .* kept the whole frame for clip 1\./)
+  const missing = parseJobOutput({ clips: [clip(0)], metrics: { smart_framing_available: false, clip_layouts: [{ clip_index: 0, framing_status: 'analysis_failed' }] } })
+  assert.match(framingProblem(missing, true), /^Smart framing was unavailable[^.]*\.[^.]*\.$/, 'one reason, once')
   const classic = parseJobOutput({ clips: [clip(0)], metrics: {
     smart_framing_available: false, requested_settings: { aspect_ratio: '9:16', layout_style: 'fit' }
   } })

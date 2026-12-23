@@ -669,21 +669,26 @@ export function framingProblem(output: JobOutput, vertical: boolean): string | n
     notices.push(`${fallbacks} of ${output.clips.length} clips couldn't render with smart framing and used the classic whole-frame layout instead.`)
   }
   const clipIndices = new Set(output.clips.map((clip) => clip.clip_index))
-  const wholeFrame = new Set<number>()
   const layouts = output.metrics?.clip_layouts
-  if (Array.isArray(layouts)) {
-    for (const layout of layouts) {
-      if (layout && typeof layout === 'object' && layout.framing_status === 'whole_frame_auto' &&
-        Number.isSafeInteger(layout.clip_index) && clipIndices.has(layout.clip_index)) {
-        wholeFrame.add(layout.clip_index)
-      }
+  /** "clip 2" or "clips 1, 3 and 4 more": the clips with this framing status, or null. */
+  const clipsWith = (status: string): string | null => {
+    const found = new Set<number>()
+    for (const layout of Array.isArray(layouts) ? layouts : []) {
+      if (layout && typeof layout === 'object' && layout.framing_status === status &&
+        Number.isSafeInteger(layout.clip_index) && clipIndices.has(layout.clip_index)) found.add(layout.clip_index)
     }
-  }
-  if (wholeFrame.size > 0) {
-    const sorted = [...wholeFrame].sort((a, b) => a - b)
+    if (found.size === 0) return null
+    const sorted = [...found].sort((a, b) => a - b)
     const shown = sorted.slice(0, 5).map((index) => index + 1).join(', ')
-    const more = sorted.length > 5 ? ` and ${sorted.length - 5} more` : ''
-    notices.push(`Smart framing kept the whole frame for clip${sorted.length === 1 ? '' : 's'} ${shown}${more}. Review the framing if you expected a closer crop.`)
+    return `clip${sorted.length === 1 ? '' : 's'} ${shown}${sorted.length > 5 ? ` and ${sorted.length - 5} more` : ''}`
+  }
+  const failed = clipsWith('analysis_failed')
+  if (failed) {
+    notices.push(`Smart framing couldn’t analyze the picture for ${failed}, so the whole frame is shown there. Run the video again, or set the framing yourself with Review & edit.`)
+  }
+  const wholeFrame = clipsWith('whole_frame_auto')
+  if (wholeFrame) {
+    notices.push(`Smart framing kept the whole frame for ${wholeFrame}. Review the framing if you expected a closer crop.`)
   }
   return notices.join(' ') || null
 }

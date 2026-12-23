@@ -1,6 +1,7 @@
 """Review-first projects: suggestions and Jev advice, then exact human-directed exports."""
 import asyncio
 import json
+import logging
 import math
 import os
 import re
@@ -22,6 +23,8 @@ from clip_engine.services.rendering_service import RenderRequest, RenderingServi
 from clip_engine.services.transcription_service import TranscriptSegment, TranscriptWord
 from clip_engine.services.media_process import MEDIA_INPUT_OPTIONS, PROBE_TIMEOUT_SECONDS, display_dimensions, run_media, validate_video_dimensions
 
+
+logger = logging.getLogger(__name__)
 
 # Fixed failure codes; the only failure detail that crosses the bridge.
 # A corrected caption line may be as long as the line itself (BUG-278); the app has the same limit.
@@ -257,7 +260,9 @@ async def prepare_project(request, segments, transcript, download, renderer, rev
             else:
                 loop.call_soon_threadsafe(layout_progress, detail, percent)
         plan = framed_until_ms = None
-        scenes = [{'at_ms': 0, 'layout': 'fit' if request.layout_style == 'fit' else 'fill', 'crops': [default_crop(w, h, aspect)]}]
+        framing_failed = False
+        centred = [{'at_ms': 0, 'layout': 'fit' if request.layout_style == 'fit' else 'fill', 'crops': [default_crop(w, h, aspect)]}]
+        scenes = centred
         # Suggested shot layouts stay editable; no pacing cuts or captions are baked.
         if request.aspect_ratio == '9:16' and request.layout_style != 'fit':
             try:
@@ -284,8 +289,10 @@ async def prepare_project(request, segments, transcript, download, renderer, rev
                     scenes = [{'at_ms': 0, 'layout': 'fill', 'crops': [default_crop(w, h, aspect)]}]
             except asyncio.CancelledError:
                 raise
-            except Exception:
-                pass  # Centered framing is editable if detection isn't available.
+            except Exception as error:
+                # The middle of the picture is a start the person can edit, but not a framing anything chose (BUG-313).
+                logger.warning('Framing analysis failed for candidate %s: %s', i + 1, type(error).__name__, exc_info=True)
+                scenes, framed_until_ms, framing_failed = centred, None, True
         c = {'id': f'candidate-{i + 1}', 'title': utf16_prefix(segment.summary or f'Clip {i + 1}', 200),
             'ranges': [[a, b]], 'scenes': scenes, 'score': max(0, min(100, segment.virality_score)),
             'requires_visual_context': bool((getattr(segment, 'moment', None) or {}).get('requires_visual_context')),
@@ -294,6 +301,8 @@ async def prepare_project(request, segments, transcript, download, renderer, rev
             'status': 'refining', 'caption_edits': [], 'caption_suppression_ranges': []}
         if framed_until_ms is not None:
             c['framed_until_ms'] = framed_until_ms
+        if framing_failed:
+            c['framing_failed'] = True
         if plan is not None and getattr(plan, 'camera_scan', None):
             c['camera_scan'] = plan.camera_scan
             c['dismissed_camera_markers'] = []

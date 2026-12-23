@@ -164,6 +164,7 @@ export async function saveEditor(path: unknown, revision: unknown, edits: unknow
       const edit = clean.find((e) => e.id === c.id)
       if (!edit) throw new Error('Candidate is missing')
       const next = { ...c, ...edit }
+      if (JSON.stringify(edit.scenes) !== JSON.stringify(c.scenes)) delete next.framing_failed
       if (edit.status === 'baked') {
         // Unchanged since its render, or restored to the exact render "Refine again" left.
         const unchanged = c.status === 'baked' ? renderEditKey(edit) === renderEditKey(c) : !!c.baked_hash && c.exports.length > 0 && bakedHash(edit) === c.baked_hash

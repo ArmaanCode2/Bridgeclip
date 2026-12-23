@@ -996,3 +996,20 @@ test('the editor log hides a key after "Bearer", on the next line and in a line 
     assert.match(line, /Last words/)
   } finally { f.cleanup() }
 })
+
+test('a framing that could not be analyzed stays marked until it is set by hand (BUG-313)', async () => {
+  const f = setup()
+  try {
+    const file = path.join(f.run, 'editor-project.json')
+    const project = JSON.parse(fs.readFileSync(file))
+    for (const c of project.candidates) c.framing_failed = true
+    fs.writeFileSync(file, JSON.stringify(project))
+    let { project: open } = await f.main.openEditor(f.run)
+    open.candidates[0].title = 'Another title'
+    ;({ project: open } = await f.main.saveEditor(f.run, open.revision, open.candidates))
+    assert.deepEqual(open.candidates.map((c) => c.framing_failed), [true, true], 'other edits keep the note')
+    open.candidates[0].scenes = [{ at_ms: 0, layout: 'fit', crops: open.candidates[0].scenes[0].crops.slice(0, 1) }]
+    ;({ project: open } = await f.main.saveEditor(f.run, open.revision, open.candidates))
+    assert.deepEqual(open.candidates.map((c) => c.framing_failed), [undefined, true])
+  } finally { f.cleanup() }
+})

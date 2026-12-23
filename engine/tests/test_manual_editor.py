@@ -770,3 +770,32 @@ def test_a_worker_never_saves_over_a_project_that_changed_meanwhile(monkeypatch,
     assert saved['title'] == 'edited since' and saved['candidates'][0].get('review') is None
     assert (tmp_path / 'job_output.json').read_text() == library
     assert not list(tmp_path.glob('clip_*.mp4')) and not list(tmp_path.glob('.editor-*'))
+
+
+@pytest.mark.parametrize('broken', ['raises', 'nothing', 'halfway'])
+def test_a_failed_framing_analysis_starts_from_the_middle_and_says_so(tmp_path, caplog, broken):
+    """BUG-313: it looked like a framing BridgeClip had chosen, and nothing was logged."""
+    from clip_engine.services.layout_analyzer import LayoutType, ShotLayout
+    gate, _ = reviewer(lambda state, q: False)
+    source = tmp_path / 'original.mov'
+    source.write_bytes(b'source')
+    out = tmp_path / 'run'; out.mkdir()
+    async def preview(src, dest, **kwargs): Path(dest).write_bytes(b'preview')
+    async def analyze(*args, **kwargs):
+        if broken == 'raises':
+            raise RuntimeError('decoder gone')
+        good = ShotLayout(0, 2000, LayoutType.SCREEN)
+        return None if broken == 'nothing' else SimpleNamespace(shots=[good, None], camera_scan=None)
+    renderer = SimpleNamespace(_get_video_dimensions=AsyncMock(return_value=(1920, 1080)),
+        capture_framing_source=AsyncMock(side_effect=preview), layout_analyzer=SimpleNamespace(analyze=analyze))
+    request = SimpleNamespace(aspect_ratio='9:16', layout_style='auto', include_captions=True, caption_preset='pop', video_speed=1)
+    project = asyncio.run(prepare_project(request, [ClipPlanSegment(0, 5000, .9, summary='First')], transcript(),
+        SimpleNamespace(video_path=str(source), metadata=SimpleNamespace(title='Original', duration_seconds=12)),
+        renderer, gate, str(out), lambda *_: None))
+    c = project['candidates'][0]
+    assert c['framing_failed'] is True and 'framed_until_ms' not in c
+    assert [(s['at_ms'], s['layout'], len(s['crops'])) for s in c['scenes']] == [(0, 'fill', 1)]
+    x, _, width, _ = c['scenes'][0]['crops'][0]
+    assert abs(x + width / 2 - .5) < .001
+    assert 'Framing analysis failed' in caplog.text
+    validate_candidate(c, 12000)

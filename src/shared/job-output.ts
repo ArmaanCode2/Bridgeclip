@@ -177,7 +177,7 @@ function safeMetrics(value: unknown): Record<string, unknown> | null {
       const safe: Record<string, unknown> = { clip_index: entry.clip_index }
       const layout = boundedText(entry.layout_type, 64)
       if (layout !== null) safe.layout_type = layout
-      if (['smart', 'classic', 'whole_frame_auto', 'fallback'].includes(entry.framing_status as string)) {
+      if (['smart', 'classic', 'whole_frame_auto', 'analysis_failed', 'fallback'].includes(entry.framing_status as string)) {
         safe.framing_status = entry.framing_status
       }
       if (nonNegative(entry.pacing_removed_ms)) safe.pacing_removed_ms = entry.pacing_removed_ms

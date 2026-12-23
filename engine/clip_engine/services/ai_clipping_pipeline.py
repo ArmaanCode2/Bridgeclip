@@ -1026,6 +1026,8 @@ class AIClippingPipeline:
                         framing_status = "fallback"
                     elif request.aspect_ratio == "16:9" or request.layout_style == LayoutStyle.FIT:
                         framing_status = "classic"
+                    elif getattr(render_result, "framing_failed", False):
+                        framing_status = "analysis_failed"
                     elif render_result.layout_type == "fit":
                         framing_status = "whole_frame_auto"
                     else:

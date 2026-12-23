@@ -185,6 +185,8 @@ class RenderResult:
     # Which fallback produced the file: None (as planned), "letterbox" (smart
     # framing dropped, pacing kept) or "letterbox_natural" (both dropped).
     render_fallback: Optional[str] = None
+    # Smart framing was asked for but the shots could not be analyzed, so the clip shows the whole frame (BUG-313).
+    framing_failed: bool = False
     # Chapters as (output ms, title) on the edited timeline.
     chapters: list[tuple[int, str]] = field(default_factory=list)
     # SRT sidecar for longform clips, next to the clip.
@@ -452,6 +454,7 @@ class RenderingService:
         elif not is_landscape:
             plan = await self._plan_layout(request, source_w, source_h, window_start_ms, window_ms)
         analyzed = plan is not None
+        framing_failed = not analyzed and not is_landscape and request.layout_style != LayoutStyle.FIT
         # Pacing needs to know what's on screen even when the framing doesn't
         # use it (Classic style, 16:9 output): a silent screen demo isn't dead air.
         pacing_plan = plan
@@ -600,6 +603,7 @@ class RenderingService:
             # Vision calls made for the plan are paid for even if a fallback rendered.
             layout_cost_usd=vision_cost,
             render_fallback=render_fallback,
+            framing_failed=framing_failed,
             chapters=chapters,
             subtitle_path=subtitle_path,
             output_width=target_width,

@@ -65,8 +65,37 @@ def test_failed_smart_render_falls_back_to_letterbox(monkeypatch, tmp_path):
     assert result.layout_type == "fit"
 
 
-@pytest.mark.parametrize("debug_capture", [False, True])
-def test_one_failed_clip_does_not_fail_the_job(monkeypatch, tmp_path, debug_capture):
+@pytest.mark.parametrize("style, failed", [("auto", True), ("fit", False)])
+def test_a_clip_whose_framing_could_not_be_analyzed_is_marked(monkeypatch, tmp_path, style, failed):
+    """BUG-313: the whole frame then looked like smart framing's own choice."""
+    monkeypatch.setattr(RenderingService, "_verify_ffmpeg", lambda self: None)
+    service = RenderingService()
+
+    async def dims(_path):
+        return 1920, 1080
+
+    async def no_audio(_path):
+        return False
+
+    async def broken(*_args, **_kwargs):
+        raise RuntimeError("decoder gone")
+
+    async def ffmpeg(**kwargs):
+        open(kwargs["output_path"], "wb").write(b"mp4")
+
+    monkeypatch.setattr(service, "_get_video_dimensions", dims)
+    monkeypatch.setattr(service, "_has_audio", no_audio)
+    monkeypatch.setattr(service.layout_analyzer, "analyze", broken)
+    monkeypatch.setattr(service, "_run_ffmpeg_complex", ffmpeg)
+    result = asyncio.run(service.render_clip(RenderRequest(
+        video_path="in.mp4", output_path=str(tmp_path / "clip.mp4"),
+        start_time_ms=0, end_time_ms=10_000, source_width=1920, source_height=1080, layout_style=style,
+    )))
+    assert (result.framing_failed, result.layout_type, result.render_fallback) == (failed, "fit", None)
+
+
+@pytest.mark.parametrize("debug_capture, analysis_failed", [(False, False), (True, False), (False, True)])
+def test_one_failed_clip_does_not_fail_the_job(monkeypatch, tmp_path, debug_capture, analysis_failed):
     monkeypatch.setattr(RenderingService, "_verify_ffmpeg", lambda self: None)
     settings = pipeline_module.get_settings()
     monkeypatch.setattr(settings, "local_mode", True)
@@ -102,7 +131,8 @@ def test_one_failed_clip_does_not_fail_the_job(monkeypatch, tmp_path, debug_capt
                 json.dump({"source": {}, "window": {"requested_start_ms": request.start_time_ms}}, f)
         if request.start_time_ms == 0:
             return RenderResult(output_path=request.output_path, file_size_bytes=3,
-                                duration_ms=28_000, layout_type="talking_head", framing_trace_path=trace_path)
+                                duration_ms=28_000, layout_type="talking_head", framing_trace_path=trace_path,
+                                framing_failed=analysis_failed)
         return RenderResult(output_path=request.output_path, file_size_bytes=3, duration_ms=27_000,
                             layout_type="fit", render_fallback="letterbox", framing_trace_path=trace_path)
 
@@ -152,7 +182,7 @@ def test_one_failed_clip_does_not_fail_the_job(monkeypatch, tmp_path, debug_capt
     assert [c.render_fallback for c in clips] == [None, "letterbox"]
     assert completed_outputs[0]["clips"][1]["render_fallback"] == "letterbox"
     assert result.output.metrics["requested_settings"]["layout_style"] == "auto"
-    assert [c["framing_status"] for c in layouts] == ["smart", "fallback"]
+    assert [c["framing_status"] for c in layouts] == ["analysis_failed" if analysis_failed else "smart", "fallback"]
     json.dumps(result.output.metrics)  # metrics stay JSON-serializable
 
 

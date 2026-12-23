@@ -39,6 +39,8 @@ export interface EditorCandidate extends CandidateEdit {
   camera_scan?: CameraScan
   /** Engine-owned: the clip had more shots than sections fit. From here on it keeps the last framing. */
   framed_until_ms?: number
+  /** Engine-owned: the shots could not be analyzed, so the framing is only the middle of the picture. Goes once it is set by hand. */
+  framing_failed?: true
   requires_visual_context?: boolean; score: number; reason: string; review: EditorReview | null; exports: number[]
   /** Main-owned: SHA-256 of the last baked render identity, so undoing "Refine again" can restore Baked. */
   baked_hash?: string
@@ -242,7 +244,7 @@ export function parseEditorProject(value: unknown): EditorProject {
     // Kept through saves: parsing rewrites the project, so a field left out here would be lost.
     const chat = parseClipChat(c.chat)
     return { ...edit, ...(camera_scan ? { camera_scan } : {}), ...(baked_hash ? { baked_hash } : {}), ...(chat ? { chat } : {}),
-      ...(typeof c.framed_until_ms === 'number' && c.framed_until_ms >= 0 && c.framed_until_ms <= duration ? { framed_until_ms: c.framed_until_ms } : {}), requires_visual_context: c.requires_visual_context === true, score: num(c.score, 0, 100), reason: clampText(c.reason, 4000), review,
+      ...(typeof c.framed_until_ms === 'number' && c.framed_until_ms >= 0 && c.framed_until_ms <= duration ? { framed_until_ms: c.framed_until_ms } : {}), ...(c.framing_failed === true ? { framing_failed: true as const } : {}), requires_visual_context: c.requires_visual_context === true, score: num(c.score, 0, 100), reason: clampText(c.reason, 4000), review,
       exports: arr(c.exports, 1000).map((n) => num(n, 0, 999)) }
   })
   if (!candidates.length) fail()
