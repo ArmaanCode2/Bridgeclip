@@ -20,7 +20,7 @@ const bundled = buildSync({
       export { useSettingsStore, useSetupState } from './src/renderer/store/use-settings-store';
       export { useDraftStore } from './src/renderer/store/use-draft-store';
       export { SourcePicker, isValidSourceLink } from './src/renderer/components/SourcePicker';
-      export { failedClipsNotice, framingProblem, rejectedClipsNotice, sourceAnalysisNotice, unsearchedNotice } from './src/renderer/components/ClipList';
+      export { failedClipsNotice, framingProblem, keptPausesNotice, rejectedClipsNotice, sourceAnalysisNotice, unsearchedNotice } from './src/renderer/components/ClipList';
       export { parseJobOutput } from './src/shared/job-output';
       export { twitchVodId, normalizeVideoSource } from './src/shared/video-source';`,
     resolveDir: path.resolve(__dirname, '..'),
@@ -38,7 +38,7 @@ const bundled = buildSync({
 
 const form = { exports: {} }
 new Function('module', 'exports', 'require', bundled)(form, form.exports, require)
-const { FormatStep, JobForm, isValidSourceLink, parseTrimRange, framingProblem, sourceAnalysisNotice, failedClipsNotice, rejectedClipsNotice, unsearchedNotice, parseJobOutput } = form.exports
+const { FormatStep, JobForm, isValidSourceLink, parseTrimRange, framingProblem, sourceAnalysisNotice, failedClipsNotice, keptPausesNotice, rejectedClipsNotice, unsearchedNotice, parseJobOutput } = form.exports
 
 test('setup needs only OpenRouter for clipping', () => {
   const { SetupCard, useSettingsStore } = form.exports
@@ -262,7 +262,11 @@ test('a run says which clips could not be made and which minutes were not search
   assert.match(rejectedClipsNotice(output({ rejected_clip_count: 2 })), /^The review left out 2 more clips/)
   assert.equal(unsearchedNotice(output({ unsearched_parts: [{ start_ms: 4_500_000, end_ms: 11_999_000, reason: 'busy' }] })),
     'Minutes 75 to 200 weren’t searched: the AI service was busy. To look for clips there, make a new job with that part of the video as its range.')
-  for (const notice of [failedClipsNotice, rejectedClipsNotice, unsearchedNotice]) {
+  // BUG-234: made, but not saved. BUG-281: pauses the review had no questions left for.
+  assert.match(failedClipsNotice(output({ planned_clip_count: 3, failed_clips: [{ title: 'First', reason: 'save' }] })), /^1 of 3 clips could not be made: they could not be saved to your output folder\./)
+  assert.match(keptPausesNotice(output({ clips_with_unreviewed_cuts: 1 })), /^1 clip keeps some pauses/)
+  assert.match(keptPausesNotice(output({ clips_with_unreviewed_cuts: 4 })), /^4 clips keep some pauses/)
+  for (const notice of [failedClipsNotice, keptPausesNotice, rejectedClipsNotice, unsearchedNotice]) {
     assert.equal(notice(output({ planned_clip_count: 10, rendered_clip_count: 10, failed_clip_count: 0, rejected_clip_count: 0, failed_clips: [], unsearched_parts: [] })), null)
     assert.equal(notice(output(null)), null)
   }

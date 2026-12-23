@@ -749,3 +749,29 @@ def test_one_unreadable_candidate_among_judged_ones_does_not_take_the_blame():
     asyncio.run(judged.judge('Result', [(3000, 8000)], failed, 'final'))
     message = no_approved_clips_message([failed, quiet])
     assert message.startswith('No clips passed the coherence review.'), message
+
+
+def test_the_review_allowance_grows_with_the_clips_and_says_what_it_left_out():
+    # BUG-281: 256 questions for a whole run ended partway through one with 20 clips.
+    from clip_engine.services.ai_clipping_pipeline import MAX_REVIEW_QUESTIONS, REVIEW_QUESTIONS_PER_CLIP, grow_review_allowance
+    from clip_engine.services.jev_service import JevService
+    from clip_engine.services.model_judge import ModelJudge
+    for service in (JevService('key', max_requests=256, token_budget=1_536_000), ModelJudge(max_requests=256, token_budget=1_536_000)):
+        service.requests = 60
+        grow_review_allowance(service, 3)
+        assert (service.max_requests, service.token_budget) == (256, 1_536_000), 'a small run keeps what it had'
+        grow_review_allowance(service, 20)
+        assert service.max_requests == 60 + 20 * REVIEW_QUESTIONS_PER_CLIP
+        assert service.token_budget == 1_536_000 * service.max_requests // 256
+        grow_review_allowance(service, 500)
+        assert service.max_requests == MAX_REVIEW_QUESTIONS
+
+    r, _ = reviewer()
+    real = r.service.evaluate
+
+    async def evaluate(state, questions):
+        return {'status': 'budget_exhausted', 'questions': questions, 'answers': {}} if 'removal_safe' in questions else await real(state, questions)
+    r.service.evaluate = evaluate
+    audit = report()
+    asyncio.run(r.audit_edit('A result', TimeMap([(0, 2000), (6000, 11000)], 11000), 0, 11000, audit, None))
+    assert audit['cuts_unreviewed'] == 1

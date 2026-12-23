@@ -647,10 +647,13 @@ class CoherenceReviewer:
                     'evidence': state if bounded else {'retained_dialogue': '[Omission exceeds review limit]'}, 'judgment': judgment,
                     'reason': 'approved' if safe else 'split_word' if split_word else 'evidence_limit' if not bounded
                         else 'unapproved_cut' if judgment['status'] == 'success' else self._unapproved_reason(judgment)})
+            if judgment and judgment['status'] == 'budget_exhausted':
+                report['cuts_unreviewed'] = report.get('cuts_unreviewed', 0) + 1
             if not safe:
                 restore.append((a, b))
                 report.setdefault('prevented_cuts', []).append({'interval': [start, end], 'kind': 'coherence'})
         if len(removals) > MAX_CUTS:
+            report['cuts_unreviewed'] = report.get('cuts_unreviewed', 0) + len(removals) - MAX_CUTS
             self.trace(report)['attempts'].append({'stage': 'cut_limit',
                 'keeps': [[window_start + a, window_start + b] for a, b in removals[MAX_CUTS:]],
                 'decision': 'restore', 'reason': 'cut_review_limit', 'evidence': {}, 'judgment': None})

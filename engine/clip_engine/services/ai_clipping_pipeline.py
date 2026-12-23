@@ -32,7 +32,7 @@ from clip_engine.services.plan_parts import PLAN_PARTS_NAME, PlanParts
 from clip_engine.services.source_context import SourceContextService, context_for_prompt, saved_context, transcription_terms
 from clip_engine.services.editorial_evidence import discovery_feedback, overlaps
 from clip_engine.services.model_judge import judge_for, judge_model
-from clip_engine.services.coherence_review import CoherenceReviewer, CoherenceRejected, gemini_review_line, gemini_review_summary, no_approved_clips_message, turned_down_unreachable
+from clip_engine.services.coherence_review import MAX_CUTS, CoherenceReviewer, CoherenceRejected, gemini_review_line, gemini_review_summary, no_approved_clips_message, turned_down_unreachable
 from clip_engine.services.editorial_context import analyze_reactions, empty_report, repair_context_boundaries
 from clip_engine.services.editorial_vision import EditorialVision
 from clip_engine.services.editorial_review import protect_acknowledgments, review_duplicate_candidates, editorial_summary
@@ -234,6 +234,26 @@ def render_count(made: int, total: int, failed: int = 0, rejected: int = 0) -> s
     if rejected:
         text += f", {rejected} left out by the review"
     return text
+
+
+# Free space the output drive must have before anything is paid for: about ten one-minute clips.
+MIN_OUTPUT_FREE_BYTES = 300 * 1024 * 1024
+# The review checks each cut of a clip and then the whole clip, once or twice, with two questions each time.
+REVIEW_QUESTIONS_PER_CLIP = MAX_CUTS + 4
+MAX_REVIEW_QUESTIONS = 1024
+
+
+def grow_review_allowance(service: Any, clips: int) -> None:
+    """Room for the final review of every clip that will be made (BUG-281).
+
+    One allowance for the whole run ran out partway through a larger one, and from then on every cut
+    was put back. It stays bounded, since on OpenRouter each question is a paid request.
+    """
+    before = service.max_requests
+    wanted = min(MAX_REVIEW_QUESTIONS, service.requests + REVIEW_QUESTIONS_PER_CLIP * clips)
+    if before and wanted > before:
+        service.token_budget = service.token_budget * wanted // before
+        service.max_requests = wanted
 
 
 def render_failure_reason(error: BaseException) -> str:
@@ -891,6 +911,7 @@ class AIClippingPipeline:
                 clips_completed=0, total_clips=total_clips, stage_percent=0,
             )
 
+            grow_review_allowance(coherence_service, total_clips)
             render_semaphore = asyncio.Semaphore(self.settings.max_concurrent_renders)
             longform = is_longform(request.aspect_ratio, resolve_clip_duration_bounds(
                 request.duration_ranges, request.min_clip_duration_seconds, request.max_clip_duration_seconds,
@@ -1330,6 +1351,8 @@ class AIClippingPipeline:
                 "rejected_clip_count": rejected_clips,
                 "failed_clips": failed_clips,
                 "unsearched_parts": getattr(clip_plan, "unsearched", []),
+                # Clips with pauses put back only because the review's allowance, or its limit for one clip, was used up.
+                "clips_with_unreviewed_cuts": sum(bool(segment.editorial and segment.editorial.get('cuts_unreviewed')) for _, segment in rendered_clips),
                 "uploaded_clip_count": len(clip_artifacts),
                 "source_video_size_bytes": download_result.file_size_bytes,
                 "rendered_output_bytes": rendered_output_bytes,

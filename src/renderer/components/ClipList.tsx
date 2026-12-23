@@ -331,7 +331,7 @@ function GeneratedClipList({ output, outputDir: runDirectory, leading, onNewClip
   const framingNotice = framingProblem(output, vertical)
   const analysisNotice = sourceAnalysisNotice(output)
   const missing = [unsearchedNotice(output), failedClipsNotice(output)].filter((text): text is string => !!text)
-  const leftOut = rejectedClipsNotice(output)
+  const leftOut = [rejectedClipsNotice(output), keptPausesNotice(output)].filter(Boolean).join(' ')
 
   const renderGrid = (items: ClipArtifact[]): React.JSX.Element => (
         <div
@@ -733,6 +733,13 @@ export function rejectedClipsNotice(output: JobOutput): string | null {
   const count = output.metrics?.rejected_clip_count
   if (typeof count !== 'number' || count <= 0) return null
   return `The review left out ${count} more clip${count === 1 ? '' : 's'} after checking the finished cut.`
+}
+
+/** Clips that kept pauses the review had no questions left for (BUG-281). */
+export function keptPausesNotice(output: JobOutput): string | null {
+  const count = output.metrics?.clips_with_unreviewed_cuts
+  if (typeof count !== 'number' || count <= 0) return null
+  return `${count} clip${count === 1 ? ' keeps' : 's keep'} some pauses that could have been cut: the review checks a limited number of cuts in one job. You can cut them in the clip editor, or make fewer clips at once.`
 }
 
 export function sourceAnalysisNotice(output: JobOutput): string | null {

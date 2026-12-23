@@ -153,7 +153,7 @@ function safeMetrics(value: unknown): Record<string, unknown> | null {
   if (unsearched.length) result.unsearched_parts = unsearched
   const failed = failedClips(value.failed_clips)
   if (failed.length) result.failed_clips = failed
-  for (const field of ['planned_clip_count', 'rendered_clip_count', 'failed_clip_count', 'rejected_clip_count', 'uploaded_clip_count',
+  for (const field of ['planned_clip_count', 'rendered_clip_count', 'failed_clip_count', 'rejected_clip_count', 'uploaded_clip_count', 'clips_with_unreviewed_cuts',
     'source_video_size_bytes', 'rendered_output_bytes', 'peak_rss_mb', 'analysis_duration_seconds']) {
     if (nonNegative(value[field])) result[field] = value[field]
   }
