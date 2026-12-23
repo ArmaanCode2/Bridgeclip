@@ -1480,6 +1480,8 @@ export function createBridgeClipTools(host: ToolHost): AssistantToolSpec[] {
         ]
         return lines.length ? lines : null
       },
+      // A word added while the card is open would go with the old list without being named.
+      fingerprint: (input) => (typeof input.replaceVocabulary === 'string' ? loadSettings().customVocabulary : ''),
       run: async (input) => {
         const current = loadSettings()
         const customVocabulary = vocabularyChange(current.customVocabulary, input)

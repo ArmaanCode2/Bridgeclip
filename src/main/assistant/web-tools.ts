@@ -352,7 +352,7 @@ export function createWebTools(options: WebToolOptions): AssistantToolSpec[] {
       readOnly: true,
       confirm: (input, { knownAddress }) => knownAddress(String(input.url)) ? null : [
         `Open this address: ${String(input.url).replace(/\s+/g, ' ').trim()}`,
-        'It came from a page or from the assistant itself, not from you or a web search. An address can carry text out of BridgeClip, such as a transcript, so check that nothing of yours is in it.'
+        'You didn’t write it in this chat, and BridgeClip didn’t see it in a web search’s results. It may come from a page or from the assistant itself. An address can carry text out of BridgeClip, such as a transcript, so check that nothing of yours is in it.'
       ],
       describe: (input) => {
         try { return `Read ${new URL(String(input.url)).hostname}` } catch { return 'Read a web page' }

@@ -46,9 +46,30 @@ function clip(text: string, max = 280): string {
   return single.length > max ? `${single.slice(0, max - 1)}…` : single
 }
 
-/** Reports every whole web address in a search's result, whichever way the CLI wraps it. */
-function foundBy(content: unknown, events: CliStreamEvent[]): void {
-  const addresses = [...new Set(JSON.stringify(content ?? '').match(/https?:\/\/[^\s"'<>\\]+/g) ?? [])].slice(0, 100)
+/** The `url` fields of a search's results: a list of results as it is, or one written into the text as `Links: [...]`. */
+function resultUrls(value: unknown): string[] {
+  if (typeof value === 'string') {
+    return [...value.matchAll(/^Links: (\[.*\])\s*$/gm)].flatMap(([, list]) => {
+      try { return resultUrls(JSON.parse(list)) } catch { return [] }
+    })
+  }
+  if (Array.isArray(value)) return value.flatMap(resultUrls)
+  const fields = record(value)
+  if (!fields) return []
+  if (typeof fields.url === 'string') return [fields.url]
+  return typeof fields.text === 'string' ? resultUrls(fields.text) : []
+}
+
+/**
+ * Reports the addresses a search found. Claude Code repeats the query in the result, and the model writes the query:
+ * an address in it, or a query that looks like a list of results, came from the model and not from the search (BUG-257).
+ */
+function foundBy(content: unknown, query: string, events: CliStreamEvent[]): void {
+  if (/links\s*:|\[\s*\{/i.test(query)) return
+  const asked = query.toLowerCase()
+  const addresses = [...new Set(resultUrls(content))]
+    .filter((address) => /^https?:\/\/[^\s"'<>\\]+$/i.test(address) && !asked.includes(address.toLowerCase().replace(/^https?:\/\/(?:www\.)?/, '').replace(/\/$/, '')))
+    .slice(0, 100)
   if (addresses.length) events.push({ kind: 'found', addresses })
 }
 
@@ -69,7 +90,8 @@ export function createClaudeStreamParser(): CliStreamParser {
   let finished = false
   /** Web tool uses waiting for their result, by tool use id. */
   const webTools = new Map<string, string>()
-  const searches = new Set<string>()
+  /** The searches among them, with what was asked. */
+  const searches = new Map<string, string>()
   let sawTextThisTurn = false
   const streamedMessages = new Set<string>()
   let currentMessageId: string | null = null
@@ -126,13 +148,14 @@ export function createClaudeStreamParser(): CliStreamParser {
           } else if (block?.type === 'web_search_tool_result' && typeof block.tool_use_id === 'string' && webTools.has(block.tool_use_id)) {
             // A server-side search answers inside the same message.
             events.push({ kind: 'activity', id: `web:${block.tool_use_id}`, title: webTools.get(block.tool_use_id)!, status: 'done', summary: null })
-            foundBy(block.content, events)
+            foundBy(block.content, searches.get(block.tool_use_id) ?? '', events)
+            searches.delete(block.tool_use_id)
             webTools.delete(block.tool_use_id)
           } else if ((block?.type === 'tool_use' || block?.type === 'server_tool_use') && typeof block.id === 'string') {
             const title = claudeWebActivity(block.name, block.input)
             if (title) {
               webTools.set(block.id, title)
-              if (block.name === 'WebSearch' || block.name === 'web_search') searches.add(block.id)
+              if (block.name === 'WebSearch' || block.name === 'web_search') searches.set(block.id, String(record(block.input)?.query ?? ''))
               events.push({ kind: 'activity', id: `web:${block.id}`, title, status: 'running', summary: null })
             }
           }
@@ -147,7 +170,9 @@ export function createClaudeStreamParser(): CliStreamParser {
           const title = toolId ? webTools.get(toolId) : undefined
           if (!toolId || !title) continue
           webTools.delete(toolId)
-          if (searches.delete(toolId) && block?.is_error !== true) foundBy(block?.content, events)
+          const query = searches.get(toolId)
+          searches.delete(toolId)
+          if (query !== undefined && block?.is_error !== true) foundBy(block?.content, query, events)
           events.push({ kind: 'activity', id: `web:${toolId}`, title, status: block?.is_error === true ? 'error' : 'done', summary: null })
         }
       } else if (type === 'result') {

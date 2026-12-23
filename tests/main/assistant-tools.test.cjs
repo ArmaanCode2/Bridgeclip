@@ -477,6 +477,8 @@ test('adding a word keeps the vocabulary, and a new list names what goes (BUG-24
   assert.equal(tool.confirm({ addVocabulary: ['BridgeMind'] }), null)
   assert.equal(tool.confirm({ replaceVocabulary: 'BridgeClip\nZernio\nMore' }), null, 'nothing is lost')
   assert.match(tool.confirm({ replaceVocabulary: 'BridgeMind' }).join(' '), /These 2 terms go: BridgeClip, Zernio/)
+  assert.match(tool.fingerprint({ replaceVocabulary: 'BridgeMind' }), /BridgeClip/, 'a word added while the card is open stops the change')
+  assert.equal(tool.fingerprint({ jevEditorialReview: true }), '')
   assert.equal((await tool.run({ addVocabulary: ['BridgeMind'] })).customVocabulary, 'BridgeClip\nZernio\nBridgeMind')
 })
 

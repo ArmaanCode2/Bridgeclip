@@ -957,7 +957,14 @@ test('two spellings of an address are the same one, and an address with a passwo
   assert.notEqual(addressKey('https://example.com/A'), addressKey('https://example.com/a'))
   assert.notEqual(addressKey('https://example.com/?q=1'), addressKey('https://example.com/?q=2'))
   for (const url of ['https://secret@example.com/', 'file:///c:/x', 'nonsense']) assert.equal(addressKey(url), null)
-  assert.deepEqual(addressKeysIn('See https://example.com/a?b=1, (openai.com/devday). And mail me.'), ['example.com/a?b=1', 'openai.com/devday'])
+  const written = addressKeysIn('See https://example.com/a?b=1, (openai.com/devday). And mail me.')
+  for (const key of ['example.com/a?b=1', 'openai.com/devday']) assert.ok(written.includes(key), key)
+  // A sign at the end, or an apostrophe, can belong to the address.
+  for (const url of ['https://en.wikipedia.org/wiki/Mercury_(planet)', "https://en.wikipedia.org/wiki/Rubik's_Cube", 'https://a.example/x']) {
+    for (const text of [`Read ${url}`, `Read (${url}).`, `Read '${url}', please`]) assert.ok(addressKeysIn(text).includes(addressKey(url)), text)
+  }
+  assert.ok(!addressKeysIn('https://a.example/x').includes(addressKey('https://a.example/x?d=1')))
+  assert.ok(addressKeysIn(`https://a.example/x${')'.repeat(50_000)}`).length < 10)
   assert.deepEqual(addressKeysIn('x'.repeat(50_000)), [], 'and quickly')
 })
 
