@@ -811,7 +811,8 @@ test('idle editor runs sweep temporary folders and unreferenced media, never the
     fs.writeFileSync(path.join(f.run, 'editor-notes.mp4'), 'unrelated')
     await f.main.openEditor(f.run)
     const left = fs.readdirSync(f.run).sort()
-    assert.deepEqual(left, ['clip_00.mp4', 'editor-notes.mp4', 'editor-preview.mp4', 'editor-project.json', 'editor-source.mp4', 'job_output.json'])
+    assert.deepEqual(left, ['clip_00.mp4', 'editor-notes.mp4', 'editor-preview.mp4', 'editor-project.json',
+      'editor-project.last-good.json', 'editor-source.mp4', 'job_output.json'])
   } finally { f.cleanup() }
 })
 

@@ -77,7 +77,7 @@ export function loadRegistry(): VideoEntry[] {
   if (read.state === 'missing') return []
   if (read.state === 'unreadable') throw new Error(`Could not read the list of Long-form videos (${path}). Try again in a moment.`)
   if (read.state === 'damaged') throw new Error(`The list of Long-form videos (${path}) is damaged. Your videos are still in their folders.`)
-  return (read.value as unknown[]).filter((entry): entry is VideoEntry => !!entry && typeof entry === 'object'
+  return (read.value as (Partial<VideoEntry> | null)[]).filter((entry): entry is VideoEntry => !!entry && typeof entry === 'object'
     && typeof entry.id === 'string' && VIDEO_ID.test(entry.id)
     && typeof entry.folder === 'string' && isAbsolute(entry.folder)
     && typeof entry.title === 'string' && typeof entry.createdAt === 'string')
