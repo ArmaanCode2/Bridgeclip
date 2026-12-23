@@ -12,7 +12,10 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 
-SOURCE = Path(__file__).resolve().parents[1] / "engine/clip_engine/services/transcription_service.py"
+ENGINE = Path(__file__).resolve().parents[1] / "engine"
+SOURCE = ENGINE / "clip_engine/services/transcription_service.py"
+# The service imports Whisper's word rules only when a Whisper model answers.
+sys.path.insert(0, str(ENGINE))
 diagnostics_spec = importlib.util.spec_from_file_location("transcription_diagnostics_under_test", SOURCE.with_name("run_diagnostics.py"))
 diagnostics = importlib.util.module_from_spec(diagnostics_spec)
 diagnostics_spec.loader.exec_module(diagnostics)
