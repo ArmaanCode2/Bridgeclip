@@ -22,10 +22,11 @@ from clip_engine.services.media_process import run_media
 
 logger = logging.getLogger(__name__)
 
-# Pictures, flags, skin tones, joiners and keycap marks: no title font has them in one colour.
+# Pictures, flags, skin tones and keycap marks, with the joiner between two of them: no title font has them in one
+# colour. The same joiner inside a Sinhala, Nepali or Hindi word belongs to the word.
 _EMOJI = re.compile(
-    "[\U0001F000-\U0001FAFF\U0001FB00-\U0001FFFD\u2600-\u27BF\u2B05-\u2B07\u2B1B\u2B1C\u2B50\u2B55"
-    "\u231A\u231B\u23E9-\u23F3\u23F8-\u23FA\u200D\u20E3\uFE0E\uFE0F\U000E0020-\U000E007F]+")
+    "\u200D?(?:[\U0001F000-\U0001FAFF\U0001FB00-\U0001FFFD\u2600-\u27BF\u2B05-\u2B07\u2B1B\u2B1C\u2B50\u2B55"
+    "\u231A\u231B\u23E9-\u23F3\u23F8-\u23FA\u20E3\uFE0E\uFE0F\U000E0020-\U000E007F]\u200D?)+")
 # Two lines get this much smaller before a third is used; below MIN_SCALE words are broken instead.
 TWO_LINE_SCALE = 0.75
 MIN_SCALE = 0.5

@@ -355,6 +355,15 @@ def test_a_long_title_stays_inside_the_frame(tmp_path):
     assert service._build_title_card("https://example.com/" + "a" * 90, 1080, 0, str(path))["width"] <= 1080
 
 
+def test_the_joiner_inside_a_word_is_kept_and_between_emoji_it_goes():
+    """BUG-224: Sinhala and Nepali words were split where they hold the invisible joiner."""
+    from clip_engine.services.title_text import without_emoji
+    for word in ("\u0DC1\u0DCA\u200D\u0DBB\u0DD3 \u0DBD\u0D82\u0D9A\u0DCF", "\u0917\u0930\u094D\u200D\u092F\u094B"):
+        assert without_emoji(word) == word
+    family = "\U0001F468\u200D\U0001F469\u200D\U0001F467"
+    assert without_emoji(f"My {family} trip \u2764\uFE0F\u200D\U0001F525 now") == "My trip now"
+
+
 def test_a_title_that_fits_is_drawn_as_before_and_loses_only_its_emoji(tmp_path):
     from PIL import Image
     service = title_service()
