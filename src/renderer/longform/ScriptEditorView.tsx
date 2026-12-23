@@ -40,6 +40,16 @@ function changedParagraphs(script: ScriptView | null, drafts: Record<string, Dra
   return (script?.chapters ?? []).flatMap((chapter) => chapter.paragraphs).filter((paragraph) => isChanged(paragraph, drafts[paragraph.id])).map((paragraph) => paragraph.id)
 }
 
+/**
+ * The drafts to keep when a newer script is loaded (BUG-242). One that says what the old script said is an edit
+ * undone by hand: kept, it would differ from the new text and be saved over it. Exported for tests.
+ */
+export function draftsAfterLoad(before: ScriptView | null, next: ScriptView, drafts: Record<string, Draft>): Record<string, Draft> {
+  if (!before || before.revision === next.revision) return drafts
+  const changed = new Set(changedParagraphs(before, drafts))
+  return Object.fromEntries(Object.entries(drafts).filter(([id]) => changed.has(id)))
+}
+
 /** A text area that grows with what is typed in it. */
 function AutoTextArea({ value, className, ...props }: TextareaHTMLAttributes<HTMLTextAreaElement>): React.JSX.Element {
   const ref = useRef<HTMLTextAreaElement>(null)
@@ -201,6 +211,8 @@ export function ScriptEditorView({ videoId }: { videoId: string }): React.JSX.El
         setStale(false)
         setScript(next)
       } else if (!dirtyRef.current || scriptRef.current?.revision === next.revision) {
+        const before = scriptRef.current
+        setDrafts((current) => draftsAfterLoad(before, next, current))
         setScript(next)
         if (!dirtyRef.current) setStale(false)
       } else {

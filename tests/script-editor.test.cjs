@@ -25,7 +25,7 @@ async function loadScriptEditor() {
   }
   const bundled = (await build({
     stdin: {
-      contents: `export { ScriptEditorView } from './src/renderer/longform/ScriptEditorView'
+      contents: `export { ScriptEditorView, draftsAfterLoad } from './src/renderer/longform/ScriptEditorView'
         export { unsavedKinds, saveAllUnsavedWork } from './src/renderer/lib/unsaved-work'`,
       resolveDir: path.resolve(__dirname, '..'),
       loader: 'tsx'
@@ -286,4 +286,17 @@ test('closing BridgeClip asks about a changed script, and its Save waits for the
   type('P1', 'Left behind')
   view.unmount()
   assert.deepEqual(view.unsavedKinds(), [], 'a page that was left asks nothing')
+})
+
+test('an edit undone by hand never brings old text back over a newer script (BUG-242)', async () => {
+  const module = { exports: {} }
+  vm.runInNewContext(await getBundle(), { module, exports: module.exports, require, window: { bridgeclip: {} }, document: { body: {} }, navigator: {}, console, setTimeout, clearTimeout })
+  const { draftsAfterLoad } = module.exports
+  const [before, next] = [makeScript('r1'), makeScript('r2', 'Alpha, corrected')]
+  const plain = (drafts) => JSON.parse(JSON.stringify(drafts))
+  const undone = { P1: { text: 'Alpha', visuals: before.chapters[0].paragraphs[0].visuals.join('\n') } }
+  assert.deepEqual(plain(draftsAfterLoad(before, next, undone)), {})
+  const real = { ...undone, P2: { text: 'Beta edited', visuals: '' } }
+  assert.deepEqual(Object.keys(plain(draftsAfterLoad(before, next, real))), ['P2'], 'a real edit stays')
+  assert.deepEqual(plain(draftsAfterLoad(before, makeScript('r1'), undone)), undone, 'the same script: nothing is dropped while typing')
 })
