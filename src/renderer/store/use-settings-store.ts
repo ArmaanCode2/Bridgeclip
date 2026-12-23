@@ -34,8 +34,9 @@ export type SettingsPatch = Partial<ClipSettings> | ((current: ClipSettings) => 
 let saveQueue: Promise<void> = Promise.resolve()
 let pendingSaves = 0
 let latestToolCheck = 0
-/** How long after a check the PC was too busy for it is done again. */
-const TOOLS_AGAIN_MS = 60_000
+let busyToolChecks = 0
+/** How long after a check the PC was too busy for it is done again: each is work for that PC too, so less and less often. */
+export const toolsAgainAfter = (busyInARow: number): number => [60_000, 5 * 60_000][busyInARow - 1] ?? 15 * 60_000
 
 const REQUIRED_TOOLS = ['python', 'pythonDeps', 'ffmpeg', 'ffprobe', 'ytdlp', 'engine', 'bridgeRunner'] as const
 export type RequiredTool = typeof REQUIRED_TOOLS[number]
@@ -141,8 +142,9 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       if (request === latestToolCheck) {
         set({ toolStatus: status })
         // Nothing is known about the tools whose check ran out of time, so it is done again by itself.
-        if (toolProblems(status).busy) {
-          const again = setTimeout(() => { if (request === latestToolCheck) void useSettingsStore.getState().checkTools() }, TOOLS_AGAIN_MS) as unknown as { unref?: () => void }
+        busyToolChecks = toolProblems(status).busy ? busyToolChecks + 1 : 0
+        if (busyToolChecks) {
+          const again = setTimeout(() => { if (request === latestToolCheck) void useSettingsStore.getState().checkTools() }, toolsAgainAfter(busyToolChecks)) as unknown as { unref?: () => void }
           again.unref?.()
         }
       }

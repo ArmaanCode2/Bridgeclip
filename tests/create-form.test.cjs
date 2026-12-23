@@ -17,7 +17,7 @@ const bundled = buildSync({
       export { ProviderPicker, ProviderFields, TranscriptionSettings, CheckList, ModelPresetForm } from './src/renderer/components/ProviderSetup';
       export { useApiKeyDrafts } from './src/renderer/hooks/use-api-key-drafts';
       export { ApiKeyInput } from './src/renderer/components/ApiKeyInput';
-      export { useSettingsStore, useSetupState } from './src/renderer/store/use-settings-store';
+      export { useSettingsStore, useSetupState, toolsAgainAfter } from './src/renderer/store/use-settings-store';
       export { useDraftStore } from './src/renderer/store/use-draft-store';
       export { SourcePicker, isValidSourceLink } from './src/renderer/components/SourcePicker';
       export { failedClipsNotice, framingProblem, keptPausesNotice, rejectedClipsNotice, sourceAnalysisNotice, unsearchedNotice } from './src/renderer/components/ClipList';
@@ -441,6 +441,10 @@ test('Jobs lists what this session made in another output folder, and nothing tw
   const jobs = Object.fromEntries([job('1', 'failed', 'D:\\Old\\1'), job('2', 'cancelled', 'D:\\Clips\\2'), job('3', 'queued', 'D:\\Old\\3'), job('4', 'failed', 'D:\\Old\\4')].map((entry) => [entry.id, entry]))
   // 2 lies in the Library and was deleted there; 3 is still going; 4 was moved along and is listed already.
   assert.deepEqual(form.exports.runsElsewhere(jobs, [{ jobId: '4' }], 'D:/Clips/').map((entry) => [entry.jobId, entry.status, entry.videoTitle]), [['1', 'failed', 'talk.mp4']])
+})
+
+test('the check of a busy PC is done again less and less often (BUG-253)', () => {
+  assert.deepEqual([1, 2, 3, 9].map(form.exports.toolsAgainAfter), [60_000, 300_000, 900_000, 900_000])
 })
 
 test('a click that starts nothing says so: on Jobs while another start is checked, on Create when the page was left (BUG-207)', () => {
