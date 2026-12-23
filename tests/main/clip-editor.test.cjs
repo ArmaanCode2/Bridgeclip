@@ -964,3 +964,35 @@ test('I and O drop the cuts on the far side and trim the one at the playhead (BU
   for (const [edge, t] of [['in', 20000], ['in', 30000], ['out', 10000], ['out', 0]]) assert.deepEqual(schema.trimOuter(cuts, edge, t, 60000), cuts)
   assert.deepEqual(cuts, [[10000, 15000], [18000, 20000]])
 })
+
+test('the editor log hides a key after "Bearer", on the next line and in a line that was cut off (BUG-310)', async () => {
+  const { EventEmitter } = require('node:events')
+  const { PassThrough } = require('node:stream')
+  let child
+  const f = setup({ child_process: { ...require('node:child_process'), spawn: () => {
+    child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), stdin: new PassThrough() })
+    return child
+  } } })
+  const failWith = async (...output) => {
+    child = undefined
+    const pending = f.main.runEditor(f.run, 0, 'candidate-1', 'export').then(() => null, (e) => e)
+    for (let tries = 0; !child && tries < 1000; tries++) await new Promise((r) => setTimeout(r, 5))
+    for (const text of output) child.stderr.write(text)
+    child.stdout.write('{"ok":false,"error":"render_failed"}\n'); child.emit('close', 1, null)
+    assert.ok(await pending)
+    return fs.readFileSync(path.join(f.dir, 'logs', 'bridgeclip.log'), 'utf8').trim().split('\n').filter((line) => line.includes('editor.worker.failed')).at(-1)
+  }
+  try {
+    const project = JSON.parse(fs.readFileSync(path.join(f.run, 'editor-project.json')))
+    project.candidates[0].status = 'ready'
+    fs.writeFileSync(path.join(f.run, 'editor-project.json'), JSON.stringify(project))
+    let line = await failWith('Authorization: Bearer hunter2xyzQ was refused\npassword:\n  hunter2nextline\nNo such filter\n')
+    assert.doesNotMatch(line, /hunter2/)
+    assert.match(line, /was refused/)
+    assert.match(line, /No such filter/)
+    // The output's start is lost, and with it the name of the key in the first line that is left.
+    line = await failWith(`api_key = ${'s'.repeat(3)}${'hunter2'.repeat(1200)}\n`, 'Last words\n')
+    assert.doesNotMatch(line, /hunter2/)
+    assert.match(line, /Last words/)
+  } finally { f.cleanup() }
+})

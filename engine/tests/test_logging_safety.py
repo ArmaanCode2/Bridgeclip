@@ -235,3 +235,14 @@ def test_long_input_takes_linear_time(nasty):
     start = time.monotonic()
     safe_log_text(nasty)
     assert time.monotonic() - start < 0.25
+
+
+def test_the_samples_the_app_is_tested_with_too():
+    """BUG-310: src/main/log-redaction.ts has the same rules, and its test reads the same file."""
+    import json
+    from pathlib import Path
+
+    samples = json.loads((Path(__file__).parents[2] / "tests/fixtures/log-redaction.json").read_text(encoding="utf-8"))
+    assert len(samples["hidden"]) > 100 and len(samples["readable"]) > 20
+    assert [raw for raw, needle in samples["hidden"] if needle in safe_log_text(raw)] == []
+    assert [text for text in samples["readable"] if safe_log_text(text) != text] == []

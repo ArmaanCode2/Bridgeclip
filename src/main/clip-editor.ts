@@ -17,6 +17,7 @@ import { getJobOutput } from './file-manager'
 import { getBridgeRunnerPath, getEnginePath, resolvePythonPath, runtimeEnvironment } from './pipeline-runner'
 import { resolveBinary } from './tools'
 import { logger } from './logger'
+import { safeLogText } from './log-redaction'
 import { isJsonObject, readRestoring, refreshLastGood, writeWithLastGood, type JsonRules } from './durable-file'
 
 type WorkerAction = 'review' | 'export' | 'export-all' | 'scan-cameras' | 'replace-source'
@@ -220,9 +221,14 @@ export async function runEditor(path: unknown, revision: unknown, candidateId: u
   return executeEditor(path, revision, candidateId, action)
 }
 
-/** Worker output can contain private paths and keys: log only a short, redacted tail. */
-function safeTail(stderr: string): Record<string, string> {
-  const lines = stderr.split(/\r?\n/).map((line) => line
+/**
+ * Worker output can contain private paths and keys: log only a short, redacted tail. The whole tail goes through the
+ * engine's rules at once, so a key on the line after its name is found too (BUG-310). `cut`: the output's start is
+ * missing, and with it perhaps the name of a key in the first line, so that line goes.
+ */
+function safeTail(stderr: string, cut: boolean): Record<string, string> {
+  const text = safeLogText(cut ? stderr.slice(stderr.indexOf('\n') + 1 || stderr.length) : stderr)
+  const lines = text.split(/\r?\n/).map((line) => line
     .replace(/^\d{4}-\d{2}-\d{2} [\d:,.]+ - [\w.]+ - [A-Z]+ - /, '')
     .replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, '[url]')
     .replace(/\b(?:sk|pk|rk)-[\w-]{8,}/g, '[key]')
@@ -232,6 +238,7 @@ function safeTail(stderr: string): Record<string, string> {
     .filter(Boolean).slice(-8)
   return Object.fromEntries(lines.map((line, i) => [`line${i + 1}`, line]))
 }
+const STDERR_TAIL = 8192
 /** Generous for long sources on CPU encoders, yet bounded if a worker hangs. */
 const workerLimitMs = (durationMs: number): number => 30 * 60 * 1000 + 3 * durationMs
 
@@ -241,7 +248,7 @@ function runWorker(run: string, operation: EditorOperation, action: WorkerAction
     const child = spawn(python, [join(dirname(getBridgeRunnerPath()), 'editor_runner.py')],
       { cwd: engine, env, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32', windowsHide: true })
     operation.child = child
-    let stdout = '', stderr = '', settled = false, protocolFailed = false, timedOut = false
+    let stdout = '', stderr = '', stderrCut = false, settled = false, protocolFailed = false, timedOut = false
     let result: { ok: boolean; error?: unknown } | undefined
     const consume = (line: string): void => {
       if (!line.trim()) return
@@ -270,7 +277,11 @@ function runWorker(run: string, operation: EditorOperation, action: WorkerAction
       if (stdout.length > 16384) { protocolFailed = true; stdout = ''; stop(child) }
     })
     // Keep a bounded tail for the log; it is redacted before it is written.
-    child.stderr.on('data', (chunk) => { stderr = (stderr + String(chunk)).slice(-8192) })
+    child.stderr.on('data', (chunk) => {
+      const all = stderr + String(chunk)
+      stderrCut ||= all.length > STDERR_TAIL
+      stderr = all.slice(-STDERR_TAIL)
+    })
     child.on('error', (error) => {
       logger.error('editor.worker.spawnFailed', { action, errno: (error as NodeJS.ErrnoException).code ?? 'unknown' })
       finish(new Error('Could not start the editor engine. Open Settings and run System check.'))
@@ -279,7 +290,7 @@ function runWorker(run: string, operation: EditorOperation, action: WorkerAction
       consume(stdout)
       if (exitCode === 0 && !protocolFailed && result?.ok === true) return finish()
       const code: EditorErrorCode | undefined = timedOut ? 'timeout' : operation.cancelled ? 'cancelled' : isEditorErrorCode(result?.error) ? result.error : undefined
-      logger.warn('editor.worker.failed', { action, code: code ?? 'unknown', exitCode, signal, protocolFailed, ...safeTail(stderr) })
+      logger.warn('editor.worker.failed', { action, code: code ?? 'unknown', exitCode, signal, protocolFailed, ...safeTail(stderr, stderrCut) })
       finish(new Error(editorFailureMessage(action === 'export-all' ? 'export' : action, code)))
     })
     child.stdin.on('error', () => {})
