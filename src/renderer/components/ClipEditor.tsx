@@ -2,8 +2,8 @@ import { SavedStageTimings } from './StageBreakdown'
 import { modalOpen, registerNavigationCommit } from '../lib/navigation'
 import { registerUnsavedWork, reportUnsavedWork } from '../lib/unsaved-work'
 import { nextCaptionRange } from '../lib/caption-ranges'
-import { createEditHistory, createGestures, editorShortcut, splitRanges, startTrimDrag } from '../lib/editor-history'
-import { createEditorSaveRunner } from '../lib/editor-save'
+import { changedClip, createEditHistory, createGestures, editorShortcut, keyStep, sameRanges, splitRanges, startTrimDrag } from '../lib/editor-history'
+import { createEditorSaveRunner, reportedSave } from '../lib/editor-save'
 import { cloneElement, isValidElement, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Archive, Check, ChevronLeft, ChevronRight, ChevronDown, Download, Film, Loader2, Pause, Pencil, Play, Redo2, RotateCcw, Scissors, SkipBack, Undo2, X } from 'lucide-react'
 import { getApi } from '../lib/ipc'
@@ -69,6 +69,8 @@ export function ClipEditor({ outputDir, leading, onExports }: { outputDir: strin
   }, [])
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  /** Kept apart from other errors: the next save that works clears it (BUG-287). */
+  const [saveError, setSaveError] = useState<string | null>(null)
   // A stale-revision save can never succeed; offer a reload instead of a retry loop.
   const [conflict, setConflict] = useState(false)
   const [confirmFree, setConfirmFree] = useState(false)
@@ -130,7 +132,7 @@ export function ClipEditor({ outputDir, leading, onExports }: { outputDir: strin
       setSession(s); sessionRef.current = s; setEdits(s.project.candidates); editsRef.current = s.project.candidates
       savedKey.current = JSON.stringify(s.project.candidates.map(candidateEdit))
       keyRef.current = savedKey.current
-      setBusy(s.operation ?? null); setBatch(s.batch); setProgress(s.progress); setError(null); setConflict(false)
+      setBusy(s.operation ?? null); setBatch(s.batch); setProgress(s.progress); setError(null); setSaveError(null); setConflict(false)
     } catch (e) { if (mountedRef.current) setError(errorMessage(e)) }
   }, [outputDir])
   useEffect(() => { void load() }, [load])
@@ -152,7 +154,7 @@ export function ClipEditor({ outputDir, leading, onExports }: { outputDir: strin
     return () => { active = false; window.clearInterval(timer) }
   }, [session?.operation, load, outputDir])
 
-  const save = useMemo(() => createEditorSaveRunner<EditorSession, EditorCandidate>({
+  const save = useMemo(() => reportedSave(createEditorSaveRunner<EditorSession, EditorCandidate>({
     lock: savePromise,
     getSession: () => sessionRef.current,
     getEdits: () => editsRef.current,
@@ -166,15 +168,13 @@ export function ClipEditor({ outputDir, leading, onExports }: { outputDir: strin
     isConflict: (e) => errorMessage(e).includes(EDITOR_REVISION_CONFLICT),
     onConflict: () => setConflict(true),
     isMounted: () => mountedRef.current
-  }), [outputDir])
+  }), (e) => { if (mountedRef.current) setSaveError(e === null ? null : errorMessage(e)) }), [outputDir])
   useEffect(() => {
     if (!session || busy || dragWindow || cropDragging || key === savedKey.current) return
-    const timer = window.setTimeout(() => { void save().catch((e) => { if (mountedRef.current) setError(errorMessage(e)) }) }, 700)
+    const timer = window.setTimeout(() => { void save().catch(() => {}) }, 700)
     return () => window.clearTimeout(timer)
   }, [key, session, busy, dragWindow, cropDragging, save])
-  useEffect(() => registerNavigationCommit(async () => {
-    try { await save() } catch (e) { if (mountedRef.current) setError(errorMessage(e)); throw e }
-  }), [save])
+  useEffect(() => registerNavigationCommit(save), [save])
   // Flush in-memory edits on page navigation; main owns the durable write.
   useEffect(() => () => { void save().catch(() => {}) }, [save])
   // Unsaved edits block unload; main then asks Save / Discard / Cancel and,
@@ -292,7 +292,7 @@ export function ClipEditor({ outputDir, leading, onExports }: { outputDir: strin
       if (e.isComposing || !editorRoot.current || (!editorRoot.current.contains(target) && target !== document.body) ||
           target.closest('[role="dialog"],[role="combobox"],[role="listbox"],[role="menu"],[aria-haspopup="menu"],input,textarea,select,[contenteditable]:not([contenteditable="false"])') || showAudit || replacement || dragging.current || modalOpen()) return
       const shortcut = editorShortcut(e)
-      if (shortcut) { e.preventDefault(); if (shortcut === 'save') void save(); else history(shortcut); return }
+      if (shortcut) { e.preventDefault(); if (shortcut === 'save') void save().catch(() => {}); else history(shortcut); return }
       if (e.metaKey || e.ctrlKey || e.altKey || busy) return
       if (!e.repeat && e.key.toLowerCase() === 'i') trim('in', time)
       if (!e.repeat && e.key.toLowerCase() === 'o') trim('out', time)
@@ -409,7 +409,8 @@ export function ClipEditor({ outputDir, leading, onExports }: { outputDir: strin
       if (saved && mountedRef.current) { await load(); if (mountedRef.current) { setUndo([]); setRedo([]) } }
       if (!mountedRef.current) return
       const message = errorMessage(e)
-      setError(action === 'scan-cameras' && message.includes('Invalid editor operation')
+      // A failed save has its own message, which the next good save takes away.
+      if (saved) setError(action === 'scan-cameras' && message.includes('Invalid editor operation')
         ? 'Restart BridgeClip to load camera scanning. Your edits are saved.'
         : message)
       if (message.includes(EDITOR_REVISION_CONFLICT)) setConflict(true)
@@ -442,25 +443,27 @@ export function ClipEditor({ outputDir, leading, onExports }: { outputDir: strin
       setNotice('Source replaced. Your edits are preserved. Previously baked clips are ready to bake again; existing exports are unchanged.')
     } catch (e) {
       if (saved && mountedRef.current) await load()
-      if (mountedRef.current) setError(errorMessage(e))
+      if (saved && mountedRef.current) setError(errorMessage(e))
     } finally { if (mountedRef.current) setBusy(null) }
   }
   const freeMedia = async (): Promise<void> => {
     setBusy('save'); setError(null); setNotice(null)
+    let saved = false
     try {
       await save()
       if (!mountedRef.current) return
+      saved = true
       const s = await getApi().editor.freeMedia(outputDir, sessionRef.current!.project.revision)
       if (!mountedRef.current) return
       setSession(s); sessionRef.current = s; setUndo([]); setRedo([])
-    } catch (e) { if (mountedRef.current) setError(errorMessage(e)) } finally { if (mountedRef.current) setBusy(null) }
+    } catch (e) { if (saved && mountedRef.current) setError(errorMessage(e)) } finally { if (mountedRef.current) setBusy(null) }
   }
   if (session?.project.media_freed) return <div className="p-8 space-y-4">{leading}
     <p role="status" className="text-sm">Editor media for this project was freed to save disk space. Your exported clips are unchanged; the project is now read-only.</p>
     <Button onClick={() => { void onExports().catch((e) => { if (mountedRef.current) setError(errorMessage(e)) }) }}>View exports</Button>{error && <p role="alert" className="text-danger">{error}</p>}</div>
   if (!session || !candidate || !currentScene) return <div className="p-8 space-y-4">{leading}<p role={error ? 'alert' : 'status'}>{error ?? 'Opening editor…'}</p><Button onClick={() => { void load() }}>Retry</Button></div>
   const safeLeading = isValidElement<{ onClick?: () => void }>(leading) && leading.props.onClick
-    ? cloneElement(leading, { onClick: () => { void save().then(() => { if (mountedRef.current) leading.props.onClick?.() }).catch((e) => { if (mountedRef.current) setError(errorMessage(e)) }) } }) : leading
+    ? cloneElement(leading, { onClick: () => { void save().then(() => { if (mountedRef.current) leading.props.onClick?.() }, () => {}) } }) : leading
   const project = session.project, aspect = project.aspect_ratio === '9:16' ? 9 / 16 : 16 / 9
   // Renderer hot reload can precede a main-process restart in development.
   // Older editor sessions omit this field; treat them like legacy projects.
@@ -605,11 +608,13 @@ export function ClipEditor({ outputDir, leading, onExports }: { outputDir: strin
     }
     moveRoot.addEventListener('pointermove', move); moveRoot.addEventListener('pointerup', done); moveRoot.addEventListener('pointercancel', done); target.addEventListener('lostpointercapture', done)
   }
+  const dismissButton = (what: string, onClick: () => void): React.JSX.Element =>
+    <Button size="sm" variant="ghost" tooltip="Hide this message." aria-label={`Dismiss ${what}`} iconOnly icon={<X size={14} />} onClick={onClick} />
   return <section ref={editorRoot} className="clip-editor" aria-label="Clip editor">
     <header className="editor-header"><div className="min-w-0 flex-1"><div className="flex items-center gap-3">{safeLeading}<span className="truncate text-sm font-medium">{project.title}</span></div><span className="text-2xs text-ink-subtle">{saving ? 'Saving…' : key !== savedKey.current ? 'Unsaved changes' : 'All changes saved'}</span></div>
       <Button variant="ghost" size="sm" onClick={() => setShowAudit(true)}>Transcript & edits</Button>
       {finished && <Button variant="ghost" size="sm" disabled={!!busy} tooltip="Every clip is baked or discarded. Delete this project's source copy and preview; exports stay in the Library." onClick={() => setConfirmFree(true)}>Free editor media{session.mediaBytes ? ` (${formatBytes(session.mediaBytes)})` : ''}</Button>}
-      <Button size="sm" disabled={!!busy} onClick={() => { void save().then(onExports).catch((e) => setError(errorMessage(e))) }}>Exports</Button>
+      <Button size="sm" disabled={!!busy} onClick={() => { void save().then(() => onExports().catch((e) => { if (mountedRef.current) setError(errorMessage(e)) }), () => {}) }}>Exports</Button>
       <div className="editor-bake-actions" role="group" aria-label="Bake clips">
       <Button variant="primary" size="sm" disabled={!!busy || status !== 'ready'} title={status !== 'ready' ? 'Mark this clip ready after refining it' : 'Render the final clip with your changes'} icon={<Download size={14} />} onClick={() => { void run('export') }}>{candidate.captions ? 'Bake captions' : 'Render clip'}</Button>
       <ActionMenu label="More bake options" disabled={!!busy || readyCount === 0} icon={<ChevronDown aria-hidden size={14} />} triggerClassName="btn-primary editor-bake-toggle disabled:opacity-100" actions={[{ label: `Bake all ready clips (${readyCount})`, disabled: readyCount === 0, icon: <Download size={14} />, onSelect: () => { void run('export-all') } }]} />
@@ -625,9 +630,12 @@ export function ClipEditor({ outputDir, leading, onExports }: { outputDir: strin
           : <Button size="sm" disabled={!!busy} icon={<RotateCcw size={13} />} onClick={() => change({ status: 'refining' })}>{status === 'discarded' ? 'Restore clip' : status === 'baked' ? 'Refine again' : 'Keep refining'}</Button>}
       </div>
     </div>
-    {error && <div role="alert" className="editor-notice text-danger">{conflict ? 'This project changed since the editor opened it, so your latest edits cannot be saved. Reload the project to continue from its saved state.' : error}{conflict
-      ? <Button size="sm" variant="ghost" icon={<RotateCcw size={13} />} onClick={() => { setUndo([]); setRedo([]); book.clear(); void load() }}>Reload project</Button>
-      : key !== savedKey.current && <Button size="sm" variant="ghost" onClick={() => { setError(null); void save().catch((e) => setError(errorMessage(e))) }}>Retry save</Button>}</div>}
+    {conflict ? <div role="alert" className="editor-notice text-danger">This project changed since the editor opened it, so your latest edits cannot be saved. Reload the project to continue from its saved state.
+      <Button size="sm" variant="ghost" icon={<RotateCcw size={13} />} onClick={() => { setUndo([]); setRedo([]); book.clear(); void load() }}>Reload project</Button></div>
+      : <>
+        {saveError && <div role="alert" className="editor-notice text-danger">{saveError}{key !== savedKey.current && <Button size="sm" variant="ghost" onClick={() => { setSaveError(null); void save().catch(() => {}) }}>Retry save</Button>}{dismissButton('save error', () => setSaveError(null))}</div>}
+        {error && error !== saveError && <div role="alert" className="editor-notice text-danger">{error}{dismissButton('error', () => setError(null))}</div>}
+      </>}
     {notice && !busy && <div role="status" className="editor-notice"><Check size={14} />{notice}<Button size="sm" variant="ghost" tooltip="Hide this completion message." aria-label="Dismiss bake notice" iconOnly icon={<X size={14} />} onClick={() => setNotice(null)} /></div>}
     {confirmFree && <ConfirmDialog onClose={closeFree} request={{
       title: 'Free editor media?', confirmLabel: 'Free media',

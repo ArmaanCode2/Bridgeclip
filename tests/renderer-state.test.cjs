@@ -12,7 +12,7 @@ const bundle = buildSync({
       export { parseTimecode } from './src/renderer/lib/utils';
       export { parseJobOutput } from './src/shared/job-output';
       export { loadThumbnail } from './src/renderer/lib/thumbnails';
-      export { createEditorSaveRunner } from './src/renderer/lib/editor-save';`,
+      export { createEditorSaveRunner, reportedSave } from './src/renderer/lib/editor-save';`,
     resolveDir: path.resolve(__dirname, '..'),
     loader: 'ts'
   },
@@ -635,4 +635,15 @@ test('editor save runner does not deadlock after a synchronous throw and stops q
   await assert.rejects(savingSave(), /saving boom/)
   await savingSave()
   assert.equal(savingCalls, 1)
+})
+
+test('a failed editor save is told once and taken back by the next good one (BUG-287)', async () => {
+  const { reportedSave } = load()
+  let message = null, broken = true
+  const save = reportedSave(async () => { if (broken) throw new Error('The file is in use.') }, (error) => { message = error && error.message })
+  await assert.rejects(save(), /in use/)
+  assert.equal(message, 'The file is in use.')
+  broken = false
+  await save()
+  assert.equal(message, null)
 })

@@ -14,6 +14,14 @@ export interface EditorSaveRunnerOptions<TSession extends { project: { revision:
   isMounted: () => boolean
 }
 
+/** A save that tells how it went: its error, or null once a save has worked, so the message goes too (BUG-287). */
+export function reportedSave(save: () => Promise<void>, report: (error: unknown) => void): () => Promise<void> {
+  return async () => {
+    try { await save() } catch (error) { report(error); throw error }
+    report(null)
+  }
+}
+
 /**
  * Serializes editor saves across autosave, navigation commit, unload flush, and unmount:
  * waits in a loop until no prior save IPC is in flight, snapshots edits and key from the
