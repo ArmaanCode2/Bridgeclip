@@ -1,6 +1,8 @@
 import { closeSync, lstatSync, openSync, readSync, readdirSync } from 'fs'
 import { join } from 'path'
 import { authorizeImage } from '../security'
+import { musicCreditProblems } from './change-music'
+import { fileTime } from './json-file'
 import { readTextFile } from './research'
 import { getVideo, isVideoBusy } from './runner'
 import { findVideo, readProject, updateProject } from './videos'
@@ -122,7 +124,7 @@ function thumbnailsOf(folder: string, problems: string[]): SheetImage[] {
     if (!size || size.width !== 1280 || size.height !== 720) wrongSize.push(name)
     if (bytes > MAX_THUMBNAIL_BYTES) tooBig.push(name)
     try {
-      return { name, file: authorizeImage(path, folder) }
+      return { name, file: authorizeImage(path, folder), version: fileTime(path) }
     } catch {
       return { name, file: null }
     }
@@ -141,7 +143,7 @@ function coverOf(folder: string, problems: string[]): SheetImage | null {
   if (!size || size.width !== 1080 || size.height !== 1920) problems.push('cover.png is not 1080×1920')
   if (bytes > MAX_THUMBNAIL_BYTES) problems.push('cover.png is over 2 MB')
   try {
-    return { name: 'cover.png', file: authorizeImage(path, folder) }
+    return { name: 'cover.png', file: authorizeImage(path, folder), version: fileTime(path) }
   } catch {
     return { name: 'cover.png', file: null }
   }
@@ -205,6 +207,7 @@ export function youtubeView(id: unknown): YouTubeView {
   if (cutOff) problems.push(`${plural(cutOff, 'title is', 'titles are')} over ${TITLE_SHOWN} characters and may be cut off in search`)
   if (description?.truncated) problems.push('description.md is over 20 KB; only the start is shown')
   else if (description && description.text.length > DESCRIPTION_LIMIT) problems.push(`The description is over YouTube’s ${DESCRIPTION_LIMIT}-character limit`)
+  if (enabled && description && !description.truncated) problems.push(...musicCreditProblems(folder, description.text))
   if (tags && tags.text.length > TAGS_LIMIT) problems.push(`tags are over ${TAGS_LIMIT} characters`)
   if (chapters) chapterProblems(chapters.text, problems)
   const cues = captionsText ? countCues(captionsText.text) : null

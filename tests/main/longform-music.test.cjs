@@ -764,3 +764,37 @@ function workspaceWithoutVideo() {
   app.setFreesoundKey(KEY)
   return { app, storage, cleanup: () => { if (before === undefined) delete process.env.ARMAAN_LONGFORM_ROOT; else process.env.ARMAAN_LONGFORM_ROOT = before; cleanup() } }
 }
+
+test('the YouTube page says when the description names the old music or not the new (BUG-266)', () => {
+  const { dir, cleanup } = tempDir()
+  try {
+    const app = loadMain("export { musicCreditProblems } from './src/main/longform/change-music'", { electron: fakeElectron(dir).electron })
+    const video = path.join(dir, 'video')
+    const back = path.join(video, '.work', 'music', 'back')
+    fs.mkdirSync(path.join(video, 'audio'), { recursive: true })
+    const credits = (folder, entries) => fs.writeFileSync(path.join(folder, 'credits.json'), JSON.stringify(entries))
+    const old = { kind: 'music', title: 'Calm', author: 'Ann', source: 'https://freesound.org/people/Ann/sounds/111222/', license: 'CC BY 4.0' }
+    const now = { kind: 'music', title: 'New Tune', author: 'Cy', source: 'https://x.test/9', license: 'CC BY 4.0' }
+    credits(path.join(video, 'audio'), [{ kind: 'sfx', title: 'Pop' }, now])
+    const problems = (text) => app.musicCreditProblems(video, text)
+    assert.deepEqual(problems('Music: "New Tune" by Cy: https://x.test/9'), [])
+    assert.deepEqual(problems('Thanks to Cy for the tune.'), [], 'named in the person’s own words')
+    assert.match(problems('A calm sea.')[0], /doesn’t credit.*Music: "New Tune" by Cy/)
+
+    fs.mkdirSync(back, { recursive: true })
+    credits(back, [old])
+    const both = problems('The music is Calm by Ann.\nA film about the sea.')
+    assert.equal(both.length, 2)
+    assert.match(both[0], /still names the old music, “Calm”/)
+    assert.deepEqual(problems('A calm sea.\nMusic: "New Tune" by Cy: https://x.test/9'), [], 'an ordinary word is not the old track')
+    assert.equal(problems('freesound.org/s/111222\nMusic: "New Tune" by Cy: https://x.test/9').length, 1)
+
+    credits(path.join(video, 'audio'), [])
+    assert.equal(problems('Music: "Calm" by Ann').length, 1, 'the music was taken out')
+    fs.rmSync(back, { recursive: true })
+    credits(path.join(video, 'audio'), [{ ...now, license: 'CC0 1.0' }])
+    assert.deepEqual(problems('No credit here.'), [], 'CC0 needs none')
+  } finally {
+    cleanup()
+  }
+})

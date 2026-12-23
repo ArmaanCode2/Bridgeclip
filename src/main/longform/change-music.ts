@@ -538,13 +538,43 @@ export function keptCredit<T extends MusicTrack>(track: T, credits: Raw[]): T {
 
 const creditLine = (track: Credit): string => `Music: "${track.title}"${track.author ? ` by ${track.author}` : ''}${track.source ? `: ${track.source}` : ''}`
 
+/** What a text says when it names a track: its title, its number on Freesound, its address. */
+const marksOf = (tracks: { title: string; source: string }[]): string[] =>
+  tracks.flatMap(({ title, source }) => [title.toLowerCase(), /\/(\d{3,})\/?$/.exec(source)?.[1] ?? '', source.toLowerCase()]).filter((mark) => mark.length >= 3)
+
+/**
+ * What the description still says wrongly about the video's music, for the YouTube page (BUG-266): it names the
+ * music from before the last change, or not the track the video has. A title can be an ordinary word, so a line
+ * names a track by its title only when it also speaks of music or of who made it.
+ */
+export function musicCreditProblems(folder: string, description: string): string[] {
+  const now = musicEntries(readJson(creditsPath(folder), TEXT_MAX, folder))
+  const track = now[0] ? { title: str(now[0].title), author: str(now[0].author), source: str(now[0].source) } : null
+  const kept = [`${BACK}-next`, BACK].map((name) => join(folder, '.work', 'music', name, 'credits.json')).find((path) => plainFile(path, folder))
+  const before = kept ? musicCredits(readJson(kept, TEXT_MAX, folder)).filter((old) => old.title !== track?.title || old.source !== track?.source) : []
+  const names = (text: string, { title, author, source }: Credit): boolean => text.toLowerCase().split('\n').some((line) => {
+    const strong = marksOf([{ title: '', source }]).some((mark) => line.includes(mark))
+    const titled = title.length >= 3 && line.includes(title.toLowerCase())
+    return strong || (titled && (/\b(?:music|song|track|soundtrack|audio)\b/.test(line) || (author.length >= 3 && line.includes(author.toLowerCase()))))
+  })
+  const problems: string[] = []
+  const rest = track ? description.split(creditLine(track)).join(' ') : description
+  const old = before.find((credit) => names(rest, credit))
+  if (old) problems.push(`The description still names the old music, “${old.title || old.source}”. Take that line out before you upload.`)
+  // CC0 music needs no credit.
+  const free = /\bcc0\b|creative commons 0|public ?domain/i.test(str(now[0]?.license))
+  const credited = track && (names(description, track) || [track.title, track.author].some((name) => name.length >= 3 && description.toLowerCase().includes(name.toLowerCase())))
+  if (track && track.title && !free && !credited) problems.push(`The description doesn’t credit the video’s music. Add this line: ${creditLine(track)}`)
+  return problems
+}
+
 /**
  * The YouTube description with the new music credit in place of the old one: only when exactly one line is
  * a music credit that names the old track. Otherwise nothing changes, and `paste` is the line to add by hand.
  */
 export function describeMusic(text: string, old: { title: string; source: string }[], track: Credit | null): { text: string; paste: string | null; stale: boolean } {
   const lines = text.split(/(?<=\n)/)
-  const marks = old.flatMap(({ title, source }) => [title.toLowerCase(), /\/(\d{3,})\/?$/.exec(source)?.[1] ?? '', source.toLowerCase()]).filter((mark) => mark.length >= 3)
+  const marks = marksOf(old)
   const found = lines.flatMap((line, index) => (/^\s*(?:[-*•]\s*)?(?:background\s+)?music\s*:/i.test(line) && marks.some((mark) => line.toLowerCase().includes(mark)) ? [index] : []))
   if (found.length !== 1) return { text, paste: track && !text.includes(creditLine(track)) ? creditLine(track) : null, stale: marks.some((mark) => text.toLowerCase().includes(mark)) }
   // The same track at another level: its line stays, with any words the person added.

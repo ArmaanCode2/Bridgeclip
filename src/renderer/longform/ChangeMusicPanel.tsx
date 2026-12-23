@@ -190,7 +190,7 @@ export function ChangeMusicPanel({ videoId, view, audio, onChanged }: {
                 <span className="mt-1.5 flex flex-wrap items-center gap-2"><span className="min-w-0 break-all font-mono text-xs" data-selectable>{done.paste}</span><CopyButton text={done.paste} label="the credit" /></span>
               </>
             )}
-            {done.stale && !done.paste && 'The YouTube description still names the old music. Take that line out before you upload.'}
+            {done.stale && <span className={done.paste ? 'mt-2 block' : undefined}>The YouTube description still names the old music. Take that line out before you upload.</span>}
           </Callout>
         )}
       </div>
