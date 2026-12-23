@@ -53,7 +53,9 @@ const bundled = buildSync({
       export { LibraryPage } from './src/renderer/pages/LibraryPage';
       export { useJobStore } from './src/renderer/store/use-job-store';
       export { AgyCard } from './src/renderer/longform/AgyCard';
-      export { useLongformStore } from './src/renderer/longform/use-longform-store';`,
+      export { useLongformStore } from './src/renderer/longform/use-longform-store';
+      export { VideoDetailView } from './src/renderer/longform/VideoDetailView';
+      export { useVideosStore } from './src/renderer/longform/use-videos-store';`,
     resolveDir: path.resolve(__dirname, '..'),
     loader: 'ts'
   },
@@ -86,7 +88,7 @@ const {
   SettingsLoadError, UnreadableKeysNotice, AutomationAccountChips, PhaseRow, approveBlock, ModelRow, canDeleteRun, restartRequestFor,
   usePostsStore, useAccountsStore, useSettingsStore, parseJobOutput, formatScheduled, postSendingStage, rebaseDraft, changedElsewhere, withEnabled,
   registerUnsavedWork, unsavedKinds, saveAllUnsavedWork, unsavedProblems, keptDraft, showDraft, keyDrafts, keyDraftState, showKeyDrafts, checkEndpointUrl, SettingDraft, createKeyDrafts, OutputStorage, ApprovalCard, modalOpen, useAssistantStore, AssistantSettings, DeleteResultView, playFile, LibraryPage, useJobStore,
-  UserMessage, AssistantReply, AssistantMarkdown, AgyCard, useLongformStore
+  UserMessage, AssistantReply, AssistantMarkdown, AgyCard, useLongformStore, VideoDetailView, useVideosStore
 } = mod.exports
 
 const HOSTILE_TEXT = '<img src=x onerror=alert(1)>"onmouseover="alert(2)'
@@ -1570,6 +1572,19 @@ test('BUG-052: text whose save fails comes back when the value changed elsewhere
   assert.equal(draft.value, 'typed')
   assert.equal(draft.error, 'Could not save this setting')
   assert.equal(draft.dirty(), true)
+})
+
+test('a video whose files can’t be read can still be deleted from its page (BUG-271)', () => {
+  const before = useVideosStore.getState()
+  try {
+    useVideosStore.setState({ detail: null, detailError: 'This video’s project.json could not be read.', videos: [{ id: 'video-1', title: 'Broken' }] })
+    const html = render(React.createElement(VideoDetailView, { videoId: 'video-1', onOpenStyle: () => {} }))
+    assert.match(html, /could not be read/)
+    assert.match(html, />Try again</)
+    assert.match(html, />Delete video</)
+    useVideosStore.setState({ detailError: null })
+    assert.doesNotMatch(render(React.createElement(VideoDetailView, { videoId: 'video-1', onOpenStyle: () => {} })), />Delete video</, 'not while it is only loading')
+  } finally { useVideosStore.setState(before) }
 })
 
 test('BUG-053: SkillImportDialog guards close/unmount mid-install and StyleBoardPanel checks sizes before arrayBuffer', () => {

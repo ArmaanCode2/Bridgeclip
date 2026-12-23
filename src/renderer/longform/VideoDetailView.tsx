@@ -45,6 +45,7 @@ export function VideoDetailView({ videoId, onOpenStyle }: { videoId: string; onO
   const detail = useVideosStore((s) => (s.detail?.id === videoId ? s.detail : null))
   const loadError = useVideosStore((s) => s.detailError)
   const queued = useVideosStore((s) => s.runner?.queued)
+  const listedTitle = useVideosStore((s) => s.videos?.find((video) => video.id === videoId)?.title)
   const [modeBusy, setModeBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [deleting, setDeleting] = useState(false)
@@ -52,6 +53,21 @@ export function VideoDetailView({ videoId, onOpenStyle }: { videoId: string; onO
   useEffect(() => { void useVideosStore.getState().loadDetail(videoId) }, [videoId])
 
   const back = <BackLink label="All videos" onClick={() => useVideosStore.getState().selectVideo(null)} />
+  const deleteDialog = deleting && (
+    <DeleteVideoDialog
+      videoId={videoId}
+      title={detail?.title ?? listedTitle ?? 'this video'}
+      onClose={() => setDeleting(false)}
+      onDeleted={(result) => {
+        setDeleting(false)
+        const store = useVideosStore.getState()
+        if (result.removedFolder) store.removeVideo(videoId)
+        // Nothing was deleted (a file is open): stay on the video, so Delete is one click away.
+        else if (!result.folderInUse) store.selectVideo(null)
+        void store.loadVideos()
+      }}
+    />
+  )
 
   if (!detail) {
     return (
@@ -59,7 +75,13 @@ export function VideoDetailView({ videoId, onOpenStyle }: { videoId: string; onO
         <PageHeader leading={back} eyebrow="Long-form" title="Video" />
         <div className="mt-4 space-y-3">
           {loadError ? (
-            <Callout tone="danger" title="Could not open this video" action={<Button size="sm" onClick={() => void useVideosStore.getState().loadDetail(videoId)}>Try again</Button>}>
+            // A video whose files can't be read could not be removed either (BUG-271): main needs none of them for that.
+            <Callout tone="danger" title="Could not open this video" action={
+              <span className="flex flex-wrap items-center gap-1.5">
+                <Button size="sm" onClick={() => void useVideosStore.getState().loadDetail(videoId)}>Try again</Button>
+                <Button size="sm" variant="danger" icon={<Trash2 className="h-3.5 w-3.5" />} onClick={() => setDeleting(true)}>Delete video</Button>
+              </span>
+            }>
               {loadError}
             </Callout>
           ) : (
@@ -70,6 +92,7 @@ export function VideoDetailView({ videoId, onOpenStyle }: { videoId: string; onO
             </div>
           )}
         </div>
+        {deleteDialog}
       </Page>
     )
   }
@@ -186,21 +209,7 @@ export function VideoDetailView({ videoId, onOpenStyle }: { videoId: string; onO
         </div>
       </div>
 
-      {deleting && (
-        <DeleteVideoDialog
-          videoId={detail.id}
-          title={detail.title}
-          onClose={() => setDeleting(false)}
-          onDeleted={(result) => {
-            setDeleting(false)
-            const store = useVideosStore.getState()
-            if (result.removedFolder) store.removeVideo(detail.id)
-            // Nothing was deleted (a file is open): stay on the video, so Delete is one click away.
-            else if (!result.folderInUse) store.selectVideo(null)
-            void store.loadVideos()
-          }}
-        />
-      )}
+      {deleteDialog}
     </Page>
   )
 }
