@@ -31,8 +31,10 @@ MAX_ATTEMPTS = 2
 MAX_JUDGED_CLIP_SECONDS = 300
 # A judgment needs at least this many of the five scores to count.
 MIN_SCORES = 3
-# The top of the scale every rubric asks for.
+# The top of the scale every rubric asks for. A score a little above it is only an eager one; further up, the reply
+# keeps to another scale.
 MAX_SCORE = 10.0
+EAGER_SCORE = 15.0
 MAX_REASON_CHARS = 200
 
 DIMENSIONS = ("hook", "payoff", "standalone", "energy", "shareable")
@@ -96,25 +98,29 @@ def candidate_count(keep: int, max_fit: Optional[int] = None) -> int:
 
 
 def rubric_mean(scores: Any, dimensions: Iterable[str], minimum: int = 1,
-                fraction_scale: bool = True) -> Optional[float]:
-    """The mean of 0-10 rubric scores as 0-1, or None with fewer than `minimum` readable scores or with one above 10.
+                fraction_scale: bool = True, top: float = MAX_SCORE) -> Optional[float]:
+    """The mean of rubric scores from 0 to `top` as 0-1, or None with fewer than `minimum` readable scores.
 
-    Accepts "8/10" and "8 out of 10". A score above 10 is on another scale (often 0-100): cut to 10 it would give
-    every clip full marks (BUG-315). With `fraction_scale`, scores all at most 1
+    Accepts "8/10" and "8 out of 10". With `fraction_scale`, scores all at most 1
     with a fraction among them are read as a model that scored 0-1 instead of 0-10.
     """
     values = _scores(scores, dimensions)
-    if len(values) < minimum or any(v > MAX_SCORE for v in values):
+    if len(values) < minimum:
         return None
     # Some models score 0-1 instead of 0-10.
     if fraction_scale and all(v <= 1.0 for v in values) and any(v != int(v) for v in values):
         values = [v * 10 for v in values]
-    return round(sum(max(0.0, v) for v in values) / len(values) / MAX_SCORE, 3)
+    return round(sum(min(top, max(0.0, v)) for v in values) / len(values) / top, 3)
 
 
-def over_scale(scores: Any, dimensions: Iterable[str]) -> bool:
-    """Whether a score is above the 10 the prompt asks for at most."""
-    return any(v > MAX_SCORE for v in _scores(scores, dimensions))
+def scale_of(reply: Iterable[Any], dimensions: tuple[str, ...]) -> Optional[float]:
+    """The top of the scale the scores of one reply use: 10 as asked, 100, or None for neither (BUG-315).
+
+    Small models often score out of 100. Cut to 10, every clip had full marks. The whole reply decides, because a low
+    score on that scale (7 of 100) can't be told from a good one on ours.
+    """
+    highest = max((value for scores in reply for value in _scores(scores, dimensions)), default=0.0)
+    return MAX_SCORE if highest <= EAGER_SCORE else 100.0 if highest <= 100 else None
 
 
 def _scores(scores: Any, dimensions: Iterable[str]) -> list[float]:
@@ -246,6 +252,9 @@ def parse_judgments(content: str, count: int) -> Optional[dict[int, tuple[float,
     items = parsed.get("judgments") if isinstance(parsed, dict) else parsed
     if not isinstance(items, list):
         return None
+    top = scale_of(items, DIMENSIONS)
+    if top is None:
+        return None
     found: dict[int, tuple[float, str]] = {}
     for item in items:
         if not isinstance(item, dict) or isinstance(item.get("clip"), bool):
@@ -257,7 +266,7 @@ def parse_judgments(content: str, count: int) -> Optional[dict[int, tuple[float,
         if not 1 <= number <= count or number in found:
             continue
         # The schema asks for 0-10, so a 1 is a 1, never a fraction scale.
-        score = rubric_mean(item, DIMENSIONS, minimum=MIN_SCORES, fraction_scale=False)
+        score = rubric_mean(item, DIMENSIONS, minimum=MIN_SCORES, fraction_scale=False, top=top)
         if score is None:
             continue
         reason = item.get("reason")

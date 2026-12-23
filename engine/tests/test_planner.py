@@ -206,17 +206,32 @@ class TestParsing:
             planner._parse_clip_plan_response(completion(reply))
         assert exc.value.retryable and exc.value.unusable_reply
 
-    def test_scores_on_another_scale_are_dropped_for_the_whole_reply_and_the_clips_stay(self):
-        """BUG-315: scores out of 100 gave every clip full marks. A low one there (7 of 100) must not read as 7 of 10."""
-        clips = [{"start_time": 0, "end_time": 20, "scores": dict.fromkeys(RUBRIC_DIMENSIONS, 85)},
-                 {"start_time": 30, "end_time": 50, "scores": dict.fromkeys(RUBRIC_DIMENSIONS, 7)}, "odd"]
-        picks, _ = make_planner()._parse_plan_payload(completion(json.dumps({"clips": clips})))
-        assert picks == [{"start_time": 0, "end_time": 20}, {"start_time": 30, "end_time": 50}, "odd"]
-        whole = [{"start_time": 0, "end_time": 20, "virality_score": 92}]
-        assert make_planner()._parse_plan_payload(completion(json.dumps({"clips": whole})))[0] == [{"start_time": 0, "end_time": 20}]
-        # On the asked scale, nothing is touched.
-        picks, _ = make_planner()._parse_plan_payload(completion(json.dumps({"clips": clips[1:2]})))
-        assert picks == clips[1:2]
+    def test_a_chat_moment_without_a_list_of_clips_holds_nothing(self):
+        planner = make_planner()
+        planner._current_transcript = []
+        planner._chat_moment = {"reaction_at_seconds": 5}
+        assert planner._parse_clip_plan_response(completion('{"insights": "nothing here"}')).segments == []
+        with pytest.raises(IntelligencePlanningError):
+            planner._parse_clip_plan_response(completion('{"clips": null}'))
+
+    def test_scores_out_of_100_are_read_as_such_for_the_whole_reply(self):
+        """BUG-315: they gave every clip full marks. A low one there (7 of 100) must not read as 7 of 10."""
+        usable = IntelligencePlannerService._with_usable_scores
+
+        def rated(score, **extra):
+            return {"start_time": 0, "end_time": 20, "scores": dict.fromkeys(RUBRIC_DIMENSIONS, score), **extra}
+
+        assert usable([rated(85), rated(7), "odd"]) == [
+            {"start_time": 0, "end_time": 20, "virality_score": 0.85}, {"start_time": 0, "end_time": 20, "virality_score": 0.07}, "odd"]
+        # On our scale nothing is touched, whatever else the model adds.
+        ours = [rated(7, virality_score=92), rated(11), {"start_time": 1, "virality_score": 0.7}]
+        assert usable(ours) is ours
+        # On no scale we know the picks stay, unscored.
+        assert usable([rated(700), rated(8)]) == [{"start_time": 0, "end_time": 20}] * 2
+        # A whole score instead of the rubric, as text too.
+        assert usable([{"start_time": 1, "virality_score": "92"}, {"start_time": 2, "virality_score": 7}]) == [
+            {"start_time": 1, "virality_score": 0.92}, {"start_time": 2, "virality_score": 0.07}]
+        assert usable([{"start_time": 1, "virality_score": 8}]) == [{"start_time": 1, "virality_score": 0.8}]
 
     def test_unclosed_hostile_json_fails_in_linear_time(self):
         import time

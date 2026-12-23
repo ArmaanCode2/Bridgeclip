@@ -199,11 +199,8 @@ class TestJudgeParts:
         assert clip_judge.rubric_mean({"a": "8/10", "b": 6}, ("a", "b")) == 0.7
         assert clip_judge.rubric_mean({"a": 0.8, "b": 0.6}, ("a", "b")) == 0.7
         assert clip_judge.rubric_mean({"a": True, "b": 6}, ("a", "b"), minimum=2) is None
-        assert clip_judge.rubric_mean({"a": float("nan"), "b": 9}, ("a", "b")) == 0.9
-        # Out of 100, cut to 10, every clip had full marks (BUG-315).
-        assert clip_judge.rubric_mean({"a": 85, "b": 9}, ("a", "b")) is None
-        assert clip_judge.rubric_mean({"a": "85/100", "b": 9}, ("a", "b")) is None
-        assert clip_judge.rubric_mean({"a": 10, "b": -3}, ("a", "b")) == 0.5
+        assert clip_judge.rubric_mean({"a": float("nan"), "b": 20}, ("a", "b")) == 1.0
+        assert clip_judge.rubric_mean({"a": 85, "b": -3}, ("a", "b"), top=100.0) == 0.425
         assert clip_judge.rubric_mean("8", ("a",)) is None
         # A judge scoring 0-10 that gives 1 and 0.5 means it: filler, never 5/10.
         low = {"a": 1, "b": 0.5, "c": 1, "d": 0, "e": 0}
@@ -236,8 +233,14 @@ class TestJudgeParts:
         assert clip_judge.parse_judgments(json.dumps(good), 3) is None              # clip 3 missing
         assert clip_judge.parse_judgments("```json\n" + json.dumps(good) + "\n```", 2) is not None
         assert clip_judge.parse_judgments("no", 1) is None
-        percent = {"judgments": [{**good["judgments"][0], "hook": 85}, good["judgments"][1]]}
-        assert clip_judge.parse_judgments(json.dumps(percent), 2) is None          # another scale: not an answer (BUG-315)
+        # Out of 100, cut to 10, every clip had full marks (BUG-315). A low one there is low, not 6 of 10.
+        percent = {"judgments": [{"clip": 1, "reason": "x", **dict.fromkeys(clip_judge.DIMENSIONS, 85)},
+                                 {"clip": 2, "reason": "y", **dict.fromkeys(clip_judge.DIMENSIONS, 6)}]}
+        assert clip_judge.parse_judgments(json.dumps(percent), 2) == {1: (0.85, "x"), 2: (0.06, "y")}
+        percent["judgments"][0]["hook"] = 850                                       # on no scale we know: not an answer
+        assert clip_judge.parse_judgments(json.dumps(percent), 2) is None
+        percent["judgments"][0].update(dict.fromkeys(clip_judge.DIMENSIONS, 9), hook=11)  # an eager 11 stays on ours
+        assert clip_judge.parse_judgments(json.dumps(percent), 2) == {1: (0.92, "x"), 2: (0.6, "y")}
         sparse = {"judgments": [{"clip": 1, "hook": 9, "payoff": 9}]}              # too few scores
         assert clip_judge.parse_judgments(json.dumps(sparse), 1) is None
         stray = {"judgments": [{"clip": 7, **dict.fromkeys(clip_judge.DIMENSIONS, 9)},

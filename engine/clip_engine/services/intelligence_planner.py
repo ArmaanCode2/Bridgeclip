@@ -2182,16 +2182,18 @@ Do not overlap clips by more than 5 seconds."""
                 clips_data = parsed
                 insights = None
             else:
-                # No list at all isn't "nothing found", which is an empty one: ask again (BUG-315).
-                if not isinstance(parsed, dict) or not isinstance(parsed.get("clips"), list):
+                # About one chat moment, an answer without the list is a way to say that nothing is there.
+                none_there = isinstance(parsed, dict) and "clips" not in parsed and getattr(self, "_chat_moment", None) is not None
+                # Otherwise no list isn't "nothing found", which is an empty one: ask again (BUG-315).
+                if not none_there and (not isinstance(parsed, dict) or not isinstance(parsed.get("clips"), list)):
                     raise IntelligencePlanningError("Planner reply has no list of clips")
-                clips_data = parsed["clips"]
+                clips_data = parsed.get("clips", [])
                 insights = parsed.get("insights")
                 if insights is not None and not isinstance(insights, str):
                     insights = json.dumps(insights, ensure_ascii=False)
             
             logger.info(f"Found {len(clips_data)} clips in response before validation")
-            return self._with_usable_scores(clips_data), insights
+            return clips_data, insights
 
         except IntelligencePlanningError as e:
             # The checks above: no content, no JSON, or no list of clips. A crash in
@@ -2203,27 +2205,55 @@ Do not overlap clips by more than 5 seconds."""
             logger.error(f"Failed to parse clip plan response: {e}")
             raise IntelligencePlanningError(f"Failed to parse clip plan: {e}", retryable=True)
 
-    @staticmethod
-    def _with_usable_scores(clips_data: list) -> list:
-        """The picks, without their scores when the reply doesn't keep to the 0-10 it was asked for (BUG-315).
+    @classmethod
+    def _with_usable_scores(cls, clips_data: list) -> list:
+        """The picks with their scores on our scale, when the reply keeps to another one (BUG-315).
 
-        One score above 10 means that the whole reply uses another scale, so its low scores can't be read either. The
-        picks are good without them: they count as unscored, and the clip judge ranks them where it runs.
+        Out of 100 instead of 10 (or `virality_score` out of 10 or 100 instead of 1) is converted. On no scale we
+        know, the scores go and the picks count as unscored: they are good without them.
         """
-        def off(clip: Any) -> bool:
-            whole = clip.get("virality_score")
-            return clip_judge.over_scale(clip.get("scores"), RUBRIC_DIMENSIONS) or (
-                isinstance(whole, (int, float)) and not isinstance(whole, bool) and whole > 1)
+        def without_scores(clip: dict) -> dict:
+            return {key: value for key, value in clip.items() if key not in ("scores", "virality_score")}
 
-        if not any(isinstance(clip, dict) and off(clip) for clip in clips_data):
+        def whole(clip: dict) -> Optional[float]:
+            """A `virality_score` given instead of rubric scores."""
+            value = clip.get("virality_score")
+            if isinstance(value, bool) or cls._has_rubric_scores(clip):
+                return None
+            try:
+                number = float(value)
+            except (TypeError, ValueError, OverflowError):
+                return None
+            return number if math.isfinite(number) else None
+
+        picks = [clip for clip in clips_data if isinstance(clip, dict)]
+        rubric_top = clip_judge.scale_of([clip["scores"] for clip in picks if cls._has_rubric_scores(clip)], RUBRIC_DIMENSIONS)
+        highest = max((number for clip in picks if (number := whole(clip)) is not None), default=0.0)
+        whole_top = next((top for top in (1.0, clip_judge.MAX_SCORE, 100.0) if highest <= top), None)
+        if rubric_top == clip_judge.MAX_SCORE and whole_top == 1.0:
             return clips_data
-        logger.warning("Planner scores are not on the 0-10 scale; the clips count as unscored")
-        return [{key: value for key, value in clip.items() if key not in ("scores", "virality_score")}
-                if isinstance(clip, dict) else clip for clip in clips_data]
+        logger.warning("Planner scores are not on the scale asked for: rubric out of %s, whole score out of %s", rubric_top, whole_top)
+        result = []
+        for clip in clips_data:
+            score = None
+            if not isinstance(clip, dict):
+                result.append(clip)
+                continue
+            if cls._has_rubric_scores(clip):
+                if rubric_top == clip_judge.MAX_SCORE:
+                    result.append(clip)
+                    continue
+                if rubric_top is not None:
+                    score = clip_judge.rubric_mean(clip["scores"], RUBRIC_DIMENSIONS, fraction_scale=False, top=rubric_top)
+            elif (number := whole(clip)) is not None and whole_top is not None:
+                score = max(0.0, number / whole_top)
+            result.append({**without_scores(clip), **({} if score is None else {"virality_score": score})})
+        return result
 
     def _plan_from_data(self, clips_data: list, insights: Optional[str]) -> ClipPlanResponse:
         """Bounded (or, with Jev, editorial) clips from a planner reply's raw picks."""
         try:
+            clips_data = self._with_usable_scores(clips_data)
             clips = (
                 self._editorial_candidates(clips_data)
                 if getattr(self, '_jev_enabled', False) else
