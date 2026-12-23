@@ -230,8 +230,12 @@ for (const task of ['storyboard', null]) test(`a step kept while an earlier one 
   } finally { cleanup() }
 })
 
-test('Images that go on take no Keep back: they only add the pictures still missing', async () => {
-  const half = { status: 'interrupted', task: 'images', startedAt: '2026-11-21T10:00:00.000Z', reason: 'agy’s limit.' }
+for (const [name, change, after] of [
+  ['take no Keep back: they only add the pictures still missing', {}, [false, true]],
+  ['for another storyboard put a kept chapter out of date', { task: null, startedAt: null, outOfDate: true, inputsChanged: true }, [true, undefined]],
+  ['for another style put a kept chapter out of date', { task: null, styleRedo: true }, [true, undefined]]
+]) test(`Images that go on ${name}`, async () => {
+  const half = { status: 'interrupted', task: 'images', startedAt: '2026-11-21T10:00:00.000Z', reason: 'agy’s limit.', ...change }
   const { app, project, status, write, cleanup } = oldVideo({ runMode: 'phases', phases: { images: half, ch01: OLD } })
   try {
     // Nothing to make, so the step ends without any AI.
@@ -245,6 +249,6 @@ test('Images that go on take no Keep back: they only add the pictures still miss
       await new Promise((resolve) => setTimeout(resolve, 100))
     }
     assert.equal(status('images'), 'done', project().phases.images.reason)
-    assert.deepEqual([project().phases.ch01.outOfDate, project().phases.ch01.kept], [false, true])
+    assert.deepEqual([project().phases.ch01.outOfDate, project().phases.ch01.kept], after)
   } finally { cleanup() }
 })

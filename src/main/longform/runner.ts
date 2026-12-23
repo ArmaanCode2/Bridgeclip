@@ -888,8 +888,9 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
       }
     }
     // Kept while this step was stopped half-way: what it makes from here on is new to them too (BUG-201). A
-    // fact-check alone changes no words, and an Images run that isn't a redo only adds the pictures still missing.
-    if (!scanOnly && !phase.recheck && (def.id !== 'images' || phase.remaking) && downstreamOf(defs, def.id).some((id) => file.phases[id]?.status === 'done' && file.phases[id]?.kept)) {
+    // fact-check alone changes no words, and Images only adds the pictures still missing, unless it makes them all again.
+    const adds = def.id === 'images' && !phase.remaking && !phase.inputsChanged && !phase.styleRedo
+    if (!scanOnly && !phase.recheck && !adds && downstreamOf(defs, def.id).some((id) => file.phases[id]?.status === 'done' && file.phases[id]?.kept)) {
       redoMarks(file, defs, def.id, false)
     }
     if (scanOnly) phase.task = null
