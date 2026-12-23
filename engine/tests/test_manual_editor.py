@@ -737,3 +737,36 @@ def test_freed_editor_media_refuses_every_operation(monkeypatch, tmp_path):
             asyncio.run(run_editor({**config, 'action': action, 'source_id': 'a' * 32}))
         assert error.value.editor_code == 'source_missing'
     render.assert_not_called()
+
+
+@pytest.mark.parametrize('action', ['export', 'review'])
+def test_a_worker_never_saves_over_a_project_that_changed_meanwhile(monkeypatch, tmp_path, action):
+    """BUG-308: a worker that outlived a crash of BridgeClip put its old copy back over what was edited since."""
+    from clip_engine.services import manual_editor
+    from clip_engine.services.rendering_service import RenderResult
+
+    def edited_since():
+        project = json.loads((tmp_path / 'editor-project.json').read_text())
+        project['revision'] += 1
+        project['title'] = 'edited since'
+        (tmp_path / 'editor-project.json').write_text(json.dumps(project))
+
+    async def render(self, request):
+        edited_since()
+        Path(request.output_path).write_bytes(b'final clip')
+        return RenderResult(request.output_path, 10, 4000, layout_type='two_shot')
+
+    async def review(c, reviewer):
+        edited_since()
+        c['review'] = {'status': 'passed'}
+
+    config = {**export_fixture(tmp_path, monkeypatch, render), 'action': action}
+    monkeypatch.setattr(manual_editor, 'review_candidate', review)
+    library = (tmp_path / 'job_output.json').read_text()
+    with pytest.raises(manual_editor.EditorError) as refused:
+        asyncio.run(run_editor(config))
+    assert refused.value.editor_code == 'project_changed'
+    saved = json.loads((tmp_path / 'editor-project.json').read_text())
+    assert saved['title'] == 'edited since' and saved['candidates'][0].get('review') is None
+    assert (tmp_path / 'job_output.json').read_text() == library
+    assert not list(tmp_path.glob('clip_*.mp4')) and not list(tmp_path.glob('.editor-*'))

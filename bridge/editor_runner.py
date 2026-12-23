@@ -6,7 +6,7 @@ import os
 import sys
 import signal
 
-from bridge_runner import reserve_stdout_for_protocol, emit
+from bridge_runner import emit, reserve_stdout_for_protocol, stdin_stays_open, tie_to_app
 
 logger = logging.getLogger('editor_runner')
 ACTIONS = ('review', 'export', 'replace-source', 'scan-cameras')
@@ -55,13 +55,16 @@ def main():
         from clip_engine.logging_safety import install_safe_logging
         install_safe_logging()
         # Electron writes UTF-8; text-mode stdin would use the Windows ANSI code page.
-        raw = sys.stdin.buffer.read(4 * 16384 + 4).decode('utf-8')
+        # One line: Electron keeps stdin open after it, and the system closes it when the app ends in any way (BUG-308).
+        raw = sys.stdin.buffer.readline(4 * 16384 + 4).decode('utf-8')
         if len(raw) > 16384:
             raise ValueError('Request too large')
         config = json.loads(raw)
         action = config.get('action')
         if action not in ACTIONS or not os.path.isabs(config['run']):
             raise ValueError('Invalid editor action')
+        if stdin_stays_open(os.fstat(0).st_mode):
+            tie_to_app()
         os.environ['LOCAL_MODE'] = 'true'
         from network_guard import install
         install()

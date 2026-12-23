@@ -50,6 +50,25 @@ sys.exit(b.serve())
 '''
 
 
+# The clip editor's worker the same way (BUG-308), with a stand-in for the export it runs.
+EDITOR_DRIVER = r'''
+import asyncio, subprocess, sys, types
+sys.path.insert(0, sys.argv[1])
+import bridge_runner as b
+
+async def run_editor(config, progress=None):
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    b.emit({"type": "started", "child": child.pid, "tied": b._tied})
+    await asyncio.sleep(120)
+
+fake = types.ModuleType("clip_engine.services.manual_editor")
+fake.run_editor = run_editor
+sys.modules[fake.__name__] = fake
+import editor_runner
+sys.exit(editor_runner.main())
+'''
+
+
 def _alive(pid: int) -> bool:
     if sys.platform == "win32":
         import ctypes
@@ -91,12 +110,12 @@ def _gone_within(pid: int, seconds: float) -> bool:
 
 
 class WorkerEndsWithTheApp(unittest.TestCase):
-    def start(self, mode: str, stdin=subprocess.PIPE):
+    def start(self, mode: str, stdin=subprocess.PIPE, driver=DRIVER, request=None):
         self.log = tempfile.TemporaryFile()
         # As main starts it: the engine on an absolute PYTHONPATH (the suite's own may be relative to the repo).
         engine = os.path.abspath(os.path.join(BRIDGE_DIR, "..", "engine"))
         env = {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, [engine, os.environ.get("PYTHONPATH")]))}
-        worker = subprocess.Popen([sys.executable, "-c", DRIVER, BRIDGE_DIR], stdin=stdin,
+        worker = subprocess.Popen([sys.executable, "-c", driver, BRIDGE_DIR], stdin=stdin,
                                   stdout=subprocess.PIPE, stderr=self.log, cwd=BRIDGE_DIR, env=env,
                                   start_new_session=sys.platform != "win32")  # Electron starts it detached
         self.addCleanup(self.stop, worker)
@@ -105,7 +124,7 @@ class WorkerEndsWithTheApp(unittest.TestCase):
         watchdog.start()
         self.addCleanup(watchdog.cancel)
         if worker.stdin is not None:
-            worker.stdin.write(json.dumps({"mode": mode}).encode() + b"\n")
+            worker.stdin.write(json.dumps(request or {"mode": mode}).encode() + b"\n")
             worker.stdin.flush()
         return worker
 
@@ -139,6 +158,14 @@ class WorkerEndsWithTheApp(unittest.TestCase):
 
     def test_closing_stdin_ends_the_worker_and_its_children(self):
         worker = self.start("sleep")
+        child = self.started(worker)
+        worker.stdin.close()
+        self.assertIn(worker.wait(15), ENDED)
+        self.assertTrue(_gone_within(child, 15), "the worker's child outlived it")
+
+    def test_the_clip_editors_worker_ends_with_the_app_too(self):
+        """BUG-308: an export went on after a crash of BridgeClip, and could save over what was edited after it."""
+        worker = self.start("", driver=EDITOR_DRIVER, request={"action": "export", "run": BRIDGE_DIR})
         child = self.started(worker)
         worker.stdin.close()
         self.assertIn(worker.wait(15), ENDED)

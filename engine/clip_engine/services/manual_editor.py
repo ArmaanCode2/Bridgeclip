@@ -97,6 +97,13 @@ def source_info(path):
         raise SourceReplacementError('invalid') from error
 
 
+def assert_unchanged(run, project):
+    """Right before a save: the project on disk is still the one this worker started from. An older worker must
+    never write over newer edits (BUG-308)."""
+    if read_json(run, 'editor-project.json')['revision'] != project['revision']:
+        raise EditorError('project_changed', 'Editor project changed')
+
+
 async def replace_source(run, project, source_id):
     """Prepare immutable media, then switch the project's pointer in one atomic write."""
     source = local_file(run, media_name('source', source_id))
@@ -123,8 +130,7 @@ async def replace_source(run, project, source_id):
     with failure_code('render_failed'):
         await RenderingService().capture_framing_source(str(source), str(preview), duration_ms=new['duration'] or project.get('duration_ms'))
     # Recheck immediately before committing. Failed/cancelled generation never touches the project.
-    if read_json(run, 'editor-project.json')['revision'] != project['revision']:
-        raise EditorError('project_changed', 'Editor project changed')
+    assert_unchanged(run, project)
     project.pop('preview_id', None)
     project['frame_preview'] = True
     project.update(source_id=source_id, width=size[0], height=size[1], revision=project['revision'] + 1)
@@ -554,8 +560,7 @@ async def run_editor(config, progress=None):
                     await RenderingService().capture_framing_source(source, str(preview),
                         progress=lambda percent: report('preview', percent), duration_ms=project['duration_ms'])
                 project.update(preview_id=preview_id, frame_preview=True)
-            if read_json(run, 'editor-project.json')['revision'] != project['revision']:
-                raise EditorError('project_changed', 'Editor project changed')
+            assert_unchanged(run, project)
             c['camera_scan'] = scan
             c['dismissed_camera_markers'] = [t for t in c.get('dismissed_camera_markers', [])
                                              if any(abs(t - m['at_ms']) < .01 for m in scan['markers'])]
@@ -602,6 +607,7 @@ async def run_editor(config, progress=None):
         c.pop('baked_hash', None)
     else:
         raise ValueError('Unknown editor action')
+    assert_unchanged(run, project)
     project['revision'] += 1
     atomic_json(run / 'editor-project.json', project)
 
@@ -636,6 +642,8 @@ async def export_clip(run, project, c, output, source, transcript):
                 manual_ranges_ms=[tuple(interval) for interval in c['ranges']], manual_plan=manual_plan(project, c)))
         finally:
             await renderer.close()
+        # The library's list is saved below, before the project: the clip and the list go in only for this revision.
+        assert_unchanged(run, project)
         os.replace(result.output_path, path)
     output['clips'].append({'clip_index': index, 's3_url': str(path), 'duration_ms': result.duration_ms,
         'start_time_ms': a, 'end_time_ms': b, 'virality_score': c['score'], 'layout_type': result.layout_type,

@@ -283,7 +283,8 @@ function runWorker(run: string, operation: EditorOperation, action: WorkerAction
       finish(new Error(editorFailureMessage(action === 'export-all' ? 'export' : action, code)))
     })
     child.stdin.on('error', () => {})
-    child.stdin.end(JSON.stringify(request))
+    // One line, and stdin stays open: the system closes it when BridgeClip ends in any way, and the worker then ends too (BUG-308).
+    child.stdin.write(`${JSON.stringify(request)}\n`)
   })
 }
 

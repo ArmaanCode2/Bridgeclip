@@ -237,7 +237,7 @@ test('a review on the Claude plan checks Claude Code first, and lists its runs i
     child_process: { ...require('node:child_process'), spawn: () => {
       const child = new EventEmitter()
       child.stdout = new PassThrough(); child.stderr = new PassThrough(); child.stdin = new PassThrough()
-      child.stdin.end = () => { entered(); finish = () => { child.stdout.write('{"ok":true}'); child.emit('close', 0) } }
+      child.stdin.write = () => { entered(); finish = () => { child.stdout.write('{"ok":true}'); child.emit('close', 0) } }
       return child
     } }
   })
@@ -327,7 +327,9 @@ test('editor review requires Jev even with automatic review off and locks the pr
     workerEnv = options.env
     const child = new EventEmitter()
     child.stdout = new PassThrough(); child.stderr = new PassThrough(); child.stdin = new PassThrough()
-    child.stdin.end = (data) => {
+    child.stdin.end = () => assert.fail('the worker takes the end of its stdin for the end of BridgeClip (BUG-308)')
+    child.stdin.write = (data) => {
+      assert.ok(data.endsWith('\n'), 'the worker reads one line')
       config = JSON.parse(data); entered()
       release = () => { child.stdout.write('{"ok":true}'); child.emit('close', 0) }
     }
@@ -417,7 +419,7 @@ function batchSetup() {
   const f = setup({ child_process: { ...require('node:child_process'), spawn: () => {
     const child = new EventEmitter()
     child.stdout = new PassThrough(); child.stderr = new PassThrough(); child.stdin = new PassThrough()
-    child.stdin.end = (data) => {
+    child.stdin.write = (data) => {
       const config = JSON.parse(data)
       workers.push({ config, write: (data) => child.stdout.write(data), close: (code) => child.emit('close', code), finish(ok = true) {
         if (ok) {
@@ -530,7 +532,7 @@ for (const outcome of ['success', 'failure', 'cancelled', 'committed-before-exit
   const f = setup({ child_process: { ...require('node:child_process'), spawn: () => {
     const child = new EventEmitter()
     child.stdout = new PassThrough(); child.stderr = new PassThrough(); child.stdin = new PassThrough()
-    child.stdin.end = data => {
+    child.stdin.write = data => {
       config = JSON.parse(data)
       complete = () => {
         const preview = path.join(f.run, `editor-preview-${config.source_id}.mp4`)
@@ -864,7 +866,7 @@ test('the editor review runs on the chosen provider and is never handed a local 
     workerEnv = options.env
     const child = new EventEmitter()
     child.stdout = new PassThrough(); child.stderr = new PassThrough(); child.stdin = new PassThrough()
-    child.stdin.end = () => { entered(); release = () => { child.stdout.write('{"ok":true}'); child.emit('close', 0) } }
+    child.stdin.write = () => { entered(); release = () => { child.stdout.write('{"ok":true}'); child.emit('close', 0) } }
     return child
   } } })
   try {
