@@ -8,6 +8,7 @@ import email.utils
 import json
 import logging
 import math
+import re
 from datetime import datetime, timezone
 from typing import Any, Optional
 
@@ -87,6 +88,25 @@ def retry_after_seconds(headers: Any) -> Optional[float]:
             when = when.replace(tzinfo=timezone.utc)
         seconds = (when - datetime.now(timezone.utc)).total_seconds()
     return max(0.0, seconds) if math.isfinite(seconds) else None
+
+
+# A limit per day, in the words services use: OpenRouter's "free-models-per-day", OpenAI's "requests per day (RPD)".
+_DAILY = re.compile(r"per[\s_-]?day\b|\b[RT]PD\b|\bdaily (?:\w+ )?(?:limit|quota)", re.IGNORECASE)
+# A wait this long is a day's or a plan's limit whatever the service calls it.
+DAILY_WAIT_SECONDS = 4 * 3600.0
+
+
+def is_daily_limit(text: str, retry_after: Optional[float]) -> bool:
+    """Whether a rate limit (429) lasts until a reset hours away, so waiting inside a job is no use (BUG-205)."""
+    return bool(_DAILY.search(text)) or (retry_after is not None and retry_after >= DAILY_WAIT_SECONDS)
+
+
+def _error_text(content: bytes) -> str:
+    try:
+        error = json.loads(content).get("error")
+    except (ValueError, UnicodeError, RecursionError, AttributeError):
+        return ""
+    return str(error.get("message") or "")[:500] if isinstance(error, dict) else str(error or "")[:500]
 
 
 def status_reason(status: int) -> str:
@@ -191,6 +211,8 @@ async def _chat_completion(
             "OpenRouter account is out of credits. Add credits at openrouter.ai/credits.",
             openrouter_reason="quota",
         )
+    if status == 429 and is_daily_limit(_error_text(bytes(content)), retry_after):
+        raise OpenRouterError("OpenRouter daily limit reached", openrouter_reason="daily_limit", status=status, retry_after=retry_after)
     if status != 200:
         raise OpenRouterError(
             f"OpenRouter API error ({status})",
@@ -214,10 +236,13 @@ async def _chat_completion(
         # The upstream provider's own headers can come along in the error's metadata.
         metadata = body["error"].get("metadata") if isinstance(body["error"], dict) else None
         upstream = metadata.get("headers") if isinstance(metadata, dict) else None
+        wait = retry_after_seconds(upstream) if isinstance(upstream, dict) else None
+        if reason == "rate_limit" and is_daily_limit(_error_text(bytes(content)), wait):
+            raise OpenRouterError("OpenRouter daily limit reached", openrouter_reason="daily_limit", status=code, retry_after=wait)
         raise OpenRouterError(
             "OpenRouter provider error", retryable=True, openrouter_reason=reason,
             status=code if type(code) is int else None,
-            retry_after=retry_after_seconds(upstream) if isinstance(upstream, dict) else None,
+            retry_after=wait,
         )
 
     raw_usage = body.get("usage")

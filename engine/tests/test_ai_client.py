@@ -624,7 +624,35 @@ class TestReviewFixes:
 
         with pytest.raises(AiClientError) as raised:
             run(ai_chat_completion(client_for(handler), prepare_payload(settings(), request_payload())))
-        assert len(calls) == 1 and raised.value.reason == "rate_limit" and raised.value.retry_after is None
+        assert len(calls) == 1 and raised.value.reason == "daily_limit" and raised.value.retry_after is None
+        assert not raised.value.retryable
+
+    @pytest.mark.parametrize("message,reason", [
+        ("Rate limit reached for gpt-5 on requests per day (RPD): Limit 200", "daily_limit"),
+        ("You reached your daily limit", "daily_limit"),
+        ("Rate limit reached on requests per min (RPM): Limit 3", "rate_limit"),
+    ])
+    def test_a_daily_limit_is_told_from_a_short_one_by_its_words(self, message, reason):
+        with pytest.raises(AiClientError) as raised:
+            run(ai_chat_completion(client_for(lambda _request: reply(429, json={"error": {"message": message}})),
+                                   prepare_payload(settings(ai_provider="openai-compatible"), request_payload())))
+        assert raised.value.reason == reason
+
+    def test_a_rate_limit_that_names_no_wait_gets_two_waits_long_enough(self, monkeypatch):
+        # BUG-205: three tries within three seconds only met the same limit, and the part was skipped.
+        waits, calls = [], []
+
+        async def record_sleep(seconds):
+            waits.append(seconds)
+
+        monkeypatch.setattr(ai_client.asyncio, "sleep", record_sleep)
+
+        def handler(_request):
+            calls.append(1)
+            return reply(429, json={}) if len(calls) < 3 else reply(200, json=ok_body())
+
+        run(ai_chat_completion(client_for(handler), prepare_payload(settings(), request_payload())))
+        assert waits == [15.0, 30.0] and len(calls) == 3
 
     def test_a_404_with_a_working_model_list_is_a_wrong_model(self):
         def handler(request):

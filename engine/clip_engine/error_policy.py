@@ -86,6 +86,7 @@ AI_PROVIDER_ERRORS = {
     "model_not_found": "AI model was not found",
     "endpoint_not_found": "AI endpoint was not found",
     "rate_limit": "AI provider rate limit or quota reached",
+    "daily_limit": "AI provider daily limit reached",
     "network": "AI provider could not be reached",
     "timeout": "AI provider took too long to answer",
     "unavailable": "AI provider is temporarily unavailable",
@@ -121,6 +122,7 @@ OPENROUTER_ERRORS = {
     # 404: the model doesn't exist, or no provider serves it with the parameters asked for.
     "no_endpoint": "OpenRouter cannot run the chosen model",
     "rate_limit": "OpenRouter is rate limiting requests",
+    "daily_limit": "OpenRouter daily limit reached",
     "unavailable": "OpenRouter or the model is unavailable",
     "timeout": "OpenRouter took too long to answer",
     "bad_request": "OpenRouter rejected the request",

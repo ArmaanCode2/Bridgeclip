@@ -82,7 +82,7 @@ def test_a_wrong_key_model_or_url_turns_vision_off_at_once(monkeypatch, reason):
     assert not analyzer._vision_enabled()
 
 
-@pytest.mark.parametrize("reason", ["timeout", "rate_limit", "quota"])
+@pytest.mark.parametrize("reason", ["timeout", "rate_limit", "daily_limit", "quota"])
 def test_a_model_too_slow_or_out_of_quota_stops_frame_checks(monkeypatch, reason):
     analyzer, calls = analyzer_with(monkeypatch, [AiClientError("x", reason=reason)])
     classify(analyzer, 10)

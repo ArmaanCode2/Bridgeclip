@@ -400,6 +400,8 @@ class ClipPlanResponse:
     skipped_weak: int = 0
     # Candidates the clip judge scored; 0 when it was off or failed.
     candidates_judged: int = 0
+    # Stretches of the video no request could search: {start_ms, end_ms, reason}, in time order (BUG-205).
+    unsearched: list[dict] = field(default_factory=list)
     # The picks of one request as the model gave them, lengths repaired: what plan_parts.py keeps.
     raw_picks: Optional[list] = field(default=None, repr=False)
 
@@ -987,6 +989,7 @@ class IntelligencePlannerService:
         max_attempts = 1 if discovery_feedback is not None else 2 if chat_moment is not None else 3
         tally = _PlanningTally(served_by=self._requested_model(model_name))
         insights: list[str] = []
+        unsearched: list[dict] = []
         segments: list[ClipPlanSegment] = []
         # Picks that break the length bounds get one follow-up request. Jev treats length as a
         # preference, longform plans with skips, and a second discovery pass is already narrow.
@@ -1084,14 +1087,16 @@ class IntelligencePlannerService:
                     raise failure
             if all(isinstance(outcome, BaseException) for outcome in outcomes):
                 raise failures[0]
-            not_asked = next((str(error) for error in unanswered if error.timed_out), str(unanswered[0]) if unanswered else "")
+            # Why the parts after two timeouts (or refusals) were never asked.
+            not_asked = next((error for error in unanswered if error.timed_out), unanswered[0] if unanswered else None)
             for part, outcome in enumerate(outcomes):
                 first, last = windows[part]
                 label = f"Part {part + 1} of {len(windows)} ({transcript[first].start_time_ms // 60000}-{-(-transcript[last - 1].end_time_ms // 60000)} min)"
                 if isinstance(outcome, BaseException):
-                    why = not_asked if isinstance(outcome, _PartSkipped) else str(outcome)
+                    why = not_asked if isinstance(outcome, _PartSkipped) and not_asked else outcome
                     logger.warning(f"{label} could not be searched: {why}")
                     insights.append(f"{label} could not be searched: {why}")
+                    _add_unsearched(unsearched, transcript[first].start_time_ms, transcript[last - 1].end_time_ms, _unsearched_reason(why))
                     continue
                 result, (span_start, span_end) = outcome
                 # A clip must come from the part the model read, its share of a silence included.
@@ -1164,6 +1169,7 @@ class IntelligencePlannerService:
             insights="\n\n".join(insights)[:8000] or None,
             skipped_weak=skipped,
             candidates_judged=judged,
+            unsearched=unsearched,
         )
         if not final and saved_parts is not None:
             saved_parts.clear()
@@ -2124,9 +2130,11 @@ Do not overlap clips by more than 5 seconds."""
             if getattr(e, "unpriced", False):
                 self._unpriced_request = True
             reason = _provider_reason(e)
+            waited_out = reason == "rate_limit" and not openrouter_limit
             raise IntelligencePlanningError(
                 # A request that timed out would only wait as long again, and may be billed again (BUG-255).
-                str(e), retryable=e.retryable and reason not in TIMEOUT_REASONS, rate_limited=openrouter_limit,
+                # A rate limit ai_client has already waited for isn't waited for twice more (BUG-205).
+                str(e), retryable=e.retryable and reason not in TIMEOUT_REASONS and not waited_out, rate_limited=openrouter_limit,
                 retry_after=getattr(e, "retry_after", None) if openrouter_limit else None, kind=_failure_kind(e),
                 timed_out=reason in TIMEOUT_REASONS,
             ) from e
@@ -2814,6 +2822,26 @@ def _failure_kind(error: OpenRouterError) -> str:
     if reason in PART_REASONS or getattr(error, "status", None) in (400, 413, 422):
         return "part"
     return "passing" if error.retryable else "job"
+
+
+def _unsearched_reason(error: BaseException) -> str:
+    """Why a part wasn't searched, as one of the few words the app explains."""
+    reason = _provider_reason(error.__cause__) if error.__cause__ is not None else None
+    if getattr(error, "timed_out", False):
+        return "timeout"
+    if reason == "rate_limit" or getattr(error, "rate_limited", False):
+        return "busy"
+    if getattr(error, "unusable_reply", False) or reason == "invalid_response":
+        return "unreadable"
+    return "refused" if getattr(error, "kind", None) == "part" else "unavailable"
+
+
+def _add_unsearched(stretches: list[dict], start_ms: int, end_ms: int, reason: str) -> None:
+    """Neighbouring parts (they overlap by about a minute) missed for one reason are one stretch."""
+    if stretches and stretches[-1]["reason"] == reason and start_ms <= stretches[-1]["end_ms"] + SEARCH_OVERLAP_MS:
+        stretches[-1]["end_ms"] = max(stretches[-1]["end_ms"], end_ms)
+    else:
+        stretches.append({"start_ms": start_ms, "end_ms": end_ms, "reason": reason})
 
 
 def _refused_request(error: BaseException) -> bool:

@@ -30,6 +30,7 @@ from clip_engine.services.openrouter import (
     MAX_CHAT_RESPONSE_BYTES,
     RETRYABLE_STATUS_CODES,
     OpenRouterError,
+    is_daily_limit,
     message_text,
 )
 
@@ -43,6 +44,9 @@ DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
 # ask for up to about a minute.
 MAX_RATE_LIMIT_WAIT_SECONDS = 90.0
 MAX_RATE_LIMIT_RETRIES = 2
+# The first wait for a rate limit that doesn't say how long, doubled for the second: long enough for
+# a per-minute limit. Three quick tries within seconds only met the same limit (BUG-205).
+RATE_LIMIT_BACKOFF_SECONDS = 15.0
 # How long an OpenAI-compatible endpoint may take to answer when no setting says.
 # Local models on a CPU can need many minutes for a long transcript.
 DEFAULT_OPENAI_COMPATIBLE_TIMEOUT_SECONDS = 1800.0
@@ -467,8 +471,8 @@ async def _send_with_rate_limit_retry(client: httpx.AsyncClient, payload: dict[s
         try:
             return await _send_chat_completion(client, payload)
         except AiClientError as error:
-            wait = error.retry_after
-            if error.reason != "rate_limit" or attempt == MAX_RATE_LIMIT_RETRIES or wait is None or wait > MAX_RATE_LIMIT_WAIT_SECONDS:
+            wait = RATE_LIMIT_BACKOFF_SECONDS * 2 ** attempt if error.retry_after is None else error.retry_after
+            if error.reason != "rate_limit" or attempt == MAX_RATE_LIMIT_RETRIES or wait > MAX_RATE_LIMIT_WAIT_SECONDS:
                 raise
             logger.info("AI provider rate limited; waiting %.0fs", wait)
             await asyncio.sleep(max(wait, 1.0))
@@ -501,6 +505,25 @@ def _retry_after_seconds(response: httpx.Response) -> Optional[float]:
 
 _DELAY = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*s\s*$")
 _RETRY_IN = re.compile(r"retry in (\d+(?:\.\d+)?)\s*s", re.IGNORECASE)
+
+
+def _names_a_daily_quota(content: bytes) -> bool:
+    """A QuotaFailure whose quota id or metric is per day, as Gemini sends it."""
+    try:
+        stack: list = [json.loads(content)]
+    except (ValueError, UnicodeError, RecursionError):
+        return False
+    seen = 0
+    while stack and seen < 200:
+        item = stack.pop()
+        seen += 1
+        if isinstance(item, dict):
+            if any("perday" in str(item.get(name, "")).lower() for name in ("quotaId", "quotaMetric")):
+                return True
+            stack.extend(item.values())
+        elif isinstance(item, list):
+            stack.extend(item)
+    return False
 
 
 def _retry_delay_from_body(content: bytes) -> Optional[float]:
@@ -587,6 +610,9 @@ async def _send_chat_completion(client: httpx.AsyncClient, payload: dict[str, An
         if status == 429:
             if retry_after is None:
                 retry_after = _retry_delay_from_body(bytes(content))
+            if _names_a_daily_quota(bytes(content)) or is_daily_limit(detail, retry_after):
+                raise AiClientError("AI provider daily limit reached", reason="daily_limit", status=status, detail=detail,
+                                    retry_after=retry_after)
             raise AiClientError("AI provider rate limit or quota reached", retryable=True, reason="rate_limit",
                                 status=status, detail=detail, retry_after=retry_after)
         if status in (400, 422):

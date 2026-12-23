@@ -435,6 +435,20 @@ class TestPlanClips:
         assert result.api_costs.attempts == 3
         assert len(result.segments) == 1
 
+    @pytest.mark.parametrize("reply", [
+        (429, {"error": {"message": "Rate limit exceeded: free-models-per-day"}}),
+        (429, {"error": {"message": "slow down"}}, {"Retry-After": "40000"}),
+        (200, {"error": {"code": 429, "message": "Rate limit exceeded: free-models-per-day"}}),
+    ])
+    def test_a_daily_limit_on_openrouter_stops_at_once(self, sleeps, reply):
+        from clip_engine.error_policy import safe_failure_code, safe_processing_error
+        planner = make_planner()
+        with pytest.raises(IntelligencePlanningError) as caught:
+            self._plan(planner, [reply])
+        assert sleeps == [] and caught.value.kind == "limit"
+        assert safe_processing_error(caught.value) == "OpenRouter daily limit reached"
+        assert safe_failure_code(caught.value) == "planning.openrouter_daily_limit"
+
     def test_a_request_that_timed_out_is_not_sent_again(self, no_sleep):
         # BUG-255: it may already be billed, and would only wait as long again.
         planner = make_planner()
@@ -544,6 +558,7 @@ def test_only_an_openrouter_rate_limit_makes_the_planner_wait(monkeypatch):
     planner._http_client = FakeClient([])
     with pytest.raises(IntelligencePlanningError) as caught:
         asyncio.run(planner._call_openrouter("test/model", [{"role": "user", "content": "x"}]))
-    assert caught.value.retryable
+    # Not asked again by the planner either, or the waits would be multiplied (BUG-205); other parts go on.
+    assert not caught.value.retryable and caught.value.kind == "passing"
     assert not caught.value.rate_limited
     assert caught.value.retry_after is None

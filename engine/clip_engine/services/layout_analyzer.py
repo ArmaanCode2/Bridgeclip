@@ -1784,7 +1784,7 @@ VISION_SCHEMA: dict[str, Any] = {
 # a row turn vision off for the run. A model too slow for one frame, or a rate
 # limit still in force after the client waited, would hold up every later frame.
 VISION_FATAL_REASONS = ("auth", "model_not_found", "endpoint_not_found", "model_missing", "url_missing",
-                        "timeout", "rate_limit", "quota", "plan_limit", "claude_auth", "claude_billing", "claude_model",
+                        "timeout", "rate_limit", "daily_limit", "quota", "plan_limit", "claude_auth", "claude_billing", "claude_model",
                         "claude_timeout", "not_installed", "outdated",
                         "agy_auth", "agy_limit", "agy_model", "agy_timeout", "agy_not_installed")
 VISION_REJECTIONS_BEFORE_OFF = 2
@@ -2741,7 +2741,7 @@ class LayoutAnalyzer:
                 return result, usage.get("cost") or 0.0
             except OpenRouterError as e:
                 reason = getattr(e, "reason", None)
-                if reason in VISION_FATAL_REASONS:
+                if reason in VISION_FATAL_REASONS or getattr(e, "openrouter_reason", None) == "daily_limit":
                     # A wrong key, model or URL fails every shot. Stop asking.
                     self._vision_unavailable = True
                 elif reason == "bad_request":

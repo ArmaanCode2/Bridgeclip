@@ -85,6 +85,15 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(failure["message"], "OpenRouter took too long to answer.")
         self.assertIn("Press Continue", failure["hint"])
         self.assertEqual(safe_failure_code(slow), "planning.openrouter_timeout")
+        # A limit per day says to continue after the reset, not in a minute (BUG-205).
+        from clip_engine.services.ai_client import AiClientError
+        for error, words in ((Slow("x", openrouter_reason="daily_limit"), "OpenRouter daily limit"), (AiClientError("x", reason="daily_limit"), "provider's daily limit")):
+            public = safe_processing_error(error)
+            failure = bridge.describe_failure(public)
+            self.assertIn(words, failure["message"])
+            self.assertIn("Press Continue after it resets", failure["hint"])
+            self.assertEqual(safe_job_error_text(public), public)
+            self.assertIsNone(re.search(r"https?://|[\\/]|(?:token|secret|key)\s*[:=]", failure["hint"], re.I))
 
         # The last attempt's own failure wins over an earlier request's error in its context (a resend
         # without pictures runs inside the first request's `except`).

@@ -71,7 +71,7 @@ PICKER_SAMPLES = 3
 MAX_FAILED_CHECKS_IN_A_ROW = 3
 # Errors that would fail every check alike: a bad key, no credits, a missing model or endpoint.
 # The Claude plan's usage limit (plan_limit) too: the checks stop at once instead of spending what's left.
-EVERY_REQUEST_FAILS = frozenset({'auth', 'quota', 'model_not_found', 'endpoint_not_found', 'model_missing', 'url_missing', 'plan_limit',
+EVERY_REQUEST_FAILS = frozenset({'auth', 'quota', 'model_not_found', 'endpoint_not_found', 'model_missing', 'url_missing', 'plan_limit', 'daily_limit',
                                  'agy_auth', 'agy_limit', 'agy_model', 'agy_not_installed'})
 MAX_SAMPLES = 8
 
@@ -514,7 +514,8 @@ def near_clip(spike: dict, start_ms: int, end_ms: int) -> bool:
 
 def fails_every_request(error: BaseException) -> bool:
     """A provider error that no other request would avoid (a planner error keeps the provider's as its cause)."""
-    reason = getattr(error, 'reason', None) or getattr(error.__cause__, 'reason', None)
+    reason = (getattr(error, 'reason', None) or getattr(error.__cause__, 'reason', None)
+              or getattr(error.__cause__, 'openrouter_reason', None))
     text = str(error)
     return reason in EVERY_REQUEST_FAILS or 'out of credits' in text or bool(re.search(r'\((401|402|404)\)', text))
 

@@ -191,6 +191,19 @@ class TestLongSourcesAreSearchedInParts:
         planner._http_client = RoutingClient(answer)
         result = plan(planner, 5400)
         assert result.segments and "Part 1 of 4 (0-25 min) could not be searched" in result.insights
+        # BUG-205: the job's result says which minutes, and why.
+        [missed] = result.unsearched
+        assert missed["start_ms"] == 0 and missed["reason"] == "unavailable" and 24 * 60_000 <= missed["end_ms"] <= 25 * 60_000
+
+    def test_neighbouring_parts_missed_for_one_reason_are_one_stretch(self, no_sleep):
+        planner = make_planner()
+        good = self.answer_inside()
+        planner._http_client = RoutingClient(lambda p: (429, {"error": {"message": "busy"}}) if part_span(p)[0] > 1200 else good(p))
+        result = plan(planner, 5400)
+        [missed] = result.unsearched
+        assert missed["reason"] == "busy" and missed["start_ms"] < 25 * 60_000 and missed["end_ms"] > 89 * 60_000
+        planner._http_client = RoutingClient(good)
+        assert plan(planner, 5400).unsearched == []
 
     def test_a_rejected_key_stops_the_whole_plan(self, no_sleep):
         planner = make_planner()
