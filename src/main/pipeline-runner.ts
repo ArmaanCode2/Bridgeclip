@@ -246,6 +246,8 @@ export function resolvePythonPath(enginePath: string, userPythonPath: string): s
 
 interface PythonValidationResult {
   ok: boolean
+  /** The check ran out of time: the PC is busy, nothing is known to be wrong (BUG-253). */
+  busy?: boolean
   python: string
   error: string | null
   hint: string | null
@@ -321,8 +323,8 @@ print(json.dumps(result))
     const cause = error as NodeJS.ErrnoException & { killed?: boolean }
     if (cause.killed || cause.code === 'ETIMEDOUT') {
       return {
-        ok: false, python: pythonPath, error: 'The clipping engine check timed out after 10 seconds.',
-        hint: 'Select Re-check. If it keeps timing out, restart the app and try again.', repairCommand: null
+        ok: false, busy: true, python: pythonPath, error: 'The clipping engine check timed out after 30 seconds.',
+        hint: 'The PC is probably busy, for example with a video being made. Select Re-check when that is done.', repairCommand: null
       }
     }
     if (cause.code === 'ENOENT' || cause.code === 'EACCES' || cause.code === 'EPERM') {

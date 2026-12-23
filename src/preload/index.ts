@@ -156,6 +156,8 @@ export interface ToolStatus {
   pythonRepairCommand?: string | null
   ffmpeg: boolean
   ffmpegCaptions: boolean
+  /** The caption check didn't finish in time: the PC is busy, nothing is known to be missing. */
+  ffmpegCaptionsBusy?: boolean
   ffprobe: boolean
   ytdlp: boolean
   engine: boolean

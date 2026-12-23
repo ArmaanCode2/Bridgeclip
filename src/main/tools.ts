@@ -27,15 +27,16 @@ export function resolveBinary(name: 'ffmpeg' | 'ffprobe' | 'yt-dlp'): string {
 }
 
 /** Captioned BridgeClip renders require FFmpeg's libass-backed `ass` filter. */
-export async function supportsCaptionFilter(): Promise<boolean> {
+export async function captionFilterState(): Promise<'ok' | 'missing' | 'busy'> {
   try {
     const { stdout } = await execFileAsync(resolveBinary('ffmpeg'), ['-hide_banner', '-filters'], {
-      timeout: 10000,
+      timeout: 30000,
       windowsHide: true,
       maxBuffer: 1024 * 1024
     })
-    return stdout.split('\n').some((line) => /^\s*[A-Z.]{2,}\s+ass\s/.test(line))
-  } catch {
-    return false
+    return stdout.split('\n').some((line) => /^\s*[A-Z.]{2,}\s+ass\s/.test(line)) ? 'ok' : 'missing'
+  } catch (error) {
+    // Cut off by the time limit: the PC is busy, FFmpeg may be fine (BUG-253).
+    return (error as { killed?: boolean }).killed ? 'busy' : 'missing'
   }
 }

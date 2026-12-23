@@ -17,11 +17,12 @@ import { agyPlanStartBlock } from './agy-plan/status'
 import { claudePlanBlock, gateJobStart, localWhisperBlock, whisperSetupBlock } from './job-gates'
 import { whisperSetupState } from './whisper-setup'
 import { resolveAdvancedModels } from './openrouter-models'
-import { supportsCaptionFilter } from './tools'
+import { captionFilterState } from './tools'
 import type { JobSnapshot } from '../shared/jobs'
 
 /** A passing engine check is reused briefly, so queuing several videos stays quick. */
 const ENGINE_CHECK_TTL_MS = 5 * 60 * 1000
+const BUSY_PC = 'The PC is too busy to check the clipping engine right now, for example because a video is being made. Try again when that is done. Nothing is broken.'
 let lastEngineCheck: { key: string; at: number } | null = null
 
 export type StartJobResult = { jobId: string; queued: boolean; job: JobSnapshot } | { error: string }
@@ -135,11 +136,14 @@ async function startNow(request: unknown, options: { resumeTranscript?: string }
     const pythonValidation = await validatePython(pythonPath, enginePath)
     if (!pythonValidation.ok) {
       lastEngineCheck = null
-      return { error: 'The clipping engine is incomplete or incompatible. Open Settings → System check, then repair the BridgeClip installation before starting.' }
+      logger.warn('job.start.blocked', { blockedBy: pythonValidation.busy ? 'engine-check-busy' : 'engine-check' })
+      return { error: pythonValidation.busy ? BUSY_PC : `${pythonValidation.error} Open Settings → System check to see how to fix it.` }
     }
     lastEngineCheck = { key: engineKey, at: Date.now() }
   }
-  if (config.includeCaptions && !(await supportsCaptionFilter())) {
+  const captions = config.includeCaptions ? await captionFilterState() : 'ok'
+  if (captions === 'busy') return { error: BUSY_PC }
+  if (captions === 'missing') {
     return { error: 'FFmpeg cannot render captions because its ass filter is missing. Install an FFmpeg build with libass, or turn captions off.' }
   }
   const setupBlocked = transcribes ? whisperSetupBlock(whisperSetupState()?.task ?? null) : null

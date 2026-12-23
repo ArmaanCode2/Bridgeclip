@@ -27,7 +27,7 @@ import { logger, getLogFilePath } from './logger'
 import { assertAbsolutePath, assertMediaPath, assertTrustedSender, authorizeChatFile, authorizeMedia, hasMediaExtension, isTrustedExternalUrl, isWebUrl, isWithinDirectory, longformFileAuthorized, openAuthorizedMedia } from './security'
 import { getModelCatalog } from './openrouter-models'
 import { getYouTubePreview } from './youtube-preview'
-import { resolveBinary, supportsCaptionFilter } from './tools'
+import { captionFilterState, resolveBinary } from './tools'
 import { automationEnhancementGroups, enhanceAutomationBatch, automationContentSource, enhanceAutomationContent, resolveAutomationMetadataDraft, addAutomationContent, addLibraryClipsToAutomation, createAutomation, deleteAutomation, isAutomationMedia, listAutomations, removeAutomationContent, runAutomation, updateAutomation, updateAutomationContent, approveAutomationTikTokReview, prepareAutomationTikTokReview } from './automations'
 import { acknowledgeAutomationWarnings, retryAutomationContent, dismissAutomationMetadataError, automationLibraryClip, reorderAutomationContent, reviewAutomationContent, showAutomationContentInFolder } from './automations'
 import { libraryPostingStatus, libraryMetadataSource, enhanceLibraryMetadata } from './library-posting'
@@ -481,11 +481,11 @@ export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): 
       }
     }
 
-    const [pythonValidation, python, ffmpeg, ffmpegCaptions, ffprobe, ytdlp] = await Promise.all([
+    const [pythonValidation, python, ffmpeg, captions, ffprobe, ytdlp] = await Promise.all([
       validatePython(resolvedPython, enginePath),
       check(resolvedPython),
       check(resolveBinary('ffmpeg'), '-version'),
-      supportsCaptionFilter(),
+      captionFilterState(),
       check(resolveBinary('ffprobe'), '-version'),
       check(resolveBinary('yt-dlp'))
     ])
@@ -498,7 +498,8 @@ export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): 
       pythonHint: pythonValidation.hint,
       pythonRepairCommand: pythonValidation.repairCommand,
       ffmpeg,
-      ffmpegCaptions,
+      ffmpegCaptions: captions === 'ok',
+      ffmpegCaptionsBusy: captions === 'busy',
       ffprobe,
       ytdlp,
       engine: existsSync(join(enginePath, 'clip_engine', 'bridge_contract.py')),

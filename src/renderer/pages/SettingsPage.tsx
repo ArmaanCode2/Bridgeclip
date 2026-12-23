@@ -687,7 +687,8 @@ function toolRows(status: ToolStatus | null): ToolRow[] {
     {
       name: 'FFmpeg captions',
       ok: status?.ffmpegCaptions ?? null,
-      detail: 'Required when captions are enabled; FFmpeg must include the ass filter',
+      detail: status?.ffmpegCaptionsBusy ? 'The check took too long, probably because the PC is busy. Select Re-check when it is done.'
+        : 'Required when captions are enabled; FFmpeg must include the ass filter',
       optional: true
     },
     { name: 'FFprobe', ok: status?.ffprobe ?? null },

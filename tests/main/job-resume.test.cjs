@@ -30,7 +30,7 @@ const REQUEST = {
 }
 
 /** job-start with every outside effect recorded; `resumable` stands in for the job list. */
-function setup(settingsPatch = {}, resumable = {}, claude = { state: 'connected', plan: 'max' }, saved = {}) {
+function setup(settingsPatch = {}, resumable = {}, claude = { state: 'connected', plan: 'max' }, saved = {}, checks = {}) {
   const calls = { enqueued: [], validated: [], whisperChecks: 0, advanced: [], savedRequests: [], setupTask: 'gpu', logged: [] }
   const settings = { ...READY, ...settingsPatch }
   const mod = loadJobStart({
@@ -39,7 +39,7 @@ function setup(settingsPatch = {}, resumable = {}, claude = { state: 'connected'
     './file-manager': { ensureOutputDir: () => {} },
     './pipeline-runner': {
       getBridgeRunnerPath: () => '/bridge.py', getEnginePath: () => '/engine', resolvePythonPath: () => '/python',
-      runtimeEnvironment: () => ({}), preflightCheck: () => ({ ok: true }), validatePython: async () => ({ ok: true })
+      runtimeEnvironment: () => ({}), preflightCheck: () => ({ ok: true }), validatePython: async () => checks.python ?? { ok: true }
     },
     './provider-checks': { checkLocalWhisper: async () => { calls.whisperChecks++; return { available: true, modelCached: false } } },
     './assistant/providers': { checkProvider: async () => { calls.claudeChecks = (calls.claudeChecks ?? 0) + 1; return claude } },
@@ -62,7 +62,7 @@ function setup(settingsPatch = {}, resumable = {}, claude = { state: 'connected'
     './job-gates': gates,
     './whisper-setup': { whisperSetupState: () => (calls.setupTask ? { task: calls.setupTask } : null) },
     './openrouter-models': { resolveAdvancedModels: async (planner, transcription) => { calls.advanced.push([planner, transcription]); return { maxOutputTokens: 32000 } } },
-    './tools': { supportsCaptionFilter: async () => true }
+    './tools': { captionFilterState: async () => checks.captions ?? 'ok' }
   })
   return { mod, calls }
 }
@@ -322,4 +322,17 @@ test('the same job asked for twice while its start is still being checked become
   const refused = setup({ geminiApiKey: '' })
   assert.ok((await refused.mod.startClipJobRequest(REQUEST, from)).error)
   assert.ok((await refused.mod.startClipJobRequest(REQUEST, from)).error)
+})
+
+test('a busy PC is told to try again, and a real fault keeps its own reason (BUG-253)', async () => {
+  const at = { transcriptionSource: 'local', localWhisperMode: 'server', localWhisperUrl: 'http://127.0.0.1:9000/v1' }
+  const run = async (checks) => (await setup(at, {}, undefined, {}, checks).mod.startClipJobRequest(REQUEST)).error
+  for (const checks of [{ python: { ok: false, busy: true, error: 'x' } }, { captions: 'busy' }]) {
+    const error = await run(checks)
+    assert.match(error, /busy/)
+    assert.match(error, /[Tt]ry again/)
+    assert.doesNotMatch(error, /repair|missing|incompatible/)
+  }
+  assert.match(await run({ python: { ok: false, error: 'A required Python module (cv2) is not installed.' } }), /cv2.*System check/)
+  assert.match(await run({ captions: 'missing' }), /ass filter is missing/)
 })

@@ -52,7 +52,7 @@ test('development checks the staged FFmpeg that the clipping engine uses', async
   assert.equal(tools.resolveBinary('ffmpeg'), ffmpeg)
   assert.equal(tools.resolveBinary('ffprobe'), 'ffprobe')
   assert.equal(tools.resolveBinary('yt-dlp'), 'yt-dlp')
-  assert.equal(await tools.supportsCaptionFilter(), true)
+  assert.equal(await tools.captionFilterState(), 'ok')
   assert.deepEqual(invoked, [ffmpeg])
 })
 
@@ -454,7 +454,8 @@ test('engine checks distinguish missing modules, models, contracts and timeouts 
   assert.match((await check()).error, /initialize/)
   rejection = { killed: true, stderr: 'private traceback' }
   const timeout = await check()
-  assert.match(timeout.error, /timed out/)
+  assert.match(timeout.error, /timed out after 30 seconds/)
+  assert.equal(timeout.busy, true)
   assert.equal(timeout.repairCommand, null)
   rejection = { code: 'ENOENT' }
   assert.match((await check()).hint, /Python path/)
@@ -677,7 +678,7 @@ test('events that carry a fixed code use field names the log filter keeps (BUG-1
   const hiddenName = new RegExp(/if \(\/(.+?)\/i\.test\(key\)\)/.exec(read('logger.ts'))[1], 'i')
   assert.equal(hiddenName.test('reason') && hiddenName.test('message'), true, 'the filter read from logger.ts')
   const sites = [
-    ['job-start.ts', 'job.start.blocked', 4], ['pipeline-runner.ts', 'job.start.blocked', 3], ['pipeline-runner.ts', 'job.preflight.failed', 1],
+    ['job-start.ts', 'job.start.blocked', 5], ['pipeline-runner.ts', 'job.start.blocked', 3], ['pipeline-runner.ts', 'job.preflight.failed', 1],
     ['longform/style-kit.ts', 'longform.style_kit.waiting', 1], ['library-management.ts', 'library.delete.cleanup_deferred', 1], ['library-management.ts', 'library.delete.sweep_failed', 1]
   ]
   for (const [file, event, count] of sites) {
