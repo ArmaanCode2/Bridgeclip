@@ -52,7 +52,7 @@ Clips start at the beginning of a sentence. A sentence starting within half a se
 
 ### Video and audio quality
 
-Exports keep the source's frame rate up to 60 fps, so 60 fps gameplay stays smooth in vertical clips too (they used to be 30 fps), and 24 or 25 fps footage is not resampled. A variable-rate recording that averages under 23 fps still becomes a 30 fps vertical clip.
+Exports keep the source's frame rate up to 60 fps, so 60 fps gameplay stays smooth in vertical clips too (they used to be 30 fps), and 24 or 25 fps footage is not resampled. A variable-rate recording that averages under 23 fps becomes a 30 fps clip, also in 16:9 and from the clip editor.
 
 When FFmpeg has x264 and not OpenH264 (a full FFmpeg build, as when running from source), clips are encoded with x264's `medium` preset at CRF 18. That takes about three times as long to encode as the old `veryfast` preset and keeps fast motion and on-screen text cleaner. The installed app's FFmpeg uses OpenH264 at a fixed bitrate instead. On Windows and Linux, **Settings → Output → Video encoder → NVIDIA (faster)** encodes on an NVIDIA graphics card (NVENC): several times quicker, about the same quality in our tests, with files 1.1 to 2 times larger. Each job first encodes one test frame on the card and uses the CPU if that fails; if the card's encoder fails mid-job, the clip is encoded again on the CPU and the rest of the job stays on the CPU. Editor previews always use the fast preset.
 

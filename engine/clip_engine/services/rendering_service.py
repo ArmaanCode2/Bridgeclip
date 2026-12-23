@@ -426,9 +426,10 @@ class RenderingService:
         # The source's own rate, up to 60 fps: 60 fps gameplay stays smooth and
         # 24/25 fps footage does not judder from resampling to 30.
         fps = await self._probe_fps(request.video_path)
-        if not is_landscape and request.manual_plan is None and Fraction(fps) < 23:
+        if Fraction(fps) < 23 and ((not is_landscape and request.manual_plan is None) or await self._rate_varies(request.video_path)):
             # A variable-rate screen recording reports its average (often
-            # 10-20 fps); its bursts of motion keep 30 as before.
+            # 10-20 fps); its bursts of motion keep 30 as before. Edited and
+            # 16:9 clips too (BUG-289), unless the file really is that slow.
             fps = "30"
 
         logger.info(
@@ -1004,6 +1005,21 @@ class RenderingService:
         except Exception as e:
             logger.warning(f"Failed to probe frame rate, using 30 fps: {e}")
         return "30"
+
+    async def _rate_varies(self, video_path: str) -> bool:
+        """Whether the average rate is well below the rate the file's frames come at. False when unknown."""
+        cmd = [
+            "ffprobe", "-v", "error", "-select_streams", "v:0",
+            "-show_entries", "stream=avg_frame_rate,r_frame_rate", "-of", "json",
+            "-protocol_whitelist", "file,pipe,fd", "-format_whitelist", "mov,matroska,webm,avi,flv,mpegts", "-i", video_path,
+        ]
+        try:
+            result = await asyncio.to_thread(run_media, cmd, timeout=PROBE_TIMEOUT_SECONDS)
+            stream = json.loads(result.stdout or b"{}").get("streams", [{}])[0]
+            return Fraction(stream["r_frame_rate"]) > Fraction(stream["avg_frame_rate"]) * Fraction(5, 4)
+        except Exception as e:
+            logger.warning(f"Could not tell whether the frame rate varies: {type(e).__name__}")
+            return False
 
     async def _measure_loudness(
         self, video_path: str, start_ms: int, duration_ms: int,

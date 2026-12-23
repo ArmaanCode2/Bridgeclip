@@ -1,6 +1,7 @@
 """Export quality: x264 medium CRF 18, NVENC with a CPU fallback, source frame rates, two-pass loudness."""
 
 import asyncio
+import json
 import shutil
 import subprocess
 from types import SimpleNamespace
@@ -9,6 +10,7 @@ import pytest
 
 from clip_engine.config import Settings
 from clip_engine.services import rendering_service as module
+from clip_engine.services.layout_analyzer import ClipLayoutPlan, LayoutType, ShotLayout
 from clip_engine.services.rendering_service import RenderingError, RenderingService
 from tests.test_render_fallback import render, request_for, service  # noqa: F401  (fixture)
 
@@ -262,6 +264,28 @@ class TestReviewFindings:
         monkeypatch.setattr(service, "_probe_fps", low)
         render(service, request_for(tmp_path))
         assert seen[-1][5] == "30"
+
+    @pytest.mark.parametrize("kind", ["vertical", "16:9", "edited"])
+    @pytest.mark.parametrize("real,expected", [("60/1", "30"), ("30000/1001", "30"), ("15/1", "15")])
+    def test_edited_and_landscape_clips_of_such_recordings_get_30_too(self, service, monkeypatch, tmp_path, kind, real, expected):  # noqa: F811
+        # BUG-289: only automatic vertical clips did. A file that really has 15 frames a second keeps them.
+        seen = TestFrameRateAndLoudness().capture(monkeypatch, service)
+
+        async def low(_):
+            return "15"
+
+        monkeypatch.setattr(service, "_probe_fps", low)
+        monkeypatch.setattr(module, "run_media", lambda cmd, **_: SimpleNamespace(
+            stdout=json.dumps({"streams": [{"avg_frame_rate": "15/1", "r_frame_rate": real}]}).encode()))
+        request = request_for(tmp_path)
+        if kind == "16:9":
+            request.aspect_ratio = "16:9"
+        if kind == "edited":
+            request.manual_plan = ClipLayoutPlan([ShotLayout(0, request.end_time_ms - request.start_time_ms, LayoutType.TALKING_HEAD,
+                                                             source="manual", manual_crops=[[.3, 0, .31640625, 1]])], 1920, 1080)
+        render(service, request)
+        assert seen[-1][5] == ("30" if kind == "vertical" else expected)
+
 
     def test_previews_keep_the_fast_preset_and_drop_a_stale_partial(self, monkeypatch, tmp_path):
         monkeypatch.setattr(module.sys, "platform", "win32")
