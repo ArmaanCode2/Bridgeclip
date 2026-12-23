@@ -149,6 +149,19 @@ export function extraUsageAllowed(): boolean {
   try { return loadLongformSettings().extraUsage } catch { return false }
 }
 
+/** Steps and style replies that go on with paid extra usage now, each with how to end it. */
+const onExtra = new Set<() => void>()
+
+/** `end` stops this run when extra usage is switched off while it pays (BUG-248). Calling the result takes it out again. */
+export function whileOnExtra(end: () => void): () => void {
+  onExtra.add(end)
+  return () => { onExtra.delete(end) }
+}
+
+export function endExtraUsage(): void {
+  for (const end of [...onExtra]) end()
+}
+
 export async function runClaudeTask(context: TaskContext): Promise<TaskOutcome> {
   const cli = await resolveCli('claude')
   if (!cli) return outcome('blocked', 'Claude Code is not installed. Install it, sign in once in a terminal, then start the phase again.')
@@ -191,6 +204,15 @@ export async function runClaudeTask(context: TaskContext): Promise<TaskOutcome> 
     // It would go on with paid extra usage, which the person hasn't allowed: ended by BridgeClip.
     let extraRefused = false
     const ended = new AbortController()
+    /** Set while it pays. */
+    let offExtra: (() => void) | null = null
+    let resetsAt: number | undefined
+    const refuseExtra = (): void => {
+      extraRefused = true
+      refused = { resetsAt }
+      ended.abort()
+      run.stop()
+    }
     let sawAssistant = false
     let resultError: string | null = null
     let stderr = ''
@@ -204,13 +226,16 @@ export async function runClaudeTask(context: TaskContext): Promise<TaskOutcome> 
       if (!event || typeof event.parent_tool_use_id === 'string') return
       const plan = planUse(event)
       if (plan && !extraRefused) {
-        const allowed = !plan.extra || extraUsageAllowed()
-        refused = plan.refused || !allowed ? { resetsAt: plan.resetsAt } : null
-        if (!allowed) {
-          extraRefused = true
-          ended.abort()
-          run.stop()
-        } else if (plan.extra) context.onExtraUsage?.()
+        resetsAt = plan.resetsAt
+        refused = plan.refused ? { resetsAt } : null
+        if (!plan.extra) {
+          offExtra?.()
+          offExtra = null
+        } else if (!extraUsageAllowed()) refuseExtra()
+        else {
+          offExtra ??= whileOnExtra(refuseExtra)
+          context.onExtraUsage?.()
+        }
       }
       if (event.type === 'assistant') {
         sawAssistant = true
@@ -238,6 +263,7 @@ export async function runClaudeTask(context: TaskContext): Promise<TaskOutcome> 
     })
     const linesDone = lines ? once(lines, 'close').catch(() => undefined) : Promise.resolve()
     const code = await runEnd(run, AbortSignal.any([context.signal, ended.signal]))
+    ;(offExtra as (() => void) | null)?.()
     // The last line may still be in the reader; a spawn failure, or a program left behind, may never close it.
     await Promise.race([linesDone, new Promise((resolve) => setTimeout(resolve, 2000))])
     lines?.close()

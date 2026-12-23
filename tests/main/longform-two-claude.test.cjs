@@ -958,6 +958,15 @@ test('past the plan’s limit a step waits; with extra usage allowed it goes on 
     t.app.continuePhase(idOf(0), 'storyboard')
     await until('it to go on', () => t.app.runnerSnapshot().running.some((run) => run.videoId === idOf(0) && run.extraUsage))
     assert.equal(t.started().filter((run) => run === 'video0 storyboard').length, 2)
+    // Switched off while it pays: it stops there and waits, as if it had never been allowed.
+    t.app.updateLongformSettings({ extraUsage: false })
+    t.app.applyRunLimits()
+    await until('the stop', () => t.status(0, 'storyboard') === 'paused')
+    assert.match(t.app.getVideo(idOf(0)).phases.find((phase) => phase.id === 'storyboard').reason, /paid extra usage, which is off/)
+    t.app.updateLongformSettings({ extraUsage: true })
+    t.app.applyRunLimits()
+    t.app.continuePhase(idOf(0), 'storyboard')
+    await until('it to go on again', () => t.app.runnerSnapshot().running.some((run) => run.videoId === idOf(0) && run.extraUsage))
     t.release(0)
     await until('the end', () => ['done', 'waiting-approval'].includes(t.status(0, 'storyboard')))
   } finally { await t.cleanup() }

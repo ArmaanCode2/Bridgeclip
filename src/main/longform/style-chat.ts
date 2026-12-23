@@ -5,7 +5,7 @@ import { randomUUID } from 'crypto'
 import { cliEnvironment, resolveCli, runEnd, spawnCli } from '../assistant/cli-process'
 import { createClaudeStreamParser, describeCliFailure } from '../assistant/stream-parsers'
 import { logger, errorSummary } from '../logger'
-import { END_BY_NAME, claudeTaskTools, extraUsageAllowed, planUse, writeMcpConfigFile } from './claude-task'
+import { END_BY_NAME, claudeTaskTools, extraUsageAllowed, planUse, whileOnExtra, writeMcpConfigFile } from './claude-task'
 import { countUntrackedAgyRuns } from './agy-gate'
 import { sendToWindow } from './events'
 import { isWithinDirectory } from '../security'
@@ -474,7 +474,12 @@ async function runClaude(name: string, folder: string, conversation: Conversatio
     let pendingBreak = false
     let extraRefused = false
     const ended = new AbortController()
-    let extraNoted = false
+    let offExtra: (() => void) | null = null
+    const refuseExtra = (): void => {
+      extraRefused = true
+      ended.abort()
+      run.stop()
+    }
     const seen = new Set<string>()
     const watchdog = setTimeout(() => {
       if (sawOutput) return
@@ -488,14 +493,11 @@ async function runClaude(name: string, folder: string, conversation: Conversatio
         try {
           const event = JSON.parse(line) as Record<string, unknown>
           // Past the plan's limit, on paid extra usage (BUG-248).
-          if (planUse(event)?.extra && !extraRefused && !extraNoted) {
-            if (extraUsageAllowed()) {
-              extraNoted = true
+          if (planUse(event)?.extra && !extraRefused) {
+            if (!extraUsageAllowed()) refuseExtra()
+            else if (!offExtra) {
+              offExtra = whileOnExtra(refuseExtra)
               note('Your Claude plan’s limit is reached: this reply goes on with paid extra usage')
-            } else {
-              extraRefused = true
-              ended.abort()
-              run.stop()
             }
           }
           if (event.type === 'result' && typeof event.parent_tool_use_id !== 'string') {
@@ -531,6 +533,7 @@ async function runClaude(name: string, folder: string, conversation: Conversatio
       }
     })
     const code = await runEnd(run, AbortSignal.any([signal, ended.signal]))
+    ;(offExtra as (() => void) | null)?.()
     // agy run past the Bash(agy:*) rule (BUG-019): counted against the pacing limits and said in the chat.
     const outside = countUntrackedAgyRuns(turnStartedAt, null).length
     if (outside) note(`agy ran ${outside} time${outside === 1 ? '' : 's'} outside BridgeClip’s pacing while this reply ran; counted against your agy limits`)

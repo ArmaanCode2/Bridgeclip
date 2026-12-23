@@ -10,7 +10,7 @@ import { cancelAgySignIn } from './agy'
 import { agyPacingState, agyResumeGuessed, agyRunActive, endAgyRun, onAgyGateChange, recoverAgyGate } from './agy-gate'
 import { runAgyTask } from './agy-task'
 import { quitQuestionOpen } from '../quit-work'
-import { PLAN_LIMIT, runClaudeTask } from './claude-task'
+import { PLAN_LIMIT, endExtraUsage, runClaudeTask } from './claude-task'
 import { runVoiceTask } from './voice'
 import { stopTaskTools } from './mcp-tools'
 import { MUSIC_HALF_DONE, musicHalfDone, stopMusicForQuit } from './music-swap'
@@ -380,6 +380,8 @@ export function applyRunLimits(): void {
   const before = extraUsage
   try { readRunLimits() } catch { return /* a damaged settings file: the last choices stand */ }
   if (!started) return
+  // Off from now on: what is being paid for stops here and waits for the reset, as the page promises (BUG-248).
+  if (!extraUsage && before) endExtraUsage()
   // Allowed from now on: what waits for the plan's reset goes on, one step first (BUG-248).
   if (extraUsage && !before && planHold) {
     holdForPlan(false)
