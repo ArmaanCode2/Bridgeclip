@@ -70,6 +70,8 @@ export interface TaskOutcome {
   sessionLost?: boolean
   /** resumeAfter is BridgeClip's guess (agy gave no reset time), not a time the provider gave (BUG-090). */
   resumeGuessed?: boolean
+  /** This run wrote no log: an earlier one of the same attempt had finished the work already (finishedEarlier). */
+  earlier?: boolean
   /** The Claude plan's usage limit stopped it: other Claude phases would only hit it too. */
   planLimit?: boolean
   /** When that limit resets (ms), if Claude Code said so. */
@@ -185,7 +187,7 @@ export function finishedEarlier(context: TaskContext): TaskOutcome | null {
   const since = Date.parse(context.attemptSince ?? '')
   if (!Number.isFinite(since)) return null
   const log = readTaskLog(context, since)
-  return log?.status === 'done' ? log : null
+  return log?.status === 'done' ? { ...log, earlier: true } : null
 }
 
 /**

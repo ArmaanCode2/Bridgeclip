@@ -84,6 +84,25 @@ export function VideoPlayer({ file, label, autoPlay = false, version, className 
   )
 }
 
+/** The heading that opens and closes a part of a page. */
+export function DisclosureButton({ open, controls, onToggle, title, meta }: {
+  open: boolean
+  controls: string
+  onToggle: () => void
+  title: ReactNode
+  meta?: ReactNode
+}): React.JSX.Element {
+  return (
+    <button type="button" aria-expanded={open} aria-controls={controls} onClick={onToggle} className="flex w-full items-center justify-between gap-3 rounded-xl text-left">
+      <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+        <span className="text-sm font-semibold text-ink">{title}</span>
+        {meta && <span className="text-xs text-ink-subtle">{meta}</span>}
+      </span>
+      <ChevronDown className={cn('h-4 w-4 shrink-0 text-ink-muted transition-transform duration-200 ease-out', open && 'rotate-180')} aria-hidden />
+    </button>
+  )
+}
+
 /** A heading button that shows or hides what is under it. */
 export function Disclosure({ title, meta, defaultOpen = false, children, className }: {
   title: ReactNode
@@ -96,19 +115,7 @@ export function Disclosure({ title, meta, defaultOpen = false, children, classNa
   const id = useId()
   return (
     <div className={className}>
-      <button
-        type="button"
-        aria-expanded={open}
-        aria-controls={id}
-        onClick={() => setOpen((value) => !value)}
-        className="flex w-full items-center justify-between gap-3 rounded-xl text-left"
-      >
-        <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
-          <span className="text-sm font-semibold text-ink">{title}</span>
-          {meta && <span className="text-xs text-ink-subtle">{meta}</span>}
-        </span>
-        <ChevronDown className={cn('h-4 w-4 shrink-0 text-ink-muted transition-transform duration-200 ease-out', open && 'rotate-180')} aria-hidden />
-      </button>
+      <DisclosureButton open={open} controls={id} onToggle={() => setOpen((value) => !value)} title={title} meta={meta} />
       {open && <div id={id} className="mt-3">{children}</div>}
     </div>
   )

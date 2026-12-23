@@ -236,7 +236,7 @@ export async function renderChapterVideo(options: {
     run = startHyperframes({
       ...options,
       args: renderArgs(options.quality, options.output, options.workers, { part: options.part, keyFrames: newer, continues: newer && options.continues }),
-      env: newer && !options.part ? PIECES : {}
+      env: !newer ? {} : options.part ? { HF_SEGMENTED_CAPTURE: 'false' } : PIECES
     })
   } catch (error) {
     return { ok: false, detail: error instanceof Error ? error.message : 'The render could not start.' }

@@ -259,10 +259,18 @@ export function phaseInputs(folder: string): PhaseInputs {
     chapterNote: (chapterId) => {
       try { return readChapterNote(folder, chapterId) || null } catch { return null }
     },
-    upstreamFixes: (def, task, reason) => {
-      const last = task ?? def.tasks[0]
-      const log = last ? readJson(join(folder, 'logs', `${last}.json`), undefined, folder) as { chapters?: Record<string, unknown> } | null : null
-      return upstreamFixes(def.chapter ? log?.chapters?.[def.chapter] : log, { self: def.id, chapters: (chapters ?? []).map((chapter) => chapter.id), reason })
+    upstreamFixes: (def, saved) => {
+      const file = join(folder, 'logs', `${saved?.task ?? def.tasks[0]}.json`)
+      const started = Date.parse(saved?.startedAt ?? '')
+      let written = 0
+      try { written = lstatSync(file).mtimeMs } catch { /* no log */ }
+      // A log from before this run says what an earlier one found, and that may be fixed by now.
+      const current = written >= started - 2000
+      const log = current ? readJson(file, undefined, folder) as { chapters?: Record<string, unknown> } | null : null
+      return {
+        fixes: upstreamFixes(def.chapter ? log?.chapters?.[def.chapter] : log, { self: def.id, chapters: (chapters ?? []).map((chapter) => chapter.id), reason: saved?.reason ?? null }),
+        at: current ? written : started
+      }
     }
   }
 }

@@ -379,16 +379,16 @@ test('an automation account that needs reconnecting or was disconnected can be r
 })
 
 /** A Long-form phase row as the video page shows it. */
-function phaseRow(status, fields = {}, waits = undefined) {
+function phaseRow(status, fields = {}, waits = undefined, others = []) {
   const phase = {
     id: 'storyboard', kind: 'storyboard', label: 'Storyboard', chapter: null, status, needs: [], approval: 'storyboard', approved: false,
     outOfDate: false, tasks: ['storyboard'], choices: {}, slot: 'claude', startedAt: '2026-11-21T10:00:00.000Z', finishedAt: null, tokens: null,
-    reason: null, resumeAfter: null, canContinue: true, canKeep: false, note: null, renderPending: false, fixRun: false, costHint: '', progress: null,
+    reason: null, resumeAfter: null, canContinue: true, canKeep: false, note: null, renderPending: false, fixRun: false, fixes: [], costHint: '', progress: null,
     ...fields
   }
-  const video = { id: 'video-1', title: 'Test', style: 'default', newStyle: false, autonomous: false, youtube: false, models: {}, phases: [phase], accounts: {} }
-  const html = render(React.createElement(PhaseRow, { video, phase, primary: true, waits, onOpenStyle: () => {} }))
-  return { html, has: (label) => new RegExp(`<button[^>]*>(?:(?!</button>).)*${label}(?:(?!</button>).)*</button>`).test(html) }
+  const video = { id: 'video-1', title: 'Test', style: 'default', newStyle: false, autonomous: false, youtube: false, models: {}, phases: [phase, ...others], accounts: {} }
+  const { html, found } = capture(React.createElement(PhaseRow, { video, phase, primary: true, waits, onOpenStyle: () => {} }), (props) => typeof props.onClick === 'function')
+  return { html, buttons: found, has: (label) => new RegExp(`<button[^>]*>(?:(?!</button>).)*${label}(?:(?!</button>).)*</button>`).test(html) }
 }
 
 test('a queued phase says what it waits for, and only while it is queued', () => {
@@ -396,6 +396,21 @@ test('a queued phase says what it waits for, and only while it is queued', () =>
   assert.ok(phaseRow('queued', {}, why).html.includes(why))
   assert.ok(!phaseRow('running', {}, why).html.includes(why))
   assert.ok(!phaseRow('queued').html.includes('Waits for'))
+})
+
+test('a step stopped by another step offers that step’s Redo, and asks before it starts', () => {
+  const voice = { id: 'voice', kind: 'voice', label: 'Voice', status: 'done' }
+  const row = phaseRow('blocked', { id: 'review', kind: 'review', label: 'Review', approval: 'final', fixes: [{ phaseId: 'voice', lines: ['voice: p02 opens with a stray sound'], blocks: true }] }, undefined, [voice])
+  assert.ok(row.has('Redo Voice'))
+  assert.match(row.html, /The fix is in Voice/)
+  assert.match(row.html, /become out of date. Redo those next, then run Review again/)
+  const before = calls.length
+  window.bridgeclip.longform = { startPhase: record('startPhase') }
+  try {
+    row.buttons.filter((props) => [props.children].flat().join('') === 'Redo Voice').forEach((props) => props.onClick())
+  } finally { delete window.bridgeclip.longform }
+  assert.equal(calls.length, before, 'one click never starts it: it clears approvals')
+  assert.ok(!phaseRow('blocked').html.includes('The fix is in'))
 })
 
 test('a blocked, interrupted or paused phase can be started over, not only continued (BUG-021)', () => {

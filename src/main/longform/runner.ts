@@ -932,7 +932,7 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
     // unreadable or old file is not "nothing unsupported" (BUG-089).
     if (current === 'factcheck') {
       // One finished earlier in this attempt (finishedEarlier) left its result then.
-      const problem = factcheckProblem(video.folder, Date.parse(context.attemptSince ?? '') || taskStartedAt)
+      const problem = factcheckProblem(video.folder, (result.earlier && Date.parse(context.attemptSince ?? '')) || taskStartedAt)
       if (problem) {
         await endPhase(video, defs, def, current, outcome('blocked', problem), startedAt)
         return
@@ -1056,6 +1056,12 @@ async function finishFix(video: VideoEntry, def: PhaseDef, chapter: string, star
   reviewChanged(video.id, chapter)
 }
 
+/** A Render chapter stopped before it changed anything: the step is as it was, and the Activity log says so. */
+async function stopBeforeRender(video: VideoEntry, def: PhaseDef): Promise<void> {
+  setProgress(video.id, def.id, null)
+  logActivity(video, def.id, 'stopped', { provider: 'app', detail: quitting ? 'BridgeClip closed before the render started. Nothing was changed.' : 'Stopped before the render started. Nothing was changed.' })
+}
+
 /** Renders the changed parts and joins them into the earlier render. Null when `output` is made, otherwise why not. */
 async function renderParts(
   folder: string, chapter: string, plan: PartPlan, earlier: string, output: string, signal: AbortSignal,
@@ -1091,6 +1097,11 @@ async function runRender(video: VideoEntry, run: ActiveRun, def: PhaseDef, defs:
   const plan = canRenderParts(video.folder, chapter)
     ? await planParts(video.folder, chapter, existsSync(output) ? output : earlier, run.abort.signal)
     : null
+  // Stopped while that was being worked out: nothing was touched yet, so the render and what was made from it stay.
+  if (run.abort.signal.aborted) {
+    await stopBeforeRender(video, def)
+    return
+  }
   const moved = moveRenderAside(video.folder, chapter)
   if (moved !== true) {
     await refuseRun(video, def, 'render', moved, 'app')

@@ -1,8 +1,8 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useId, useState, type ReactNode } from 'react'
 import { FolderOpen, Play, Square, Trash2 } from 'lucide-react'
 import { lengthLabel, type PhaseStatus } from '../../shared/longform-videos'
 import { getApi } from '../lib/ipc'
-import { errorMessage } from '../lib/utils'
+import { cn, errorMessage } from '../lib/utils'
 import { BackLink } from '../components/ClipList'
 import { Page } from '../components/ui/Page'
 import { PageHeader } from '../components/ui/PageHeader'
@@ -17,7 +17,7 @@ import { PhaseRow, isStyleReady } from './PhaseRow'
 import { YouTubeSwitch } from './YouTubeSwitch'
 import { CaptionsSwitch } from './CaptionsSwitch'
 import { FinishedVideo } from './FinishedVideo'
-import { Disclosure } from './final-shared'
+import { DisclosureButton } from './final-shared'
 import { shortDate } from './format'
 import { useVideosStore } from './use-videos-store'
 import { RUN_MODE_LABEL, videoStatusLabel } from './video-labels'
@@ -26,12 +26,16 @@ const BUSY: readonly PhaseStatus[] = ['running', 'queued', 'stopping']
 
 /** The steps; folded away once the video is finished, because then the video itself is what the page is for. */
 function PhaseList({ finished, done, total, children }: { finished: boolean; done: number; total: number; children: ReactNode }): React.JSX.Element {
-  const list = <ul className="space-y-2">{children}</ul>
-  if (!finished) return list
+  const id = useId()
+  const [open, setOpen] = useState(false)
+  // The rows stay in one place when a video becomes finished or stops being so: a note being typed in one isn't lost.
   return (
-    <Panel>
-      <Disclosure title="Steps" meta={`${done} of ${total} done. Open to redo one or see what it made`}>{list}</Disclosure>
-    </Panel>
+    <div className={cn(finished && 'glass rounded-3xl p-4 xl:p-5')}>
+      {finished && (
+        <DisclosureButton open={open} controls={id} onToggle={() => setOpen((value) => !value)} title="Steps" meta={`${done} of ${total} done. Open to redo one or see what it made`} />
+      )}
+      <ul id={id} hidden={finished && !open} className={cn('space-y-2', finished && 'mt-3')}>{children}</ul>
+    </div>
   )
 }
 

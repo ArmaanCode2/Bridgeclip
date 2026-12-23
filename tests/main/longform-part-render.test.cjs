@@ -13,7 +13,7 @@ const PYTHON = path.join(ROOT, 'engine-venv', process.platform === 'win32' ? 'py
 const PARTS = { mode: 'parts', why: 'only s02 changed', frames: 180, parts: [{ from: 60, to: 120, start: 'x', end: 'y', shots: ['s02'] }] }
 
 /** A chapter with an old render, a skill whose scripts answer as told, and a HyperFrames that writes its name. */
-function chapter({ plan = PARTS, join = { ok: true }, renders = () => true, cutShort = false } = {}) {
+function chapter({ plan = PARTS, join = { ok: true }, renders = () => true, cutShort = false, planTakes = 0 } = {}) {
   const { dir, cleanup } = tempDir('bridgeclip-part-render-')
   const folder = path.join(dir, 'storage', 'projects', 'video')
   const { electron } = fakeElectron(dir)
@@ -27,7 +27,7 @@ function chapter({ plan = PARTS, join = { ok: true }, renders = () => true, cutS
     fs.writeFileSync(path.join(scripts, 'part_render.py'), [
       'import json, sys', `open(${JSON.stringify(calls)}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')`,
       `plan, join = json.loads(${JSON.stringify(JSON.stringify(plan))}), json.loads(${JSON.stringify(JSON.stringify(join))})`,
-      "if sys.argv[1] == 'plan': print(json.dumps(plan))",
+      `if sys.argv[1] == 'plan': __import__('time').sleep(${planTakes}); print(json.dumps(plan))`,
       "if sys.argv[1] == 'snapshot': print(json.dumps({'ok': True, 'continues': __import__('os').path.exists(sys.argv[2] + '/cut-short')}))",
       "if sys.argv[1] == 'join':",
       "    if join['ok']: open(sys.argv[3], 'w').write('joined')",
@@ -79,6 +79,16 @@ function chapter({ plan = PARTS, join = { ok: true }, renders = () => true, cutS
       for (let i = 0; i < 160 && !over(phase()); i++) await new Promise((resolve) => setTimeout(resolve, 50))
       return phase()
     },
+    stopWhilePlanning: async () => {
+      const before = JSON.stringify(phase())
+      app.startLongformRunner(() => null)
+      app.renderChapter(VIDEO_ID, 'ch00')
+      for (let i = 0; i < 100 && !fs.existsSync(calls); i++) await new Promise((resolve) => setTimeout(resolve, 50))
+      await app.stopPhase(VIDEO_ID, 'ch00')
+      const live = () => app.getVideo(VIDEO_ID).phases.find((entry) => entry.id === 'ch00').status
+      for (let i = 0; i < 100 && ['running', 'stopping', 'queued'].includes(live()); i++) await new Promise((resolve) => setTimeout(resolve, 50))
+      return { same: JSON.stringify(phase()) === before, status: live() }
+    },
     cleanup: () => {
       app.forgetVideo(VIDEO_ID)
       app.stopLongformForQuit()
@@ -104,6 +114,16 @@ test('only the changed shot is rendered, joined into the earlier render, and not
     assert.match(calls[2][1], /previous[\\/]ch00\.mp4$/)
     assert.match(calls[2][4], /^60:120:.*part-0\.mp4$/)
     assert.deepEqual(it.left(), [])
+  } finally { it.cleanup() }
+})
+
+test('Stop while it works out what changed leaves the render and the step as they were', { skip }, async () => {
+  const it = chapter({ planTakes: 20 })
+  try {
+    assert.deepEqual(await it.stopWhilePlanning(), { same: true, status: 'blocked' })
+    assert.equal(it.result(), 'old')
+    assert.deepEqual(it.rendered, [])
+    assert.deepEqual(it.scripts().map(([command]) => command), ['plan'])
   } finally { it.cleanup() }
 })
 

@@ -182,8 +182,8 @@ export interface PhaseInputs {
   chapterAssetsReady: (chapterId: string) => boolean
   /** The chapter's note, or null when there is none or it can't be read. */
   chapterNote: (chapterId: string) => string | null
-  /** What the phase's last task found wrong in other steps, from its log and the reason it stopped with. */
-  upstreamFixes: (def: PhaseDef, task: SkillTask | null, reason: string | null) => PhaseFix[]
+  /** What the phase's last run found wrong in other steps, from its log and the reason it stopped with, and when it said so (ms). */
+  upstreamFixes: (def: PhaseDef, saved: PhaseState | undefined) => { fixes: PhaseFix[]; at: number }
 }
 
 export type LivePhase = 'queued' | 'running' | 'stopping'
@@ -362,15 +362,15 @@ export function phaseViews(
 ): PhaseView[] {
   /** Only steps that can run now and haven't since this one stopped: after that, Continue is the next thing to do. */
   const openFixes = (def: PhaseDef, saved: PhaseState | undefined): PhaseFix[] => {
-    const since = Date.parse(saved?.finishedAt ?? '')
-    const all = inputs.upstreamFixes(def, saved?.task ?? null, saved?.reason ?? null)
+    // A stopped step has no finishing time: what it wrote has one.
+    const { fixes: all, at } = inputs.upstreamFixes(def, saved)
     // When it says what stopped it, that is the fix; the rest it only noticed, and a redo for it costs tokens for nothing.
     const blocking = all.filter((fix) => fix.blocks)
     return (blocking.length ? blocking : all).filter(({ phaseId }) => {
       const owner = defs.find((other) => other.id === phaseId)
       const state = project.phases[phaseId]
       return owner !== undefined && !live.has(phaseId) && state?.status === 'done'
-        && !(Date.parse(state.finishedAt ?? '') > since)
+        && !(Date.parse(state.finishedAt ?? '') > at)
     })
   }
   return defs.map((def) => {

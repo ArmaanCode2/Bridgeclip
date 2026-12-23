@@ -116,18 +116,20 @@ export function FinalReviewView({ videoId }: { videoId: string }): React.JSX.Ele
 
   const askRedoStep = (step: PhaseView): void => setConfirm({
     title: `Redo ${step.label}?`,
-    body: `${redoHint(step)} The chapters and this review become out of date, so redo what the review names and then run Review again.`,
+    body: `${redoHint(step)} Redo those next, then run Review again.`,
     confirmLabel: `Redo ${step.label}`,
     tone: 'primary',
     onConfirm: () => void redoStep(step.id)
   })
 
   // Steps the review sends work back to, until they have run again.
-  const reviewed = Date.parse(phase?.finishedAt ?? '')
+  const reviewed = Date.parse(data.reviewedAt ?? '')
+  const ranSince = (step: PhaseView | undefined): boolean => Date.parse(step?.finishedAt ?? '') > reviewed
   const fixSteps = data.fixSteps.flatMap(({ phaseId, lines, blocks }) => {
     const step = detail?.phases.find((entry) => entry.id === phaseId)
-    return step && step.status !== 'skipped' && step.status !== 'locked' && !(Date.parse(step.finishedAt ?? '') > reviewed) ? [{ step, lines, blocks }] : []
+    return step && step.status !== 'skipped' && step.status !== 'locked' && !ranSince(step) ? [{ step, lines, blocks }] : []
   })
+  const fixChapters = data.fixChapters.filter((fix) => !ranSince(detail?.phases.find((entry) => entry.id === fix.chapter)))
 
   const rerunReview = async (): Promise<void> => {
     if (!phase) return
@@ -238,15 +240,15 @@ export function FinalReviewView({ videoId }: { videoId: string }): React.JSX.Ele
                 </li>
               ))}
             </ul>
-            {data.fixChapters.length === 0 && fixError && <p role="alert" className="mt-2 text-xs text-danger" data-selectable>{fixError}</p>}
+            {fixChapters.length === 0 && fixError && <p role="alert" className="mt-2 text-xs text-danger" data-selectable>{fixError}</p>}
           </Panel>
         )}
 
-        {data.fixChapters.length > 0 && (
+        {fixChapters.length > 0 && (
           <Panel>
             <PanelHeader title="Fix round" description="The review asks for these chapters to be made again." />
             <ul className="mt-3 space-y-2" aria-label="Chapters to fix">
-              {data.fixChapters.map((fix) => (
+              {fixChapters.map((fix) => (
                 <li key={fix.chapter} className="glass-tile flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-xl px-3 py-2.5">
                   <div className="min-w-0 flex-1">
                     <p className="flex items-center gap-2 text-sm font-medium text-ink">

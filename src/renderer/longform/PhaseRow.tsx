@@ -1,4 +1,4 @@
-import { useId, useState } from 'react'
+import { useCallback, useId, useState } from 'react'
 import { AudioLines, Check, Clapperboard, ClipboardCheck, FileText, Film, FolderOpen, Image as ImageIcon, Library, Palette, Paperclip, Pencil, Play, RotateCcw, Square, StepForward, Volume2, Youtube } from 'lucide-react'
 import { LONGFORM_EFFORT_LABELS, LONGFORM_PROVIDER_LABELS, LONGFORM_TASK_INFO, type LongformTaskChoice } from '../../shared/longform'
 import { CHAPTER_NOTE_MAX } from '../../shared/longform-final'
@@ -7,6 +7,7 @@ import { getApi } from '../lib/ipc'
 import { errorMessage } from '../lib/utils'
 import { Badge, type Tone } from '../components/ui/Badge'
 import { Button } from '../components/ui/Button'
+import { ConfirmDialog } from '../components/ui/ConfirmDialog'
 import { ProgressBar } from '../components/ui/ProgressBar'
 import { Field, TextArea, TextInput } from '../components/ui/Field'
 import { TaskChoiceEditor } from './TaskChoiceEditor'
@@ -54,8 +55,9 @@ const LIVE: readonly PhaseStatus[] = ['running', 'queued', 'stopping']
 
 /** What a redo of a step costs, said where another step asks for it. */
 export function redoHint(step: Pick<PhaseView, 'kind'>): string {
-  if (step.kind === 'voice') return 'Voice keeps every paragraph that passed, joins them and times the words again.'
-  return 'It runs again with your settings, and later steps become out of date.'
+  const after = 'Steps made from it become out of date'
+  if (step.kind === 'voice') return `Voice keeps every paragraph that passed, joins them and times the words again. ${after}.`
+  return `It runs again with your settings. ${after}.`
 }
 
 /** A chapter note's first line with text, for the row. */
@@ -83,6 +85,8 @@ export function PhaseRow({ video, phase, primary, waits = null, planHeld = false
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [confirm, setConfirm] = useState<Confirm>(null)
+  const [asked, setAsked] = useState<PhaseView | null>(null)
+  const closeAsked = useCallback(() => setAsked(null), [])
   const [note, setNote] = useState('')
   const [editing, setEditing] = useState(false)
   const [attached, setAttached] = useState(false)
@@ -303,11 +307,11 @@ export function PhaseRow({ video, phase, primary, waits = null, planHeld = false
           <div className="min-w-0 flex-1">
             <p className="text-xs font-medium text-ink">The fix is in {step.label}.</p>
             <p className="mt-0.5 line-clamp-2 text-xs text-ink-muted" title={lines.join('\n')} data-selectable>{lines[0]}</p>
-            <p className="mt-0.5 text-2xs text-ink-subtle">{redoHint(step)} Then run {phase.label} again.</p>
+            <p className="mt-0.5 text-2xs text-ink-subtle">{redoHint(step)} Redo those next, then run {phase.label} again.</p>
           </div>
           <Button size="sm" variant={primary ? 'primary' : 'secondary'} icon={<RotateCcw className="h-3.5 w-3.5" />} loading={busy === `fix-${step.id}`} disabled={busy !== null || anyLive}
             tooltip={anyLive ? 'Wait for the running step of this video to finish' : undefined}
-            onClick={() => void run(`fix-${step.id}`, () => api.startPhase(video.id, step.id))}>
+            onClick={() => setAsked(step)}>
             Redo {step.label}
           </Button>
         </div>
@@ -402,6 +406,13 @@ export function PhaseRow({ video, phase, primary, waits = null, planHeld = false
       )}
 
       {error && <p role="alert" className="mt-2 text-xs text-danger" data-selectable>{error}</p>}
+      {asked && <ConfirmDialog onClose={closeAsked} request={{
+        title: `Redo ${asked.label}?`,
+        body: `${redoHint(asked)} Redo those next, then run ${phase.label} again.`,
+        confirmLabel: `Redo ${asked.label}`,
+        tone: 'primary',
+        onConfirm: () => void run(`fix-${asked.id}`, () => api.startPhase(video.id, asked.id))
+      }} />}
     </li>
   )
 }

@@ -97,8 +97,10 @@ export interface ReviewView {
   needsYourCall: string[]
   /** Chapters the review asks to fix (named in `blocking` or review.md's fix list), for a fix round. */
   fixChapters: { chapter: string; reason: string }[]
-  /** What the review found wrong in other steps (Voice, Sound…), from logs/review.json. */
+  /** What the review found wrong in other steps (Voice, Sound…), from logs/review.json; a chapter only when it doesn't block. */
   fixSteps: PhaseFix[]
+  /** When the review wrote this: a step that finished later has run again since. */
+  reviewedAt: string | null
   sheets: SheetImage[]
   approved: boolean
   problems: string[]

@@ -335,8 +335,9 @@ export async function reviewView(id: unknown): Promise<ReviewView> {
   const chapters = (phaseInputs(folder).chapters ?? []).map((chapter) => chapter.id)
   const upstream = upstreamFixes(log, { self: 'review', chapters, reason: status === 'blocked' && typeof log?.reason === 'string' ? log.reason : null })
   const fixChapters = fixChaptersOf(blocking, markdown)
-  for (const { phaseId, lines } of upstream) {
-    if (chapters.includes(phaseId) && !fixChapters.some((fix) => fix.chapter === phaseId)) fixChapters.push({ chapter: phaseId, reason: plain(lines.join(' '), MAX_REASON) })
+  // Only what stops the video asks for a chapter again; the rest are notes, with the same button.
+  for (const { phaseId, lines, blocks } of upstream) {
+    if (blocks && chapters.includes(phaseId) && !fixChapters.some((fix) => fix.chapter === phaseId)) fixChapters.push({ chapter: phaseId, reason: plain(lines.join(' '), MAX_REASON) })
   }
 
   return {
@@ -345,7 +346,8 @@ export async function reviewView(id: unknown): Promise<ReviewView> {
     blocking,
     needsYourCall,
     fixChapters: fixChapters.sort((a, b) => a.chapter.localeCompare(b.chapter)),
-    fixSteps: upstream.filter(({ phaseId }) => !chapters.includes(phaseId)),
+    fixSteps: upstream.filter(({ phaseId }) => !fixChapters.some((fix) => fix.chapter === phaseId)),
+    reviewedAt: log ? new Date(changedAt(logPath)).toISOString() : null,
     sheets: allSheets(folder),
     approved: project?.approvals.final != null,
     problems

@@ -2,9 +2,10 @@ import type { PhaseFix } from '../../shared/longform-videos'
 
 /**
  * What a step found wrong in another step's work, and which step that is, from its log
- * (`needsFixingUpstream`, `blocking`, `needsYourCall`) and the reason it stopped with. Review once ran nine
- * times on the same files because the fix was in Voice and only Continue was offered. AI tasks write these
- * lines, so an owner that isn't clear is left out: the line is still shown where it always was.
+ * (`needsFixingUpstream`, `blocking`) and the reason it stopped with. Review once ran nine times on the same
+ * files because the fix was in Voice and only Continue was offered. AI tasks write these lines, so an owner that
+ * isn't clear is left out: the line is still shown where it always was. `needsYourCall` is for the person to
+ * decide ("voice: permission for the copied voice"), so it never becomes a button.
  */
 
 const MAX_LINES = 60
@@ -57,6 +58,8 @@ function ownerOf({ line, owner }: Entry): string | null {
   if (owner) return owner
   const named = line.match(STARTS)?.[1] ?? line.match(OWNED)?.[1]
   if (named) return OWNERS[named.toLowerCase()]
+  // "ch01.mp4 is older than audio/words.json: render ch01 again" is about the chapter, not about Voice.
+  if (/\bch\d{2}\b/i.test(line)) return null
   return FILES.find(([file]) => file.test(line))?.[1] ?? null
 }
 
@@ -76,7 +79,7 @@ export function upstreamFixes(log: unknown, options: { self: string; chapters: s
   const source = record(log)
   const read = (list: unknown, blocks: boolean): Entry[] =>
     (Array.isArray(list) ? list.slice(0, MAX_LINES) : typeof list === 'string' ? [list] : []).flatMap((raw) => entryOf(raw, blocks) ?? [])
-  const entries = [...read(options.reason ?? null, true), ...read(source?.blocking, true), ...read(source?.needsFixingUpstream, false), ...read(source?.needsYourCall, false)]
+  const entries = [...read(options.reason ?? null, true), ...read(source?.blocking, true), ...read(source?.needsFixingUpstream, false)]
   const found = new Map<string, Omit<PhaseFix, 'phaseId'>>()
   for (const entry of entries) {
     for (const phaseId of phasesOf(entry, options.chapters)) {

@@ -186,7 +186,7 @@ test('after a chapter, the video’s new pieces go into the style when its kit i
 
     // A later chapter whose kit lacks one of the style's pieces waits instead of dropping it.
     const videoJs = path.join(video.folder, 'style', 'kit', 'kit.js')
-    fs.writeFileSync(videoJs, read(videoJs).replace(/  K\.slide = function[^\n]*\n/, ''))
+    fs.writeFileSync(videoJs, read(videoJs).replace(/ {2}K\.slide = function[^\n]*\n/, ''))
     await app.kit.syncKitAfterChapter(video, 'ch04')
     assert.match(read(path.join(folder, 'kit', 'kit.js')), /K\.slide/)
     assert.equal(marker(video).pending.reason, 'missing')

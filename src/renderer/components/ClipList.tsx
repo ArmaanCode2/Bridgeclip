@@ -545,7 +545,12 @@ function GeneratedClipList({ output, outputDir: runDirectory, leading, onNewClip
         run={outputDir}
         vertical={vertical}
         onClose={() => setSorting(false)}
-        onKeep={(indices) => { setSelected(new Set(indices)); setSorting(false) }}
+        onKeep={(indices) => {
+          // Posting history can arrive while sorting: a clip that moved to a folded group must not be selected unseen.
+          const shown = new Set(visibleClips.map((clip) => clip.clip_index))
+          setSelected(new Set(indices.filter((index) => shown.has(index))))
+          setSorting(false)
+        }}
         onDeleteSkipped={(indices) => { setSorting(false); confirmDelete(indices) }}
       />}
       {confirm && <ConfirmDialog request={confirm} onClose={closeConfirm} />}

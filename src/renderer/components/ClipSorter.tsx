@@ -48,6 +48,8 @@ export function ClipSorter({ clips, run, vertical, onClose, onKeep, onDeleteSkip
     setIndex(Math.max(0, Math.min(items.length, to)))
     setPaused(false)
     setFailed(false)
+    // Off the button that was clicked, so Space plays or pauses the next clip instead of pressing it again.
+    panel.current?.focus()
   }, [items.length])
 
   const choose = useCallback((choice: Choice): void => {
@@ -70,7 +72,12 @@ export function ClipSorter({ clips, run, vertical, onClose, onKeep, onDeleteSkip
   const togglePlay = useCallback((): void => {
     const player = video.current
     if (!player) return
-    if (player.paused) void player.play().catch(() => setFailed(true))
+    if (player.paused) {
+      player.play().catch((err: unknown) => {
+        // The next clip, or a pause, came before this one had started: nothing is wrong with the file.
+        if (!(err instanceof DOMException && err.name === 'AbortError')) setFailed(true)
+      })
+    }
     else player.pause()
   }, [])
 
@@ -123,7 +130,7 @@ export function ClipSorter({ clips, run, vertical, onClose, onKeep, onDeleteSkip
         <span className="font-mono text-xs tabular text-ink-muted" aria-live="polite">{Math.min(index + 1, items.length)} of {items.length}</span>
         <span className="text-xs text-ink-subtle">{kept.length} kept, {skipped.length} skipped</span>
         <div className="ml-auto flex items-center gap-1">
-          <Button size="sm" variant="ghost" iconOnly aria-label={muted ? 'Turn the sound on' : 'Turn the sound off'} icon={muted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />} onClick={() => setMuted((value) => !value)} />
+          <Button size="sm" variant="ghost" iconOnly aria-label={muted ? 'Turn the sound on' : 'Turn the sound off'} icon={muted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />} onClick={() => { setMuted((value) => !value); panel.current?.focus() }} />
           <Button size="sm" variant="ghost" iconOnly aria-label="Close" icon={<X className="h-3.5 w-3.5" />} onClick={onClose} />
         </div>
       </div>
@@ -131,7 +138,7 @@ export function ClipSorter({ clips, run, vertical, onClose, onKeep, onDeleteSkip
 
       {clip ? (
         <div className={cn('flex min-h-0 gap-4 p-4', vertical ? 'flex-row items-stretch' : 'flex-col')}>
-          <div className={cn('relative shrink-0 overflow-hidden rounded-xl bg-black', vertical ? 'aspect-[9/16] h-[min(70vh,640px)]' : 'aspect-video w-full')}>
+          <div className={cn('relative shrink-0 overflow-hidden rounded-xl bg-black', vertical ? 'aspect-[9/16] h-[min(70vh,640px)]' : 'aspect-video max-h-[55vh] w-full')}>
             {failed ? (
               <p role="alert" className="absolute inset-0 flex items-center justify-center p-4 text-center text-sm text-ink-muted">This clip can’t be played. Its file may be missing.</p>
             ) : (
