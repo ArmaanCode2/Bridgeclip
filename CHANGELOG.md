@@ -67,6 +67,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Mai
 
 ### Fixed
 
+- **Run again** and **Continue** work after you move or rename the output folder, and Jobs also lists what this session made in another output folder. When the output folder can’t be found, **Generate** says so instead of making an empty one in its place.
+- **Continue** keeps every finished part of the search, also when the continued job stops early or uses another AI provider in between, and with local Whisper it uses the language you chose. A usage limit that lasts longer than a job waits stops the job with its finished parts, instead of leaving out the rest of the video.
+- **Review & edit** checks before anything is paid for that your video fits on the output drive.
+- Closing BridgeClip asks first when a voice in the Voice Lab isn’t saved yet or clips are still being exported to a folder.
+- A busy PC no longer makes BridgeClip say at its start that tools are missing.
+- Escape closes only the message in front, and **New layout here** works right after a jump in the video.
+- Leaving **Review & edit** always waits for the save, so a save that fails keeps you in the editor with your edits.
+- Long-form: switching off **Go on with paid extra usage** also stops a step that is already paying. **Run fact-check again** no longer takes back **Keep as it is**, and a Voice **Redo** that stops before it speaks still counts when you continue it.
 - A page that runs into a problem no longer leaves the whole window blank: it says what went wrong and offers **Reload**, and the sidebar keeps working. When the window itself crashes, BridgeClip offers to load it again; running jobs go on.
 - **Cancel** stops a clipping job at once on Windows, instead of up to five seconds later. A run can be deleted only once its job has really ended, so no empty row that can’t be deleted stays behind.
 - Deleting clips that was cut off by a crash or a power cut is finished or undone the next time BridgeClip starts.
