@@ -678,7 +678,7 @@ test('events that carry a fixed code use field names the log filter keeps (BUG-1
   const hiddenName = new RegExp(/if \(\/(.+?)\/i\.test\(key\)\)/.exec(read('logger.ts'))[1], 'i')
   assert.equal(hiddenName.test('reason') && hiddenName.test('message'), true, 'the filter read from logger.ts')
   const sites = [
-    ['job-start.ts', 'job.start.blocked', 5], ['pipeline-runner.ts', 'job.start.blocked', 3], ['pipeline-runner.ts', 'job.preflight.failed', 1],
+    ['job-start.ts', 'job.start.blocked', 6], ['pipeline-runner.ts', 'job.start.blocked', 3], ['pipeline-runner.ts', 'job.preflight.failed', 1],
     ['longform/style-kit.ts', 'longform.style_kit.waiting', 1], ['library-management.ts', 'library.delete.cleanup_deferred', 1], ['library-management.ts', 'library.delete.sweep_failed', 1]
   ]
   for (const [file, event, count] of sites) {
