@@ -64,11 +64,27 @@ function withMessage(conversation: AssistantConversation, messageId: string, upd
   return { ...conversation, messages: conversation.messages.map((message) => message.id === messageId ? update(message) : message) }
 }
 
-/** The first connected provider, preferring the saved choice. */
+/**
+ * Who answers the chat: always the saved choice, also when it can't be reached. A message never goes to
+ * another one by itself, least of all to a paid OpenRouter model (BUG-208). Only while nothing was ever
+ * chosen is it the first connected one, and OpenRouter only once Claude and Codex have been checked.
+ */
 export function chosenProvider(state: Pick<AssistantState, 'preferences' | 'statuses'>): AssistantProviderId | null {
   const saved = state.preferences.provider
-  if (saved && state.statuses[saved]?.state === 'connected') return saved
-  return ASSISTANT_PROVIDERS.find((id) => state.statuses[id]?.state === 'connected') ?? saved ?? null
+  if (saved) return saved
+  const first = ASSISTANT_PROVIDERS.find((id) => state.statuses[id]?.state === 'connected') ?? null
+  return first === 'openrouter' && ASSISTANT_CLI_PROVIDERS.some((id) => !state.statuses[id]) ? null : first
+}
+
+const PROVIDER_NAMES: Record<AssistantProviderId, string> = { claude: 'Claude', codex: 'OpenAI (Codex)', openrouter: 'OpenRouter' }
+
+/** Why a message can't be sent to the chosen one, or null. A check that failed isn't a reason: the answer itself will tell. */
+export function providerProblem(state: Pick<AssistantState, 'preferences' | 'statuses'>): string | null {
+  const provider = chosenProvider(state)
+  const status = provider ? state.statuses[provider] : null
+  if (!provider || !status) return null
+  if (status.state === 'signed-out') return provider === 'openrouter' ? 'OpenRouter has no API key.' : `${PROVIDER_NAMES[provider]} isn’t signed in.`
+  return status.state === 'not-installed' ? `${PROVIDER_NAMES[provider]} isn’t installed.` : null
 }
 
 let statusRequest = 0
@@ -180,6 +196,11 @@ export const useAssistantStore = create<AssistantState>((set, get) => ({
       set({ error: 'Connect Claude, Codex or OpenRouter in Settings → Assistant first.' })
       return false
     }
+    const problem = providerProblem(state)
+    if (problem) {
+      set({ error: `${problem} Connect it in Settings → Assistant, or pick another model below the message.` })
+      return false
+    }
     if (provider === 'openrouter' && !state.preferences.models.openrouter) {
       set({ error: 'Choose an OpenRouter model first.' })
       return false
@@ -194,6 +215,8 @@ export const useAssistantStore = create<AssistantState>((set, get) => ({
       })
       openRequest++
       set({ activeId: conversationId, draft: '' })
+      // From the first message on it is a choice, so a failed check later can't move the chat elsewhere.
+      if (!state.preferences.provider) void get().setPreferences({ provider })
       const conversation = await getApi().assistant.conversation(conversationId)
       if (get().activeId === conversationId && conversation) set({ conversation })
       return true

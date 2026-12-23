@@ -6,7 +6,7 @@ import {
   type AssistantConversationSummary,
   type AssistantProviderId
 } from '../../shared/assistant'
-import { chosenProvider, useAssistantStore } from '../store/use-assistant-store'
+import { chosenProvider, providerProblem, useAssistantStore } from '../store/use-assistant-store'
 import { ChatList } from '../components/assistant/ChatList'
 import { ModelMenu } from '../components/assistant/ModelMenu'
 import { ApprovalCard, AssistantReply, UserMessage } from '../components/assistant/MessageView'
@@ -36,7 +36,9 @@ export function AssistantPage({ onOpenSettings }: { onOpenSettings: (section?: '
   const checked = ASSISTANT_PROVIDERS.every((id) => statuses[id] !== null)
   const busy = activeId !== null && running.includes(activeId)
   const needsRouterModel = provider === 'openrouter' && !preferences.models.openrouter
-  const ready = provider !== null && statuses[provider]?.state === 'connected' && !needsRouterModel
+  const problem = providerProblem(store)
+  // An unknown state (the check took too long) may still send: Claude answers, or says why not.
+  const ready = provider !== null && statuses[provider] !== null && problem === null && !needsRouterModel
   const [confirm, setConfirm] = useState<ConfirmRequest | null>(null)
   const closeConfirm = useCallback(() => setConfirm(null), [])
   const inputRef = useRef<HTMLTextAreaElement>(null)
@@ -97,9 +99,10 @@ export function AssistantPage({ onOpenSettings }: { onOpenSettings: (section?: '
       canSend={ready}
       placeholder={
         !checked ? 'Checking your assistants…'
-          : !connected.length ? 'Connect Claude, OpenAI or OpenRouter to chat'
-            : needsRouterModel ? 'Choose an OpenRouter model below to start'
-              : conversation ? 'Reply to BridgeClip…' : 'Ask BridgeClip to clip, post or organize…'
+          : !ready && !connected.length ? 'Connect Claude, OpenAI or OpenRouter to chat'
+            : problem ? `${problem} Pick another model below, or connect it.`
+              : needsRouterModel ? 'Choose an OpenRouter model below to start'
+                : conversation ? 'Reply to BridgeClip…' : 'Ask BridgeClip to clip, post or organize…'
       }
       picker={(
         <ModelMenu
@@ -121,6 +124,11 @@ export function AssistantPage({ onOpenSettings }: { onOpenSettings: (section?: '
         </Callout>
       )}
       {error && <Callout tone="danger" className="mb-3" onDismiss={store.clearError}>{error}</Callout>}
+      {problem && connected.length > 0 && (
+        <Callout tone="warning" title={problem} className="mb-3" action={<Button size="sm" onClick={() => onOpenSettings(provider === 'openrouter' ? 'keys' : 'assistant')}>{provider === 'openrouter' ? 'Add key' : 'Connect'}</Button>}>
+          Your messages stay with your own choice. To chat with another one, pick it in the model menu below.
+        </Callout>
+      )}
     </>
   )
 
@@ -199,7 +207,7 @@ export function AssistantPage({ onOpenSettings }: { onOpenSettings: (section?: '
                 {composer}
               </div>
 
-              {checked && connected.length === 0 ? (
+              {checked && connected.length === 0 && !ready ? (
                 <div className="glass mt-4 flex flex-wrap items-center gap-x-4 gap-y-3 rounded-3xl p-4">
                   <div className="min-w-[220px] flex-1">
                     <p className="text-sm font-semibold text-ink">Connect Claude, OpenAI or OpenRouter to start</p>
