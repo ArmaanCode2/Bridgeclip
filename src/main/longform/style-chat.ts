@@ -493,7 +493,12 @@ async function runClaude(name: string, folder: string, conversation: Conversatio
         try {
           const event = JSON.parse(line) as Record<string, unknown>
           // Past the plan's limit, on paid extra usage (BUG-248).
-          if (planUse(event)?.extra && !extraRefused) {
+          const plan = planUse(event)
+          if (plan && !plan.extra) {
+            // The plan pays again.
+            offExtra?.()
+            offExtra = null
+          } else if (plan && !extraRefused) {
             if (!extraUsageAllowed()) refuseExtra()
             else if (!offExtra) {
               offExtra = whileOnExtra(refuseExtra)
@@ -548,7 +553,8 @@ async function runClaude(name: string, folder: string, conversation: Conversatio
     signal.removeEventListener('abort', stop)
     for (const event of parser.finish()) if (event.kind === 'done') doneError ??= event.error
     if (signal.aborted) return { error: 'Stopped by you.', staleResume: false }
-    if (extraRefused) return { error: 'Your Claude plan reached its usage limit, and going on would cost paid extra usage, which is off in Long-form Settings. Send again after the limit resets.', staleResume: false }
+    // A reply that was complete by then stands.
+    if (extraRefused && doneError !== null) return { error: 'Your Claude plan reached its usage limit, and going on would cost paid extra usage, which is off in Long-form Settings. Send again after the limit resets.', staleResume: false }
     // Claude Code may say a session can't continue on stderr only, before any output.
     if (Boolean(resumeId) && !sawText && STALE_RESUME.test(`${stderr}\n${doneError ?? ''}`)) return { error: doneError ?? 'The session couldn’t continue.', staleResume: true }
     if (timedOut) return { error: 'Claude Code didn’t answer within 3 minutes. Check that it’s signed in and online, then send again.', staleResume: false }

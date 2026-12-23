@@ -33,7 +33,8 @@ function workspace(fsMock = null, promisesMock = null) {
     export * as busy from './src/main/longform/style-busy'
     export * as styles from './src/main/longform/styles'
     export { styleCopyFilter, createVideoFiles } from './src/main/longform/videos'
-    export { loadLongformSettings } from './src/main/longform/settings'
+    export { loadLongformSettings, updateLongformSettings } from './src/main/longform/settings'
+    export { endExtraUsage } from './src/main/longform/claude-task'
     export { stopTaskTools } from './src/main/longform/mcp-tools'
   `, { electron, ...(fsMock ? { fs: fsMock } : {}), ...(promisesMock ? { 'fs/promises': promisesMock } : {}) })
   return {
@@ -452,8 +453,21 @@ process.stdin.on('end', () => {
     style.palette = { warm: { hex: '#ff8800', role: 'warm' } }
     fs.writeFileSync(file, JSON.stringify(style, null, 2))
   }
-  console.log(JSON.stringify({ type: 'assistant', message: { id: 'm-' + Date.now(), content: [{ type: 'text', text: 'Made the palette warmer.' }] } }))
-  console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, session_id: session, usage: { input_tokens: 10, output_tokens: 5 } }))
+  const answer = () => {
+    console.log(JSON.stringify({ type: 'assistant', message: { id: 'm-' + Date.now(), content: [{ type: 'text', text: 'Made the palette warmer.' }] } }))
+    console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, session_id: session, usage: { input_tokens: 10, output_tokens: 5 } }))
+  }
+  if (!mode.startsWith('extra')) return answer()
+  // extra: past the plan's limit, on paid extra usage. extra-over: the plan pays again. Then it waits for the mode "go".
+  const pays = (isUsingOverage) => console.log(JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', isUsingOverage } }))
+  pays(true)
+  if (mode === 'extra-over') pays(false)
+  fs.writeFileSync(path.join(__dirname, 'waiting'), '')
+  const timer = setInterval(() => {
+    if (fs.readFileSync(path.join(__dirname, 'mode.txt'), 'utf8').trim() !== 'go') return
+    clearInterval(timer)
+    answer()
+  }, 20)
 })
 `)
   if (process.platform === 'win32') fs.writeFileSync(path.join(bin, 'claude.cmd'), '@echo off\r\nnode "%~dp0\\fake-claude.js" %*\r\n')
@@ -466,9 +480,37 @@ process.stdin.on('end', () => {
   return {
     calls: () => { try { return fs.readFileSync(path.join(bin, 'calls.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)) } catch { return [] } },
     mode: (next) => fs.writeFileSync(path.join(bin, 'mode.txt'), next),
+    waiting: () => fs.existsSync(path.join(bin, 'waiting')),
     restore: () => { process.env.PATH = pathBefore }
   }
 }
+
+test('switching paid extra usage off ends a style reply that is paying, and leaves one the plan pays for again (BUG-248)', async () => {
+  for (const mode of ['extra', 'extra-over']) {
+    const { app, dir, cleanup } = workspace()
+    const claude = fakeClaude(dir, mode)
+    try {
+      app.updateLongformSettings({ extraUsage: true })
+      app.chat.createStyle('chat', 'Chat')
+      app.chat.sendStyleMessage('chat', { text: 'Warmer.', model: 'sonnet', effort: 'medium' })
+      await until('Claude to wait', () => claude.waiting())
+      // What it printed has to be read here too.
+      await until('the note', () => /paid extra usage/.test(JSON.stringify(app.chat.styleChatView('chat').messages)))
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      app.updateLongformSettings({ extraUsage: false })
+      app.endExtraUsage()
+      if (mode === 'extra-over') claude.mode('go')
+      await until('the end', () => !app.chat.styleChatView('chat').running)
+      const reply = app.chat.styleChatView('chat').messages.at(-1)
+      if (mode === 'extra') assert.match(reply.error, /paid extra usage, which is off/)
+      else assert.deepEqual([reply.error ?? null, reply.text], [null, 'Made the palette warmer.'])
+    } finally {
+      claude.mode('go')
+      claude.restore()
+      await cleanup()
+    }
+  }
+})
 
 test('a chat message runs Claude in the style folder, streams the reply, saves the session and makes a version; the next one resumes on its own model', async () => {
   const { app, dir, storage, claude: claudeDir, cleanup } = workspace()

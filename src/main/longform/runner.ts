@@ -387,9 +387,9 @@ function readRunLimits(): void {
 export function applyRunLimits(): void {
   const before = extraUsage
   try { readRunLimits() } catch { return /* a damaged settings file: the last choices stand */ }
+  // Off: what is being paid for stops here and waits for the reset, as the page promises (BUG-248).
+  if (!extraUsage) endExtraUsage()
   if (!started) return
-  // Off from now on: what is being paid for stops here and waits for the reset, as the page promises (BUG-248).
-  if (!extraUsage && before) endExtraUsage()
   // Allowed from now on: what waits for the plan's reset goes on, one step first (BUG-248).
   if (extraUsage && !before && planHold) {
     holdForPlan(false)
