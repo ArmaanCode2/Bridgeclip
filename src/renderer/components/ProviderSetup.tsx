@@ -344,6 +344,10 @@ function TestConnection({ provider, keys, onModels, preset }: {
   const visionOn = preset?.vision === 'on'
   // A result is about the URL and model it tested. Once either changes, it no longer applies.
   const savedSubject = useSettingsStore((s) => testSubject(provider, s))
+  // Nor once its key was replaced or removed (BUG-250), as with Test transcription.
+  const configured = useSettingsStore((s) => provider === 'gemini' ? s.geminiConfigured : s.openrouterConfigured)
+  const presetKeySaves = useSettingsStore((s) => s.presetKeySaves)
+  useEffect(() => { setResult(null) }, [keys?.savedAt, configured, presetKeySaves])
   const geminiModel = useSettingsStore((s) => s.geminiModel)
   const subject = preset
     ? testSubject('openai-compatible', { openaiCompatibleUrl: preset.url, openaiCompatibleModel: preset.model, geminiModel })

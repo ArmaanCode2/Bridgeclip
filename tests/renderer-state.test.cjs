@@ -647,3 +647,14 @@ test('a failed editor save is told once and taken back by the next good one (BUG
   await save()
   assert.equal(message, null)
 })
+
+test('a new or removed key on a saved model is noticed, so an old test result goes (BUG-250)', async () => {
+  const { useSettingsStore } = load({ settings: { saveModelPreset: async () => ({ ...settings }), get: async () => ({ ...settings }) } })
+  const save = (apiKey) => useSettingsStore.getState().saveModelPreset({ id: 'one', name: 'One', url: 'https://api.example.com/v1', model: 'm', apiKey, vision: 'off', timeout: '5' })
+  const count = () => useSettingsStore.getState().presetKeySaves
+  await save(null)
+  assert.equal(count(), 0, 'the key stayed')
+  await save('new-key')
+  await save('')
+  assert.equal(count(), 2)
+})

@@ -22,6 +22,8 @@ interface SettingsState extends ClipSettings {
   replaceApiKey: (key: 'openrouterApiKey' | 'zernioApiKey' | 'geminiApiKey' | 'openaiCompatibleApiKey' | 'transcriptionEndpointApiKey', value: string) => Promise<void>
   /** Creates or edits a saved model card, in the save queue. Rejects with main's reason. */
   saveModelPreset: (input: ModelPresetInput) => Promise<void>
+  /** Counts the keys set or removed on saved model cards: a test result is about the key it used (BUG-250). */
+  presetKeySaves: number
   deleteModelPreset: (id: string) => Promise<void>
   checkTools: () => Promise<void>
 }
@@ -112,7 +114,11 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   },
 
   replaceApiKey: (key, value) => queued(set, () => getApi().settings.replaceApiKey(key, value)),
-  saveModelPreset: (input) => queued(set, () => getApi().settings.saveModelPreset(input)),
+  presetKeySaves: 0,
+  saveModelPreset: async (input) => {
+    await queued(set, () => getApi().settings.saveModelPreset(input))
+    if (input.apiKey !== null) set((state) => ({ presetKeySaves: state.presetKeySaves + 1 }))
+  },
   deleteModelPreset: (id) => queued(set, () => getApi().settings.deleteModelPreset(id)),
 
   checkTools: async () => {
