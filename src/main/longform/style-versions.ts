@@ -419,7 +419,8 @@ export async function restoreVersion(folder: string, n: number): Promise<number 
       if (source !== null && !landsInside(toDisk(folder, path), folder)) throw refusedLink(path)
     }
   }
-  await recordVersion(folder, 'Changed outside the chat')
+  // Old versions are folded only once the style is back: folding now could take the chosen one, or move the starting point (BUG-261).
+  await recordVersion(folder, 'Changed outside the chat', { prune: false })
   assertIntact(folder)
   const kept = manifests(folder)
   if (n !== 0 && !kept.some((manifest) => manifest.n === n)) throw new Error('That version is no longer kept.')
@@ -485,7 +486,9 @@ export async function restoreVersion(folder: string, n: number): Promise<number 
       ? `${stopped} ${why}, so going back stopped partway. The style is recorded as it is now. ${then} go back again.`
       : `${stopped} ${why}, so going back stopped partway, and BridgeClip couldn’t record the style as it is now. ${then} go back again.`)
   }
-  return recordVersion(folder, n === 0 ? 'Went back to the starting point' : `Went back to v${n}`)
+  const recorded = await recordVersion(folder, n === 0 ? 'Went back to the starting point' : `Went back to v${n}`)
+  if (recorded === null) await prune(folder)
+  return recorded
 }
 
 function isFolder(file: string): boolean {
