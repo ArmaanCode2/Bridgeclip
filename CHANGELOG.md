@@ -74,7 +74,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Mai
 - After a crash, AI programs that were left running are ended again.
 - Captions no longer lose words that Whisper put at the same moment, and one odd word no longer makes a whole transcription fail.
 - Speech without full stops, and Hindi or Urdu, is split where the speaker pauses, so clips no longer end in the middle of a word or grow to minutes.
-- **Remove fillers** leaves real words alone, such as the German “um” or “50 mm”.
+- **Cut dead air and filler words** leaves real words alone, such as the German “um” or “50 mm”.
 - Titles in Hindi, Arabic, Japanese and other scripts are drawn properly instead of as boxes, and a long title stays inside the picture.
 - Correcting a caption works for long lines too.
 - Picking clips: when one part of a long video times out or your plan’s limit is reached, the finished parts are kept and **Continue** asks only for the rest. A short rate limit is waited out, a daily limit stops the job, and a request that took too long isn’t paid for again and again.
