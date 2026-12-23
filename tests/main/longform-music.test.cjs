@@ -794,6 +794,13 @@ test('the YouTube page says when the description names the old music or not the 
     fs.rmSync(back, { recursive: true })
     credits(path.join(video, 'audio'), [{ ...now, license: 'CC0 1.0' }])
     assert.deepEqual(problems('No credit here.'), [], 'CC0 needs none')
+    credits(path.join(video, 'audio'), [{ ...now, license: 'unknown' }])
+    assert.deepEqual(problems('No credit here.'), [], 'nor does the person’s own music')
+    // A source that is only a name says nothing about which track it is.
+    fs.mkdirSync(back, { recursive: true })
+    credits(back, [{ ...old, source: 'Pixabay' }])
+    credits(path.join(video, 'audio'), [{ ...now, title: 'Drift', source: 'Pixabay' }])
+    assert.deepEqual(problems('Music: Drift (Pixabay)'), [])
   } finally {
     cleanup()
   }

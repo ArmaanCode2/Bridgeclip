@@ -71,6 +71,13 @@ function phasesOf(entry: Entry, chapters: string[]): string[] {
   return named.length ? named : chapters.length === 1 ? chapters : []
 }
 
+/** The phases a line of review.md or of the log belongs to: also as a list item, or a table row with a cell that only names the step. */
+export function ownersOf(raw: string, chapters: string[]): string[] {
+  const line = clean(raw.replace(/^\s*(?:\d+[.)]|[-*])\s+/, ''))
+  const cell = line.includes('|') ? line.split('|').map((part) => part.trim().toLowerCase()).find((part) => Object.hasOwn(OWNERS, part)) : undefined
+  return phasesOf({ line, owner: cell ? OWNERS[cell] : null, blocks: true }, chapters)
+}
+
 /**
  * The fixes other steps have to make: what stopped this step first, then what it only noticed, in the order
  * the log names them. `self` is the phase that asks: what is its own to fix isn't listed.

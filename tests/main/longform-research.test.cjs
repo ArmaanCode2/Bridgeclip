@@ -217,3 +217,15 @@ test('a number on the page that goes on beyond the quote is another number (BUG-
   assert.equal(short.found, false)
   assert.match(short.detail, /too short/)
 })
+
+test('a footnote number after a number doesn’t hide a quote, and a power stays another number (BUG-243)', () => {
+  const check = quoteCheck()
+  const found = (html, quote) => check.findQuote(check.normalizeForMatch(check.htmlToText(html)), quote).found
+  assert.equal(found('<p>It ended in 2019<sup>3</sup>. Peace came.</p>', 'It ended in 2019'), true)
+  assert.equal(found('<p>It ended in 2019³ at last.</p>', 'It ended in 2019'), true)
+  assert.equal(found('<p>It ended in 2019<sup>3</sup> at last.</p>', 'ended in 20193 at last'), true, 'copied with its footnote')
+  assert.equal(found('<p>It ended in 2019<sup><a href="#n3">3</a></sup> at last.</p>', 'ended in 2019 at last'), true)
+  assert.equal(found('<p>About 10<sup>6</sup> people live there.</p>', 'About 10'), false)
+  assert.equal(found('<p>About 10<sup>6</sup> people live there.</p>', 'About 10⁶ people'), true)
+  assert.equal(found('<p>It was, by all accounts, the greatest battle.</p>', 'It was … the greatest battle'), true, 'two short words are enough')
+})

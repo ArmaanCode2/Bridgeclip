@@ -92,6 +92,16 @@ test('a blocked Review offers the step its fix is in, until that step has run ag
     assert.deepEqual(voice.fixChapters, [])
     assert.deepEqual(voice.fixSteps.map(({ phaseId, blocks }) => [phaseId, blocks]), [['voice', true]])
     assert.deepEqual((await read({ status: 'blocked', blocking: ['ch00 shows the wrong number'] })).fixChapters.map(({ chapter }) => chapter), ['ch00'])
+    const object = await read({ status: 'blocked', blocking: [{ shot: 'ch00-s05', problem: 'p07 loses its last word', owner: 'voice' }] })
+    assert.deepEqual([object.fixChapters, object.fixSteps.map(({ phaseId }) => phaseId)], [[], ['voice']])
+    const notes = path.join(folder, 'review', 'review.md')
+    fs.mkdirSync(path.dirname(notes), { recursive: true })
+    const asked = async (text) => { fs.writeFileSync(notes, `# Review\n\n## Blocking\n\n${text}\n`); return (await read({ status: 'blocked' })).fixChapters.map(({ chapter }) => chapter) }
+    assert.deepEqual(await asked('1. voice: p07 in ch00 loses its last word'), [])
+    assert.deepEqual(await asked('| where | what | owner |\n| --- | --- | --- |\n| ch00-s05 | p07 loses its last word | voice |'), [])
+    assert.deepEqual(await asked('1. ch00 shows the wrong number'), ['ch00'])
+    assert.deepEqual(await asked('| ch00-s02 | a face is cut | animate |'), ['ch00'])
+    fs.rmSync(notes)
     // BUG-265: blocked with only a reason, or unreadable, is not "found nothing".
     assert.equal((await read({ status: 'blocked', reason: 'The sound is too quiet.' })).clean, false)
     assert.equal((await read({ status: 'done', blocking: [], needsYourCall: [] })).clean, true)

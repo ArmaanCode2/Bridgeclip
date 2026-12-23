@@ -6,7 +6,7 @@ import { isWithinDirectory, authorizeImage, authorizeVideo } from '../security'
 import { resolveBinary } from '../tools'
 import { readJson, fileTime } from './json-file'
 import { readTextFile } from './research'
-import { upstreamFixes } from './upstream-fixes'
+import { ownersOf, upstreamFixes } from './upstream-fixes'
 import { findVideo, phaseInputs, tryReadProject } from './videos'
 import type { ReviewView, SheetImage } from '../../shared/longform-final'
 
@@ -97,7 +97,7 @@ function lineOf(entry: unknown): string | null {
   const where = pick(WHERE_KEYS).join(' ')
   const fix = pick(FIX_KEYS)[0]
   const owner = primitiveText(object.owner)
-  return plain(`${where ? `${where}: ` : ''}${main}${fix ? ` Fix: ${fix}` : ''}${owner ? ` (${owner})` : ''}`, MAX_LINE)
+  return plain(`${where ? `${where}: ` : ''}${main}${fix ? ` Fix: ${fix}` : ''}${owner ? ` (owner ${owner})` : ''}`, MAX_LINE)
 }
 
 /** `undefined` when the log has no such field, so the review.md fallback can be tried. */
@@ -340,7 +340,7 @@ export async function reviewView(id: unknown): Promise<ReviewView> {
   // The rest of what it found, by the step that owns it: chapters join the fix round, other steps get their own button.
   const chapters = (phaseInputs(folder).chapters ?? []).map((chapter) => chapter.id)
   const upstream = upstreamFixes(log, { self: 'review', chapters, reason: status === 'blocked' && typeof log?.reason === 'string' ? log.reason : null })
-  const fixChapters = fixChaptersOf(blocking, markdown, (line) => upstreamFixes({ blocking: [line] }, { self: 'review', chapters }).map(({ phaseId }) => phaseId))
+  const fixChapters = fixChaptersOf(blocking, markdown, (line) => ownersOf(line, chapters))
   // Only what stops the video asks for a chapter again; the rest are notes, with the same button.
   for (const { phaseId, lines, blocks } of upstream) {
     if (blocks && chapters.includes(phaseId) && !fixChapters.some((fix) => fix.chapter === phaseId)) fixChapters.push({ chapter: phaseId, reason: plain(lines.join(' '), MAX_REASON) })

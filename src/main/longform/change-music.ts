@@ -553,7 +553,8 @@ export function musicCreditProblems(folder: string, description: string): string
   const kept = [`${BACK}-next`, BACK].map((name) => join(folder, '.work', 'music', name, 'credits.json')).find((path) => plainFile(path, folder))
   const before = kept ? musicCredits(readJson(kept, TEXT_MAX, folder)).filter((old) => old.title !== track?.title || old.source !== track?.source) : []
   const names = (text: string, { title, author, source }: Credit): boolean => text.toLowerCase().split('\n').some((line) => {
-    const strong = marksOf([{ title: '', source }]).some((mark) => line.includes(mark))
+    // A source can also be a word ("Pixabay"), which names no track.
+    const strong = /^https?:\/\//i.test(source) && marksOf([{ title: '', source }]).some((mark) => line.includes(mark))
     const titled = title.length >= 3 && line.includes(title.toLowerCase())
     return strong || (titled && (/\b(?:music|song|track|soundtrack|audio)\b/.test(line) || (author.length >= 3 && line.includes(author.toLowerCase()))))
   })
@@ -561,10 +562,10 @@ export function musicCreditProblems(folder: string, description: string): string
   const rest = track ? description.split(creditLine(track)).join(' ') : description
   const old = before.find((credit) => names(rest, credit))
   if (old) problems.push(`The description still names the old music, “${old.title || old.source}”. Take that line out before you upload.`)
-  // CC0 music needs no credit.
-  const free = /\bcc0\b|creative commons 0|public ?domain/i.test(str(now[0]?.license))
-  const credited = track && (names(description, track) || [track.title, track.author].some((name) => name.length >= 3 && description.toLowerCase().includes(name.toLowerCase())))
-  if (track && track.title && !free && !credited) problems.push(`The description doesn’t credit the video’s music. Add this line: ${creditLine(track)}`)
+  // Only some licences ask for a credit; the person's own music has none.
+  const asks = /\bby\b|attribution/i.test(str(now[0]?.license))
+  const credited = track && (names(description, track) || [track.title, track.author].some((name) => name.length >= 2 && description.toLowerCase().includes(name.toLowerCase())))
+  if (track && track.title && asks && !credited) problems.push(`The description doesn’t credit the video’s music. Add this line: ${creditLine(track)}`)
   return problems
 }
 

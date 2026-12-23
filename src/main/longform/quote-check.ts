@@ -149,9 +149,11 @@ function stripMarkup(html: string): string {
         gap = ''
       }
     }
+    if (tagName === 'sup' && !closing && /\d/.test(html[at - 1] ?? '') && /\d/.test(html[end] ?? '')) gap = '^'
     if (tagName === 'a' && !closing && supFrom >= 0) supLink = true
     if (tagName === 'sup' && closing && supFrom >= 0 && supLink && SUP_FOOTNOTE.test(kept.slice(supFrom).join('') + html.slice(textFrom, at))) {
       kept.length = supFrom
+      if (kept[supFrom - 1] === '^') kept[supFrom - 1] = ''
       kept.push(gap)
     } else kept.push(html.slice(textFrom, at), gap)
     if (tagName === 'sup') {
@@ -174,7 +176,8 @@ export function htmlToText(html: string): string {
 
 /** Lowercase, NFKC, curly quotes and dashes made plain, spacing around hyphens and runs of spaces collapsed. */
 export function normalizeForMatch(text: string): string {
-  return text.normalize('NFKC').toLowerCase()
+  // A superscript after a number is not part of it: "2019³" is a footnote and "10⁶" a power, never 20193 or 106.
+  return text.replace(/(\d)(?=[⁰¹²³⁴-⁹])/g, '$1^').normalize('NFKC').toLowerCase()
     .replace(/[\u00ad\u200b-\u200d\u2060\ufeff]/g, '')
     .replace(/[‘’‚‛′`´]/g, "'")
     .replace(/[“”„‟″«»]/g, '"')
@@ -193,6 +196,8 @@ const DIGIT = /\d/
  * "25 million" or "1.5 million", nor "250" in "1,250" or "250,000".
  */
 function cutsNumber(page: string, at: number, end: number): boolean {
+  // "10" in "10^6" is another number; "2019" in "2019^3" has a footnote after it.
+  if (page[end] === '^' && DIGIT.test(page[end + 1] ?? '') && /(?:^|\D)(?:10|2)$/.test(page.slice(Math.max(0, end - 3), end))) return true
   const before = DIGIT.test(page[at]) && (DIGIT.test(page[at - 1] ?? '') || (/[.,]/.test(page[at - 1] ?? '') && DIGIT.test(page[at - 2] ?? '')))
   return before || (DIGIT.test(page[end - 1]) && (DIGIT.test(page[end] ?? '') || (/[.,]/.test(page[end] ?? '') && DIGIT.test(page[end + 1] ?? ''))))
 }
@@ -204,7 +209,7 @@ function findWords(page: string, words: string, from: number): number {
   return at
 }
 
-/** The words between two "…" need this much, or almost any page has them somewhere. */
+/** One word between two "…" needs this much, or almost any page has it somewhere. */
 const MIN_PART_LETTERS = 6
 
 /**
@@ -212,11 +217,20 @@ const MIN_PART_LETTERS = 6
  * every part must appear, in order. Both texts must already be normalized.
  */
 export function findQuote(page: string, quote: string): { found: boolean; detail: string | null } {
-  const parts = normalizeForMatch(quote).split(/ ?\[?\.{3,}\]? ?/).map((part) => part.trim()).filter(Boolean)
+  const wanted = normalizeForMatch(quote)
+  const marked = search(page, wanted)
+  if (marked.found || !page.includes('^')) return marked
+  // A quote copied with its footnote glued on ("in 20193 the war") is on the page as well.
+  const plain = search(page.replaceAll('^', ''), wanted.replaceAll('^', ''))
+  return plain.found ? plain : marked
+}
+
+function search(page: string, quote: string): { found: boolean; detail: string | null } {
+  const parts = quote.split(/ ?\[?\.{3,}\]? ?/).map((part) => part.trim()).filter(Boolean)
   if (!parts.length) return { found: false, detail: 'The quote is empty.' }
   let from = 0
   for (const [index, part] of parts.entries()) {
-    if (parts.length > 1 && part.replace(/[^\p{L}\p{N}]/gu, '').length < MIN_PART_LETTERS) {
+    if (parts.length > 1 && !part.includes(' ') && part.replace(/[^\p{L}\p{N}]/gu, '').length < MIN_PART_LETTERS) {
       return { found: false, detail: `Part ${index + 1} of ${parts.length} of the quote (“${part}”) is too short to look for on its own. Quote more words around the “…”.` }
     }
     const at = findWords(page, part, from)
