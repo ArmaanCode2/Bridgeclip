@@ -67,6 +67,26 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Mai
 
 ### Fixed
 
+- Long-form: a step made from something that changed since, such as narration of an older script, no longer counts as finished. The steps after it wait, and you choose **Redo** or **Keep as it is**. This also holds after a second change to the script, and in videos that don’t stop for approvals.
+- Long-form: Review counts as done only when it made a new final video, and **YouTube files** say when they belong to an earlier version of the video.
+- Long-form: a step that waits for a limit has a **Stop** button, the other suggested fixes stay after the first one is redone, and **Apply changes** no longer uses a Claude run on a chapter that can’t be rendered afterwards.
+- A power cut no longer leaves a video, the video list, a style’s versions or an editor project unreadable: files are written to the disk completely first, and the most important ones have a good copy to go back to. A video whose files can’t be read can be deleted from **Projects**, and a style with a damaged list of versions keeps its versions.
+- After a crash, AI programs that were left running are ended again.
+- Captions no longer lose words that Whisper put at the same moment, and one odd word no longer makes a whole transcription fail.
+- Speech without full stops, and Hindi or Urdu, is split where the speaker pauses, so clips no longer end in the middle of a word or grow to minutes.
+- **Remove fillers** leaves real words alone, such as the German “um” or “50 mm”.
+- Titles in Hindi, Arabic, Japanese and other scripts are drawn properly instead of as boxes, and a long title stays inside the picture.
+- Correcting a caption works for long lines too.
+- Picking clips: when one part of a long video times out or your plan’s limit is reached, the finished parts are kept and **Continue** asks only for the rest. A short rate limit is waited out, a daily limit stops the job, and a request that took too long isn’t paid for again and again.
+- The clips page says which minutes of the video weren’t searched, how many clips couldn’t be made and why, and how many picks were turned down.
+- Long-form voice: **Redo** speaks the paragraphs that failed their checks again, and only those.
+- A louder or quieter track in a Long-form video keeps its music credit in the description.
+- **Apply to this video** on a style’s page always changes the video named in the warning.
+- **New video** no longer offers a style that another video is still making.
+- A second click on **Create clips**, **Run again** or **Continue** no longer starts the same job twice, and the reason a job couldn’t start is still there when you come back to the page.
+- The Assistant stays with the one you chose. It no longer moves to a paid OpenRouter model when Claude or Codex can’t be reached; it says what is wrong instead.
+- Closing BridgeClip asks about changes to a script that aren’t saved. What you fill in on **New video**, and the notes and style messages you are writing, are still there after another page, a restart or a crash.
+- Dialogs no longer take the cursor out of the box you are typing in when the page behind them updates.
 - **Render chapter** in Long-form renders only the shots that changed since the last render and joins them into it, frame by frame, so a small fix takes minutes instead of a whole render. If a part doesn’t fit exactly, the whole chapter is rendered as before.
 - A Long-form video whose step was stopped says **Stopped**, not “Needs approval”. A finished video’s page starts with the video, with its steps folded below it. **Images** finishes at once, without Claude, when the storyboard asks for no images. The token hints are measured numbers.
 - A Long-form step whose work was finished before it was cut short is done when you press **Continue**; it no longer stops with “The task ended without writing its log”.
