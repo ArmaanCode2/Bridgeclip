@@ -1,5 +1,5 @@
 import { useCallback, useState } from 'react'
-import { Check, FolderOpen, RefreshCw, RotateCcw } from 'lucide-react'
+import { Check, FolderOpen, Music2, RefreshCw, RotateCcw } from 'lucide-react'
 import { getApi } from '../lib/ipc'
 import { cn, errorMessage, formatTimecode } from '../lib/utils'
 import { BackLink } from '../components/ClipList'
@@ -183,7 +183,10 @@ export function FinalReviewView({ videoId }: { videoId: string }): React.JSX.Ele
                 <Fact label="Size" value={final?.sizeBytes != null ? fileSize(final.sizeBytes) : null} />
               </dl>
             </div>
-            <Button icon={<FolderOpen className="h-3.5 w-3.5" />} disabled={!final?.file} onClick={showInFolder}>Show in folder</Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button icon={<Music2 className="h-3.5 w-3.5" />} disabled={!final?.file} onClick={() => useVideosStore.getState().selectView('sound')}>Change music</Button>
+              <Button icon={<FolderOpen className="h-3.5 w-3.5" />} disabled={!final?.file} onClick={showInFolder}>Show in folder</Button>
+            </div>
           </div>
           {folderError && <p role="alert" className="px-3 pb-3 text-xs text-danger" data-selectable>{folderError}</p>}
         </Panel>

@@ -20,7 +20,8 @@ const MAX_REDIRECTS = 3
 const USER_AGENT = 'BridgeClip-Longform/1.0'
 
 export class FreesoundError extends Error {
-  constructor(message: string, readonly status?: number) {
+  /** `thisSound`: only this one sound can't be used; another one may be fine. */
+  constructor(message: string, readonly status?: number, readonly thisSound = false) {
     super(message)
   }
 }
@@ -33,10 +34,17 @@ export interface SoundSummary {
   author: string
   url: string
   license: string
+  downloads: number
+  /** 0 to 5; 0 when nobody rated it. */
+  rating: number
 }
 
 export interface SoundSearch {
   query: string
+  /** Only sounds with this tag. */
+  tag?: string
+  /** 1 is the first page of results. */
+  page?: number
   minDuration?: number
   maxDuration?: number
   limit?: number
@@ -46,6 +54,8 @@ export interface SoundDownload {
   id: number
   kind: 'sfx' | 'music'
   query?: string
+  /** For music: what it was searched for, so the Sound task can match it. Nobody has judged it by ear. */
+  mood?: string[]
   storageFolder: string
 }
 
@@ -68,6 +78,8 @@ interface RawSound {
   tags?: unknown
   duration?: unknown
   license?: unknown
+  avg_rating?: unknown
+  num_downloads?: unknown
   username?: unknown
   url?: unknown
   previews?: unknown
@@ -111,7 +123,9 @@ function summarise(raw: RawSound): SoundSummary | null {
     tags: Array.isArray(raw.tags) ? raw.tags.filter((tag): tag is string => typeof tag === 'string').slice(0, 12).map((tag) => cleanText(tag, 40)) : [],
     author: cleanText(raw.username, 80),
     url: cleanText(raw.url, 200),
-    license: licenseName(raw.license)
+    license: licenseName(raw.license),
+    downloads: typeof raw.num_downloads === 'number' && Number.isFinite(raw.num_downloads) ? Math.max(0, raw.num_downloads) : 0,
+    rating: typeof raw.avg_rating === 'number' && Number.isFinite(raw.avg_rating) ? Math.min(5, Math.max(0, raw.avg_rating)) : 0
   }
 }
 
@@ -132,7 +146,7 @@ function describeFailure(error: unknown, signal?: AbortSignal): FreesoundError {
 function statusFailure(status: number): FreesoundError {
   if (status === 401 || status === 403) return new FreesoundError('Freesound rejected the saved API key. Ask the user to check it in Long-form Settings → Freesound.', status)
   if (status === 429) return new FreesoundError('Freesound rate limit reached. Wait a few minutes before searching or downloading again.', status)
-  if (status === 404) return new FreesoundError('Freesound has no such sound.', status)
+  if (status === 404) return new FreesoundError('Freesound has no such sound.', status, true)
   return new FreesoundError(`Freesound answered with an error (HTTP ${status}). Try again later.`, status)
 }
 
@@ -155,12 +169,13 @@ async function apiGet(path: string, params: Record<string, string>, key: string,
 export async function searchSounds(search: SoundSearch, signal?: AbortSignal): Promise<{ query: string; count: number; results: SoundSummary[] }> {
   const key = requireKey()
   const min = search.minDuration ?? 0
-  const filter = [`duration:[${min} TO ${search.maxDuration !== undefined ? search.maxDuration : '*'}]`, `license:"${CC0}"`].join(' ')
+  const filter = [`duration:[${min} TO ${search.maxDuration !== undefined ? search.maxDuration : '*'}]`, `license:"${CC0}"`, ...(search.tag && /^[a-z0-9-]{1,40}$/.test(search.tag) ? [`tag:${search.tag}`] : [])].join(' ')
   const params = {
     query: search.query,
     filter,
     fields: FIELDS,
     page_size: String(Math.max(1, Math.min(search.limit ?? 10, 15))),
+    ...(search.page && search.page > 1 ? { page: String(Math.min(100, Math.floor(search.page))) } : {}),
     sort: 'score'
   }
   try {
@@ -187,7 +202,7 @@ async function fetchPreview(first: URL, signal?: AbortSignal): Promise<Buffer> {
   let url = first
   for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
     if (url.protocol !== 'https:' || !isFreesoundHost(url.hostname)) {
-      throw new FreesoundError('Freesound gave a download link outside freesound.org, so it was not used.')
+      throw new FreesoundError('Freesound gave a download link outside freesound.org, so it was not used.', undefined, true)
     }
     const response = await fetch(url, { headers: { 'User-Agent': USER_AGENT }, redirect: 'manual', signal: withTimeout(signal) })
     if (response.status >= 300 && response.status < 400) {
@@ -204,9 +219,9 @@ async function fetchPreview(first: URL, signal?: AbortSignal): Promise<Buffer> {
     const declared = Number(response.headers.get('content-length'))
     if (Number.isFinite(declared) && declared > MAX_DOWNLOAD_BYTES) {
       await response.body?.cancel().catch(() => {})
-      throw new FreesoundError('That sound is larger than 20 MB, so it was not downloaded. Pick a shorter one.')
+      throw new FreesoundError('That sound is larger than 20 MB, so it was not downloaded. Pick a shorter one.', undefined, true)
     }
-    if (!response.body) throw new FreesoundError('Freesound sent an empty download.')
+    if (!response.body) throw new FreesoundError('Freesound sent an empty download.', undefined, true)
     const chunks: Buffer[] = []
     let size = 0
     const reader = response.body.getReader()
@@ -216,7 +231,7 @@ async function fetchPreview(first: URL, signal?: AbortSignal): Promise<Buffer> {
       size += value.byteLength
       if (size > MAX_DOWNLOAD_BYTES) {
         await reader.cancel().catch(() => {})
-        throw new FreesoundError('That sound is larger than 20 MB, so it was not downloaded. Pick a shorter one.')
+        throw new FreesoundError('That sound is larger than 20 MB, so it was not downloaded. Pick a shorter one.', undefined, true)
       }
       chunks.push(Buffer.from(value))
     }
@@ -311,6 +326,29 @@ export function addToIndex(indexPath: string, entry: IndexEntry): boolean {
   return true
 }
 
+/** Freesound's own MP3 preview of a CC0 sound, kept in `folder` to listen to. Returns the file. */
+export async function cachePreview(id: number, folder: string, signal?: AbortSignal): Promise<string> {
+  const key = requireKey()
+  const target = join(folder, `fs-${id}.mp3`)
+  if (existsSync(target) && statSync(target).size > 0) return target
+  try {
+    const raw = (await apiGet(`sounds/${id}/`, { fields: FIELDS }, key, signal)) as RawSound
+    const sound = summarise(raw)
+    if (!sound || sound.id !== id) throw new FreesoundError('Freesound sent back a different sound than the one asked for. Try again.', undefined, true)
+    if (sound.license !== CC0) throw new FreesoundError(`Sound ${id} is not CC0 (${sound.license}).`, undefined, true)
+    const previews = (raw.previews ?? {}) as Record<string, unknown>
+    const link = previews['preview-hq-mp3'] ?? previews['preview-lq-mp3']
+    if (typeof link !== 'string' || !URL.canParse(link)) throw new FreesoundError(`Sound ${id} has no MP3 preview.`, undefined, true)
+    const bytes = await fetchPreview(new URL(link), signal)
+    if (!looksLikeMp3(bytes)) throw new FreesoundError('Freesound sent something that is not an MP3. Try another sound.', undefined, true)
+    mkdirSync(folder, { recursive: true })
+    writeAtomic(target, bytes)
+    return target
+  } catch (error) {
+    throw describeFailure(error, signal)
+  }
+}
+
 export async function downloadSound(request: SoundDownload, signal?: AbortSignal): Promise<SoundSaved> {
   const key = requireKey()
   if (!request.storageFolder) throw new FreesoundError('The Long-form storage folder is not set. Ask the user to choose it in Long-form Settings.')
@@ -325,14 +363,14 @@ export async function downloadSound(request: SoundDownload, signal?: AbortSignal
   } catch (error) {
     throw describeFailure(error, signal)
   }
-  if (!sound || sound.id !== request.id) throw new FreesoundError('Freesound sent back a different sound than the one asked for. Try again.')
-  if (sound.license !== CC0) throw new FreesoundError(`Sound ${request.id} is not CC0 (${sound.license}), so it cannot go in the library. Pick another sound.`)
-  if (!previewUrl) throw new FreesoundError(`Sound ${request.id} has no MP3 preview. Pick another sound.`)
+  if (!sound || sound.id !== request.id) throw new FreesoundError('Freesound sent back a different sound than the one asked for. Try again.', undefined, true)
+  if (sound.license !== CC0) throw new FreesoundError(`Sound ${request.id} is not CC0 (${sound.license}), so it cannot go in the library. Pick another sound.`, undefined, true)
+  if (!previewUrl) throw new FreesoundError(`Sound ${request.id} has no MP3 preview. Pick another sound.`, undefined, true)
   let link: URL
   try {
     link = new URL(previewUrl)
   } catch {
-    throw new FreesoundError('Freesound gave an unusable download link. Try another sound.')
+    throw new FreesoundError('Freesound gave an unusable download link. Try another sound.', undefined, true)
   }
 
   const folder = safeKindFolder(request.storageFolder, request.kind)
@@ -342,7 +380,7 @@ export async function downloadSound(request: SoundDownload, signal?: AbortSignal
   if (!alreadyHadFile) {
     try {
       const bytes = await fetchPreview(link, signal)
-      if (!looksLikeMp3(bytes)) throw new FreesoundError('Freesound sent something that is not an MP3. Try another sound.')
+      if (!looksLikeMp3(bytes)) throw new FreesoundError('Freesound sent something that is not an MP3. Try another sound.', undefined, true)
       writeAtomic(target, bytes)
     } catch (error) {
       throw describeFailure(error, signal)
@@ -350,6 +388,7 @@ export async function downloadSound(request: SoundDownload, signal?: AbortSignal
   }
   const indexPath = join(folder, 'index.json')
   const entry = libraryEntry(request.kind, sound, request.query ?? '')
+  if (request.kind === 'music' && request.mood?.length) Object.assign(entry, { mood: request.mood, moodFrom: 'the Freesound search it came from, not judged by ear' })
   const added = await withIndexLock(indexPath, () => addToIndex(indexPath, entry))
   return {
     id: sound.id,

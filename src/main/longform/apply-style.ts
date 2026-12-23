@@ -63,7 +63,7 @@ function plainFolderOrMissing(path: string): boolean {
 function videoRefusal(video: VideoEntry, project: ProjectFile | null, locked = false): string | null {
   if (!project) return 'This video’s project.json can’t be read.'
   if (isVideoBusy(video.id)) return VIDEO_BUSY
-  if (!locked && voiceChanging(`video:${video.id}`)) return 'This video’s voice or style is being changed. Try again in a moment.'
+  if (!locked && voiceChanging(`video:${video.id}`)) return 'This video’s voice, style or music is being changed. Try again in a moment.'
   if (project.newStyle && project.phases.style?.status !== 'done') return 'This video is still making its own new style (its Style phase). Apply a style once that phase is done.'
   for (const folder of [join(video.folder, 'style'), join(video.folder, '.work'), join(video.folder, '.work', 'previous')]) {
     if (!plainFolderOrMissing(folder)) return `This video’s ${relative(video.folder, folder).split(sep).join('/')} isn’t a plain folder (it’s a link), so BridgeClip won’t move its style.`

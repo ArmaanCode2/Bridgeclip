@@ -32,10 +32,11 @@ import { attachReport, checkQuotes, chooseAngle, openVideoFile, removeReport, re
 import { openLongformLink } from './open-link'
 import { saveScript, scriptView } from './script'
 import { narrationView } from './voice'
+import { changeMusic, leaveMusic, musicBack, openVideoMusic, previewMusic, stopMusic, tidyVideoMusic } from './change-music'
 import { deleteStyle, openStyleFolder, styleLibrary, sweepDeletingStyles } from './styles'
 import { storyboardView } from './storyboard'
 import { imagesView } from './images-view'
-import { addFreesound, addMusic, openSoundLibraryFolder, removeLibrarySound, searchLibraryFreesound, soundLibraryView, updateMusic } from './sound-library'
+import { addFreesound, addMusic, addStarterMusic, listenFreesound, openSoundLibraryFolder, removeLibrarySound, searchFreesoundMusic, searchLibraryFreesound, soundLibraryView, updateMusic } from './sound-library'
 import { videoSoundView } from './video-sound'
 import { libraryEntries } from './library'
 import { chapterRenderView, rescanChapter } from './chapter-render'
@@ -57,6 +58,7 @@ export function registerLongformIpc(handle: typeof ipcMain.handle, getMainWindow
   // Before the runner starts (Phase 9): an Apply style cut off by a crash is put back, and board
   // downloads a quit left behind are removed.
   recoverStyleApplies()
+  void tidyVideoMusic()
   sweepBoardVideoWork()
   // Video deletes a locked file or a crash left part-way finish now, in the background (BUG-086).
   void sweepDeletingVideos()
@@ -144,11 +146,20 @@ export function registerLongformIpc(handle: typeof ipcMain.handle, getMainWindow
   handle('longform:soundLibrary', () => soundLibraryView())
   handle('longform:openSoundLibraryFolder', () => openSoundLibraryFolder())
   handle('longform:searchFreesound', (_event, query: unknown, minDuration: unknown, maxDuration: unknown) => searchLibraryFreesound(query, minDuration, maxDuration))
-  handle('longform:addFreesound', (_event, id: unknown, kind: unknown) => addFreesound(id, kind))
+  handle('longform:addFreesound', (_event, id: unknown, kind: unknown, mood: unknown) => addFreesound(id, kind, mood))
+  handle('longform:searchFreesoundMusic', (_event, search: unknown) => searchFreesoundMusic(search))
+  handle('longform:listenFreesound', (_event, id: unknown) => listenFreesound(id))
+  handle('longform:addStarterMusic', () => addStarterMusic())
   handle('longform:addMusic', () => addMusic(getMainWindow()))
   handle('longform:updateMusic', (_event, name: unknown, edit: unknown) => updateMusic(name, edit))
   handle('longform:removeLibrarySound', (_event, kind: unknown, id: unknown) => removeLibrarySound(kind, id))
   handle('longform:videoSound', (_event, id: unknown) => videoSoundView(id))
+  handle('longform:videoMusic', (_event, id: unknown) => openVideoMusic(id))
+  handle('longform:previewMusic', (_event, id: unknown, choice: unknown) => previewMusic(id, choice))
+  handle('longform:changeMusic', (_event, id: unknown, choice: unknown, previewId: unknown) => changeMusic(id, choice, previewId))
+  handle('longform:musicBack', (_event, id: unknown) => musicBack(id))
+  handle('longform:stopMusic', (_event, id: unknown) => stopMusic(id))
+  handle('longform:leaveMusic', (_event, id: unknown) => leaveMusic(id))
 
   // Chapters, review and the final video (Phase 7).
   handle('longform:chapterRender', (_event, id: unknown, chapter: unknown) => chapterRenderView(id, chapter))

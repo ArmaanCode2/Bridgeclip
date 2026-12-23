@@ -11,7 +11,7 @@ import { runAgyTask } from './agy-task'
 import { runClaudeTask } from './claude-task'
 import { runVoiceTask } from './voice'
 import { stopTaskTools } from './mcp-tools'
-import { onVoiceTurnFree, voiceChanging, voiceLabBusy } from './qwen-turn'
+import { changesRunning, onVoiceTurnFree, voiceChanging, voiceLabBusy } from './qwen-turn'
 import { setLongformWindow, longformWindow, sendToWindow } from './events'
 import { checkedChoice, loadLongformSettings, longformDataFolder } from './settings'
 import { interruptedOutcome, outcome, type AgyRunReport, type TaskContext, type TaskOutcome } from './task-common'
@@ -125,7 +125,7 @@ function changed(): void {
  * scans (Keep this render, Scan again). Queued phases and limit waits start again on the next launch.
  */
 export function longformTasksRunning(): number {
-  return active.size + drafts.size + keeping.size + rescansRunning()
+  return active.size + drafts.size + keeping.size + rescansRunning() + changesRunning()
 }
 
 function liveFor(videoId: string): Map<string, LivePhase> {
@@ -1174,7 +1174,7 @@ function laterPhasesBusy(video: VideoEntry, defs: PhaseDef[], views: PhaseView[]
 
 export function startPhase(id: unknown, phaseId: unknown): VideoDetail {
   const { video, project, def, status } = loadPhase(id, phaseId)
-  if (voiceChanging(`video:${video.id}`)) throw new Error('This video’s voice or style is being changed. Try again in a moment.')
+  if (voiceChanging(`video:${video.id}`)) throw new Error('This video’s voice, style or music is being changed. Try again in a moment.')
   const problem = runProblem(project, def)
   if (problem) throw new Error(problem)
   switch (status.status) {
@@ -1206,7 +1206,7 @@ export function startPhase(id: unknown, phaseId: unknown): VideoDetail {
  */
 export async function recheckScript(id: unknown): Promise<VideoDetail> {
   const { video, project, def, status } = loadPhase(id, 'script')
-  if (voiceChanging(`video:${video.id}`)) throw new Error('This video’s voice or style is being changed. Try again in a moment.')
+  if (voiceChanging(`video:${video.id}`)) throw new Error('This video’s voice, style or music is being changed. Try again in a moment.')
   if (!['done', 'waiting-approval', 'interrupted', 'paused', 'blocked'].includes(status.status)) {
     throw new Error(status.status === 'queued' || status.status === 'running' || status.status === 'stopping'
       ? 'The Script phase is already running.'
@@ -1229,7 +1229,7 @@ export async function recheckScript(id: unknown): Promise<VideoDetail> {
   let freshDefs: PhaseDef[] = []
   const updated = await updateProject(video, (file) => {
     // Checked again inside the write, which waits its turn behind other writes.
-    if (voiceChanging(`video:${video.id}`)) throw new Error('This video’s voice or style is being changed. Try again in a moment.')
+    if (voiceChanging(`video:${video.id}`)) throw new Error('This video’s voice, style or music is being changed. Try again in a moment.')
     if (active.has(keyOf(video.id, def.id)) || queue.some((entry) => entry.videoId === video.id && entry.phaseId === def.id)) {
       throw new Error('The Script phase is already running.')
     }
@@ -1423,6 +1423,7 @@ export function chapterDraft(id: unknown, phaseId: unknown): ChapterDraft {
  */
 export async function quickRender(id: unknown, phaseId: unknown): Promise<ChapterDraft> {
   const { video, chapter } = reviewableChapter(id, phaseId, 'make a quick render', false)
+  if (voiceChanging(`video:${video.id}`)) throw new Error('This video’s voice, style or music is being changed. Try again in a moment.')
   if (drafts.size > 0 || [...active.values()].some((run) => run.slot === 'claude')) {
     throw new Error('A Claude phase or another render is running. Make the quick render when it has finished.')
   }
@@ -1488,7 +1489,7 @@ export async function keepChapterRender(id: unknown, phaseId: unknown): Promise<
   }
   const key = keyOf(video.id, def.id)
   if (keeping.has(key)) throw new Error('This render is already being scanned to keep it.')
-  if (voiceChanging(`video:${video.id}`)) throw new Error('This video’s voice or style is being changed. Try again in a moment.')
+  if (voiceChanging(`video:${video.id}`)) throw new Error('This video’s voice, style or music is being changed. Try again in a moment.')
   if (isVideoBusy(video.id)) throw new Error('A phase of this video is running, queued or scanning. Wait for it to finish, then keep the render.')
   keeping.add(key)
   try {
@@ -1626,6 +1627,7 @@ export async function approve(id: unknown, rawApproval: unknown, rawNote: unknow
   if (rawNote !== undefined && rawNote !== null && (typeof rawNote !== 'string' || rawNote.length > MAX_NOTE)) throw new Error(`Keep the note under ${MAX_NOTE} characters.`)
   const note = typeof rawNote === 'string' ? rawNote.trim() : ''
   const video = findVideo(id)
+  if (voiceChanging(`video:${video.id}`)) throw new Error('This video’s voice, style or music is being changed. Try again in a moment.')
   const project = readProject(video.folder)
   const { defs, views, inputs } = videoPhases(video, project, liveFor(video.id))
   const def = defs.find((entry) => entry.approval === approval)

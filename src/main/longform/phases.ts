@@ -470,25 +470,38 @@ export function factcheckSummaryProblem(factcheck: unknown): string | null {
  */
 export function restartAfterRedo(project: ProjectFile, defs: PhaseDef[], phaseId: string): string[] {
   const label = defs.find((def) => def.id === phaseId)?.label ?? 'An earlier phase'
-  const reset: string[] = []
-  for (const id of downstreamOf(defs, phaseId)) {
-    const saved = project.phases[id]
-    if (!saved || (saved.status !== 'paused' && saved.status !== 'interrupted' && saved.status !== 'blocked')) continue
-    const reason = `${label} was redone, so this phase starts again from the beginning. Continue when you’re ready.`
-    Object.assign(saved, { status: 'interrupted', outOfDate: true, startedAt: null, finishedAt: null, task: null, session: null, rounds: 0, resumeAfter: null, reason, rendered: false })
-    for (const key of ['scan', 'restoredRender', 'renderPending', 'fixRun', 'noRenderRuns', 'earlyPauses', 'blindRetries', 'redoPending'] as const) delete saved[key]
-    // Its task rows start again too, so nothing reads the old run's paused or blocked task as current.
-    const def = defs.find((entry) => entry.id === id)
-    for (const task of def?.tasks ?? []) {
-      const state = project.tasks[task]
-      if (!state) continue
-      if (task === 'animate' && def?.chapter) {
-        if (state.chapters?.[def.chapter]) state.chapters = { ...state.chapters, [def.chapter]: { status: 'pending' } }
-      } else if (state.status !== 'done') state.status = 'pending'
-    }
-    reset.push(id)
+  return downstreamOf(defs, phaseId).filter((id) => restartPartWay(project, defs, id, `${label} was redone, so this phase starts again from the beginning. Continue when you’re ready.`))
+}
+
+/** One phase that is part-way starts again from the beginning; false when it isn't part-way. */
+function restartPartWay(project: ProjectFile, defs: PhaseDef[], id: string, reason: string): boolean {
+  const saved = project.phases[id]
+  if (!saved || (saved.status !== 'paused' && saved.status !== 'interrupted' && saved.status !== 'blocked')) return false
+  Object.assign(saved, { status: 'interrupted', outOfDate: true, startedAt: null, finishedAt: null, task: null, session: null, rounds: 0, resumeAfter: null, reason, rendered: false })
+  for (const key of ['scan', 'restoredRender', 'renderPending', 'fixRun', 'noRenderRuns', 'earlyPauses', 'blindRetries', 'redoPending'] as const) delete saved[key]
+  // Its task rows start again too, so nothing reads the old run's paused or blocked task as current.
+  const def = defs.find((entry) => entry.id === id)
+  for (const task of def?.tasks ?? []) {
+    const state = project.tasks[task]
+    if (!state) continue
+    if (task === 'animate' && def?.chapter) {
+      if (state.chapters?.[def.chapter]) state.chapters = { ...state.chapters, [def.chapter]: { status: 'pending' } }
+    } else if (state.status !== 'done') state.status = 'pending'
   }
-  return reset
+  return true
+}
+
+/**
+ * The person picked other music and BridgeClip couldn't put it in the finished video itself: Review makes the
+ * video again, from the new plan. One that is part-way starts again, so it doesn't finish with the old mix.
+ */
+export function reviewForNewMusic(project: ProjectFile, defs: PhaseDef[]): void {
+  const review = project.phases.review
+  if (!review) return
+  if (review.status === 'done') review.outOfDate = true
+  else if (!restartPartWay(project, defs, 'review', 'You picked other music, so Review starts again from the beginning. Continue when you’re ready.')) return
+  review.inputsChanged = true
+  project.approvals.final = null
 }
 
 /**

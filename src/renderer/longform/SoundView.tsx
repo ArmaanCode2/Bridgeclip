@@ -1,6 +1,6 @@
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { ExternalLink, Pause, Play } from 'lucide-react'
-import type { LongformLink, SoundCue, VideoSoundView } from '../../shared/longform-look'
+import type { LongformLink, SoundCue, VideoMusicView, VideoSoundView } from '../../shared/longform-look'
 import { getApi } from '../lib/ipc'
 import { localFileUrl } from '../lib/utils'
 import { BackLink } from '../components/ClipList'
@@ -13,6 +13,7 @@ import { Callout } from '../components/ui/Callout'
 import { Skeleton } from '../components/ui/Skeleton'
 import { phaseSignature, useVideoPhase } from './content-shared'
 import { decibels, openInBrowser, stamp, useExclusiveAudio, useSharedAudio, useVideoData } from './look-shared'
+import { ChangeMusicPanel } from './ChangeMusicPanel'
 import { useVideosStore } from './use-videos-store'
 
 const seconds = (value: number): string => `${value.toFixed(1)} s`
@@ -26,6 +27,15 @@ export function SoundView({ videoId }: { videoId: string }): React.JSX.Element {
     'Could not read the sound plan.',
     { signature: phaseSignature(phase) }
   )
+  const { data: choices, error: choicesError, reload: reloadChoices } = useVideoData(
+    videoId,
+    (id) => getApi().longform.videoMusic(id),
+    'Could not read the music choices.',
+    { signature: `${phaseSignature(phase)}|${detail?.phases.map((entry) => `${entry.status}${entry.outOfDate ? '!' : ''}`).join() ?? ''}`, watchRunner: true }
+  )
+  const [changed, setChanged] = useState<VideoMusicView | null>(null)
+  // The answer to the last change, until the files are read again.
+  useEffect(() => setChanged(null), [choices])
   const rootRef = useRef<HTMLDivElement>(null)
   const audio = useSharedAudio()
   const [linkError, setLinkError] = useState<string | null>(null)
@@ -109,6 +119,17 @@ export function SoundView({ videoId }: { videoId: string }): React.JSX.Element {
             )}
           </Panel>
         </div>
+
+        {choicesError && <Callout tone="warning" title="Could not read the music choices" action={<Button size="sm" onClick={() => void reloadChoices()}>Try again</Button>}>{choicesError}</Callout>}
+        {choices && (
+          <ChangeMusicPanel
+            key={videoId}
+            videoId={videoId}
+            view={changed ?? choices}
+            audio={audio}
+            onChanged={(next) => { setChanged(next); void reload(); void reloadChoices() }}
+          />
+        )}
 
         <Panel>
           <PanelHeader

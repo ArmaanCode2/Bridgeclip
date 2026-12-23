@@ -29,6 +29,11 @@ export function setVoiceLabBusy(busy: boolean): void {
   notify()
 }
 
+/** Changes being made now (a voice, a style's copy, a video's music): a quit would cut them short. */
+export function changesRunning(): number {
+  return changing.size
+}
+
 export function voiceChanging(key: string): boolean {
   return changing.has(key)
 }

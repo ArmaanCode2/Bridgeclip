@@ -298,14 +298,17 @@ export async function reviewView(id: unknown): Promise<ReviewView> {
       resolution ??= probed.resolution
     }
     const frames = firstNumber(logFinal, ['frames'])
+    // Other music since the review: its own numbers, while they are about this very file (change-music.ts).
+    const music = record(readJson(join(folder, '.work', 'music', 'numbers.json'), 64 * 1024, folder))
+    const mixed = finalFile && music?.size === finalFile.size && Math.abs(lstatSync(finalPath).mtimeMs - Number(music.time)) < 1 ? music : null
     const size = finalFile ? finalFile.size : firstNumber(logFinal, ['sizeBytes'])
     final = {
       file,
       seconds,
       frames: frames !== null && frames >= 0 ? Math.floor(frames) : null,
       resolution,
-      lufs: firstNumber(logFinal, ['integratedLufs', 'lufs']),
-      truePeak: firstNumber(logFinal, ['truePeakDbtp', 'truePeak']),
+      lufs: firstNumber(mixed ?? logFinal, ['integratedLufs', 'lufs']),
+      truePeak: firstNumber(mixed ?? logFinal, ['truePeakDbtp', 'truePeak']),
       sizeBytes: size !== null && size >= 0 ? Math.floor(size) : null
     }
   }

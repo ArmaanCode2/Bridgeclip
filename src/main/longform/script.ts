@@ -329,7 +329,7 @@ export async function saveScript(id: unknown, rawEdit: unknown): Promise<ScriptV
   const video = findVideo(id)
   const edit = checkedEdit(rawEdit)
   return withScriptLock(video.id, async () => {
-    if (voiceChanging(`video:${video.id}`)) throw new Error('This video’s voice or style is being changed. Try again in a moment.')
+    if (voiceChanging(`video:${video.id}`)) throw new Error('This video’s voice, style or music is being changed. Try again in a moment.')
     assertIdle(video)
     const file = readScript(video)
     if (file.revision !== edit.revision) throw new Error('The script changed since you opened it. Reload it.')
@@ -354,7 +354,7 @@ export async function saveScript(id: unknown, rawEdit: unknown): Promise<ScriptV
     let after: Record<string, unknown> | null = null
     try {
       await updateProject(video, (project) => {
-        if (voiceChanging(`video:${video.id}`)) throw new Error('This video’s voice or style is being changed. Try again in a moment.')
+        if (voiceChanging(`video:${video.id}`)) throw new Error('This video’s voice, style or music is being changed. Try again in a moment.')
         assertIdle(video)
         before = structuredClone({ phases: project.phases, approvals: project.approvals, tasks: project.tasks })
         restarted = []

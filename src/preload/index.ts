@@ -46,7 +46,7 @@ import type {
 } from '../shared/longform-videos'
 import type { NarrationView, ResearchView, ScriptEdit, ScriptView } from '../shared/longform-content'
 import type {
-  FreesoundResult, ImagesView, LongformLink, MusicEdit, SoundLibraryView, StoryboardView, StyleSummary, VideoSoundView
+  FreesoundMusicPage, FreesoundResult, ImagesView, LongformLink, MusicChanged, MusicChoice, MusicEdit, MusicMood, MusicPreview, SoundLibraryView, StarterMusic, StoryboardView, StyleSummary, VideoMusicView, VideoSoundView
 } from '../shared/longform-look'
 import type { ChapterRenderView, LibraryEntry, ReviewView, YouTubeView } from '../shared/longform-final'
 import type {
@@ -473,12 +473,22 @@ export interface BridgeClipAPI {
     openSoundLibraryFolder: () => Promise<boolean>
     /** Freesound text search, CC0 only. Needs the key from Settings. */
     searchFreesound: (query: string, minDuration?: number, maxDuration?: number) => Promise<FreesoundResult[]>
-    addFreesound: (id: number, kind: 'sfx' | 'music') => Promise<SoundLibraryView>
+    addFreesound: (id: number, kind: 'sfx' | 'music', mood?: MusicMood) => Promise<SoundLibraryView>
+    searchFreesoundMusic: (search: { mood?: MusicMood; query?: string; page?: number; broad?: boolean }) => Promise<FreesoundMusicPage>
+    listenFreesound: (id: number) => Promise<string>
+    addStarterMusic: () => Promise<StarterMusic>
     /** Opens the file picker in main and copies the tracks into library/music. Null when cancelled. */
     addMusic: () => Promise<SoundLibraryView | null>
     updateMusic: (name: string, edit: MusicEdit) => Promise<SoundLibraryView>
     removeLibrarySound: (kind: 'sfx' | 'music', id: string) => Promise<SoundLibraryView>
     videoSound: (id: string) => Promise<VideoSoundView>
+    videoMusic: (id: string) => Promise<VideoMusicView>
+    previewMusic: (id: string, choice: MusicChoice) => Promise<MusicPreview>
+    changeMusic: (id: string, choice: MusicChoice, previewId: string | null) => Promise<MusicChanged>
+    musicBack: (id: string) => Promise<MusicChanged>
+    stopMusic: (id: string) => Promise<void>
+    leaveMusic: (id: string) => Promise<void>
+    onMusicStep: (cb: (step: { videoId: string; step: string }) => void) => () => void
     /** A chapter's render, the animate task's report, the app's glitch scan and its contact sheets. */
     chapterRender: (id: string, chapter: string) => Promise<ChapterRenderView>
     /** Runs BridgeClip's all-frames scan on the chapter's render again. */
@@ -838,11 +848,21 @@ const api: BridgeClipAPI = {
     soundLibrary: () => ipcRenderer.invoke('longform:soundLibrary'),
     openSoundLibraryFolder: () => ipcRenderer.invoke('longform:openSoundLibraryFolder'),
     searchFreesound: (query, minDuration, maxDuration) => ipcRenderer.invoke('longform:searchFreesound', query, minDuration, maxDuration),
-    addFreesound: (id, kind) => ipcRenderer.invoke('longform:addFreesound', id, kind),
+    addFreesound: (id, kind, mood) => ipcRenderer.invoke('longform:addFreesound', id, kind, mood),
+    searchFreesoundMusic: (search) => ipcRenderer.invoke('longform:searchFreesoundMusic', search),
+    listenFreesound: (id) => ipcRenderer.invoke('longform:listenFreesound', id),
+    addStarterMusic: () => ipcRenderer.invoke('longform:addStarterMusic'),
     addMusic: () => ipcRenderer.invoke('longform:addMusic'),
     updateMusic: (name, edit) => ipcRenderer.invoke('longform:updateMusic', name, edit),
     removeLibrarySound: (kind, id) => ipcRenderer.invoke('longform:removeLibrarySound', kind, id),
     videoSound: (id) => ipcRenderer.invoke('longform:videoSound', id),
+    videoMusic: (id) => ipcRenderer.invoke('longform:videoMusic', id),
+    previewMusic: (id, choice) => ipcRenderer.invoke('longform:previewMusic', id, choice),
+    changeMusic: (id, choice, previewId) => ipcRenderer.invoke('longform:changeMusic', id, choice, previewId),
+    musicBack: (id) => ipcRenderer.invoke('longform:musicBack', id),
+    stopMusic: (id) => ipcRenderer.invoke('longform:stopMusic', id),
+    leaveMusic: (id) => ipcRenderer.invoke('longform:leaveMusic', id),
+    onMusicStep: (callback) => subscribe('longform:musicStep', callback),
     chapterRender: (id, chapter) => ipcRenderer.invoke('longform:chapterRender', id, chapter),
     rescanChapter: (id, chapter) => ipcRenderer.invoke('longform:rescanChapter', id, chapter),
     keepChapterRender: (id, chapter) => ipcRenderer.invoke('longform:keepChapterRender', id, chapter),

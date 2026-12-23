@@ -1,0 +1,522 @@
+'use strict'
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
+const { execFileSync } = require('node:child_process')
+const { randomUUID, createHash } = require('node:crypto')
+const { loadMain, tempDir, fakeElectron } = require('../zernio/support/load-main.cjs')
+
+// Changing a video's music: the real mixer (engine/longform/change_music.py) on a six-second video, and
+// Freesound's music search, previews and starter set against a pretend Freesound.
+
+const ROOT = path.resolve(__dirname, '../..')
+const exe = process.platform === 'win32' ? '.exe' : ''
+const tool = (name) => (fs.existsSync(path.join(ROOT, 'engine-bin', name + exe)) ? path.join(ROOT, 'engine-bin', name + exe) : name)
+const python = [path.join(ROOT, 'engine-venv', 'python.exe'), path.join(ROOT, 'engine-venv', 'bin', 'python3')].find((file) => fs.existsSync(file))
+const ready = (() => {
+  try {
+    execFileSync(tool('ffmpeg'), ['-version'], { stdio: 'ignore' })
+    return !!python && (execFileSync(python, ['-c', 'import numpy'], { stdio: 'ignore' }), true)
+  } catch { return false }
+})()
+const mixer = { skip: ready ? false : 'needs the engine’s Python and ffmpeg' }
+
+const SECONDS = 6
+const SAMPLES = SECONDS * 48000
+const ff = (...args) => execFileSync(tool('ffmpeg'), ['-v', 'error', '-y', ...args])
+const read = (file) => fs.readFileSync(file, 'utf8')
+const json = (file) => JSON.parse(read(file))
+const stream = (file, map) => execFileSync(tool('ffmpeg'), ['-v', 'error', '-i', file, '-map', map, '-c', 'copy', '-f', 'md5', '-']).toString().trim()
+
+/** How strong a tone is in a file, in dB. */
+function tone(file, hz) {
+  const raw = execFileSync(tool('ffmpeg'), ['-v', 'error', '-i', file, '-map', '0:a:0', '-f', 'f32le', '-ac', '1', '-ar', '8000', '-'], { maxBuffer: 1e8 })
+  const x = new Float32Array(raw.buffer, raw.byteOffset, raw.length / 4)
+  let re = 0
+  let im = 0
+  for (let i = 0; i < x.length; i++) { re += x[i] * Math.cos(2 * Math.PI * hz * i / 8000); im += x[i] * Math.sin(2 * Math.PI * hz * i / 8000) }
+  return 20 * Math.log10(Math.hypot(re, im) / x.length + 1e-9)
+}
+
+const OLD = { kind: 'music', id: 'fs-111', file: 'audio/music/fs-111.wav', title: 'Old Tune', author: 'Ann', source: 'https://freesound.org/people/Ann/sounds/111/', license: 'Creative Commons 0', edit: 'none' }
+const DESCRIPTION = 'What a day.\n\nMUSIC AND SOUND\nMusic: "Old Tune" by Ann: https://freesound.org/s/111/\nPop by Bo: https://freesound.org/s/222/\n'
+
+let master = null
+/** One finished video, made once: picture, kept voice and effects, and the old tune (440 Hz) under them. */
+function madeOnce() {
+  if (master) return master
+  const { dir } = tempDir('bridgeclip-music-made-')
+  process.on('exit', () => fs.rmSync(dir, { recursive: true, force: true }))
+  const at = (name) => path.join(dir, name)
+  // Bursts of noise stand in for speech: they never match another take by accident.
+  // `stray.wav` still has a second of sound that Review muted in the finished video.
+  for (const [name, seed, muted] of [['voice.wav', 1, true], ['stray.wav', 1, false], ['other.wav', 2, true]]) {
+    ff('-f', 'lavfi', '-i', `anoisesrc=d=${SECONDS}:r=48000:a=0.4:seed=${seed},tremolo=f=2:d=0.9,lowpass=f=3000${muted ? ",volume=0:enable='between(t,4,5)'" : ''}`, '-ac', '2', '-t', String(SECONDS), '-c:a', 'pcm_f32le', at(name))
+  }
+  ff('-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo', '-t', String(SECONDS), '-c:a', 'pcm_f32le', at('sfx.wav'))
+  ff('-f', 'lavfi', '-i', 'sine=f=440:d=20', at('old.wav'))
+  ff('-f', 'lavfi', '-i', 'sine=f=660:d=20', at('new.wav'))
+  ff('-f', 'lavfi', '-i', 'sine=f=880:d=4', at('short.wav'))
+  ff('-f', 'lavfi', '-i', `testsrc=s=160x90:r=30:d=${SECONDS}`, '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo', '-shortest', '-pix_fmt', 'yuv420p', at('silent.mp4'))
+  const env = { ...process.env, PATH: `${path.join(ROOT, 'engine-bin')}${path.delimiter}${process.env.PATH}`, PYTHONDONTWRITEBYTECODE: '1' }
+  const run = (command, job) => {
+    fs.writeFileSync(at('job.json'), JSON.stringify(job))
+    execFileSync(python, [path.join(ROOT, 'engine', 'longform', 'change_music.py'), command, at('job.json')], { env })
+  }
+  run('mix', { work: dir, samples: SAMPLES, voice: at('voice.wav'), effects: at('sfx.wav'), master: at('master.wav'), preview: at('p.m4a'), music: { file: at('old.wav'), underVoiceLufs: -26, gapsLufs: -20, fadeInS: 0.3, fadeOutS: 1, gapFadeS: 0.3 } })
+  run('export', { video: at('silent.mp4'), sound: at('master.wav'), out: at('final.mp4'), samples: SAMPLES })
+  master = dir
+  return dir
+}
+
+function workspace({ stems = 'voice.wav', review = 'done', mocks = {} } = {}) {
+  const made = madeOnce()
+  const { dir, cleanup } = tempDir('bridgeclip-music-')
+  const storage = path.join(dir, 'storage')
+  const library = path.join(storage, 'library', 'music')
+  fs.mkdirSync(library, { recursive: true })
+  const before = process.env.ARMAAN_LONGFORM_ROOT
+  process.env.ARMAAN_LONGFORM_ROOT = storage
+  const { electron } = fakeElectron(dir)
+  electron.app.getVersion = () => '0.1.19'
+  const app = loadMain(`
+    export * from './src/main/longform/change-music'
+    export * as library from './src/main/longform/sound-library'
+    export { reviewView } from './src/main/longform/review-view'
+    export { longformDataFolder, setFreesoundKey } from './src/main/longform/settings'
+  `, { electron, ...mocks })
+  const track = (file, title, extra = {}) => ({ file, title, author: 'Cy', source: 'https://freesound.org/people/Cy/sounds/333/', license: 'Creative Commons 0', mood: ['calm'], bpm: null, duration: 20, ...extra })
+  fs.copyFileSync(path.join(made, 'new.wav'), path.join(library, 'New Tune (1).wav'))
+  fs.copyFileSync(path.join(made, 'short.wav'), path.join(library, 'short.wav'))
+  fs.writeFileSync(path.join(library, 'index.json'), JSON.stringify([track('New Tune (1).wav', 'New Tune'), track('short.wav', 'Tiny loop'), track('gone.wav', 'Gone')]))
+
+  const folder = path.join(storage, 'projects', 'clocks')
+  const at = (...parts) => path.join(folder, ...parts)
+  for (const name of ['audio/music', 'video', 'renders', 'upload', '.work/review']) fs.mkdirSync(at(name), { recursive: true })
+  const phase = (status) => ({ status, startedAt: '2026-12-20T10:00:00.000Z', finishedAt: '2026-12-20T11:00:00.000Z', outOfDate: false })
+  fs.writeFileSync(at('project.json'), JSON.stringify({ topic: 'Clocks', style: 'warm', phases: { sound: phase('done'), review: phase(review), ending: phase('done') }, approvals: { final: { at: '2026-12-20T12:00:00.000Z', by: 'user', note: '' } } }))
+  fs.writeFileSync(at('video', 'chapters.json'), JSON.stringify({ fps: 30, chapters: [{ id: 'ch00', title: 'One', start: 0, end: 4, frames: 120 }, { id: 'ch01', title: 'Two', start: 4, end: 6, frames: 60 }] }))
+  fs.writeFileSync(at('audio', 'cues.json'), JSON.stringify({ videoEnd: SECONDS, music: { file: OLD.file, start: 0, fileOffset: 3, fileLufs: -20, underVoiceLufs: -26, gapsLufs: -20, gainDbUnderVoice: -6, gainDbGaps: 0, fadeInS: 0.3, fadeOutS: 1, dips: [], chapterGaps: [], speechGaps: [{ from: 2, to: 3 }], notes: 'about the old one' }, sfx: [] }))
+  fs.writeFileSync(at('audio', 'credits.json'), JSON.stringify([OLD, { kind: 'sfx', id: 'fs-222', file: 'audio/sfx/fs-222.wav', title: 'Pop', author: 'Bo', source: 'https://freesound.org/s/222/', license: 'Creative Commons 0', edit: 'none' }]))
+  fs.writeFileSync(at('upload', 'description.md'), DESCRIPTION)
+  fs.copyFileSync(path.join(made, 'old.wav'), at(OLD.file))
+  if (review === 'done') fs.copyFileSync(path.join(made, 'final.mp4'), at('renders', 'final.mp4'))
+  if (stems) { fs.copyFileSync(path.join(made, stems), at('.work', 'review', 'voice.wav')); fs.copyFileSync(path.join(made, 'sfx.wav'), at('.work', 'review', 'sfx.wav')) }
+  const video = { id: randomUUID(), folder, title: 'Clocks', createdAt: new Date().toISOString() }
+  fs.writeFileSync(path.join(app.longformDataFolder(), 'videos.json'), JSON.stringify([video]))
+  /** Every file a change may touch, to prove nothing moved. */
+  const snapshot = () => Object.fromEntries(['audio/cues.json', 'audio/credits.json', 'upload/description.md', 'renders/final.mp4', 'project.json'].map((name) => [name, fs.existsSync(at(name)) ? createHash('sha256').update(fs.readFileSync(at(name))).digest('hex') : null]))
+  return {
+    app, id: video.id, at, storage, snapshot, musicFiles: () => fs.readdirSync(at('audio', 'music')).sort(),
+    cleanup: () => {
+      if (before === undefined) delete process.env.ARMAAN_LONGFORM_ROOT
+      else process.env.ARMAAN_LONGFORM_ROOT = before
+      cleanup()
+    }
+  }
+}
+
+test('new music goes under a finished video: heard first, same picture, and back again', mixer, async () => {
+  const { app, id, at, snapshot, musicFiles, cleanup } = workspace()
+  try {
+    const start = app.videoMusicView(id)
+    assert.deepEqual([start.mode, start.blocked, start.hasMusic, start.back, start.level], ['remix', null, true, null, 'normal'])
+    const before = snapshot()
+    const final = at('renders', 'final.mp4')
+    const picture = stream(final, '0:v:0')
+    const sound = stream(final, '0:a:0')
+
+    const choice = { track: 'New Tune (1).wav', level: 'louder' }
+    const preview = await app.previewMusic(id, choice)
+    assert.deepEqual(snapshot(), before, 'listening changes nothing')
+    assert.ok(tone(preview.file, 660) > tone(preview.file, 440) + 15)
+
+    const changed = await app.changeMusic(id, choice, preview.id)
+    assert.equal(changed.paste, null)
+    assert.equal(stream(final, '0:v:0'), picture, 'the picture is the same stream')
+    assert.ok(tone(final, 660) > tone(final, 440) + 15, 'the new tune is in, the old one is out')
+    const cues = json(at('audio', 'cues.json'))
+    assert.equal(cues.music.file, 'audio/music/New-Tune-1-.wav'.replace('-1-', '-1'))
+    assert.ok(fs.existsSync(at(cues.music.file)))
+    assert.deepEqual([cues.music.fileOffset, cues.music.underVoiceLufs, cues.music.gapsLufs, cues.music.pickedBy, cues.musicPickedBy], [0, -22, -16, 'user', 'user'])
+    assert.ok(Math.abs(cues.music.fileLufs + cues.music.gainDbUnderVoice + 22) < 0.05)
+    assert.deepEqual(cues.music.speechGaps, [{ from: 2, to: 3 }])
+    assert.doesNotMatch(cues.music.notes, /old one/)
+    const credits = json(at('audio', 'credits.json'))
+    assert.deepEqual(credits.map((item) => item.title), ['Pop', 'New Tune'])
+    assert.equal(read(at('upload', 'description.md')), DESCRIPTION.replace('Music: "Old Tune" by Ann: https://freesound.org/s/111/', 'Music: "New Tune" by Cy: https://freesound.org/people/Cy/sounds/333/'))
+    assert.deepEqual([changed.music.current, changed.music.level, changed.music.back.title], ['New Tune (1).wav', 'louder', 'Old Tune'])
+    assert.equal(json(at('project.json')).phases.review.outOfDate, false)
+    const shown = (await app.reviewView(id)).final
+    assert.ok(Math.abs(shown.lufs + 14) < 0.3 && shown.truePeak <= -1, `the Review page has the new sound’s numbers: ${shown.lufs}, ${shown.truePeak}`)
+    assert.deepEqual(fs.readdirSync(at('.work', 'music')).sort(), ['back', 'numbers.json'], 'no scratch files stay')
+
+    // Normal means the plan's own level, not louder than the last change.
+    await app.changeMusic(id, { track: 'New Tune (1).wav', level: 'normal' }, null)
+    assert.equal(json(at('audio', 'cues.json')).music.underVoiceLufs, -26)
+    assert.deepEqual(musicFiles(), ['New-Tune-1.wav', 'fs-111.wav'], 'the same track is not copied twice')
+
+    // Back twice: to the louder one, then forward again.
+    const back = await app.musicBack(id)
+    assert.equal(json(at('audio', 'cues.json')).music.underVoiceLufs, -22)
+    assert.equal(stream(final, '0:v:0'), picture)
+    assert.equal(back.music.back.title, 'New Tune')
+    await app.musicBack(id)
+    assert.equal(json(at('audio', 'cues.json')).music.underVoiceLufs, -26)
+    assert.notEqual(stream(final, '0:a:0'), sound)
+  } finally {
+    cleanup()
+  }
+})
+
+test('going back once restores the first sound, plan, credits and description exactly', mixer, async () => {
+  const { app, id, at, cleanup } = workspace()
+  try {
+    const texts = ['audio/cues.json', 'audio/credits.json', 'upload/description.md'].map((name) => [name, read(at(name))])
+    const sound = stream(at('renders', 'final.mp4'), '0:a:0')
+    const none = await app.changeMusic(id, { track: null, level: 'normal' }, null)
+    assert.equal(none.music.hasMusic, false)
+    assert.equal(json(at('audio', 'cues.json')).music, null)
+    assert.deepEqual(json(at('audio', 'credits.json')).map((item) => item.kind), ['sfx'])
+    assert.doesNotMatch(read(at('upload', 'description.md')), /^Music:/m)
+    assert.ok(tone(at('renders', 'final.mp4'), 440) < -60)
+    await app.musicBack(id)
+    for (const [name, text] of texts) assert.equal(read(at(name)), text, name)
+    assert.equal(stream(at('renders', 'final.mp4'), '0:a:0'), sound)
+
+    // A description the person edited since stays theirs.
+    await app.changeMusic(id, { track: 'New Tune (1).wav', level: 'normal' }, null)
+    fs.appendFileSync(at('upload', 'description.md'), 'My own line\n')
+    const back = await app.musicBack(id)
+    assert.equal(read(at('upload', 'description.md')), `${DESCRIPTION.replace('https://freesound.org/s/111/', OLD.source)}My own line\n`, 'their words stay, and the credit goes back with the music')
+    assert.equal(back.paste, null)
+    await app.changeMusic(id, { track: 'New Tune (1).wav', level: 'normal' }, null)
+    fs.writeFileSync(at('upload', 'description.md'), 'All mine now')
+    assert.equal((await app.musicBack(id)).paste, 'Music: "Old Tune" by Ann: https://freesound.org/people/Ann/sounds/111/')
+    assert.equal(read(at('upload', 'description.md')), 'All mine now')
+  } finally {
+    cleanup()
+  }
+})
+
+test('a short track repeats to the end, and the plan keeps it as one file Review can read', mixer, async () => {
+  const { app, id, at, storage, cleanup } = workspace()
+  try {
+    await app.changeMusic(id, { track: 'short.wav', level: 'normal' }, null)
+    const music = json(at('audio', 'cues.json')).music
+    assert.equal(music.file, 'audio/music/short-loop.flac')
+    const raw = execFileSync(tool('ffmpeg'), ['-v', 'error', '-i', at(music.file), '-f', 's16le', '-ac', '1', '-ar', '48000', '-'], { maxBuffer: 1e8 })
+    assert.equal(raw.length / 2, SAMPLES)
+    assert.equal(app.videoMusicView(id).current, 'short.wav')
+
+    // A track put in by hand under another name is still recognised by its Freesound number.
+    const index = path.join(storage, 'library', 'music', 'index.json')
+    fs.writeFileSync(index, JSON.stringify([...json(index), { file: '111__ann__old.wav', title: 'Old', author: '', source: '', license: '', mood: [], bpm: null, duration: 5 }, { file: '4567__ann__loop.wav', title: 'By name', author: '', source: '', license: '', mood: [], bpm: null, duration: 5 }]))
+    const cues = json(at('audio', 'cues.json'))
+    fs.writeFileSync(at('audio', 'cues.json'), JSON.stringify({ ...cues, music: { ...cues.music, libraryTrack: undefined, file: 'audio/music/4567-renamed.wav' } }))
+    fs.writeFileSync(at('audio', 'credits.json'), '[]')
+    assert.equal(app.videoMusicView(id).current, '4567__ann__loop.wav')
+    fs.writeFileSync(at('audio', 'credits.json'), JSON.stringify([{ kind: 'music', source: 'https://freesound.org/s/333/' }]))
+    assert.equal(app.videoMusicView(id).current, 'New Tune (1).wav')
+  } finally {
+    cleanup()
+  }
+})
+
+test('without the kept voice, or with one the video doesn’t have, the plan changes and Review has to run again', mixer, async () => {
+  for (const stems of [null, 'other.wav', 'stray.wav']) {
+    const { app, id, at, snapshot, cleanup } = workspace({ stems })
+    try {
+      const before = snapshot()
+      if (stems) {
+        assert.equal(app.videoMusicView(id).mode, 'remix')
+        await assert.rejects(app.previewMusic(id, { track: 'New Tune (1).wav', level: 'normal' }), /isn’t the one in the finished video/)
+        assert.deepEqual(snapshot(), before)
+      }
+      const view = app.videoMusicView(id)
+      assert.equal(view.mode, 'review')
+      assert.ok(view.reason)
+      await app.changeMusic(id, { track: 'New Tune (1).wav', level: 'normal' }, null)
+      const project = json(at('project.json'))
+      assert.equal(project.phases.review.outOfDate, true)
+      assert.equal(project.phases.review.inputsChanged, true, 'Review is told to make its work again')
+      assert.equal(project.phases.ending.outOfDate, false)
+      assert.equal(project.approvals.final, null)
+      assert.equal(snapshot()['renders/final.mp4'], before['renders/final.mp4'])
+      assert.equal(json(at('audio', 'cues.json')).music.libraryTrack, 'New Tune (1).wav')
+      assert.equal(app.videoMusicView(id).mode, 'plan')
+    } finally {
+      cleanup()
+    }
+  }
+})
+
+test('before Review, only the plan changes', mixer, async () => {
+  const { app, id, at, cleanup } = workspace({ review: 'pending', stems: null })
+  try {
+    assert.equal(app.videoMusicView(id).mode, 'plan')
+    await assert.rejects(app.previewMusic(id, { track: null, level: 'normal' }), /no finished sound/)
+    await app.changeMusic(id, { track: 'New Tune (1).wav', level: 'quieter' }, null)
+    assert.equal(json(at('audio', 'cues.json')).music.underVoiceLufs, -31)
+    assert.equal(json(at('project.json')).phases.review.status, 'pending')
+    // A Review that stopped part-way starts again, or it could finish with the old mix.
+    const project = json(at('project.json'))
+    Object.assign(project.phases.review, { status: 'blocked', session: 'old-session', reason: 'x' })
+    fs.writeFileSync(at('project.json'), JSON.stringify(project))
+    await app.changeMusic(id, { track: null, level: 'normal' }, null)
+    const { review } = json(at('project.json')).phases
+    assert.deepEqual([review.status, review.session ?? null, review.inputsChanged], ['interrupted', null, true])
+    assert.match(review.reason, /other music/)
+    assert.equal(fs.existsSync(at('renders', 'final.mp4')), false)
+    fs.rmSync(at('audio', 'cues.json'))
+    assert.match(app.videoMusicView(id).blocked, /Sound phase/)
+    await assert.rejects(app.changeMusic(id, { track: null, level: 'normal' }, null), /Sound phase/)
+  } finally {
+    cleanup()
+  }
+})
+
+test('a failure at the last step leaves every file as it was', mixer, async () => {
+  const real = require('node:fs/promises')
+  let block = true
+  const { app, id, at, snapshot, musicFiles, cleanup } = workspace({ mocks: { 'fs/promises': { ...real, rename: async (from, to) => { if (block && to.endsWith('final.mp4')) throw Object.assign(new Error('disk'), { code: 'EIO' }); return real.rename(from, to) } } } })
+  try {
+    const before = snapshot()
+    await assert.rejects(app.changeMusic(id, { track: 'New Tune (1).wav', level: 'normal' }, null), /disk/)
+    assert.deepEqual(snapshot(), before)
+    assert.deepEqual(musicFiles(), ['fs-111.wav'])
+    assert.equal(app.videoMusicView(id).back, null)
+    block = false
+    await app.changeMusic(id, { track: 'New Tune (1).wav', level: 'normal' }, null)
+    const changed = snapshot()
+    block = true
+    await assert.rejects(app.musicBack(id), /disk/)
+    assert.deepEqual(snapshot(), changed)
+    assert.equal(app.videoMusicView(id).back.title, 'Old Tune', 'the way back is still there')
+    assert.equal(fs.existsSync(at('upload', 'description.md')), true)
+  } finally {
+    cleanup()
+  }
+})
+
+test('a change BridgeClip was closed in the middle of is undone, or finished when the new video is there', mixer, async () => {
+  const { app, id, at, snapshot, cleanup } = workspace()
+  try {
+    const before = snapshot()
+    const old = Object.fromEntries(['audio/cues.json', 'audio/credits.json', 'upload/description.md'].map((name) => [name, read(at(name))]))
+    const swap = (final) => fs.writeFileSync(at('.work', 'music', 'swap.json'), JSON.stringify({ files: Object.entries(old).map(([name, text]) => ({ path: name.split('/').join(path.sep), text, wrote: 'new' })), old: final }))
+    fs.mkdirSync(at('.work', 'music'), { recursive: true })
+    const stamp = () => { const info = fs.statSync(at('renders', 'final.mp4')); return { size: info.size, time: info.mtimeMs } }
+    // Closed before the video was replaced: the texts already name the new track.
+    fs.writeFileSync(at('audio', 'cues.json'), 'new')
+    fs.writeFileSync(at('upload', 'description.md'), 'new')
+    swap(stamp())
+    await app.openVideoMusic(id)
+    assert.deepEqual(snapshot(), before)
+    assert.equal(fs.existsSync(at('.work', 'music', 'swap.json')), false)
+    // Sound ran again after that crash: its newer plan stays, and only what the change wrote is undone.
+    fs.writeFileSync(at('audio', 'cues.json'), '{"music":null,"sfx":["newer"]}')
+    fs.writeFileSync(at('upload', 'description.md'), 'new')
+    swap(stamp())
+    await app.tidyVideoMusic()
+    assert.deepEqual([json(at('audio', 'cues.json')).sfx, read(at('upload', 'description.md'))], [['newer'], DESCRIPTION])
+    fs.writeFileSync(at('audio', 'cues.json'), old['audio/cues.json'])
+    // Closed after the video was replaced (or it was made again since): the texts are right as they are.
+    fs.writeFileSync(at('upload', 'description.md'), 'new')
+    swap({ size: 5, time: 5 })
+    await app.openVideoMusic(id)
+    assert.equal(read(at('upload', 'description.md')), 'new')
+    // A record that points anywhere else is never followed.
+    fs.writeFileSync(at('.work', 'music', 'swap.json'), JSON.stringify({ files: [{ path: '../../outside.txt', text: 'x', wrote: null }], old: stamp() }))
+    await app.openVideoMusic(id)
+    assert.equal(fs.existsSync(at('..', '..', 'outside.txt')), false)
+  } finally {
+    cleanup()
+  }
+})
+
+test('“No music” keeps the plan, so a track picked later gets the same levels and gaps', mixer, async () => {
+  const { app, id, at, cleanup } = workspace({ review: 'pending', stems: null })
+  try {
+    const cues = json(at('audio', 'cues.json'))
+    cues.music.underVoiceLufs = -30
+    fs.writeFileSync(at('audio', 'cues.json'), JSON.stringify(cues))
+    await app.changeMusic(id, { track: null, level: 'normal' }, null)
+    assert.equal(json(at('audio', 'cues.json')).music, null)
+    await app.changeMusic(id, { track: 'New Tune (1).wav', level: 'normal' }, null)
+    const { music, musicBefore } = json(at('audio', 'cues.json'))
+    assert.deepEqual([music.underVoiceLufs, music.speechGaps, music.fadeOutEndsAt, musicBefore], [-30, [{ from: 2, to: 3 }], SECONDS, undefined])
+  } finally {
+    cleanup()
+  }
+})
+
+test('a preview is used only while the video and the track are the ones it was made from', mixer, async () => {
+  const { app, id, at, snapshot, storage, cleanup } = workspace()
+  try {
+    const choice = { track: 'New Tune (1).wav', level: 'normal' }
+    const listening = app.previewMusic(id, choice)
+    assert.match(app.videoMusicView(id).blocked, /being changed/, 'nothing else of the video starts meanwhile')
+    await assert.rejects(app.previewMusic(id, choice), /being changed/)
+    const preview = await listening
+    // Leaving the page takes the heard mix with it; one being made stops.
+    app.leaveMusic(id)
+    assert.equal(fs.existsSync(preview.file), false)
+    const left = app.previewMusic(id, choice)
+    app.leaveMusic(id)
+    await assert.rejects(left, /Stopped/)
+    const again = await app.previewMusic(id, choice)
+    // The library's file is another tune now: what was heard would not be what the credits say.
+    fs.copyFileSync(at(OLD.file), path.join(storage, 'library', 'music', 'New Tune (1).wav'))
+    await app.changeMusic(id, choice, again.id)
+    assert.ok(tone(at('renders', 'final.mp4'), 440) > tone(at('renders', 'final.mp4'), 660) + 15)
+    // Credits that can't be read would lose the sound effects' names.
+    fs.writeFileSync(at('audio', 'credits.json'), '{broken')
+    const before = snapshot()
+    await assert.rejects(app.changeMusic(id, { track: null, level: 'normal' }, null), /credits/)
+    assert.deepEqual(snapshot(), before)
+  } finally {
+    cleanup()
+  }
+})
+
+test('only one change at a time, only library tracks, only known levels', mixer, async () => {
+  const { app, id, snapshot, cleanup } = workspace()
+  try {
+    const before = snapshot()
+    for (const [choice, message] of [[{ track: '../../secret.wav', level: 'normal' }, /no longer in your music library/], [{ track: 'gone.wav', level: 'normal' }, /missing/], [{ track: 'short.wav', level: 'max' }, /how loud/], [{ track: 5, level: 'normal' }, /Choose a track/], [null, /how loud/]]) {
+      await assert.rejects(app.changeMusic(id, choice, null), message)
+    }
+    assert.deepEqual(snapshot(), before)
+    await assert.rejects(app.musicBack(id), /no earlier music/)
+    const first = app.changeMusic(id, { track: 'New Tune (1).wav', level: 'normal' }, null)
+    await assert.rejects(app.changeMusic(id, { track: null, level: 'normal' }, null), /being changed/)
+    await first
+  } finally {
+    cleanup()
+  }
+})
+
+test('the description changes only when one line is clearly the old credit', () => {
+  const { app, cleanup } = (() => { const { dir, cleanup } = tempDir(); const { electron } = fakeElectron(dir); return { app: loadMain(`export { describeMusic } from './src/main/longform/change-music'`, { electron }), cleanup } })()
+  try {
+    const old = [{ title: 'Old Tune', source: 'https://freesound.org/people/Ann/sounds/111/' }]
+    const next = { title: 'New', author: 'Cy', source: 'https://x.test/9', license: '', name: 'n.mp3' }
+    assert.equal(app.describeMusic('a\r\n- Music: "Old Tune"\r\nb', old, next).text, 'a\r\n- Music: "New" by Cy: https://x.test/9\r\nb')
+    for (const text of ['no credit here', 'Music: something else', 'Music: "Old Tune"\nMusic: Old Tune again']) {
+      const answer = app.describeMusic(text, old, next)
+      assert.equal(answer.text, text)
+      assert.equal(answer.paste, 'Music: "New" by Cy: https://x.test/9')
+    }
+    assert.deepEqual(app.describeMusic('no credit', old, null), { text: 'no credit', paste: null, stale: false })
+    assert.equal(app.describeMusic('with Old Tune in a sentence', old, null).stale, true)
+  } finally {
+    cleanup()
+  }
+})
+
+// ---- Freesound ----------------------------------------------------------------------------------------------
+
+const KEY = 'SecretKey1234567890'
+const MP3 = Buffer.concat([Buffer.from([0xff, 0xfb, 0x90, 0x64]), Buffer.alloc(400)])
+
+function freesound(answer) {
+  const real = globalThis.fetch
+  const asked = []
+  globalThis.fetch = async (input, options) => {
+    const url = new URL(String(input))
+    asked.push({ url, headers: options.headers })
+    return answer(url)
+  }
+  return { asked, restore: () => { globalThis.fetch = real } }
+}
+const sound = (id, extra = {}) => ({ id, name: `Tune ${id}`, tags: ['music'], duration: 60, license: 'http://creativecommons.org/publicdomain/zero/1.0/', avg_rating: 4, num_downloads: id, username: 'Ann', url: `https://freesound.org/people/Ann/sounds/${id}/`, previews: { 'preview-hq-mp3': `https://cdn.freesound.org/previews/${id}-hq.mp3` }, ...extra })
+const reply = (body) => (Buffer.isBuffer(body) ? new Response(body, { status: 200 }) : new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } }))
+
+test('music search by mood, listening first, and adding with the mood', async () => {
+  const { app, storage, cleanup } = workspaceWithoutVideo()
+  const site = freesound((url) => {
+    if (url.hostname === 'cdn.freesound.org') return reply(MP3)
+    if (url.pathname.includes('/search/')) return reply({ count: 40, results: [sound(7), sound(8, { license: 'http://creativecommons.org/licenses/by/4.0/' })] })
+    return reply(sound(7))
+  })
+  try {
+    const page = await app.library.searchFreesoundMusic({ mood: 'mystery', page: 2 })
+    assert.deepEqual([page.results.map((item) => item.id), page.count, page.page], [[7], 40, 2], 'only CC0 comes through')
+    const { url } = site.asked[0]
+    assert.equal(url.searchParams.get('page'), '2')
+    assert.match(url.searchParams.get('filter'), /^duration:\[30 TO 480\] license:"Creative Commons 0" tag:music$/)
+    assert.ok(site.asked.every((call) => !String(call.url).includes(KEY)), 'the key never goes in an address')
+
+    const file = await app.library.listenFreesound(7)
+    assert.ok(fs.readFileSync(file).equals(MP3))
+    assert.equal(fs.existsSync(path.join(storage, 'library', 'music', 'fs-7.mp3')), false, 'listening adds nothing')
+    const calls = site.asked.length
+    await app.library.listenFreesound(7)
+    assert.equal(site.asked.length, calls, 'the second time it is already here')
+
+    await app.library.addFreesound(7, 'music', 'mystery')
+    const [entry] = json(path.join(storage, 'library', 'music', 'index.json'))
+    assert.deepEqual([entry.file, entry.mood], ['fs-7.mp3', ['mystery']])
+    await assert.rejects(app.library.searchFreesoundMusic({ query: '  ' }), /pick a mood/)
+    await app.library.searchFreesoundMusic({ query: 'kazoo', page: 2, broad: true })
+    assert.doesNotMatch(site.asked.at(-1).url.searchParams.get('filter'), /tag:/, 'the next page asks what the first one found')
+    await assert.rejects(app.library.listenFreesound('7'), /not a Freesound/)
+  } finally {
+    site.restore()
+    cleanup()
+  }
+})
+
+test('the starter set takes two of each mood, skips an unusable file, and keeps what it has at a limit', async () => {
+  const { app, storage, cleanup } = workspaceWithoutVideo()
+  let searches = 0
+  const site = freesound((url) => {
+    if (url.hostname === 'cdn.freesound.org') return reply(url.pathname.includes('/103-') ? Buffer.from('<html>') : MP3)
+    if (url.pathname.includes('/search/')) {
+      searches++
+      if (searches === 4) return new Response('{}', { status: 429 })
+      return reply({ count: 3, results: [1, 2, 3].map((n) => sound(searches * 100 + n)) })
+    }
+    // One sound was deleted since the search.
+    if (url.pathname.includes('/sounds/503/')) return new Response('{}', { status: 404 })
+    return reply(sound(Number(/sounds\/(\d+)/.exec(url.pathname)[1])))
+  })
+  try {
+    const first = await app.library.addStarterMusic()
+    assert.equal(first.added, 6)
+    assert.match(first.problem, /limit/)
+    const files = json(path.join(storage, 'library', 'music', 'index.json')).map((entry) => `${entry.file} ${entry.mood}`)
+    assert.deepEqual(files, ['fs-102.mp3 mystery', 'fs-101.mp3 mystery', 'fs-203.mp3 calm', 'fs-202.mp3 calm', 'fs-303.mp3 tense', 'fs-302.mp3 tense'])
+    assert.equal(first.library.music.length, 6)
+    // The next time goes on where it stopped: moods that have their two are not searched again.
+    searches = 3
+    await assert.rejects(app.library.addStarterMusic(), /limit/, 'nothing added is an error, not a success')
+    searches = 4
+    const rest = await app.library.addStarterMusic()
+    assert.deepEqual([rest.added, rest.problem, rest.library.music.length], [10, null, 16])
+    const calls = site.asked.length
+    assert.equal((await app.library.addStarterMusic()).added, 0)
+    assert.equal(site.asked.length, calls)
+  } finally {
+    site.restore()
+    cleanup()
+  }
+})
+
+function workspaceWithoutVideo() {
+  const { dir, cleanup } = tempDir('bridgeclip-music-')
+  const storage = path.join(dir, 'storage')
+  fs.mkdirSync(storage)
+  const before = process.env.ARMAAN_LONGFORM_ROOT
+  process.env.ARMAAN_LONGFORM_ROOT = storage
+  const { electron } = fakeElectron(dir)
+  electron.app.getVersion = () => '0.1.19'
+  const app = loadMain(`
+    export * as library from './src/main/longform/sound-library'
+    export { setFreesoundKey } from './src/main/longform/settings'
+  `, { electron })
+  app.setFreesoundKey(KEY)
+  return { app, storage, cleanup: () => { if (before === undefined) delete process.env.ARMAAN_LONGFORM_ROOT; else process.env.ARMAAN_LONGFORM_ROOT = before; cleanup() } }
+}

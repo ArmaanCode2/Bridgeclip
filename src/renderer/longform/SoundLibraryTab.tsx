@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
-import { ExternalLink, FolderOpen, Music2, Pause, Play, Plus, Search, Settings, Trash2 } from 'lucide-react'
-import type { FreesoundResult, LibrarySound, LongformLink, MusicEdit, MusicTrack, SoundLibraryView } from '../../shared/longform-look'
+import { FolderOpen, Music2, Plus, Search, Settings, Trash2 } from 'lucide-react'
+import type { FreesoundResult, LibrarySound, MusicEdit, MusicTrack, SoundLibraryView } from '../../shared/longform-look'
 import { getApi } from '../lib/ipc'
 import { cn, errorMessage } from '../lib/utils'
 import { Panel, PanelHeader } from '../components/ui/Panel'
@@ -10,7 +10,8 @@ import { Callout } from '../components/ui/Callout'
 import { ConfirmDialog, type ConfirmRequest } from '../components/ui/ConfirmDialog'
 import { Field, TextInput } from '../components/ui/Field'
 import { Skeleton } from '../components/ui/Skeleton'
-import { lengthLabel, openInBrowser, useSharedAudio } from './look-shared'
+import { lengthLabel, PlayButton, SourceLink, useSharedAudio } from './look-shared'
+import { MusicFinder } from './MusicFinder'
 
 const SFX_PAGE = 100
 
@@ -96,6 +97,7 @@ export function SoundLibraryTab({ onOpenSettings }: { onOpenSettings: () => void
 
       <SfxPanel sfx={view.sfx} playing={audio.playing} onToggle={audio.toggle} onRemove={(sound) => askRemove('sfx', sound.id, sound.name)} />
       <FreesoundPanel keySaved={view.freesoundKeySaved} keyUnreadable={view.freesoundKeyUnreadable} onOpenSettings={onOpenSettings} onLibrary={apply} />
+      {view.freesoundKeySaved && <MusicFinder audio={audio} music={view.music} onLibrary={apply} />}
       <MusicPanel
         music={view.music}
         playing={audio.playing}
@@ -107,39 +109,6 @@ export function SoundLibraryTab({ onOpenSettings }: { onOpenSettings: () => void
       {audio.element}
       {confirm && <ConfirmDialog request={confirm} onClose={closeConfirm} />}
     </div>
-  )
-}
-
-function PlayButton({ playing, file, label, onClick }: { playing: boolean; file: string | null; label: string; onClick: () => void }): React.JSX.Element {
-  return (
-    <Button
-      size="sm"
-      variant="secondary"
-      iconOnly
-      aria-label={`${playing ? 'Pause' : 'Play'} ${label}`}
-      aria-pressed={playing}
-      disabled={!file}
-      tooltip={file ? undefined : 'The file is missing'}
-      icon={playing ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
-      onClick={onClick}
-    />
-  )
-}
-
-/** `url` decides whether there is a page to open; `link` is what main is asked to open (BUG-020). */
-function SourceLink({ url, link, label }: { url: string; link: LongformLink; label: string }): React.JSX.Element | null {
-  const [failed, setFailed] = useState(false)
-  if (!/^https?:\/\//i.test(url)) return url ? <span className="min-w-0 truncate text-2xs text-ink-subtle" title={url}>{url}</span> : null
-  return (
-    <Button
-      size="sm"
-      variant="ghost"
-      iconOnly
-      aria-label={`Open the source page of ${label} in the browser`}
-      tooltip={failed ? 'Could not open the link' : 'Open the source page'}
-      icon={<ExternalLink className={cn('h-3.5 w-3.5', failed && 'text-danger')} />}
-      onClick={() => { setFailed(false); openInBrowser(link).then((ok) => setFailed(!ok), () => setFailed(true)) }}
-    />
   )
 }
 

@@ -288,7 +288,7 @@ export function deletePreview(id: unknown): DeletePreview {
 export function deleteVideo(id: unknown): DeleteResult {
   const video = findVideo(id)
   if (isVideoBusy(video.id)) throw new Error('A phase of this video is running, queued or waiting to continue after a limit. Stop it first, then delete the video.')
-  if (voiceChanging(`video:${video.id}`)) throw new Error('This video’s voice or style is being changed. Try again in a moment.')
+  if (voiceChanging(`video:${video.id}`)) throw new Error('This video’s voice, style or music is being changed. Try again in a moment.')
   // An image run started by a stopped task can still be going, writing into this folder and agy's.
   if (agyRunActive()) throw new Error('An agy run is going. Delete the video when it finishes.')
   const project = tryReadProject(video.folder)

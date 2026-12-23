@@ -226,6 +226,70 @@ export interface SoundCue {
   why: string | null
 }
 
+export const MUSIC_MOODS = ['mystery', 'calm', 'tense', 'funny', 'curious', 'happy', 'sad', 'epic'] as const
+export type MusicMood = typeof MUSIC_MOODS[number]
+
+/** One page of free music on Freesound; `count` is how many there are in all. */
+export interface FreesoundMusicPage {
+  results: FreesoundResult[]
+  count: number
+  page: number
+  /** The words matched nothing tagged as music, so these may be other sounds; pass it back for the next page. */
+  broad: boolean
+}
+
+export interface StarterMusic {
+  library: SoundLibraryView
+  added: number
+  /** Why it stopped early, when it did. */
+  problem: string | null
+}
+
+export type MusicLevel = 'quieter' | 'normal' | 'louder'
+
+/** Which track (its name in the music library, or none) and how loud against the video's plan. */
+export interface MusicChoice {
+  track: string | null
+  level: MusicLevel
+}
+
+/** Changing a video's music. */
+export interface VideoMusicView {
+  /**
+   * remix: the finished video gets the new music now. plan: Review hasn't finished, and will use it.
+   * review: the finished video's voice track can't be reused, so Review has to run again.
+   */
+  mode: 'remix' | 'plan' | 'review'
+  /** Why it is `plan` or `review`, when that needs saying. */
+  reason: string | null
+  /** Why the music can't be changed right now. */
+  blocked: string | null
+  /** The track in use, when it is in the library. */
+  current: string | null
+  level: MusicLevel
+  hasMusic: boolean
+  /** The music before the last change. A null title is no music. */
+  back: { title: string | null; at: string } | null
+  tracks: MusicTrack[]
+}
+
+export interface MusicPreview {
+  id: string
+  /** The whole video's sound with the new music. */
+  file: string
+  choice: MusicChoice
+}
+
+export interface MusicChanged {
+  music: VideoMusicView
+  /** What was done, whatever the page showed before. */
+  mode: VideoMusicView['mode']
+  /** The YouTube description still names the old music somewhere. */
+  stale: boolean
+  /** The credit to put in the YouTube description by hand, when BridgeClip couldn't tell which line to change. */
+  paste: string | null
+}
+
 export interface VideoSoundView {
   music: {
     file: string | null

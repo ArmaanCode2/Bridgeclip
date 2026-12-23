@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { ExternalLink, Pause, Play } from 'lucide-react'
 import type { LongformLink } from '../../shared/longform-look'
 import { getApi } from '../lib/ipc'
 import { cn, errorMessage, localFileUrl } from '../lib/utils'
+import { Button } from '../components/ui/Button'
 
 /** Reads of a video's files are spaced at least this far apart while it changes many times a second. */
 const REFRESH_MS = 1000
@@ -99,7 +101,7 @@ export function openInBrowser(link: LongformLink): Promise<boolean> {
   return getApi().longform.openLink(link)
 }
 
-interface SharedAudio {
+export interface SharedAudio {
   /** The key of what plays now, or null. */
   playing: string | null
   error: string | null
@@ -236,4 +238,37 @@ export function useVideoData<T>(
   }, [videoId, watchFiles, watchRunner, reload])
 
   return { data, error, loading, reload }
+}
+
+export function PlayButton({ playing, file, label, onClick }: { playing: boolean; file: string | null; label: string; onClick: () => void }): React.JSX.Element {
+  return (
+    <Button
+      size="sm"
+      variant="secondary"
+      iconOnly
+      aria-label={`${playing ? 'Pause' : 'Play'} ${label}`}
+      aria-pressed={playing}
+      disabled={!file}
+      tooltip={file ? undefined : 'The file is missing'}
+      icon={playing ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+      onClick={onClick}
+    />
+  )
+}
+
+/** `url` decides whether there is a page to open; `link` is what main is asked to open (BUG-020). */
+export function SourceLink({ url, link, label }: { url: string; link: LongformLink; label: string }): React.JSX.Element | null {
+  const [failed, setFailed] = useState(false)
+  if (!/^https?:\/\//i.test(url)) return url ? <span className="min-w-0 truncate text-2xs text-ink-subtle" title={url}>{url}</span> : null
+  return (
+    <Button
+      size="sm"
+      variant="ghost"
+      iconOnly
+      aria-label={`Open the source page of ${label} in the browser`}
+      tooltip={failed ? 'Could not open the link' : 'Open the source page'}
+      icon={<ExternalLink className={cn('h-3.5 w-3.5', failed && 'text-danger')} />}
+      onClick={() => { setFailed(false); openInBrowser(link).then((ok) => setFailed(!ok), () => setFailed(true)) }}
+    />
+  )
 }

@@ -7,11 +7,11 @@ import { dialog, shell, type BrowserWindow, type OpenDialogOptions } from 'elect
 import { errorSummary, logger } from '../logger'
 import { authorizeAudio, isAudioPath } from '../security'
 import { resolveBinary } from '../tools'
-import type { FreesoundResult, LibrarySound, MusicEdit, MusicTrack, SoundLibraryView } from '../../shared/longform-look'
-import { downloadSound, safeKindFolder, searchSounds, withIndexLock } from './freesound'
+import type { FreesoundMusicPage, FreesoundResult, LibrarySound, MusicEdit, MusicMood, MusicTrack, SoundLibraryView, StarterMusic } from '../../shared/longform-look'
+import { cachePreview, downloadSound, FreesoundError, safeKindFolder, searchSounds, withIndexLock, type SoundSummary } from './freesound'
 import { readJson, writeJsonAtomic } from './json-file'
 import { runnerSnapshot } from './runner'
-import { loadLongformSettings } from './settings'
+import { loadLongformSettings, longformDataFolder } from './settings'
 
 /**
  * The shared sound library (`<storage>/library`): sound effects from Freesound (CC0 only) and the
@@ -321,11 +321,11 @@ function seconds(value: unknown, label: string): number | undefined {
   return value
 }
 
-function inLibraryIds(storage: string): Set<string> {
+function inLibraryIds(storage: string, kinds: ('sfx' | 'music')[] = ['sfx', 'music']): Set<string> {
   const ids = new Set<string>()
   if (!storage) return ids
   const ignored: string[] = []
-  for (const raw of readIndexForView(storage, 'sfx', ignored)) {
+  if (kinds.includes('sfx')) for (const raw of readIndexForView(storage, 'sfx', ignored)) {
     const entry = parseSfx(raw)
     if (entry) {
       ids.add(entry.sound.id)
@@ -337,6 +337,105 @@ function inLibraryIds(storage: string): Set<string> {
     if (entry) ids.add(stemOf(entry.file))
   }
   return ids
+}
+
+/** Moods the page offers for music, with the words Freesound is searched for. */
+const MOODS: Record<MusicMood, string> = {
+  mystery: 'mystery ambient', calm: 'calm ambient', tense: 'suspense tension', funny: 'funny comedy',
+  curious: 'curious playful', happy: 'happy upbeat', sad: 'sad piano', epic: 'epic cinematic'
+}
+/** Shorter pieces repeat too often under a video; longer ones are over the 20 MB a download may have. */
+const MUSIC_SECONDS = { min: 30, max: 480 }
+const STARTER_PER_MOOD = 2
+const MAX_PREVIEWS = 40
+
+const isMood = (value: unknown): value is MusicMood => typeof value === 'string' && Object.hasOwn(MOODS, value)
+
+function checkedKey(): { storage: string } {
+  const settings = loadLongformSettings()
+  if (settings.freesoundKeyUnreadable) throw new Error(UNREADABLE_KEY)
+  if (!settings.freesoundKey) throw new Error(NO_KEY)
+  return { storage: storageFolder() }
+}
+
+const asResult = (sound: SoundSummary, known: Set<string>): FreesoundResult => ({
+  id: sound.id, name: sound.name, duration: sound.duration, tags: sound.tags, author: sound.author, url: sound.url, license: sound.license,
+  inLibrary: known.has(`fs-${sound.id}`)
+})
+
+/** Free music on Freesound, by mood or in the person's own words, 15 at a time. */
+export async function searchFreesoundMusic(raw: unknown): Promise<FreesoundMusicPage> {
+  const value = record(raw)
+  const mood = isMood(value?.mood) ? value.mood : null
+  const text = mood ? MOODS[mood] : cleanText(value?.query, 100)
+  if (!text) throw new Error('Type a search of 1–100 characters, or pick a mood.')
+  const page = numberOrNull(value?.page) ?? 1
+  if (!Number.isInteger(page) || page < 1 || page > 100) throw new Error('Invalid page')
+  const { storage } = checkedKey()
+  const search = { query: text, minDuration: MUSIC_SECONDS.min, maxDuration: MUSIC_SECONDS.max, limit: 15, page }
+  let broad = value?.broad === true && page > 1
+  let found = await searchSounds(broad ? search : { ...search, tag: 'music' })
+  if (page === 1 && found.count === 0) {
+    // Words nobody tagged as music: everything long enough is better than nothing.
+    broad = true
+    found = await searchSounds(search)
+  }
+  const known = inLibraryIds(storage, ['music'])
+  return { results: found.results.map((sound) => asResult(sound, known)), count: found.count, page, broad }
+}
+
+/** Fetches a sound's preview so it can be heard before it is added. Only the last few are kept. */
+export async function listenFreesound(id: unknown): Promise<string> {
+  if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1) throw new Error('That is not a Freesound sound number.')
+  checkedKey()
+  const folder = join(longformDataFolder(), 'freesound-previews')
+  const file = await cachePreview(id, folder)
+  try {
+    const old = readdirSync(folder).filter((name) => /^fs-\d+\.mp3$/.test(name)).map((name) => ({ path: join(folder, name), time: statSync(join(folder, name)).mtimeMs }))
+      .sort((a, b) => b.time - a.time).slice(MAX_PREVIEWS)
+    for (const { path } of old) if (path !== file) rmSync(path, { force: true })
+  } catch { /* the next one tries again */ }
+  return authorizeAudio(file, folder)
+}
+
+let fillingStarter = false
+
+/**
+ * A first set of music: for each mood, the most downloaded of Freesound's best matches the library doesn't
+ * have. Stops at the first limit or lost connection and keeps what it added.
+ */
+export async function addStarterMusic(): Promise<StarterMusic> {
+  const { storage } = checkedKey()
+  if (fillingStarter) throw new Error('The starter set is already being added.')
+  fillingStarter = true
+  let added = 0
+  let problem: string | null = null
+  try {
+    for (const mood of Object.keys(MOODS) as MusicMood[]) {
+      let taken = soundLibraryView().music.filter((track) => track.mood.some((word) => word.toLowerCase() === mood)).length
+      if (taken >= STARTER_PER_MOOD) continue
+      const found = await searchSounds({ query: MOODS[mood], tag: 'music', minDuration: MUSIC_SECONDS.min, maxDuration: MUSIC_SECONDS.max, limit: 15 })
+      const known = inLibraryIds(storage, ['music'])
+      const best = found.results.filter((sound) => !known.has(`fs-${sound.id}`)).sort((a, b) => b.downloads * (b.rating || 2.5) - a.downloads * (a.rating || 2.5))
+      for (const sound of best) {
+        if (taken >= STARTER_PER_MOOD) break
+        try {
+          await downloadSound({ id: sound.id, kind: 'music', mood: [mood], storageFolder: storage })
+          taken++
+          added++
+        } catch (error) {
+          // One unusable sound is skipped; anything else (the key, a limit, no connection, the library's files) would fail for every sound.
+          if (!(error instanceof FreesoundError) || !error.thisSound) throw error
+        }
+      }
+    }
+  } catch (error) {
+    if (!added) throw error
+    problem = error instanceof Error ? error.message : 'Freesound stopped answering.'
+  } finally {
+    fillingStarter = false
+  }
+  return { library: soundLibraryView(), added, problem }
 }
 
 export async function searchLibraryFreesound(query: unknown, minDuration: unknown, maxDuration: unknown): Promise<FreesoundResult[]> {
@@ -351,16 +450,7 @@ export async function searchLibraryFreesound(query: unknown, minDuration: unknow
 
   const found = await searchSounds({ query: text, minDuration: min, maxDuration: max, limit: 15 })
   const known = inLibraryIds(settings.storageFolder)
-  return found.results.map((sound) => ({
-    id: sound.id,
-    name: sound.name,
-    duration: sound.duration,
-    tags: sound.tags,
-    author: sound.author,
-    url: sound.url,
-    license: sound.license,
-    inLibrary: known.has(`fs-${sound.id}`)
-  }))
+  return found.results.map((sound) => asResult(sound, known))
 }
 
 function checkedKind(kind: unknown): Kind {
@@ -368,14 +458,14 @@ function checkedKind(kind: unknown): Kind {
   return kind
 }
 
-export async function addFreesound(id: unknown, kind: unknown): Promise<SoundLibraryView> {
+export async function addFreesound(id: unknown, kind: unknown, mood?: unknown): Promise<SoundLibraryView> {
   if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1) throw new Error('That is not a Freesound sound number.')
   const checked = checkedKind(kind)
   const storage = storageFolder()
   const settings = loadLongformSettings()
   if (settings.freesoundKeyUnreadable) throw new Error(UNREADABLE_KEY)
   if (!settings.freesoundKey) throw new Error(NO_KEY)
-  await downloadSound({ id, kind: checked, storageFolder: storage })
+  await downloadSound({ id, kind: checked, mood: isMood(mood) ? [mood] : undefined, storageFolder: storage })
   return soundLibraryView()
 }
 
