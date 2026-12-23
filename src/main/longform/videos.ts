@@ -436,6 +436,24 @@ export function styles(): string[] {
   }
 }
 
+/**
+ * Styles a video's own Style phase is still making, with that video. The skill writes style.json first and the
+ * characters and the voice much later, so a style in the list can still be half made (BUG-221). A phase that
+ * stopped or waits counts too. One running now is the runner's to know (styleRunner).
+ */
+export function stylesBeingMade(): Map<string, VideoEntry> {
+  const makers = new Map<string, VideoEntry>()
+  for (const video of loadRegistry()) {
+    const project = tryReadProject(video.folder)
+    if (project?.newStyle === true && project.style && project.phases.style?.status !== 'done' && !makers.has(project.style)) makers.set(project.style, video)
+  }
+  return makers
+}
+
+export function halfMadeStyle(maker: VideoEntry): string {
+  return `This style is still being made by “${maker.title}”. Use it once that video’s Style phase is done, or choose another style.`
+}
+
 export async function openVideoFolder(id: unknown): Promise<boolean> {
   const video = findVideo(id)
   if (!existsSync(video.folder)) return false
@@ -628,6 +646,8 @@ export async function createVideoFiles(raw: unknown): Promise<VideoEntry> {
   const styleExists = existsSync(join(styleFolder, 'style.json'))
   if (!request.newStyle && !styleExists) throw new Error('That style doesn’t exist yet. Tick New style to make it.')
   if (request.newStyle && styleExists) throw new Error('A style with that name already exists. Pick it from the list, or give the new style another name.')
+  const maker = request.newStyle ? undefined : stylesBeingMade().get(request.style)
+  if (maker) throw new Error(halfMadeStyle(maker))
   if (!request.newStyle && voiceChanging(`style:${request.style}`)) throw new Error('This style’s voice is being changed. Try again in a moment.')
   if (styleChatBusy(request.style)) throw new Error('The Style workspace is changing this style right now. Start the video once it has finished.')
   // Checked before the folder is made: the voice must still be in the list, with its clip and words.

@@ -9,7 +9,7 @@ import { runnerSnapshot } from './runner'
 import { holdStyle, holdStyleForVideo } from './style-busy'
 import { asVersion } from './style-versions'
 import { styleFolder, workspaceStyleFolder } from './styles'
-import { findVideo, loadRegistry, tryReadProject, type VideoEntry } from './videos'
+import { findVideo, loadRegistry, stylesBeingMade, tryReadProject, type VideoEntry } from './videos'
 import { formatOf } from './phases'
 import type { StyleKitPending, StyleKitPiece, StyleKitVideo, StyleKitView } from '../../shared/longform-style-chat'
 
@@ -462,10 +462,7 @@ function styleBeingMade(name: string): boolean {
     if (run.phaseId !== 'style') return false
     try { return tryReadProject(findVideo(run.videoId).folder)?.style === name } catch { return true }
   })
-  return running || loadRegistry().some((video) => {
-    const project = tryReadProject(video.folder)
-    return project?.newStyle === true && project.style === name && project.phases.style?.status !== 'done'
-  })
+  return running || stylesBeingMade().has(name)
 }
 
 /**

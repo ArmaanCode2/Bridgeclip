@@ -607,6 +607,31 @@ test('a new video that can’t be put in the list leaves no folder behind (BUG-2
   }
 })
 
+test('a style another video is still making can’t be used for a new video until it is done (BUG-221)', async () => {
+  const { app, storage, cleanup } = workspace()
+  try {
+    const request = (topic, style, newStyle) => ({
+      topic, style, newStyle, format: 'landscape', targetMinutes: 6, audience: '', angle: '', notes: '',
+      researchMode: 'auto', youtube: false, runMode: 'phases', autonomous: false, voice: null, models: app.loadLongformSettings().tasks
+    })
+    const first = await app.createVideoFiles(request('The first video', 'fresh', true))
+    // The skill writes style.json early; the characters and the voice come much later.
+    fs.mkdirSync(path.join(storage, 'styles', 'fresh'), { recursive: true })
+    fs.writeFileSync(path.join(storage, 'styles', 'fresh', 'style.json'), JSON.stringify({ name: 'fresh', title: 'Fresh' }))
+    const file = path.join(first.folder, 'project.json')
+    const project = JSON.parse(fs.readFileSync(file, 'utf8'))
+    for (const status of ['running', 'paused', 'interrupted', 'blocked']) {
+      fs.writeFileSync(file, JSON.stringify({ ...project, phases: { ...project.phases, style: { ...project.phases.style, status } } }))
+      await assert.rejects(() => app.createVideoFiles(request('The second video', 'fresh', false)), /still being made by “The first video”/)
+    }
+    assert.deepEqual(fs.readdirSync(path.join(storage, 'projects')), [path.basename(first.folder)], 'nothing is left of the refused ones')
+    fs.writeFileSync(file, JSON.stringify({ ...project, phases: { ...project.phases, style: { ...project.phases.style, status: 'done' } } }))
+    assert.ok(fs.existsSync((await app.createVideoFiles(request('The second video', 'fresh', false))).folder))
+  } finally {
+    await cleanup()
+  }
+})
+
 test('createVideoFiles refuses a link inside a style or a linked style folder without copying outside files', async () => {
   const { directoryLinkType } = require('../support/symlinks.cjs')
   if (!directoryLinkType) return

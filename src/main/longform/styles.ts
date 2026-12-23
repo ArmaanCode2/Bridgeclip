@@ -8,10 +8,10 @@ import { logger } from '../logger'
 import { readTextFile } from './research'
 import { styleChatBusy, videoLinkRunning } from './style-busy'
 import { voiceChanging } from './qwen-turn'
-import { isVideoBusy, runnerSnapshot } from './runner'
+import { isVideoBusy, runnerSnapshot, styleRunner } from './runner'
 import { loadLongformSettings, longformDataFolder } from './settings'
 import { savedClipAdvice } from './voice/clip-health'
-import { STYLE_NAME, loadRegistry, styles, tryReadProject } from './videos'
+import { STYLE_NAME, loadRegistry, styles, stylesBeingMade, tryReadProject } from './videos'
 import { authorizeAudio, authorizeImage } from '../security'
 import type { StyleCharacter, StylePaletteColour, StyleSummary } from '../../shared/longform-look'
 import { checkedLook3d } from '../../shared/longform-look3d'
@@ -208,7 +208,7 @@ function usageCounts(): Map<string, number> {
   return counts
 }
 
-function summaryOf(root: string, name: string, usedBy: number): StyleSummary {
+function summaryOf(root: string, name: string, usedBy: number, madeBy: string | null): StyleSummary {
   const folder = join(root, name)
   const problems: string[] = []
   const style = record(readJson(join(folder, 'style.json'), MAX_STYLE_BYTES, folder))
@@ -240,6 +240,7 @@ function summaryOf(root: string, name: string, usedBy: number): StyleSummary {
     characters,
     voice,
     usedBy,
+    madeBy,
     complete: problems.length === 0,
     problems: problems.slice(0, 30),
     look3d: look3d.look,
@@ -262,7 +263,9 @@ export function styleLibrary(): StyleSummary[] {
   if (!storage) return []
   const root = join(storage, 'styles')
   const usage = usageCounts()
-  return [...styles(), ...brokenWorkspaceStyles(root)].sort().slice(0, MAX_STYLES).map((name) => summaryOf(root, name, usage.get(name) ?? 0))
+  const makers = stylesBeingMade()
+  return [...styles(), ...brokenWorkspaceStyles(root)].sort().slice(0, MAX_STYLES)
+    .map((name) => summaryOf(root, name, usage.get(name) ?? 0, (styleRunner(name) ?? makers.get(name))?.title ?? null))
 }
 
 /**

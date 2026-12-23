@@ -36,7 +36,7 @@ import {
   MAX_REWRITE_ROUNDS, burnsCaptions, choiceFor, downstreamOf, formatOf, keepAsItIs, madeBefore, missingNeeds, nextPause, nextTask, oldInputs, oldSources, redoMarks, type LivePhase, type PhaseDef, type ProjectFile
 } from './phases'
 import {
-  APPROVAL_IDS, SKILL_TASKS, UUID, addOnce, createVideoFiles, factcheckProblem, findVideo, loadRegistry, phaseState, readFactcheck,
+  APPROVAL_IDS, SKILL_TASKS, UUID, addOnce, createVideoFiles, factcheckProblem, findVideo, halfMadeStyle, loadRegistry, phaseState, readFactcheck,
   readProject, reportWait, taskState, tryReadProject, updateProject, videoDetail, videoPhases, videoSummaries, type VideoEntry
 } from './videos'
 import { CLAUDE_AT_ONCE, VIDEOS_MADE_AT_ONCE, type LongformTaskId } from '../../shared/longform'
@@ -1509,7 +1509,21 @@ function continueAfterWait(videoId: string, phaseId: string): void {
 
 // ---- Actions from the page -----------------------------------------------------------------------------
 
+/** The video whose Style phase is making this style right now, or waits for its turn to; null when none is. */
+export function styleRunner(name: string): VideoEntry | null {
+  for (const run of [...active.values(), ...queue]) {
+    if (run.phaseId !== 'style') continue
+    const video = loadRegistry().find((entry) => entry.id === run.videoId)
+    // One whose project can't be read right now could be making any style.
+    if (video && (tryReadProject(video.folder)?.style ?? name) === name) return video
+  }
+  return null
+}
+
 export async function createVideo(raw: unknown): Promise<VideoDetail> {
+  const asked = raw as { style?: unknown; newStyle?: unknown } | null
+  const maker = asked && typeof asked === 'object' && typeof asked.style === 'string' && asked.newStyle !== true ? styleRunner(asked.style) : null
+  if (maker) throw new Error(halfMadeStyle(maker))
   const video = await createVideoFiles(raw)
   if (readProject(video.folder).runMode === 'one-go') queueReady(video, 'chain', true)
   return getVideo(video.id)

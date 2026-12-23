@@ -7,12 +7,12 @@ import { readJson, writeJsonAtomic } from './json-file'
 import { downstreamOf, markOutOfDate, markRedo, type PhaseDef, type ProjectFile } from './phases'
 import { MUSIC_HALF_DONE, musicHalfDone } from './music-swap'
 import { voiceChanging, whileVoiceChanges } from './qwen-turn'
-import { isVideoBusy, runnerSnapshot } from './runner'
+import { isVideoBusy, styleRunner } from './runner'
 import { holdStyleToCopy } from './style-busy'
 import { kitWaiting, recordKitBase } from './style-kit'
 import { styleFolder } from './styles'
 import { landsInside } from './style-versions'
-import { LINK_REFUSED, findVideo, loadRegistry, readProject, styleCopyFilter, tryReadProject, updateProject, videoPhases, type VideoEntry } from './videos'
+import { LINK_REFUSED, findVideo, loadRegistry, readProject, styleCopyFilter, stylesBeingMade, tryReadProject, updateProject, videoPhases, type VideoEntry } from './videos'
 import { videoVoice } from './voices'
 import type { ApplyStyleChoice, ApplyStylePreview } from '../../shared/longform-style-chat'
 
@@ -79,16 +79,7 @@ function videoRefusal(video: VideoEntry, project: ProjectFile | null, locked = f
  * stopped or blocked, since it may not have written the characters yet.
  */
 function styleBeingMade(name: string): boolean {
-  const snapshot = runnerSnapshot()
-  const inRunner = [...snapshot.running, ...snapshot.queued].some((run) => {
-    if (run.phaseId !== 'style') return false
-    try { return readProject(findVideo(run.videoId).folder).style === name } catch { return true }
-  })
-  if (inRunner) return true
-  return loadRegistry().some((video) => {
-    const project = tryReadProject(video.folder)
-    return project?.newStyle === true && project.style === name && project.phases.style?.status !== 'done'
-  })
+  return styleRunner(name) !== null || stylesBeingMade().has(name)
 }
 
 // ---- Comparing the two copies -------------------------------------------------------------------------

@@ -48,6 +48,8 @@ export interface StyleSummary {
   voice: { file: string | null; text: string | null; description: string | null; preset: VoiceUse | null; version: number | null; advice: string | null }
   /** How many videos were made with this style (their own copies stay when it changes). */
   usedBy: number
+  /** The title of the video whose Style phase is still making it: no new video can use it yet (BUG-221). */
+  madeBy: string | null
   /** Has everything contract § 6 lists (style.json, frame.md, the sample, a voice). */
   complete: boolean
   problems: string[]

@@ -115,11 +115,16 @@ export function NewVideoPage({ onOpenVideo, onOpenSettings }: { onOpenVideo: (vi
   )
   const costly = models ? LONGFORM_TASK_INFO.filter((info) => COSTLY_EFFORTS.includes(models[info.id].effort)) : []
 
-  const effectiveStyle = styleChoice ?? (styles === null ? null : styles[0] ?? NEW_STYLE)
+  /** The video still making a style: its characters and voice aren't there yet (BUG-221). */
+  const madeBy = (name: string | null): string | null => styleSummaries?.find((style) => style.name === name)?.madeBy ?? null
+  const effectiveStyle = styleChoice ?? (styles === null ? null : styles.find((name) => madeBy(name) === null) ?? NEW_STYLE)
   const isNewStyle = effectiveStyle === NEW_STYLE
   const newFolder = styleFolderName(newStyleName)
   const styleOptions: SelectOption[] = [
-    ...(styles ?? []).map((name) => ({ value: name, label: name })),
+    ...(styles ?? []).map((name) => {
+      const maker = madeBy(name)
+      return { value: name, label: name, ...(maker ? { detail: `being made by “${maker}”`, disabled: true } : {}) }
+    }),
     { value: NEW_STYLE, label: 'New style…' }
   ]
 
@@ -136,6 +141,7 @@ export function NewVideoPage({ onOpenVideo, onOpenSettings }: { onOpenVideo: (vi
 
   const topicTrimmed = topic.trim()
   const topicError = touched && (topicTrimmed.length < TOPIC_MIN ? `Enter a topic of at least ${TOPIC_MIN} characters.` : topicTrimmed.length > TOPIC_MAX ? `Keep the topic to ${TOPIC_MAX} characters or fewer.` : null)
+  const halfMade = !isNewStyle ? madeBy(effectiveStyle) : null
   const styleError = touched && isNewStyle
     ? (newFolder === '' ? 'Give the new style a name.' : (styles ?? []).includes(newFolder) ? 'A style with that name already exists. Choose it from the list.' : null)
     : null
@@ -145,7 +151,7 @@ export function NewVideoPage({ onOpenVideo, onOpenSettings }: { onOpenVideo: (vi
     setError(null)
     if (!models || effectiveStyle === null) return
     if (topicTrimmed.length < TOPIC_MIN || topicTrimmed.length > TOPIC_MAX) return
-    if (isNewStyle && (newFolder === '' || (styles ?? []).includes(newFolder))) return
+    if (halfMade !== null || (isNewStyle && (newFolder === '' || (styles ?? []).includes(newFolder)))) return
     const request: NewVideoRequest = {
       topic: topicTrimmed,
       targetMinutes: Number(minutes),
@@ -241,7 +247,7 @@ export function NewVideoPage({ onOpenVideo, onOpenSettings }: { onOpenVideo: (vi
               />
             </div>
           </Field>
-          <Field label="Style" hint={stylesError ?? 'The look of the video. A new style is made in the first phase.'}>
+          <Field label="Style" hint={stylesError ?? (halfMade !== null ? `This style is still being made by “${halfMade}”. Choose another, or wait for that video’s Style phase.` : 'The look of the video. A new style is made in the first phase.')}>
             <Select
               aria-label="Style"
               value={effectiveStyle ?? ''}
