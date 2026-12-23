@@ -150,7 +150,10 @@ def trimmed(track, floor=0.001, most=SR // 5):
 def same_voice(video, voice, effects):
     """The kept voice is the one heard in the video. Dates can't tell (a later Review may have left the sound alone),
     so each half second is measured for how much of the kept sound is in the video. The same take gives the same
-    amount throughout, whatever music plays; another take gives about none, and so does a sound Review muted later."""
+    amount throughout, whatever music plays; another take gives about none, and so does a sound Review muted later.
+
+    Measured twice. As steps from sample to sample a kick or a low pad in the music hardly counts, but neither does
+    a low thud among the effects; as plain samples a thud counts in full, and loud low music is given more room."""
     size, total = SR // 2, min(len(video), len(voice))
     if abs(len(video) - len(voice)) > SR // 10 or total < size:
         return False
@@ -158,23 +161,28 @@ def same_voice(video, voice, effects):
     for at in range(0, total - size + 1, size):
         alone = np.asarray(voice[at:at + size]).mean(1)
         both = alone + np.asarray(effects[at:at + size]).mean(1)
-        # Compared as steps from sample to sample: a kick or a low pad is big but slow, so it hardly counts.
-        kept, heard = np.diff(both), np.diff(np.asarray(video[at:at + size]).mean(1))
-        power = float(np.dot(kept, kept))
-        amount = float(np.dot(kept, heard)) / max(power, 1e-12)
-        rest = heard - amount * kept
-        # How far loud music alone could push the amount.
-        unsure = 3 * (float(np.dot(rest, rest)) / max(power, 1e-12) / 200) ** 0.5
-        rows.append((float(np.dot(alone, alone)) / size, float(np.dot(both, both)) / size, amount, unsure))
-    voiced, level, amount, unsure = np.array(rows).T
+        heard = np.asarray(video[at:at + size]).mean(1)
+        rows.append((float(np.dot(alone, alone)) / size, float(np.dot(both, both)) / size,
+                     *amount_of(np.diff(both), np.diff(heard), 3), *amount_of(both, heard, 8)))
+    voiced, level, *measured = np.array(rows).T
     if voiced.max() < ratio(-60.0) ** 2:
         return False
-    usual = float(np.median(amount[voiced >= voiced.max() * ratio(-12.0) ** 2]))
-    if usual < 0.2:
-        return False
-    # One muted sound is enough to refuse, however long the video is.
-    away = np.abs(amount - usual)
-    return not ((level >= voiced.max() * ratio(-40.0) ** 2) & (away > 0.4 * usual) & (away > unsure)).any()
+    loud, audible = voiced >= voiced.max() * ratio(-12.0) ** 2, level >= voiced.max() * ratio(-40.0) ** 2
+    for amount, unsure in (measured[:2], measured[2:]):
+        usual = float(np.median(amount[loud]))
+        away = np.abs(amount - usual)
+        # One muted sound is enough to refuse, however long the video is.
+        if usual < 0.2 or (audible & (away > 0.4 * usual) & (away > unsure)).any():
+            return False
+    return True
+
+
+def amount_of(kept, heard, margin):
+    """How much of `kept` is in `heard` (1 is all of it), and how far the music alone could push that number."""
+    power = max(float(np.dot(kept, kept)), 1e-12)
+    amount = float(np.dot(kept, heard)) / power
+    rest = heard - amount * kept
+    return amount, margin * (float(np.dot(rest, rest)) / power / 200) ** 0.5
 
 
 def spans(job, name, total):

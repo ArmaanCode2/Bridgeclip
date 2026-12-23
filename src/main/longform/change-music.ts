@@ -217,7 +217,7 @@ function readBack(folder: string): Back | null {
 }
 
 async function recoverIfFree(video: VideoEntry): Promise<void> {
-  if (existsSync(swapPath(video.folder)) && !isVideoBusy(video.id) && !voiceChanging(`video:${video.id}`)) await locked(video, () => recover(video))
+  if (existsSync(swapPath(video.folder)) && Date.now() >= (retryAt.get(video.folder) ?? 0) && !isVideoBusy(video.id) && !voiceChanging(`video:${video.id}`)) await locked(video, () => recover(video))
 }
 
 /** For the page: a change that was cut short is put right first. */
@@ -240,6 +240,7 @@ export function videoMusicView(id: unknown): VideoMusicView {
     level: levelOf(state.cues),
     hasMusic: Object.keys(record(state.cues.music)).length > 0,
     back: back ? { title: back.title, at: back.at } : null,
+    heard: [...prepared].find(([, mix]) => mix.videoId === video.id && existsSync(join(mix.folder, 'master.wav')))?.[0] ?? null,
     tracks: library.music
   }
 }
@@ -487,6 +488,8 @@ export function describeMusic(text: string, old: { title: string; source: string
   const marks = old.flatMap(({ title, source }) => [title.toLowerCase(), /\/(\d{3,})\/?$/.exec(source)?.[1] ?? '', source.toLowerCase()]).filter((mark) => mark.length >= 3)
   const found = lines.flatMap((line, index) => (/^\s*(?:[-*•]\s*)?(?:background\s+)?music\s*:/i.test(line) && marks.some((mark) => line.toLowerCase().includes(mark)) ? [index] : []))
   if (found.length !== 1) return { text, paste: track && !text.includes(creditLine(track)) ? creditLine(track) : null, stale: marks.some((mark) => text.toLowerCase().includes(mark)) }
+  // The same track at another level: its line stays, with any words the person added.
+  if (track && old.length === 1 && old[0].title === track.title && old[0].source === track.source) return { text, paste: null, stale: false }
   const [, bullet, end] = /^(\s*(?:[-*•]\s*)?).*?(\r?\n?)$/s.exec(lines[found[0]]) ?? ['', '', '\n']
   if (track) lines[found[0]] = `${bullet}${creditLine(track)}${end}`
   else lines.splice(found[0], 1)
@@ -518,6 +521,7 @@ async function together(video: VideoEntry, files: { path: string; text: string |
   const { folder } = video
   const swap: Swap = { files: files.map(({ path, text }) => ({ path: relative(folder, path), text: textOrNone(path, folder), wrote: text })), old: plainFile(finalPath(folder), folder) }
   await writeText(swapPath(folder), JSON.stringify(swap))
+  finished.delete(folder)
   try {
     for (const file of files) await writeText(file.path, file.text)
     if (out) await moveOver(out, finalPath(folder), 'The video')
@@ -526,37 +530,80 @@ async function together(video: VideoEntry, files: { path: string; text: string |
     await putBack(folder, swap)
     throw error
   }
-  rmSync(swapPath(folder), { force: true })
+  finished.add(folder)
+  await dropSwap(folder)
 }
 
-async function putBack(folder: string, swap: Swap): Promise<void> {
+/** Videos whose record has served its purpose though it couldn't be removed yet: it must not undo anything. */
+const finished = new Set<string>()
+/** Videos whose files couldn't be put back, and when to try again: the page would ask every second. */
+const retryAt = new Map<string, number>()
+const RETRY_MS = 60_000
+
+/** Another program may hold the record for a moment. Failing here never fails the change. */
+async function dropSwap(folder: string): Promise<void> {
+  for (let attempt = 0; attempt < 12; attempt++) {
+    try {
+      rmSync(swapPath(folder), { force: true })
+      finished.delete(folder)
+      retryAt.delete(folder)
+      return
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, 250))
+    }
+  }
+  // It can't go, so it is emptied where that works: after a restart it must not undo the change either.
+  try { writeFileSync(swapPath(folder), '{}') } catch { /* held completely */ }
+  retryAt.set(folder, Date.now() + RETRY_MS)
+  logger.warn('longform.music.record_kept')
+}
+
+/** False when a file couldn't be put back: the record stays, and nothing new may be built on the mixed state. */
+async function putBack(folder: string, swap: Swap): Promise<boolean> {
   try {
     for (const { path, text, wrote } of swap.files) {
       // Only what this change wrote: a file made again since is newer than either.
       if (textOrNone(join(folder, path), folder) === wrote) await writeText(join(folder, path), text)
     }
-    rmSync(swapPath(folder), { force: true })
   } catch (error) {
-    // The record stays, so the next look at this video tries again.
+    // The record stays, and it is tried again in a while.
+    retryAt.set(folder, Date.now() + RETRY_MS)
     logger.error('longform.music.not_put_back', errorSummary(error))
+    return false
   }
+  retryAt.delete(folder)
+  finished.add(folder)
+  await dropSwap(folder)
+  return true
 }
 
 /** A change BridgeClip was closed in the middle of: undone while the old video is still there. Any other video has it, or was made since. */
-async function recover(video: VideoEntry): Promise<void> {
+async function recover(video: VideoEntry): Promise<boolean> {
   const { folder } = video
-  const raw = record(readJson(swapPath(folder), TEXT_MAX * 4, folder))
+  if (!existsSync(swapPath(folder))) return true
+  const raw = record(readJson(swapPath(folder), TEXT_MAX * 16, folder))
   const allowed = [cuesPath(folder), creditsPath(folder), descriptionPath(folder)].map((path) => relative(folder, path))
   const files = Array.isArray(raw.files) ? raw.files.map(record) : []
   const text = (value: unknown): boolean => value === null || typeof value === 'string'
-  if (!files.length || !files.every((file) => allowed.includes(String(file.path)) && text(file.text) && text(file.wrote))) return
+  // Cut short by a power cut, from another version, or already carried out: there is nothing to put back from it.
+  if (finished.has(folder) || !files.length || !files.every((file) => allowed.includes(String(file.path)) && text(file.text) && text(file.wrote))) {
+    finished.add(folder)
+    await dropSwap(folder)
+    return true
+  }
   const old = raw.old === null ? null : record(raw.old)
   const now = plainFile(finalPath(folder), folder)
   const same = old === null ? now === null : now !== null && now.size === old.size && Math.abs(now.time - (num(old.time) ?? 0)) < 1
-  if (same) await putBack(folder, { files: files as unknown as Swap['files'], old: null })
-  else rmSync(swapPath(folder), { force: true })
+  if (same && !await putBack(folder, { files: files as unknown as Swap['files'], old: null })) return false
+  if (!same) {
+    finished.add(folder)
+    await dropSwap(folder)
+  }
   logger.info('longform.music.recovered')
+  return true
 }
+
+const NOT_PUT_BACK = 'An earlier music change stopped halfway, and its files can’t be put back yet because another program is using them. Close it and try again in a moment.'
 
 const json = (value: unknown): string => `${JSON.stringify(value, null, 2)}\n`
 
@@ -615,7 +662,7 @@ export async function changeMusic(id: unknown, raw: unknown, previewId: unknown)
   const choice = checkedChoice(raw)
   assertCanChange(video, stateOf(video))
   const done = await locked(video, async () => {
-    await recover(video)
+    if (!await recover(video)) throw new Error(NOT_PUT_BACK)
     const state = stateOf(video)
     assertCanChange(video, state)
     const track = choice.track === null ? null : libraryTrack(choice.track)
@@ -685,7 +732,7 @@ export async function musicBack(id: unknown): Promise<MusicChanged> {
   const video = findVideo(id)
   const { folder } = video
   const done = await locked(video, async () => {
-    await recover(video)
+    if (!await recover(video)) throw new Error(NOT_PUT_BACK)
     const state = stateOf(video)
     assertCanChange(video, state)
     const back = readBack(folder)

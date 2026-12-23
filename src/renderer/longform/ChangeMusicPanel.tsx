@@ -46,7 +46,7 @@ export function ChangeMusicPanel({ videoId, view, audio, onChanged }: {
   // Leaving the page stops a mix nobody will hear; a change being saved finishes.
   useEffect(() => () => { void getApi().longform.leaveMusic(videoId).catch(() => {}) }, [videoId])
 
-  const heard = preview !== null && preview.choice.track === choice.track && preview.choice.level === choice.level ? preview : null
+  const heard = preview !== null && preview.id === view.heard && preview.choice.track === choice.track && preview.choice.level === choice.level ? preview : null
   const same = picked && choice.track === view.current && choice.level === view.level && (choice.track !== null || !view.hasMusic)
   const locked = busy !== null || view.blocked !== null
 
@@ -65,8 +65,8 @@ export function ChangeMusicPanel({ videoId, view, audio, onChanged }: {
     stopped.current = false
     setBusy(kind)
     setStep(null)
-    // The last mix is replaced by the next one.
-    if (kind === 'listen') setPreview(null)
+    // Main drops the heard mix when anything else starts, so the player goes with it.
+    if (kind !== 'use' || heard === null) setPreview(null)
     setError(null)
     setDone(null)
     try {

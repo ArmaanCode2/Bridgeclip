@@ -270,6 +270,8 @@ export interface VideoMusicView {
   hasMusic: boolean
   /** The music before the last change. A null title is no music. */
   back: { title: string | null; at: string } | null
+  /** The mix that can still be heard and used, by its MusicPreview id. */
+  heard: string | null
   tracks: MusicTrack[]
 }
 

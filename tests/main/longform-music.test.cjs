@@ -277,6 +277,26 @@ test('before Review, only the plan changes', mixer, async () => {
   }
 })
 
+test('the voice check hears a removed low thud under crisp music, and passes the right tracks', mixer, () => {
+  const script = `
+import sys, numpy as np
+sys.path.insert(0, sys.argv[1])
+import change_music as c
+SR, n = c.SR, c.SR * 20
+rng = np.random.default_rng(5); t = np.arange(n) / SR
+voice = rng.normal(size=n); voice = np.convolve(voice, np.ones(12) / 12, 'same') * (0.5 + 0.5 * np.sin(2 * np.pi * 2 * t)) * 0.4
+voice[8 * SR:11 * SR] = 0
+thud = np.zeros(n); k = np.arange(SR) / SR; thud[9 * SR:10 * SR] = 0.5 * np.sin(2 * np.pi * 80 * k) * np.exp(-3 * k)
+hats = np.diff(rng.normal(size=n), prepend=0) * np.exp(-((t * 4) % 1) * 12) * 0.12
+pad = 0.12 * np.sin(2 * np.pi * 70 * t) + 0.08 * np.sin(2 * np.pi * 105 * t)
+two = lambda x: np.repeat(x[:, None], 2, 1).astype(np.float32)
+for music in (hats, pad, hats + pad):
+    print(c.same_voice(two(1.3 * (voice + thud + music)), two(voice), two(thud)), c.same_voice(two(1.3 * (voice + music)), two(voice), two(thud)), c.same_voice(two(1.3 * (voice + 0.25 * thud + music)), two(voice), two(thud)))
+`
+  const said = execFileSync(python, ['-c', script, path.join(ROOT, 'engine', 'longform')], { env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' } }).toString().trim().split(/\r?\n/)
+  assert.deepEqual(said, Array(3).fill('True False False'))
+})
+
 test('a failure at the last step leaves every file as it was', mixer, async () => {
   const real = require('node:fs/promises')
   let block = true
@@ -327,10 +347,65 @@ test('a change BridgeClip was closed in the middle of is undone, or finished whe
     swap({ size: 5, time: 5 })
     await app.openVideoMusic(id)
     assert.equal(read(at('upload', 'description.md')), 'new')
-    // A record that points anywhere else is never followed.
+    // A record that was cut short, or that points anywhere else, is never followed and doesn't stay.
+    for (const broken of ['', '{"files":[', JSON.stringify({ files: [{ path: 'audio/cues.json', text: 'x' }] })]) {
+      fs.writeFileSync(at('.work', 'music', 'swap.json'), broken)
+      await app.openVideoMusic(id)
+      assert.equal(fs.existsSync(at('.work', 'music', 'swap.json')), false)
+    }
+    assert.equal(read(at('audio', 'cues.json')), old['audio/cues.json'])
     fs.writeFileSync(at('.work', 'music', 'swap.json'), JSON.stringify({ files: [{ path: '../../outside.txt', text: 'x', wrote: null }], old: stamp() }))
     await app.openVideoMusic(id)
     assert.equal(fs.existsSync(at('..', '..', 'outside.txt')), false)
+  } finally {
+    cleanup()
+  }
+})
+
+test('an earlier change that can’t be undone yet stops a new one, and the record isn’t lost', mixer, async () => {
+  const real = require('node:fs/promises')
+  let block = true
+  const { app, id, at, cleanup } = workspace({ mocks: { 'fs/promises': { ...real, rename: async (from, to) => { if (block && to.endsWith('cues.json')) throw Object.assign(new Error('busy'), { code: 'EIO' }); return real.rename(from, to) } } } })
+  try {
+    const info = fs.statSync(at('renders', 'final.mp4'))
+    const cues = read(at('audio', 'cues.json'))
+    fs.mkdirSync(at('.work', 'music'), { recursive: true })
+    const half = JSON.stringify({ ...JSON.parse(cues), half: true })
+    fs.writeFileSync(at('audio', 'cues.json'), half)
+    fs.writeFileSync(at('.work', 'music', 'swap.json'), JSON.stringify({ files: [{ path: path.join('audio', 'cues.json'), text: cues, wrote: half }], old: { size: info.size, time: info.mtimeMs } }))
+    const record = read(at('.work', 'music', 'swap.json'))
+    await assert.rejects(app.changeMusic(id, { track: 'New Tune (1).wav', level: 'normal' }, null), /can’t be put back yet/)
+    assert.equal(read(at('.work', 'music', 'swap.json')), record)
+    block = false
+    // The page doesn't try every time it is read; the person's own change does.
+    await app.openVideoMusic(id)
+    assert.equal(read(at('audio', 'cues.json')), half)
+    await app.changeMusic(id, { track: 'New Tune (1).wav', level: 'normal' }, null)
+    await app.musicBack(id)
+    assert.equal(read(at('audio', 'cues.json')), cues, 'the way back is the plan from before the half-done change')
+  } finally {
+    cleanup()
+  }
+})
+
+test('a finished change stays finished when its record can’t be removed', mixer, async () => {
+  const real = require('node:fs')
+  let held = true
+  const { app, id, at, musicFiles, cleanup } = workspace({ mocks: { fs: { ...real, rmSync: (target, options) => { if (held && String(target).endsWith('swap.json')) throw Object.assign(new Error('busy'), { code: 'EBUSY' }); return real.rmSync(target, options) } } } })
+  try {
+    const preview = await app.previewMusic(id, { track: 'New Tune (1).wav', level: 'normal' })
+    assert.equal(app.videoMusicView(id).heard, preview.id)
+    await app.changeMusic(id, { track: 'New Tune (1).wav', level: 'normal' }, preview.id)
+    assert.equal(app.videoMusicView(id).heard, null, 'the mix was used, so its player goes')
+    const cues = read(at('audio', 'cues.json'))
+    assert.equal(json(at('audio', 'cues.json')).music.libraryTrack, 'New Tune (1).wav')
+    assert.equal(musicFiles().length, 2)
+    assert.equal(app.videoMusicView(id).back.title, 'Old Tune')
+    assert.equal(read(at('.work', 'music', 'swap.json')), '{}', 'a restart has nothing to undo')
+    held = false
+    await app.musicBack(id)
+    assert.equal(fs.existsSync(at('.work', 'music', 'swap.json')), false)
+    assert.notEqual(read(at('audio', 'cues.json')), cues)
   } finally {
     cleanup()
   }
@@ -411,6 +486,9 @@ test('the description changes only when one line is clearly the old credit', () 
     }
     assert.deepEqual(app.describeMusic('no credit', old, null), { text: 'no credit', paste: null, stale: false })
     assert.equal(app.describeMusic('with Old Tune in a sentence', old, null).stale, true)
+    // The same track at another level keeps the words the person added to its line.
+    const own = [{ title: 'New', author: 'Cy', source: 'https://x.test/9' }]
+    assert.equal(app.describeMusic('Music: "New" by Cy: https://x.test/9 (with thanks)', own, next).text, 'Music: "New" by Cy: https://x.test/9 (with thanks)')
   } finally {
     cleanup()
   }
