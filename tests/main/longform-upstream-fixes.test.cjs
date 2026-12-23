@@ -64,13 +64,14 @@ test('a blocked Review offers the step its fix is in, until that step has run ag
     const logged = (at) => fs.utimesSync(path.join(folder, 'logs', 'review.json'), new Date(at), new Date(at))
     logged('2026-12-17T09:58:00.000Z')
     const done = (at) => ({ status: 'done', startedAt: at, finishedAt: at })
-    const write = (voiceAt, failed = null) => fs.writeFileSync(path.join(folder, 'project.json'), JSON.stringify({
+    const blocked = { status: 'blocked', task: 'review', reason: REASON, startedAt: '2026-12-17T09:30:00.000Z', finishedAt: null }
+    const write = (voiceAt, review = blocked) => fs.writeFileSync(path.join(folder, 'project.json'), JSON.stringify({
       schema: 2, createdAt: '2026-12-17T07:00:00.000Z', topic: 'Test', slug: 'video', targetMinutes: 5, style: 'default',
       newStyle: false, autonomous: true, runMode: 'phases', youtube: { enabled: false }, models: {}, approvals: {}, tasks: {},
       phases: {
         research: done('2026-12-17T08:00:00.000Z'), script: done('2026-12-17T08:10:00.000Z'), storyboard: done('2026-12-17T08:20:00.000Z'), voice: done(voiceAt), images: done('2026-12-17T08:30:00.000Z'),
         sound: done('2026-12-17T08:40:00.000Z'), ch00: done('2026-12-17T09:00:00.000Z'), // As the app saves it: a step that stopped has no finishing time.
-        review: { status: 'blocked', task: 'review', reason: failed ?? REASON, startedAt: failed ? '2026-12-17T11:00:00.000Z' : '2026-12-17T09:30:00.000Z', finishedAt: null }
+        review
       }
     }))
     fs.writeFileSync(path.join(dir, 'userData', 'longform', 'videos.json'), JSON.stringify([{ id: VIDEO_ID, folder, title: 'Test', createdAt: '2026-12-17T07:00:00.000Z' }]))
@@ -81,13 +82,80 @@ test('a blocked Review offers the step its fix is in, until that step has run ag
     const view = await app.reviewView(VIDEO_ID)
     assert.deepEqual(view.fixSteps.map(({ phaseId, blocks }) => [phaseId, blocks]), [['voice', true], ['sound', false]], 'Review shows what it only noticed too')
     assert.deepEqual(view.fixChapters.map(({ chapter }) => chapter), ['ch00'], 'a chapter joins the fix round')
-    write('2026-12-17T10:30:00.000Z')
+    // As the redo of Voice leaves it (BUG-218): back at the start, with the run it was stopped in.
+    write('2026-12-17T10:30:00.000Z', { status: 'interrupted', task: null, reason: 'Voice was redone.', startedAt: null, finishedAt: null, outOfDate: true, inputsChanged: true, stoppedRun: { startedAt: blocked.startedAt, task: 'review', reason: REASON, blocked: true } })
     assert.deepEqual(fixes().map(({ phaseId }) => phaseId), ['ch00'], 'Voice has run since')
     assert.equal(view.reviewedAt, '2026-12-17T09:58:00.000Z', 'the Review page compares with this')
     // Review ran again and failed before it wrote anything: what the run before it found is not offered again.
-    write('2026-12-17T10:30:00.000Z', 'Claude could not be reached.')
+    write('2026-12-17T10:30:00.000Z', { ...blocked, reason: 'Claude could not be reached.', startedAt: '2026-12-17T11:00:00.000Z' })
     assert.deepEqual(fixes(), [])
   } finally { cleanup() }
+})
+
+test('after one fix is redone the others stay on offer, until Review runs again (BUG-218)', async () => {
+  const { dir, cleanup } = tempDir('bridgeclip-fix-redo-')
+  const saved = Object.fromEntries(['PATH', 'CLAUDE_CONFIG_DIR', 'HOME', 'USERPROFILE'].map((key) => [key, process.env[key]]))
+  let app = null
+  try {
+    const folder = path.join(dir, 'video')
+    const bin = path.join(dir, 'bin')
+    const skill = path.join(dir, 'claude', 'skills', 'armaan-longform')
+    for (const sub of [path.join(folder, 'logs'), path.join(folder, 'video'), path.join(dir, 'userData', 'longform'), bin, skill]) fs.mkdirSync(sub, { recursive: true })
+    fs.writeFileSync(path.join(skill, 'SKILL.md'), '# armaan-longform (test)\n')
+    // A Claude Code that finishes Sound, and stops Review before it writes anything.
+    fs.writeFileSync(path.join(bin, 'fake-claude.js'), `
+const fs = require('fs')
+const args = process.argv.slice(2)
+if (!args.includes('-p')) { console.log('2.9.0 (Claude Code)'); process.exit(0) }
+if (!/task=sound/.test(args[args.indexOf('-p') + 1])) { process.stderr.write('API Error: 529 overloaded\\n'); process.exit(1) }
+fs.writeFileSync('logs/sound.json', JSON.stringify({ status: 'done' }))
+console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, usage: {} }))
+`)
+    if (process.platform === 'win32') fs.writeFileSync(path.join(bin, 'claude.cmd'), '@echo off\r\nnode "%~dp0\\fake-claude.js" %*\r\n')
+    else fs.writeFileSync(path.join(bin, 'claude'), `#!/usr/bin/env node\nrequire(${JSON.stringify(path.join(bin, 'fake-claude.js'))})\n`, { mode: 0o755 })
+    Object.assign(process.env, { PATH: `${bin}${path.delimiter}${process.env.PATH}`, CLAUDE_CONFIG_DIR: path.join(dir, 'claude'), HOME: dir, USERPROFILE: dir })
+    fs.writeFileSync(path.join(folder, 'video', 'chapters.json'), JSON.stringify({ chapters: [{ id: 'ch00', title: 'Cold open' }] }))
+    fs.writeFileSync(path.join(folder, 'logs', 'review.json'), JSON.stringify({ status: 'blocked', blocking: ['sound: the music covers the voice', 'animate: s02 shows the wrong number'] }))
+    fs.utimesSync(path.join(folder, 'logs', 'review.json'), new Date('2026-12-17T09:58:00.000Z'), new Date('2026-12-17T09:58:00.000Z'))
+    const done = { status: 'done', startedAt: '2026-12-17T08:00:00.000Z', finishedAt: '2026-12-17T08:30:00.000Z' }
+    fs.writeFileSync(path.join(folder, 'project.json'), JSON.stringify({
+      schema: 2, createdAt: '2026-12-17T07:00:00.000Z', topic: 'Test', slug: 'video', targetMinutes: 5, style: 'default',
+      newStyle: false, autonomous: true, runMode: 'phases', youtube: { enabled: false }, models: {}, approvals: {}, tasks: {},
+      phases: { research: done, script: done, storyboard: done, voice: done, images: done, sound: done, ch00: done, review: { status: 'blocked', task: 'review', reason: 'Two problems.', startedAt: '2026-12-17T09:30:00.000Z' } }
+    }))
+    fs.writeFileSync(path.join(dir, 'userData', 'longform', 'videos.json'), JSON.stringify([{ id: VIDEO_ID, folder, title: 'Test', createdAt: '2026-12-17T07:00:00.000Z' }]))
+    const { electron } = fakeElectron(dir)
+    electron.app.getVersion = () => '0.1.19'
+    app = loadMain(`
+      export * from './src/main/longform/runner'
+      export { resolveCli } from './src/main/assistant/cli-process'
+    `, { electron })
+    const cli = await app.resolveCli('claude')
+    assert.ok(cli && [cli.command, ...cli.prefixArgs].some((part) => path.resolve(part).startsWith(path.resolve(bin))), 'the claude found must be the test’s fake')
+    const view = (id) => app.getVideo(VIDEO_ID).phases.find((phase) => phase.id === id)
+    const until = async (what, check) => {
+      for (const end = Date.now() + 30000; !check(); await new Promise((resolve) => setTimeout(resolve, 100))) if (Date.now() > end) throw new Error(`Timed out waiting for ${what}`)
+    }
+    assert.deepEqual(view('review').fixes.map(({ phaseId }) => phaseId), ['sound', 'ch00'])
+    app.startLongformRunner(() => null)
+    app.startPhase(VIDEO_ID, 'sound')
+    await until('Sound', () => view('review').status === 'interrupted' && ['done', 'blocked'].includes(view('sound').status))
+    assert.equal(view('sound').status, 'done', view('sound').reason)
+    assert.deepEqual(view('review').fixes.map(({ phaseId }) => phaseId), ['ch00'], 'the chapter still has to be fixed')
+    assert.equal(view('review').ranBefore, true, 'what the review found can still be opened')
+    app.continuePhase(VIDEO_ID, 'review')
+    await until('Review', () => view('review').status === 'blocked')
+    assert.deepEqual(view('review').fixes, [], 'a run that found nothing new offers nothing old')
+    assert.equal(JSON.parse(fs.readFileSync(path.join(folder, 'project.json'), 'utf8')).phases.review.stoppedRun, undefined)
+  } finally {
+    app?.stopLongformForQuit()
+    app?.forgetVideo(VIDEO_ID)
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+    cleanup()
+  }
 })
 
 test('a chapter goes by its own entry: another chapter’s run does not bring a finished fix back', () => {

@@ -838,6 +838,7 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
       delete phase.recheck
       // Made again from here on. A fix run only changes what is there, so a kept chapter stays one.
       if (!fixing) delete phase.kept
+      delete phase.stoppedRun
       phase.rendered = false
       // From the first edit on, the render no longer matches the sources, however the fix run ends.
       if (fixing) Object.assign(phase, { fixRun: true, renderPending: true })
@@ -1402,6 +1403,7 @@ async function finishPhase(
     delete phase.redoPending
     delete phase.restoredRender
     delete phase.remaking
+    delete phase.stoppedRun
     // Made again from the current inputs, and for the style the video now has.
     if (!checkedOnly && !oldWork) {
       delete phase.inputsChanged

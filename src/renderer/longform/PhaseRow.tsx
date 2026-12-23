@@ -127,7 +127,7 @@ export function PhaseRow({ video, phase, primary, waits = null, planHeld = false
   const hasRun = phase.status === 'done' || phase.status === 'waiting-approval'
   const openView = (view: VideoView): void => useVideosStore.getState().selectView(view)
   // Images open once the phase has made or tried anything, even if it stopped partway.
-  const imagesStarted = phase.kind === 'images' && phase.status !== 'skipped' && (hasRun || phase.startedAt !== null || (phase.progress?.done ?? 0) > 0)
+  const imagesStarted = phase.kind === 'images' && phase.status !== 'skipped' && (hasRun || phase.ranBefore || (phase.progress?.done ?? 0) > 0)
   const styleReady = phase.kind === 'style' && isStyleReady(video)
   const attachReport = async (): Promise<void> => {
     setBusy('attach')
@@ -143,10 +143,10 @@ export function PhaseRow({ video, phase, primary, waits = null, planHeld = false
     }
   }
   // Voice may have read some paragraphs before it stopped, so a started voice phase has narration to hear.
-  const hasNarration = phase.kind === 'voice' && (phase.status === 'done' || phase.startedAt !== null || (phase.progress?.done ?? 0) > 0) && phase.status !== 'skipped'
+  const hasNarration = phase.kind === 'voice' && (phase.status === 'done' || phase.ranBefore || (phase.progress?.done ?? 0) > 0) && phase.status !== 'skipped'
 
   // A chapter or the review has something to look at once it has run, even if it stopped on a problem.
-  const hasOutput = hasRun || (phase.startedAt !== null && !live && phase.status !== 'skipped' && phase.status !== 'locked')
+  const hasOutput = hasRun || (phase.ranBefore && !live && phase.status !== 'skipped' && phase.status !== 'locked')
 
   const times: string[] = []
   if (phase.startedAt) times.push(`Started ${clockWithDate(phase.startedAt)}`)

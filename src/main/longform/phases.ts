@@ -72,6 +72,11 @@ export interface PhaseState {
    * remembered (inputsChanged, styleRedo), so a later redo makes everything again.
    */
   kept?: boolean
+  /**
+   * The run a redo of an earlier phase took back to the start (BUG-218): what it found is still in its log, so the
+   * other fixes it asked for stay on offer until this phase runs again. `blocked`: it stopped on a problem.
+   */
+  stoppedRun?: { startedAt: string; task: SkillTask | null; reason: string | null; blocked: boolean }
 }
 
 /** The shortest wait before an automatic continue (BUG-090), as agy's own retry wait. */
@@ -452,6 +457,7 @@ export function phaseViews(
       choices,
       slot: def.slot,
       startedAt: saved?.startedAt ?? null,
+      ranBefore: !!saved?.startedAt || !!saved?.stoppedRun,
       finishedAt: saved?.finishedAt ?? null,
       tokens: typeof saved?.tokens === 'number' ? saved.tokens : null,
       reason: saved?.reason ?? null,
@@ -464,7 +470,9 @@ export function phaseViews(
       renderPending: def.kind === 'chapter' && saved?.renderPending === true,
       fixRun: def.kind === 'chapter' && saved?.fixRun === true,
       oldSources: def.kind === 'chapter' ? oldSources(saved) : null,
-      fixes: status === 'blocked' && !(def.kind === 'chapter' && saved?.rendered === true) ? openFixes(def, saved) : [],
+      fixes: (status === 'blocked' && !(def.kind === 'chapter' && saved?.rendered === true)) || (status === 'interrupted' && !saved?.startedAt && saved?.stoppedRun?.blocked)
+        ? openFixes(def, saved)
+        : [],
       costHint: costHint(def),
       progress: status === 'running' || status === 'stopping' ? progress.get(def.id) ?? null : null
     }
@@ -568,6 +576,8 @@ function alreadyReset(saved: PhaseState | undefined): boolean {
 function restartPartWay(project: ProjectFile, defs: PhaseDef[], id: string, reason: string): boolean {
   const saved = project.phases[id]
   if (!saved || (saved.status !== 'paused' && saved.status !== 'interrupted' && saved.status !== 'blocked')) return false
+  // Reset before and not run since: the run before that is still the last one.
+  if (saved.startedAt) saved.stoppedRun = { startedAt: saved.startedAt, task: saved.task ?? null, reason: saved.reason, blocked: saved.status === 'blocked' }
   Object.assign(saved, { status: 'interrupted', outOfDate: true, startedAt: null, finishedAt: null, task: null, session: null, rounds: 0, resumeAfter: null, reason, rendered: false })
   for (const key of ['scan', 'restoredRender', 'renderPending', 'fixRun', 'noRenderRuns', 'earlyPauses', 'blindRetries', 'redoPending', 'kept'] as const) delete saved[key]
   // Its task rows start again too, so nothing reads the old run's paused or blocked task as current.

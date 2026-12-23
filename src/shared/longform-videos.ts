@@ -105,6 +105,8 @@ export interface PhaseView {
   choices: Partial<Record<SkillTask, LongformTaskChoice>>
   slot: RunnerSlot
   startedAt: string | null
+  /** It ran at some time, so what it made may be there to look at, also after an earlier step's redo took it back to the start. */
+  ranBefore: boolean
   finishedAt: string | null
   tokens: number | null
   reason: string | null

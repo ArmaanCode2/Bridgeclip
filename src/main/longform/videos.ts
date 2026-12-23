@@ -141,6 +141,13 @@ function normalizedPhase(raw: unknown): PhaseState {
   if (value.inputsChanged !== true) delete phase.inputsChanged
   if (value.recheck !== true) delete phase.recheck
   if (value.kept !== true) delete phase.kept
+  const stopped = record(value.stoppedRun)
+  if (stopped && typeof stopped.startedAt === 'string') {
+    phase.stoppedRun = {
+      startedAt: stopped.startedAt, task: SKILL_TASKS.includes(stopped.task as SkillTask) ? stopped.task as SkillTask : null,
+      reason: typeof stopped.reason === 'string' ? stopped.reason : null, blocked: stopped.blocked === true
+    }
+  } else delete phase.stoppedRun
   if (value.redoPending !== 'run' && value.redoPending !== 'render') delete phase.redoPending
   const choices = record(value.choices)
   if (choices) {
@@ -261,8 +268,10 @@ export function phaseInputs(folder: string): PhaseInputs {
       try { return readChapterNote(folder, chapterId) || null } catch { return null }
     },
     upstreamFixes: (def, saved) => {
-      const file = join(folder, 'logs', `${saved?.task ?? def.tasks[0]}.json`)
-      const started = Date.parse(saved?.startedAt ?? '')
+      // Taken back to the start by a redo and not run since: its last run is the one that found them (BUG-218).
+      const run = saved?.startedAt ? saved : saved?.stoppedRun ?? saved
+      const file = join(folder, 'logs', `${run?.task ?? def.tasks[0]}.json`)
+      const started = Date.parse(run?.startedAt ?? '')
       let written = 0
       try { written = lstatSync(file).mtimeMs } catch { /* no log */ }
       const all = written > 0 ? readJson(file, undefined, folder) as { chapters?: Record<string, { finishedAt?: unknown } | null> } | null : null
@@ -273,7 +282,7 @@ export function phaseInputs(folder: string): PhaseInputs {
       // What was written before this run is what an earlier one found, and that may be fixed by now.
       const current = written >= started - 2000
       return {
-        fixes: upstreamFixes(current ? (def.chapter ? own : all) : null, { self: def.id, chapters: (chapters ?? []).map((chapter) => chapter.id), reason: saved?.reason ?? null }),
+        fixes: upstreamFixes(current ? (def.chapter ? own : all) : null, { self: def.id, chapters: (chapters ?? []).map((chapter) => chapter.id), reason: run?.reason ?? null }),
         at: current ? written : started
       }
     }

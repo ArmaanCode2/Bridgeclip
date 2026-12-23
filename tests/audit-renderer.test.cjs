@@ -382,7 +382,7 @@ test('an automation account that needs reconnecting or was disconnected can be r
 function phaseRow(status, fields = {}, waits = undefined, others = []) {
   const phase = {
     id: 'storyboard', kind: 'storyboard', label: 'Storyboard', chapter: null, status, needs: [], approval: 'storyboard', approved: false,
-    outOfDate: false, kept: false, oldInputs: [], tasks: ['storyboard'], choices: {}, slot: 'claude', startedAt: '2026-11-21T10:00:00.000Z', finishedAt: null, tokens: null,
+    outOfDate: false, kept: false, oldInputs: [], tasks: ['storyboard'], choices: {}, slot: 'claude', startedAt: '2026-11-21T10:00:00.000Z', ranBefore: true, finishedAt: null, tokens: null,
     reason: null, resumeAfter: null, canContinue: true, canKeep: false, note: null, renderPending: false, fixRun: false, oldSources: null, fixes: [], costHint: '', progress: null,
     ...fields
   }
