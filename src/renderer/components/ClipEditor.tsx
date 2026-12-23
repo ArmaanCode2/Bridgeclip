@@ -339,7 +339,8 @@ export function ClipEditor({ outputDir, leading, onExports }: { outputDir: strin
     const presented: VideoFrameRequestCallback = (_, metadata) => {
       const sourceFrames = candidateRef.current?.camera_scan?.frames ?? []
       const t = snapFrame(sourceFrames, Math.round(metadata.mediaTime * 1000000) / 1000)
-      presentedTime.current = t
+      // During a jump this is still the frame from before it: "New layout here" would take that one's time.
+      if (!v.seeking) presentedTime.current = t
       if (!v.seeking && !v.paused) setTime(t)
       callback = v.requestVideoFrameCallback(presented)
     }
