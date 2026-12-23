@@ -11,8 +11,8 @@ import { LOCAL_WHISPER_DEVICES, LOCAL_WHISPER_LANGUAGE_CODES, type LocalWhisperD
 import { DEFAULT_SCREEN_FRAMING, DEFAULT_WEBCAM_LOCATION, DEFAULT_WEBCAM_POSITION, SCREEN_FRAMINGS, WEBCAM_LOCATIONS, WEBCAM_POSITIONS, type ScreenFraming, type WebcamLocation, type WebcamPosition } from '../shared/framing'
 import { DEFAULT_VIDEO_ENCODER, VIDEO_ENCODERS, type VideoEncoder } from '../shared/video-encoder'
 import { app, safeStorage } from 'electron'
-import { closeSync, existsSync, fchmodSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'fs'
-import { dirname, isAbsolute, join } from 'path'
+import { closeSync, constants, copyFileSync, existsSync, fchmodSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'fs'
+import { basename, dirname, isAbsolute, join } from 'path'
 import { randomUUID } from 'crypto'
 import { logger } from './logger'
 
@@ -730,6 +730,8 @@ export function loadSettings(): AppSettings {
   try {
     const raw = JSON.parse(readFileSync(path, 'utf-8'))
     let needsMigration = raw.version !== SETTINGS_VERSION || Object.hasOwn(raw, 'elevenLabsApiKey') || Object.hasOwn(raw, 'typesafeApiKey')
+    // A newer BridgeClip wrote this file: it holds settings this one doesn't know, so loading never rewrites it (BUG-246).
+    const newer = newerVersion(raw)
     const secrets = {} as Record<SecretKey, string>
     for (const key of SECRET_KEYS) {
       const decoded = readSecret(key, raw[key])
@@ -756,7 +758,7 @@ export function loadSettings(): AppSettings {
       customVocabulary: typeof raw.customVocabulary === 'string' ? raw.customVocabulary : DEFAULT_SETTINGS.customVocabulary
     })
 
-    if (needsMigration && canEncrypt() && !migrationWriteFailed) {
+    if (needsMigration && newer === null && canEncrypt() && !migrationWriteFailed) {
       try {
         writeSettings(settings)
       } catch (error) {
@@ -770,6 +772,25 @@ export function loadSettings(): AppSettings {
   } catch (error) {
     throw new Error('Could not read saved settings. The settings file was kept for recovery.', { cause: error })
   }
+}
+
+/** The version of a settings file a newer BridgeClip wrote; null for this one's and older files. */
+function newerVersion(raw: { version?: unknown } | null): number | null {
+  return typeof raw?.version === 'number' && Number.isSafeInteger(raw.version) && raw.version > SETTINGS_VERSION ? raw.version : null
+}
+
+/**
+ * Before the first save over a newer BridgeClip's settings, a copy stays next to them: this version writes only
+ * what it knows (BUG-246). Its keys are encrypted in it as in the file itself. Without the copy nothing is saved.
+ */
+function keepNewerSettings(path: string): void {
+  let raw: { version?: unknown } | null
+  try { raw = JSON.parse(readFileSync(path, 'utf-8')) as { version?: unknown } | null } catch { return }
+  const version = newerVersion(raw)
+  if (version === null) return
+  const copy = join(dirname(path), `settings.version-${version}-${new Date().toISOString().replace(/[:.]/g, '-')}.json`)
+  copyFileSync(path, copy, constants.COPYFILE_EXCL)
+  logger.warn('settings.newer_file_kept', { version, keptAs: basename(copy) })
 }
 
 function writeSettings(settings: AppSettings): void {
