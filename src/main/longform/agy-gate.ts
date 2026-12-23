@@ -18,6 +18,8 @@ import type { AgyLimits, AgyPacingState } from '../../shared/longform-videos'
 
 const KEEP_MS = 2 * 24 * 60 * 60 * 1000
 const HOUR_MS = 60 * 60 * 1000
+/** A record this far ahead was made while the PC's clock was wrong. */
+const AHEAD_MS = 5 * 60 * 1000
 
 export type AgyRunResult = 'ok' | 'limit' | 'error'
 
@@ -56,7 +58,31 @@ function readGate(): GateFile {
   if (read.state === 'damaged') throw new Error(`The agy pacing record is damaged. Delete ${gatePath()} to start a fresh count.`)
   const raw = read.value as Partial<GateFile>
   const runs = Array.isArray(raw.runs) ? raw.runs.filter((run): run is RunRecord => !!run && typeof run.startedAt === 'string') : []
-  return { runs, blockedUntil: typeof raw.blockedUntil === 'string' ? raw.blockedUntil : null, blockedGuessed: raw.blockedGuessed === true }
+  const file: GateFile = { runs, blockedUntil: typeof raw.blockedUntil === 'string' ? raw.blockedUntil : null, blockedGuessed: raw.blockedGuessed === true }
+  if (backToNow(file, Date.now())) {
+    logger.warn('longform.agy_gate.clock_was_ahead')
+    // Saved, so that "now" stays this moment: asked again and again, the pause after the run would never end.
+    try { writeGate(file) } catch { /* tried again at the next read */ }
+  }
+  return file
+}
+
+/**
+ * Runs recorded while the PC's clock was ahead would hold agy until that date (BUG-318): they count as made now. A
+ * limit found by those runs moves with them; any other limit's reset is meant to be ahead and stays.
+ */
+function backToNow(file: GateFile, now: number): boolean {
+  const ahead = file.runs.flatMap((run) => [run.startedAt, run.endedAt]).map((time) => (time ? Date.parse(time) : NaN)).filter((time) => time > now + AHEAD_MS)
+  if (!ahead.length) return false
+  const corrected = (time: string): string => (Date.parse(time) > now + AHEAD_MS ? new Date(now).toISOString() : time)
+  for (const run of file.runs) {
+    run.startedAt = corrected(run.startedAt)
+    if (run.endedAt) run.endedAt = corrected(run.endedAt)
+  }
+  const latest = Math.max(...ahead)
+  const blocked = file.blockedUntil ? Date.parse(file.blockedUntil) : NaN
+  if (blocked > latest) file.blockedUntil = new Date(blocked - (latest - now)).toISOString()
+  return true
 }
 
 function writeGate(file: GateFile): void {

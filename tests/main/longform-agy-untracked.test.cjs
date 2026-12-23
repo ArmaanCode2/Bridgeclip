@@ -154,3 +154,31 @@ test('a limit with no reset time leaves the gate a guessed time, which a pause c
     assert.equal(app.gate.agyResumeGuessed(real), false, 'a reset time agy gave is real')
   } finally { cleanup() }
 })
+
+test('a run recorded while the clock was a year ahead holds agy only for its usual pause (BUG-318)', () => {
+  const { app, writeGate, cleanup } = workspace()
+  const file = path.join(app.longformDataFolder(), 'agy-runs.json')
+  const YEAR = 365 * 24 * 60 * 60 * 1000
+  const run = (id, startedAt, endedAt) => ({ id, startedAt: iso(startedAt), endedAt: iso(endedAt), images: 0, videoId: null, conversationId: null, result: 'ok' })
+  try {
+    const now = Date.now()
+    writeGate([run('old', now - 60 * 60_000 * 5, now - 60 * 60_000 * 4), run('ahead', now + YEAR, now + YEAR + 60_000)])
+    const state = app.gate.agyPacingState()
+    assert.equal(state.runsToday >= 1, true, 'it still counts as a run')
+    const next = Date.parse(state.nextAllowedAt)
+    assert.ok(next > now && next < now + 10 * 60_000, state.nextAllowedAt)
+    // Corrected once and saved: asking again later doesn't start the pause again.
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8'))
+    assert.ok(Date.parse(saved.runs[1].endedAt) <= Date.now())
+    assert.equal(app.gate.agyPacingState().nextAllowedAt, state.nextAllowedAt)
+    assert.equal(saved.runs[0].endedAt, iso(now - 60 * 60_000 * 4), 'the others stay as they were')
+
+    // A limit that such a run found moves with it. A limit with no such run, however far ahead, stays.
+    fs.writeFileSync(file, JSON.stringify({ runs: [run('ahead', now + YEAR, now + YEAR)], blockedUntil: iso(now + YEAR + 60 * 60_000) }))
+    const blocked = Date.parse(app.gate.agyPacingState().blockedUntil)
+    assert.ok(Math.abs(blocked - (now + 60 * 60_000)) < 60_000, iso(blocked))
+    const week = iso(now + 7 * 24 * 60 * 60_000)
+    fs.writeFileSync(file, JSON.stringify({ runs: [run('fine', now - 60_000, now + 60_000)], blockedUntil: week }))
+    assert.equal(app.gate.agyPacingState().blockedUntil, week)
+  } finally { cleanup() }
+})
