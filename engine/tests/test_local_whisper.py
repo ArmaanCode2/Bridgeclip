@@ -70,6 +70,30 @@ class TestNormalizeWords:
         words = normalize_words([{"word": "b", "start": 2.0, "end": 3.0}, {"word": "a", "start": 0.0, "end": 1.0}], 5.0)
         assert [w["word"] for w in words] == ["a", "b"]
 
+    def test_words_with_one_start_share_the_time_they_were_given(self):
+        # BUG-222: all but the last kept no length, and were lost from captions when a clip was cut.
+        words = normalize_words([
+            {"word": "in", "start": 1.0, "end": 1.0}, {"word": "the", "start": 1.0, "end": 1.0},
+            {"word": "end", "start": 1.0, "end": 1.6}, {"word": "we", "start": 1.7, "end": 1.9},
+        ], 5.0)
+        assert [w["word"] for w in words] == ["in", "the", "end", "we"]
+        assert [round(w["start"], 3) for w in words] == [1.0, 1.2, 1.4, 1.7]
+        assert all(w["end"] - w["start"] > 0.03 for w in words)
+        assert all(a["end"] <= b["start"] + 1e-9 for a, b in zip(words, words[1:]))
+
+    def test_a_pause_after_words_with_one_start_stays_a_pause(self):
+        words = normalize_words([
+            {"word": "the", "start": 1.0, "end": 1.0}, {"word": "cat", "start": 1.0, "end": 1.3}, {"word": "sat", "start": 5.0, "end": 5.4},
+        ], 9.0)
+        assert words[1]["end"] == pytest.approx(1.3)
+        assert words[0]["end"] == pytest.approx(1.15)
+        bare = normalize_words([{"word": w, "start": 1.0, "end": 1.0} for w in ("a", "b")] + [{"word": "c", "start": 5.0, "end": 5.4}], 9.0)
+        assert bare[1]["end"] == pytest.approx(1.0 + 2 * local_whisper.MIN_WORD_SECONDS)
+
+    def test_words_with_one_start_keep_the_order_they_were_said_in(self):
+        words = normalize_words([{"word": "good", "start": 1.0, "end": 1.5}, {"word": "bye", "start": 1.0, "end": 1.0}], 5.0)
+        assert [w["word"] for w in words] == ["good", "bye"]
+
     def test_output_uses_plain_floats(self):
         # numpy scalars would fail the parser's `type(value) in (int, float)` check.
         numpy = pytest.importorskip("numpy")

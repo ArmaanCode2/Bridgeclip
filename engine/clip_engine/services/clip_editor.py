@@ -409,7 +409,9 @@ def remap_segments(
             # Only hide a filler when the corresponding audio was removed.
             # Protected reactions and short gaps can leave it audible.
             relative_start = w.start_time_ms - window_start_ms
-            relative_end = w.end_time_ms - window_start_ms
+            # A word saved without any length (older transcripts) was still said: it
+            # stays when its moment is in a kept piece (BUG-222).
+            relative_end = max(w.end_time_ms - window_start_ms, relative_start + 1)
             pieces = time_map.pieces_within(relative_start, relative_end)
             if not pieces:
                 continue

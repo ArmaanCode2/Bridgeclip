@@ -282,6 +282,11 @@ def normalize_words(raw_words: list[Any], duration: float) -> list[dict[str, Any
     words visible at once and zero-length words would flash, so times are made
     monotonic and clamped to the audio. Words are never dropped for timing alone
     unless they fall wholly outside the audio.
+
+    Whisper also gives several words in a row one start, with room only for the
+    last. They share the time the group was given (BUG-222): left without any
+    length, all but one were lost from captions when a clip was cut. A pause after
+    the group stays a pause, since cutting dead air depends on it.
     """
     cleaned: list[dict[str, Any]] = []
     for raw in raw_words:
@@ -297,14 +302,23 @@ def normalize_words(raw_words: list[Any], duration: float) -> list[dict[str, Any
         # A speaker given with the word (Gemini's diarization) stays with it.
         if raw.get("speaker") is not None:
             cleaned[-1]["speaker"] = raw["speaker"]
-    cleaned.sort(key=lambda w: (w["start"], w["end"]))
-    for index, word in enumerate(cleaned):
-        following = cleaned[index + 1]["start"] if index + 1 < len(cleaned) else duration
-        # A word ends no later than the next one starts, and lasts at least
-        # MIN_WORD_SECONDS when there is room for that.
-        limit = max(following, word["start"])
-        shortest_end = min(word["start"] + MIN_WORD_SECONDS, limit)
-        word["end"] = max(min(word["end"], limit), shortest_end)
+    # By start alone: words that share one stay in the order they were said.
+    cleaned.sort(key=lambda w: w["start"])
+    index = 0
+    while index < len(cleaned):
+        start, after = cleaned[index]["start"], index + 1
+        while after < len(cleaned) and cleaned[after]["start"] == start:
+            after += 1
+        group = cleaned[index:after]
+        # The last word ends no later than the next one starts, and each lasts at
+        # least MIN_WORD_SECONDS when there is room for that.
+        limit = cleaned[after]["start"] if after < len(cleaned) else duration
+        shortest_end = min(start + MIN_WORD_SECONDS * len(group), limit)
+        end = max(min(max(word["end"] for word in group), limit), shortest_end)
+        for position, word in enumerate(group):
+            word["start"] = start + (end - start) * position / len(group)
+            word["end"] = start + (end - start) * (position + 1) / len(group)
+        index = after
     return cleaned
 
 

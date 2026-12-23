@@ -190,18 +190,21 @@ class TestTimeMap:
         out_two = remap_segments(segs_two, 0, TimeMap([(0, 500), (1000, 1500)]))
         assert (out_two[0].words[0].start_time_ms, out_two[0].words[0].end_time_ms) == (300, 700)
 
-        # Non-zero window_start_ms with boundary words and dropped outside/zero-length words.
+        # Non-zero window_start_ms with boundary words and dropped outside words. A word saved without a
+        # length was still said, so it stays when its moment is kept (BUG-222), and goes when it was cut.
         tm = TimeMap([(500, 1000), (1500, 2000)])
         segs_off = [TranscriptSegment(10_000, 12_500, "x", words=[
             TranscriptWord("before", 10_000, 10_400),
-            TranscriptWord("zero", 10_700, 10_700),
             TranscriptWord("lead", 10_300, 10_700),
+            TranscriptWord("zero", 10_700, 10_700),
+            TranscriptWord("cut", 11_200, 11_200),
             TranscriptWord("span", 10_900, 11_700),
             TranscriptWord("after", 12_100, 12_500),
         ])]
         out_off = remap_segments(segs_off, 10_000, tm)
         assert [(w.word, w.start_time_ms, w.end_time_ms) for w in out_off[0].words] == [
             ("lead", 10_000, 10_200),
+            ("zero", 10_200, 10_201),
             ("span", 10_400, 10_700),
         ]
 

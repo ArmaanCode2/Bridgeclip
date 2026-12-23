@@ -1322,6 +1322,9 @@ class TranscriptionService:
         raw_words = response.get("words") or []
         if not isinstance(raw_words, list) or (text.strip() and not raw_words):
             raise TranscriptionError("Transcription response did not include word timestamps", reason="missing_word_timestamps")
+        raw_words = _usable_words(raw_words, audio_duration, model)
+        if text.strip() and not raw_words:
+            raise TranscriptionError("Transcription response did not include word timestamps", reason="missing_word_timestamps")
         segments: list[TranscriptSegment] = []
         words: list[TranscriptWord] = []
         speaker = None
@@ -1333,14 +1336,9 @@ class TranscriptionService:
                 words.clear()
 
         for raw in raw_words:
-            if not isinstance(raw, dict) or not isinstance(raw.get("word"), str):
-                raise TranscriptionProviderError("invalid_response")
             # One line per word: caption and SRT writers treat line breaks as structure.
             word = " ".join(raw["word"].split())
-            start, end = raw.get("start"), raw.get("end")
-            if (not word or not _nonnegative_number(start) or not _nonnegative_number(end)
-                    or end < start or end > audio_duration + 1):
-                raise TranscriptionProviderError("invalid_response")
+            start, end = raw["start"], raw["end"]
             label = _format_speaker_label(raw.get("speaker"))
             if words and (label != speaker or start * 1000 - words[-1].end_time_ms > 2000):
                 flush()
@@ -1357,6 +1355,37 @@ class TranscriptionService:
             model=model,
             api_costs=self._response_cost(response, audio_duration, model),
         )
+
+
+def _usable_words(raw_words: list, audio_duration: float, model: str) -> list[dict]:
+    """The words of a reply that has the right shape, with single odd ones put right (BUG-222).
+
+    One blank word, or one that ends seconds after the sound, used to refuse a whole
+    paid part. A reply of another shape, or one whose times belong to other sound, is
+    still refused.
+    """
+    words = []
+    outside = 0
+    for raw in raw_words:
+        if not isinstance(raw, dict) or not isinstance(raw.get("word"), str) \
+                or not _nonnegative_number(raw.get("start")) or not _nonnegative_number(raw.get("end")):
+            raise TranscriptionProviderError("invalid_response")
+        if not raw["word"].strip():
+            continue
+        if raw["start"] >= audio_duration + 1:
+            outside += 1
+            continue
+        words.append(raw)
+    if outside > max(2, len(raw_words) // 20):
+        raise TranscriptionProviderError("invalid_response")
+    if "whisper" in model.lower():
+        # Imported here so runs without Whisper never load the local module.
+        from clip_engine.services.local_whisper import normalize_words
+        return normalize_words(words, audio_duration)
+    # Two speakers may talk at once in MAI's reply, so its times stay as they are.
+    if any(raw["end"] < raw["start"] for raw in words):
+        raise TranscriptionProviderError("invalid_response")
+    return [raw if raw["end"] <= audio_duration + 1 else {**raw, "end": max(raw["start"], audio_duration)} for raw in words]
 
 
 def _probability(value: object) -> Optional[float]:
