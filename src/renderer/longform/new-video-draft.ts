@@ -57,4 +57,5 @@ export function videoDraft(raw: unknown): NewVideoDraft {
   }
 }
 
-export const isEmptyVideo = (draft: NewVideoDraft): boolean => JSON.stringify(draft) === JSON.stringify(videoDraft({}))
+/** Both through videoDraft, so the order of the fields is the same. */
+export const isEmptyVideo = (draft: NewVideoDraft): boolean => JSON.stringify(videoDraft(draft)) === JSON.stringify(videoDraft({}))

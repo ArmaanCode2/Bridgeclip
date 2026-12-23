@@ -13,7 +13,7 @@ import { Callout } from '../components/ui/Callout'
 import { ConfirmDialog, type ConfirmRequest } from '../components/ui/ConfirmDialog'
 import { Skeleton } from '../components/ui/Skeleton'
 import { Segmented } from '../components/ui/Segmented'
-import { ChapterNotePanel, RunChapterDialog, savedNoteOf } from './ChapterNotePanel'
+import { ChapterNotePanel, RunChapterDialog } from './ChapterNotePanel'
 import { ReviewPanel } from './ReviewPanel'
 import { fileSize, phaseSignature } from './content-shared'
 import { Disclosure, Fact, SheetGrid, VideoPlayer, useVideoDetail } from './final-shared'
@@ -87,9 +87,10 @@ export function ChapterView({ videoId, chapter }: { videoId: string; chapter: st
   const keptNote = useDraftsStore((s) => s.drafts[draftName])
   const draft = typeof keptNote === 'string' ? keptNote : savedNote
   const setDraft = useCallback((text: string): void => useDraftsStore.getState().keep(draftName, text), [draftName])
+  const dropDraft = useCallback((): void => useDraftsStore.getState().keep(draftName, undefined), [draftName])
   // Once it says what is saved, it is no draft any more: left behind, it would bring old text back later.
   const noteLoaded = phase !== undefined && phase !== null
-  useEffect(() => { if (noteLoaded && keptNote === savedNote) useDraftsStore.getState().keep(draftName, undefined) }, [noteLoaded, keptNote, savedNote, draftName])
+  useEffect(() => { if (noteLoaded && keptNote === savedNote) dropDraft() }, [noteLoaded, keptNote, savedNote, dropDraft])
 
   const name = view?.title || phaseName(chapter)
   const back = <BackLink label="Back to video" onClick={() => useVideosStore.getState().selectView(null)} />
@@ -101,9 +102,10 @@ export function ChapterView({ videoId, chapter }: { videoId: string; chapter: st
       if (note.trim() !== savedNote) {
         const saved = await api.setChapterNote(videoId, chapter, note)
         useVideosStore.getState().applyDetail(saved)
-        setDraft(savedNoteOf(saved, chapter))
         void reload()
       }
+      // Saved, or the same but for spaces: from here on the saved note is the one.
+      dropDraft()
       useVideosStore.getState().applyDetail(await api.startPhase(videoId, chapter))
       return null
     } catch (err) {
@@ -210,7 +212,7 @@ export function ChapterView({ videoId, chapter }: { videoId: string; chapter: st
   const canKeep = phase?.status === 'blocked' && !!view.render && !phase.renderPending && !phase.fixRun && (phase.canKeep || view.taskStatus === 'done') && !frameCountMismatch(view.appScan?.detail ?? '')
   const length = view.start !== null && view.end !== null ? Math.max(0, view.end - view.start) : null
   const notePanel = detail && phase && (
-    <ChapterNotePanel video={detail} phase={phase} live={live} history={view.noteHistory} draft={draft} onDraft={setDraft} onSaved={() => void reload()} />
+    <ChapterNotePanel video={detail} phase={phase} live={live} history={view.noteHistory} draft={draft} onDraft={setDraft} onSaved={() => { dropDraft(); void reload() }} />
   )
   const tabs = (
     <Segmented<'overview' | 'review'>

@@ -64,7 +64,8 @@ test('a kept New video form from another version, or a damaged one, only fills i
   const app = start()
   const empty = plain(app.EMPTY_VIDEO)
   for (const bad of [undefined, null, 'x', 7, [], {}]) assert.deepEqual(plain(app.videoDraft(bad)), empty)
-  assert.ok(app.isEmptyVideo(app.videoDraft({ topic: '' })))
+  // The page as it first opens, with nothing kept, says nothing about "what you filled in before".
+  for (const nothing of [app.videoDraft(undefined), app.EMPTY_VIDEO, app.videoDraft({ topic: '' }), { ...app.EMPTY_VIDEO, notes: '' }]) assert.ok(app.isEmptyVideo(nothing))
   assert.ok(!app.isEmptyVideo(app.videoDraft({ notes: 'keep it calm' })))
   const form = plain(app.videoDraft({ topic: 7, format: 'square', minutes: '99', captions: 'yes', runMode: 'all', research: 'none', style: 4, voice: {}, autonomous: 1, notes: 'n',
     models: { script: { provider: 'claude', model: 'opus', effort: 'medium' }, factcheck: { provider: 1 }, unknown: { provider: 'claude', model: 'x', effort: 'low' } } }))

@@ -26,11 +26,6 @@ function characters(count: number): string {
   return `${count.toLocaleString('en-US')} / ${CHAPTER_NOTE_MAX.toLocaleString('en-US')}`
 }
 
-/** The chapter's note as BridgeClip saved it, from the video detail a save answers with. */
-export function savedNoteOf(detail: VideoDetail, phaseId: string): string {
-  return detail.phases.find((entry) => entry.id === phaseId)?.note ?? ''
-}
-
 /** True for a version such as "1.1.1" older than `minimum`; false when it can't be read. */
 export function skillOlderThan(version: string | null, minimum: readonly number[]): boolean {
   const parts = version?.trim().split('.').map(Number) ?? []
@@ -51,7 +46,10 @@ interface ChapterNotePanelProps {
   /** The Note box's text, kept by the Chapter view so Start and Redo can carry it. */
   draft: string
   onDraft: (text: string) => void
-  /** After a save: the Chapter view reads the history again. */
+  /**
+   * After a save: the Chapter view drops the typed text, so the box shows the note as saved (BridgeClip drops
+   * control characters) and never stays "not saved", and reads the history again.
+   */
   onSaved: () => void
 }
 
@@ -92,10 +90,7 @@ export function ChapterNotePanel({ video, phase, live, history, draft, onDraft, 
     setError(null)
     setSaved(false)
     try {
-      const detail = await getApi().longform.setChapterNote(video.id, phase.id, draft)
-      useVideosStore.getState().applyDetail(detail)
-      // The box shows the note as saved (BridgeClip drops control characters), so it never stays "not saved".
-      onDraft(savedNoteOf(detail, phase.id))
+      useVideosStore.getState().applyDetail(await getApi().longform.setChapterNote(video.id, phase.id, draft))
       setSaved(true)
       onSaved()
     } catch (err) {
