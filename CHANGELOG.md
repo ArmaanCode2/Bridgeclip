@@ -67,6 +67,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Mai
 
 ### Fixed
 
+- A page that runs into a problem no longer leaves the whole window blank: it says what went wrong and offers **Reload**, and the sidebar keeps working. When the window itself crashes, BridgeClip offers to load it again; running jobs go on.
+- **Cancel** stops a clipping job at once on Windows, instead of up to five seconds later. A run can be deleted only once its job has really ended, so no empty row that can’t be deleted stays behind.
+- Deleting clips that was cut off by a crash or a power cut is finished or undone the next time BridgeClip starts.
+- An export or review in **Review & edit** ends when BridgeClip does, and never saves over newer edits.
+- When smart framing couldn’t analyze a clip, the run says so, and **Review & edit** shows it under **Framing**. It looked like a framing that had been chosen.
+- **Continue from transcript** no longer doubles or drops a word where the first part stopped, and uses the sound scan of the earlier job instead of listening to the whole video again.
+- A run says why and after how many chat moments it stopped looking at them.
+- AI models that score clips out of 100 no longer give every clip full marks, and an answer without a list of clips is asked for again instead of counting as “no clips found”.
+- With Gemini as **Speech to text**, a silent part of a clip no longer makes writing its title and caption fail.
+- A video link with a port number that can’t be downloaded from is refused before the job starts, with the reason.
+- A transcription key this PC can’t read stays with its server, and is dropped when you enter another server’s address.
+- The **Keep or skip** keys no longer act on clips behind another message.
+- Log entries about a failed export hide keys and paths more thoroughly, and looking up YouTube videos never runs yt-dlp plugins.
+- Long-form: an agy that can’t be reached is tried again, and the step then says what was found instead of “not signed in”. A PC clock that was wrong during a run no longer holds agy back until that date.
+- Long-form voice: the **Speed** box is gone, because Qwen3-TTS has no speed setting and it did nothing. The voice log counts the words it had to place by sound apart from the ones it heard.
+- **Sounds & music** says when a sound can’t be saved because the disk is full or the file is open, instead of blaming the internet. **BPM** takes 20 to 300, the same as what can be saved.
 - Long-form: a step made from something that changed since, such as narration of an older script, no longer counts as finished. The steps after it wait, and you choose **Redo** or **Keep as it is**. This also holds after a second change to the script, and in videos that don’t stop for approvals.
 - Long-form: Review counts as done only when it made a new final video, and **YouTube files** say when they belong to an earlier version of the video.
 - Long-form: a step that waits for a limit has a **Stop** button, the other suggested fixes stay after the first one is redone, and **Apply changes** no longer uses a Claude run on a chapter that can’t be rendered afterwards.
