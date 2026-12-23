@@ -683,8 +683,12 @@ class TestServiceIntegration:
                     "words": self.words(ts.MIN_WORDS_TO_LOCK_LANGUAGE + 5)}
 
         monkeypatch.setattr(local_whisper, "transcribe", fake)
-        result = run(self.make_service().transcribe_audio(str(tmp_path / "a.wav")))
+        service, saved = self.make_service(), []
+        service.chunk_callback = lambda segments, language, until, left_out: saved.append(language)
+        result = run(service.transcribe_audio(str(tmp_path / "a.wav")))
         assert languages == [None, None, "en"] and result.language == "en"
+        # A job stopped after the intro goes on without the guess: Continue would hold on to it for the whole video.
+        assert saved == [None, "en"]
 
     def test_a_chosen_language_is_used_for_every_chunk(self, tmp_path, monkeypatch):
         write_wav(tmp_path / "a.wav", 12)
@@ -858,6 +862,7 @@ class TestPromptEcho:
         out = local_whisper._run_builtin(str(tmp_path / "a.wav"), "en", "Vocabulary: Zernio.", "small", None)
         assert out["text"] == "Vocabulary matters to Zernio."
         assert local_whisper._echoes_prompt(" Vocabulary: Zernio.", None) is False
+        assert local_whisper._echoes_prompt(" Vocabulary.", "Vocabulary: Zernio.") is False, "somebody can say that word"
 
 
 class TestInventedText:

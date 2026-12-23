@@ -321,3 +321,34 @@ def test_resuming_gemini_partial_transcript_divides_chunk_offset_by_120s(local_p
     assert resumed.status == JobStatus.COMPLETED, resumed.error
     assert calls.starts[-1] == partial_until
     assert calls.offsets[-1] == expected_offset
+
+
+@pytest.mark.parametrize("saved, chosen, source, told", [
+    ("en", "auto", "local", "en"),       # settled on by the stopped run
+    ("en", "hi", "local", None),         # another one is chosen in Settings now: that one counts
+    ("English", "auto", "local", None),  # another service's name for it is no code Whisper knows
+    (None, "auto", "local", None),       # it was never sure
+    ("en", "auto", "cloud", None),
+])
+def test_continue_keeps_only_a_language_whisper_can_go_on_with(local_pipeline, monkeypatch, saved, chosen, source, told):
+    build, calls, out = local_pipeline
+    settings = pipeline_module.get_settings()
+    monkeypatch.setattr(settings, "transcription_source", source)
+    monkeypatch.setattr(settings, "local_whisper_language", chosen)
+    folder = out / "language"
+    folder.mkdir(parents=True)
+    path = write_partial(folder / stt.PARTIAL_TRANSCRIPT_NAME, 300.0, [segment(1000, "First.")])
+    data = json.loads((folder / stt.PARTIAL_TRANSCRIPT_NAME).read_text(encoding="utf-8"))
+    (folder / stt.PARTIAL_TRANSCRIPT_NAME).write_text(json.dumps({**data, "language": saved}), encoding="utf-8")
+    pipeline = build()
+    asked = []
+    real = pipeline.transcription_service.transcribe
+
+    async def transcribe(**options):
+        asked.append(options.get("language"))
+        return await real(**options)
+
+    monkeypatch.setattr(pipeline.transcription_service, "transcribe", transcribe)
+    result = asyncio.run(pipeline.process_video(ClippingJobRequest(video_url="local.mp4", job_id="again", resume_transcript_path=path)))
+    assert result.status == JobStatus.COMPLETED, result.error
+    assert asked == [told]

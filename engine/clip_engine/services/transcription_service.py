@@ -970,7 +970,9 @@ class TranscriptionService:
                         # With the words near the cut that were heard but left to the next chunk: without them a run
                         # that continues can't tell a word nobody kept from one that is saved already (BUG-312).
                         left_out = [{"word": word["token"], "at": round(word["mid"] + timeline_offset_seconds, 3)} for word in tail if not word["kept"]]
-                        saved(list(segments), locked_language or detected_language, timeline_offset_seconds + core_end, left_out)
+                        # Local Whisper goes on with the language this names, so only one it is sure of: a guess over
+                        # the music at the start would hold for the whole rest of the video.
+                        saved(list(segments), locked_language if local else detected_language, timeline_offset_seconds + core_end, left_out)
                     except Exception:
                         logger.warning("Could not save the transcript so far", exc_info=True)
         costs.estimated_cost_usd = round(costs.estimated_cost_usd, 8)

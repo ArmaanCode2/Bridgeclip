@@ -488,8 +488,11 @@ class AIClippingPipeline:
                     else:
                         chunk_seconds = GEMINI_CHUNK_SECONDS if self.settings.transcription_source == "gemini" else TRANSCRIPTION_CHUNK_SECONDS
                         continuing = {
-                            # Local Whisper keeps the language the stopped run settled on.
-                            "language": prefix_language if self.settings.transcription_source == "local" else None,
+                            # Local Whisper keeps the language the stopped run settled on, unless one is chosen in
+                            # Settings now. Another service's name for it ("English") is no code Whisper knows.
+                            "language": prefix_language if self.settings.transcription_source == "local"
+                                and getattr(self.settings, "local_whisper_language", "auto") in (None, "", "auto")
+                                and re.fullmatch(r"[a-z]{2,3}", prefix_language or "") else None,
                             # Speaker labels of the continued chunks don't reuse the saved chunks' numbers.
                             "chunk_offset": max(0, round((start_at - (transcript_range[0] or 0)) / chunk_seconds)),
                         } if resumed else {}

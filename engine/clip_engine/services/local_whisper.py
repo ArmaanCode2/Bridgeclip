@@ -376,7 +376,8 @@ def _echoes_prompt(text: str, prompt: Optional[str]) -> bool:
     words = re.findall(r"\w+", text.lower())
     if words[:1] == ["expected"]:
         words = words[1:]
-    return bool(words) and words[0] == "vocabulary" and set(words) <= set(re.findall(r"\w+", prompt.lower()))
+    # The word alone can be somebody saying it; the prompt always has a term after it.
+    return len(words) > 1 and words[0] == "vocabulary" and set(words) <= set(re.findall(r"\w+", prompt.lower()))
 
 
 def _rated_as_silence(segment: Any) -> bool:
