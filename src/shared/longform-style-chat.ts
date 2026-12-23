@@ -180,6 +180,15 @@ export interface StyleBoardView {
   refs: StyleRef[]
   /** board.json is there but can't be read: nothing is saved over it. */
   problem: string | null
+  /** After adding pictures: how many of the chosen ones were not added, in words. */
+  leftOut?: string
+}
+
+/** How many pictures go on the board in one go. */
+export const STYLE_PICTURES_AT_ONCE = 6
+
+export function picturesLeftOut(count: number): string | undefined {
+  return count > 0 ? `${count} ${count === 1 ? 'file was' : 'files were'} left out. At most ${STYLE_PICTURES_AT_ONCE} PNG, JPG or WebP pictures are added at a time: add the others next.` : undefined
 }
 
 /** One piece of a style's motion kit (`kit/kit.js`), with its catalog entry from `kit/kit.md`. */
@@ -200,6 +209,9 @@ export interface StyleKitVideo {
   videoId: string
   title: string
   chapters: number
+  /** The style's pieces its newest chapter kit doesn't have, and those it has in another version: what filling from it would undo. */
+  drops: string[]
+  replaces: string[]
 }
 
 /** A video whose kit gained pieces BridgeClip didn't copy into the style by itself. */
@@ -216,6 +228,8 @@ export interface StyleKitPending {
   at: string
   /** The style's pieces the video's kit doesn't have: what using it would drop. */
   drops: string[]
+  /** Pieces both have in different versions: using it would undo the style's. */
+  replaces: string[]
   /** Drawing files (kit/<engine>/…) both the video and the style changed: the style keeps its own. */
   keeps: string[]
 }

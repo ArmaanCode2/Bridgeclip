@@ -499,3 +499,32 @@ test('the first fill brings the engine folder the chapter’s kit loads', async 
     cleanup()
   }
 })
+
+test('a piece the style has in a newer version is named before a video’s kit takes its place (BUG-262)', async () => {
+  const { app, storage, addVideo, copyStyleInto, cleanup } = workspace()
+  try {
+    app.chat.createStyle('warm', 'Warm')
+    const source = addVideo('warm', 'Insulin', { ch00: KIT_CH00, ch01: KIT_CH01 })
+    await app.kit.fillStyleKit('warm', source.id, false)
+    const js = path.join(storage, 'styles', 'warm', 'kit', 'kit.js')
+    const video = addVideo('warm', 'Sleep')
+    copyStyleInto('warm', video)
+    // Only a comment and spacing differ: not another version.
+    fs.writeFileSync(js, read(js).replace('  K.slide = function (mount) { return mount; };', '  // smoother\n\n  K.slide = function (mount) { return [mount, 1]; };').replace('  K.run =', '    K.run ='))
+    addPiece(video, 'boat')
+    await app.kit.syncKitAfterChapter(video, 'ch02')
+    let view = app.kit.styleKit('warm')
+    assert.deepEqual(view.pending.map(({ drops, replaces }) => ({ drops, replaces })), [{ drops: [], replaces: ['slide'] }])
+    assert.deepEqual(view.candidates.map(({ title, drops, replaces }) => ({ title, drops, replaces })), [{ title: 'Insulin', drops: [], replaces: ['slide'] }], 'Fill again says it too')
+
+    // The style's kit is as the video took it: what differs is the video's own newer work.
+    copyStyleInto('warm', video)
+    const own = path.join(video.folder, 'style', 'kit', 'kit.js')
+    fs.writeFileSync(own, read(own).replace('return [mount, 1]', 'return [mount, 2]').replace(/  K\.run = .*\n/, ''))
+    await app.kit.syncKitAfterChapter(video, 'ch03')
+    view = app.kit.styleKit('warm')
+    assert.deepEqual(view.pending.map(({ reason, drops, replaces }) => ({ reason, drops, replaces })), [{ reason: 'missing', drops: ['run'], replaces: [] }])
+  } finally {
+    cleanup()
+  }
+})

@@ -4,7 +4,7 @@ import {
   CLAUDE_MODEL_ALIASES, CLAUDE_MODEL_LABELS, COSTLY_EFFORTS, LONGFORM_EFFORTS, LONGFORM_EFFORT_LABELS, type LongformEffort
 } from '../../shared/longform'
 import {
-  STYLE_IMAGE_MAX_BYTES, STYLE_MESSAGE_MAX, STYLE_SKILLS_MAX, STYLE_STARRED_MAX, claudeNameAdvice, type ApplyStyleChoice, type StyleBoardView, type StyleChatView, type SkillImportReview, type StyleKitPending, type StyleKitView, type StyleSkillsView, type StyleVersionLook, type StyleVersionsView
+  STYLE_IMAGE_MAX_BYTES, STYLE_MESSAGE_MAX, STYLE_SKILLS_MAX, STYLE_STARRED_MAX, claudeNameAdvice, type ApplyStyleChoice, type StyleBoardView, type StyleChatView, type SkillImportReview, type StyleKitPending, type StyleKitView, type StyleSkillsView, type StyleVersionLook, type StyleVersionsView, STYLE_PICTURES_AT_ONCE, picturesLeftOut
 } from '../../shared/longform-style-chat'
 import type { StyleSummary } from '../../shared/longform-look'
 import { videoLinkKind } from '../../shared/video-source'
@@ -31,6 +31,18 @@ import { useStylesStore } from './use-styles-store'
  */
 
 const MODEL_OPTIONS: SelectOption[] = CLAUDE_MODEL_ALIASES.map((alias) => ({ value: alias, label: CLAUDE_MODEL_LABELS[alias] }))
+function pieceList(names: string[]): string {
+  return `${names.slice(0, 12).map((piece) => `K.${piece}`).join(', ')}${names.length > 12 ? ', …' : ''}`
+}
+function replacesText(names: string[]): string {
+  return `The video has another version of ${names.length === 1 ? 'one piece' : `${names.length} pieces`}, which would take the place of the style’s: ${pieceList(names)}.`
+}
+
+/** The usual models, and the names set by hand in Settings that this chat uses (BUG-276). */
+export function modelOptions(...used: (string | undefined)[]): SelectOption[] {
+  const own = [...new Set(used)].filter((model): model is string => !!model && !MODEL_OPTIONS.some((option) => option.value === model))
+  return [...MODEL_OPTIONS, ...own.map((model) => ({ value: model, label: model }))]
+}
 
 function hostOf(url: string): string {
   try { return new URL(url).hostname } catch { return url }
@@ -159,7 +171,7 @@ export function StyleChatPanel({ name, onChanged, onRunning, draft }: { name: st
 
       <div className="mt-3 space-y-2 border-t border-white/[0.07] pt-3">
         <div className="grid grid-cols-2 gap-2">
-          <Select size="sm" aria-label="Model for the next message" value={(CLAUDE_MODEL_ALIASES as readonly string[]).includes(model) ? model : 'sonnet'} options={MODEL_OPTIONS} onChange={setModel} />
+          <Select size="sm" aria-label="Model for the next message" value={model} options={modelOptions(model, view?.model)} onChange={setModel} />
           <Select size="sm" aria-label="Effort for the next message" value={effort} options={EFFORT_OPTIONS} onChange={(value) => setEffort(value as LongformEffort)} />
         </div>
         {costly && <p className="text-2xs text-warning">Extra high and Max use much more of your Claude plan.</p>}
@@ -199,7 +211,7 @@ function SkillsPicker({ name, disabled }: { name: string; disabled: boolean }): 
     if (started.current) return
     started.current = true
     setError(null)
-    api.styleSkills(name).then((next) => { setView(next); setChosen(next.ticked) }, (err) => setError(errorMessage(err, 'Could not list the skills.')))
+    api.styleSkills(name).then((next) => { setView(next); setChosen(next.ticked.filter((skill) => !next.missing.includes(skill))) }, (err) => setError(errorMessage(err, 'Could not list the skills.')))
   }
   const retry = (): void => {
     started.current = false
@@ -446,11 +458,16 @@ export function StyleBoardPanel({ name, locked, refresh, onChanged }: { name: st
     try {
       const next = await call()
       if (next) { setView(next); onChanged() }
+      if (next?.leftOut) setNotice(next.leftOut)
     } catch (err) {
       const message = errorMessage(err, 'That did not work.')
       // Stopping is the person's own choice, not a failure.
       if (message === 'Stopped.') setNotice('Stopped. Nothing was added.')
-      else setError(message)
+      else {
+        setError(message)
+        // Some pictures may have been added before the one that failed (BUG-274).
+        api.styleBoard(name).then((now) => { setView(now); onChanged() }, () => {})
+      }
     } finally {
       setBusy(null)
     }
@@ -458,19 +475,21 @@ export function StyleBoardPanel({ name, locked, refresh, onChanged }: { name: st
 
   const addingRef = useRef(false)
   const addFiles = (files: FileList | null): void => {
-    const pictures = Array.from(files ?? []).filter((file) => /^image\/(png|jpeg|webp)$/.test(file.type)).slice(0, 6)
+    const dropped = Array.from(files ?? [])
+    const pictures = dropped.filter((file) => /^image\/(png|jpeg|webp)$/.test(file.type)).slice(0, STYLE_PICTURES_AT_ONCE)
     if (!pictures.length || locked || busy !== null || addingRef.current) return
     const tooLarge = pictures.find((file) => file.size > STYLE_IMAGE_MAX_BYTES)
     if (tooLarge) {
       setNotice(null)
-      setError('Pictures can be up to 15 MB.')
+      setError(`${tooLarge.name} is over 15 MB, so nothing was added. Pictures can be up to 15 MB.`)
       return
     }
     addingRef.current = true
     void act('drop', async () => {
       let last: StyleBoardView | null = null
       for (const file of pictures) last = await api.addBoardPictureBytes(name, new Uint8Array(await file.arrayBuffer()))
-      return last
+      const leftOut = picturesLeftOut(dropped.length - pictures.length)
+      return last && leftOut ? { ...last, leftOut } : last
     }).finally(() => { addingRef.current = false })
   }
 
@@ -578,6 +597,7 @@ export function StyleKitPanel({ name, locked, refresh, onChanged }: { name: stri
 
   const query = filter.trim().toLowerCase()
   const shown = (view?.pieces ?? []).filter((piece) => !query || `${piece.name} ${piece.use}`.toLowerCase().includes(query))
+  const source = view?.hasKit ? view.candidates.find((entry) => entry.videoId === video) : undefined
   const options: SelectOption[] = (view?.candidates ?? []).map((entry) => ({ value: entry.videoId, label: entry.title, detail: `${entry.chapters} ${entry.chapters === 1 ? 'chapter' : 'chapters'}` }))
 
   return (
@@ -595,6 +615,9 @@ export function StyleKitPanel({ name, locked, refresh, onChanged }: { name: stri
             <span className="mt-1 block" data-selectable>
               Using it would drop {entry.drops.length} of the style’s pieces: <span className="font-mono">{entry.drops.slice(0, 12).map((piece) => `K.${piece}`).join(', ')}{entry.drops.length > 12 ? ', …' : ''}</span>. You can go back to the earlier version afterwards.
             </span>
+          )}
+          {entry.replaces.length > 0 && (
+            <span className="mt-1 block" data-selectable>{replacesText(entry.replaces)} You can go back to the earlier version afterwards.</span>
           )}
           {entry.keeps.length > 0 && (
             <span className="mt-1 block" data-selectable>
@@ -615,6 +638,12 @@ export function StyleKitPanel({ name, locked, refresh, onChanged }: { name: stri
             </Button>
           </div>
         ) : !view.hasKit && <p className="mt-3 text-xs text-ink-subtle">No video using this style has a chapter kit yet. The first chapters of a video with this style make one.</p>
+      )}
+      {source && (source.drops.length > 0 || source.replaces.length > 0) && (
+        <p className="mt-2 text-xs text-warning" data-selectable>
+          {source.drops.length > 0 && <>Filling again would drop {source.drops.length} of the style’s pieces: <span className="font-mono">{pieceList(source.drops)}</span>. </>}
+          {source.replaces.length > 0 && replacesText(source.replaces)}
+        </p>
       )}
       {locked && <p className="mt-1.5 text-2xs text-ink-subtle">The chat is changing this style; the kit can change once its reply has finished.</p>}
 

@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'fs'
 import { rm } from 'fs/promises'
-import { dirname, extname, join } from 'path'
+import { basename, dirname, extname, join } from 'path'
 import { randomUUID } from 'crypto'
 import { dialog, type BrowserWindow } from 'electron'
 import { spawnCli } from '../assistant/cli-process'
@@ -15,7 +15,7 @@ import { longformDataFolder } from './settings'
 import { captureSite, type SiteCapture } from './site-capture'
 import { assertStyleWritable, holdStyle, markVideoLinkRunning } from './style-busy'
 import { workspaceStyleFolder } from './styles'
-import { STYLE_IMAGE_MAX_BYTES, STYLE_STARRED_MAX, type StyleBoardView, type StyleRef, type StyleRefColour } from '../../shared/longform-style-chat'
+import { STYLE_IMAGE_MAX_BYTES, STYLE_PICTURES_AT_ONCE, STYLE_STARRED_MAX, picturesLeftOut, type StyleBoardView, type StyleRef, type StyleRefColour } from '../../shared/longform-style-chat'
 import { easeOn } from './pc-limit'
 
 /**
@@ -247,14 +247,26 @@ export async function addBoardPictures(window: BrowserWindow | null, name: unkno
     filters: [{ name: 'Pictures', extensions: ['png', 'jpg', 'jpeg', 'webp'] }]
   })
   if (result.canceled || result.filePaths.length === 0) return null
+  // All of them are checked before the first is added, so one bad picture adds nothing (BUG-274).
+  const chosen = result.filePaths.filter((file) => ['.png', '.jpg', '.jpeg', '.webp'].includes(extname(file).toLowerCase())).slice(0, STYLE_PICTURES_AT_ONCE)
+  const pictures = chosen.map((file) => {
+    const info = statSync(file)
+    if (!info.isFile() || info.size > MAX_IMAGE_BYTES) throw new Error(`${basename(file)} is over 15 MB, so nothing was added. Pictures can be up to 15 MB.`)
+    const bytes = readFileSync(file)
+    if (!imageType(bytes)) throw new Error(`${basename(file)} isn’t a PNG, JPG or WebP picture, so nothing was added.`)
+    return bytes
+  })
+  const room = MAX_REFS - loadBoard(folder).refs.length
+  if (pictures.length > room) throw new Error(`A board holds ${MAX_REFS} references, and this one has room for ${room} more, so nothing was added. Remove some first.`)
   await holdStyle(name as string, 'board', async () => {
-    for (const file of result.filePaths.slice(0, 6)) {
-      if (!['.png', '.jpg', '.jpeg', '.webp'].includes(extname(file).toLowerCase())) continue
-      if (!statSync(file).isFile() || statSync(file).size > MAX_IMAGE_BYTES) throw new Error('Pictures can be up to 15 MB.')
-      await addPictureToBoard(folder, readFileSync(file), 'image', null, null)
+    try {
+      for (const bytes of pictures) await addPictureToBoard(folder, bytes, 'image', null, null, false)
+    } finally {
+      await redrawBoard(folder, loadBoard(folder).refs)
     }
   })
-  return styleBoard(name)
+  const leftOut = picturesLeftOut(result.filePaths.length - pictures.length)
+  return { ...styleBoard(name), ...(leftOut ? { leftOut } : {}) }
 }
 
 /** A pasted or dropped picture: its bytes, checked here (type from the bytes themselves, 15 MB). */

@@ -37,7 +37,7 @@ function workspace(fsMock = null, promisesMock = null) {
     export { stopTaskTools } from './src/main/longform/mcp-tools'
   `, { electron, ...(fsMock ? { fs: fsMock } : {}), ...(promisesMock ? { 'fs/promises': promisesMock } : {}) })
   return {
-    app, dir, storage, claude,
+    app, dir, storage, claude, electron,
     cleanup: async () => {
       app.chat.stopStyleChatsForQuit()
       // The chat tools' local server, as BridgeClip stops it at quit.
@@ -965,4 +965,84 @@ test('ensureBaseline refuses a symlinked .versions folder and restore refuses li
     await assert.rejects(app.versions.restoreVersion(preFolder, 0), /link/i)
     assert.equal(app.versions.styleVersions(preFolder).versions.length, before, 'must not record a version before rejecting')
   } finally { await cleanup() }
+})
+
+test('at 30 versions, going back gives the version that was asked for, also the start and the oldest (BUG-261)', async () => {
+  const { app, storage, cleanup } = workspace()
+  try {
+    app.chat.createStyle('full', 'Full')
+    const folder = path.join(storage, 'styles', 'full')
+    const file = path.join(folder, 'frame.md')
+    let tick = 0
+    const write = (text) => {
+      fs.writeFileSync(file, text)
+      const time = new Date(Date.now() + ++tick * 1000)
+      fs.utimesSync(file, time, time)
+    }
+    write('the start')
+    await app.versions.ensureBaseline(folder)
+    for (let n = 1; n <= 30; n++) {
+      write(`round ${n}`)
+      await app.versions.recordVersion(folder, `round ${n}`)
+    }
+    write('changed outside')
+    await app.versions.restoreVersion(folder, 0)
+    assert.equal(fs.readFileSync(file, 'utf8'), 'the start')
+    let kept = app.versions.styleVersions(folder).versions.map((version) => version.n).filter((n) => n > 0).sort((a, b) => a - b)
+    assert.equal(kept.length, 30, 'folded once the style is back')
+
+    write('changed again')
+    await app.versions.restoreVersion(folder, kept[0])
+    assert.equal(fs.readFileSync(file, 'utf8'), `round ${kept[0]}`)
+    kept = app.versions.styleVersions(folder).versions.filter((version) => version.n > 0)
+    assert.equal(kept.length, 30)
+  } finally {
+    await cleanup()
+  }
+})
+
+test('a ticked skill that is gone doesn’t stop the others from being saved (BUG-273)', async () => {
+  const { app, claude, cleanup } = workspace()
+  try {
+    app.chat.createStyle('skilled', 'Skilled')
+    const add = (name) => {
+      fs.mkdirSync(path.join(claude, 'skills', name), { recursive: true })
+      fs.writeFileSync(path.join(claude, 'skills', name, 'SKILL.md'), `---\nname: ${name}\ndescription: d\n---\n`)
+    }
+    add('first')
+    add('second')
+    app.chat.setStyleSkills('skilled', ['first'])
+    fs.rmSync(path.join(claude, 'skills', 'first'), { recursive: true })
+    assert.deepEqual(app.chat.styleSkills('skilled').missing, ['first'])
+    const saved = app.chat.setStyleSkills('skilled', ['first', 'second'])
+    assert.deepEqual(saved.ticked, ['second'])
+    assert.deepEqual(saved.missing, [])
+    assert.throws(() => app.chat.setStyleSkills('skilled', ['never-there']), /isn’t installed/)
+  } finally {
+    await cleanup()
+  }
+})
+
+test('pictures are all checked before the first is added, and those left out are counted (BUG-274)', async () => {
+  const { app, dir, electron, cleanup } = workspace()
+  try {
+    app.chat.createStyle('board', 'Board')
+    const file = (name, bytes) => { fs.writeFileSync(path.join(dir, name), bytes); return path.join(dir, name) }
+    const good = Array.from({ length: 8 }, (_, n) => file(`good${n}.png`, png()))
+    let picked = []
+    electron.dialog = { showOpenDialog: async () => ({ canceled: false, filePaths: picked }) }
+    picked = [good[0], good[1], file('bad.png', Buffer.from('not a picture'))]
+    await assert.rejects(app.refs.addBoardPictures({}, 'board'), /bad\.png isn’t a PNG.*nothing was added/)
+    picked = [good[0], file('big.png', Buffer.alloc(15 * 1024 * 1024 + 1))]
+    await assert.rejects(app.refs.addBoardPictures({}, 'board'), /big\.png is over 15 MB/)
+    assert.equal(app.refs.styleBoard('board').refs.length, 0)
+    picked = good
+    const view = await app.refs.addBoardPictures({}, 'board')
+    assert.equal(view.refs.length, 6)
+    assert.match(view.leftOut, /^2 files were left out/)
+    picked = [good[0]]
+    assert.equal((await app.refs.addBoardPictures({}, 'board')).leftOut, undefined)
+  } finally {
+    await cleanup()
+  }
 })

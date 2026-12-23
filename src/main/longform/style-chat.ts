@@ -293,7 +293,9 @@ export function setStyleSkills(name: unknown, raw: unknown): StyleSkillsView {
   if (turns.has(name as string)) throw new Error('Change the skills once the reply has finished.')
   if (!Array.isArray(raw) || raw.length > STYLE_SKILLS_MAX) throw new Error(`Tick at most ${STYLE_SKILLS_MAX} skills.`)
   const available = availableSkills()
-  const chosen = [...new Set(raw)]
+  // One that was ticked and is no longer installed goes with the next save: the page has no box to untick it with (BUG-273).
+  const before = loadConversation(folder).skills
+  const chosen = [...new Set(raw)].filter((skill) => available.some((entry) => entry.name === skill) || !before.includes(skill))
   if (chosen.some((skill) => !isSkillName(skill) || !available.some((entry) => entry.name === skill))) throw new Error('That skill isn’t installed.')
   const conversation = loadConversation(folder)
   keepDamagedChat(folder, conversation)

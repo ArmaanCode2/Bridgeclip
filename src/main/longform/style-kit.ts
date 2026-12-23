@@ -33,6 +33,7 @@ const PREVIEW_MAX = 5 * 1024 * 1024
 const PIECE = /^\s*K\.([A-Za-z_$][\w$]*)\s*=\s*function\s*\(([^)]*)\)/
 /** Any other `K.<NAME> = …` (a constant a piece reads): not a piece, and it doesn't end the comment above. */
 const MEMBER = /^\s*K\.[A-Za-z_$][\w$]*\s*=/
+const NAMED = /^K\.([A-Za-z_$][\w$]*)\s*=(?!=)/
 const PREVIEW_NAME = /^[A-Za-z0-9][\w.-]{0,79}\.png$/
 const CHAPTER = /^ch\d{2}$/
 /** An engine folder is one kit.js loads from the chapter (`assets/js/<name>/`); other folders (Python tools, map data) stay in the style. */
@@ -278,6 +279,22 @@ function piecesOf(js: string): { name: string; settings: string; comment: string
   return pieces.filter((piece) => !seen.has(piece.name) && seen.add(piece.name))
 }
 
+/** What kit.js says for each of its members (pieces, and the constants they read), without comments and spacing. */
+function codeOf(js: string): Map<string, string> {
+  const code = new Map<string, string>()
+  let name: string | null = null
+  let depth = 0
+  for (const raw of js.split(/\r?\n/)) {
+    const line = raw.trim()
+    const starts = depth === 0 ? NAMED.exec(line)?.[1] : undefined
+    if (starts) name = starts
+    if (!line || line.startsWith('//')) continue
+    if (name && (starts || depth > 0)) code.set(name, `${starts ? '' : code.get(name) ?? ''}${line}\n`)
+    depth = Math.max(0, depth + (line.match(/[[{(]/g)?.length ?? 0) - (line.match(/[\]})]/g)?.length ?? 0))
+  }
+  return code
+}
+
 const SECTION_LINE = /^##\s+K\.([A-Za-z_$][\w$]*)\s*$/
 
 /** kit.md as its heading text and one raw section per piece, in order. */
@@ -349,9 +366,16 @@ const readText = (path: string, max: number): string | null => (plainFile(path, 
 const pieceNames = (kit: string): string[] => piecesOf(readText(join(kit, 'kit.js'), KIT_JS_MAX) ?? '').map((piece) => piece.name)
 
 /** Pieces the style's kit has that `incoming` doesn't: what replacing the style's kit with it would drop. */
-function droppedPieces(styleKit: string, incomingKit: string): string[] {
-  const incoming = new Set(pieceNames(incomingKit))
+function droppedPieces(styleKit: string, incomingFile: string): string[] {
+  const incoming = new Set(piecesOf(readText(incomingFile, KIT_JS_MAX) ?? '').map((piece) => piece.name))
   return pieceNames(styleKit).filter((name) => !incoming.has(name))
+}
+
+/** What both kits have under one name but not alike: replacing the style's kit would undo the style's version (BUG-262). */
+function replacedPieces(styleKit: string, incomingFile: string): string[] {
+  const mine = codeOf(readText(join(styleKit, 'kit.js'), KIT_JS_MAX) ?? '')
+  const theirs = codeOf(readText(incomingFile, KIT_JS_MAX) ?? '')
+  return [...mine].filter(([name, code]) => theirs.has(name) && theirs.get(name) !== code).map(([name]) => name)
 }
 
 // ---- The view ----------------------------------------------------------------------------------------
@@ -389,13 +413,18 @@ export function styleKit(name: unknown): StyleKitView {
   // A vertical short is never offered: its pieces are sized for a tall frame (shorts plan D9).
   const candidates: StyleKitVideo[] = users
     .filter((video) => formatOf(tryReadProject(video.folder)) !== 'vertical')
-    .map((video) => ({ videoId: video.id, title: video.title, chapters: chapterKits(video.folder).length }))
-    .filter((entry) => entry.chapters > 0)
+    .flatMap((video) => {
+      const kits = chapterKits(video.folder)
+      const newest = kits[kits.length - 1]
+      return newest ? [{ videoId: video.id, title: video.title, chapters: kits.length, drops: droppedPieces(kit, newest.file).slice(0, 60), replaces: replacedPieces(kit, newest.file).slice(0, 60) }] : []
+    })
   const pending: StyleKitPending[] = users.flatMap((video) => {
-    const { marker } = readMarker(video.folder)
+    const { marker, known } = readMarker(video.folder)
     const own = videoKitFolder(video)
     if (!marker.pending || !own) return []
-    return [{ videoId: video.id, title: video.title, reason: marker.pending.reason, chapter: marker.pending.chapter, at: marker.pending.at, drops: droppedPieces(kit, own).slice(0, 60), keeps: keptEngine(own, video.folder, kit, marker.engine).slice(0, 60) }]
+    // The style's kit is still the one the video started from: what differs is the video's own newer work.
+    const replaces = known && marker.base !== null && marker.base === kitHash(kit) ? [] : replacedPieces(kit, join(own, 'kit.js'))
+    return [{ videoId: video.id, title: video.title, reason: marker.pending.reason, chapter: marker.pending.chapter, at: marker.pending.at, drops: droppedPieces(kit, join(own, 'kit.js')).slice(0, 60), replaces: replaces.slice(0, 60), keeps: keptEngine(own, video.folder, kit, marker.engine).slice(0, 60) }]
   })
   if (!existsSync(js)) return { hasKit: false, pieces: [], problem: null, candidates, pending }
   if (!plainFile(js, KIT_JS_MAX) || !isWithinDirectory(js, folder)) return { hasKit: true, pieces: [], problem: 'kit/kit.js isn’t a plain file under 2 MB, so it can’t be shown.', candidates, pending }
@@ -503,7 +532,7 @@ export async function syncKitAfterChapter(video: VideoEntry, chapter: string): P
     }
     if (plan.kept.length) return wait('changed')
     if (styleHash !== null && styleHash !== videoHash && !(known && styleHash === marker.base)) return wait(known ? 'changed' : 'unknown')
-    if (styleHash !== null && droppedPieces(styleKitFolder, videoKit).length) return wait('missing')
+    if (styleHash !== null && droppedPieces(styleKitFolder, join(videoKit, 'kit.js')).length) return wait('missing')
     if (styleBeingMade(project.style)) return wait('busy')
     const copied = await holdStyleForVideo(project.style, () => asVersion(folder, `Kit from “${video.title.slice(0, 80)}” ${chapter}`, () => copyKit(videoKit, video.folder, styleKitFolder, folder, plan.copy)))
     if (copied === null) return wait('busy')
@@ -528,7 +557,7 @@ export async function addVideoKitToStyle(name: unknown, videoId: unknown, allowD
   const videoKit = videoKitFolder(video)
   const videoHash = videoKit ? kitHash(videoKit) : null
   if (!videoKit || !videoHash) throw new Error('That video has no motion kit in its style copy.')
-  const dropped = droppedPieces(kitFolder(folder), videoKit)
+  const dropped = droppedPieces(kitFolder(folder), join(videoKit, 'kit.js'))
   if (dropped.length && allowDrop !== true) throw new Error(`That video’s kit doesn’t have ${dropped.length} of the style’s pieces (${dropped.slice(0, 8).map((piece) => `K.${piece}`).join(', ')}${dropped.length > 8 ? ', …' : ''}). Confirm to replace the style’s kit anyway.`)
   const plan = enginePlan(readText(join(videoKit, 'kit.js'), KIT_JS_MAX) ?? '', videoKit, video.folder, kitFolder(folder), readMarker(video.folder).marker.engine)
   await holdStyle(name as string, 'kit', () => asVersion(folder, `Kit from “${video.title.slice(0, 80)}”`, () => copyKit(videoKit, video.folder, kitFolder(folder), folder, plan.copy)))

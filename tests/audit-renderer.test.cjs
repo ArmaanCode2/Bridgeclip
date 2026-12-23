@@ -46,6 +46,7 @@ const bundled = buildSync({
       export { ApprovalCard, UserMessage, AssistantReply } from './src/renderer/components/assistant/MessageView';
       export { AssistantMarkdown } from './src/renderer/components/assistant/AssistantMarkdown';
       export { modalOpen } from './src/renderer/lib/navigation';
+      export { modelOptions } from './src/renderer/longform/StyleWorkspace';
       export { useAssistantStore } from './src/renderer/store/use-assistant-store';
       export { AssistantSettings } from './src/renderer/components/assistant/AssistantSettings';
       export { DeleteResultView } from './src/renderer/longform/DeleteVideoDialog';
@@ -1647,4 +1648,20 @@ test('the chat stays with the saved choice, whatever its state, and never moves 
   assert.equal(chosenProvider(state(null, { claude: 'signed-out', codex: 'connected', openrouter: 'connected' })), 'codex')
   assert.equal(chosenProvider(state(null, { openrouter: 'connected' })), null)
   assert.equal(chosenProvider(state(null, { claude: 'signed-out', codex: 'not-installed', openrouter: 'connected' })), 'openrouter')
+})
+
+test('the style chat’s picker shows a model name set by hand, beside the usual ones (BUG-276)', () => {
+  const values = (...used) => app.modelOptions(...used).map((option) => option.value)
+  const usual = values('sonnet')
+  assert.ok(usual.includes('sonnet') && usual.includes('opus'))
+  assert.deepEqual(values('claude-x', 'claude-x'), [...usual, 'claude-x'])
+  assert.deepEqual(values('sonnet', 'claude-x'), [...usual, 'claude-x'], 'it stays on offer after another was chosen')
+  assert.deepEqual(values('sonnet', undefined), usual)
+})
+
+test('a quick render has its own state: notes can be saved meanwhile, Apply and Render wait (BUG-267)', () => {
+  const panel = fs.readFileSync(path.join(__dirname, '../src/renderer/longform/ReviewPanel.tsx'), 'utf8')
+  assert.doesNotMatch(panel, /setBusy\('quick'\)/)
+  assert.match(panel, /disabled=\{busy !== null \|\| !text\.trim\(\) \|\| !canEdit\} onClick=\{\(\) => void saveNote\(\)\}/)
+  for (const run of ['apply', 'render']) assert.match(panel, new RegExp(`disabled=\\{busy !== null \\|\\| watching [^\\n]*runChapter\\('${run}'\\)`))
 })
