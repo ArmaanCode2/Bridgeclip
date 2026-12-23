@@ -2274,6 +2274,12 @@ Do not overlap clips by more than 5 seconds."""
                 logger.warning(f"Filtering clip with duration {duration}s - too short (< 5s)")
                 continue
 
+            # A pick wholly outside the range is about another moment. Moved into it, it became a clip of the range's
+            # first seconds under that moment's title (BUG-235).
+            if (start_time_limit is not None and end <= start_time_limit) or (end_time_limit is not None and start >= end_time_limit):
+                self._discard(start, end, 'outside the selected range')
+                continue
+
             # Validate clip is within time range if specified
             if start_time_limit is not None and start < start_time_limit:
                 logger.warning(
@@ -2288,6 +2294,11 @@ Do not overlap clips by more than 5 seconds."""
                 )
                 end = end_time_limit
                 duration = end - start
+
+            # As above: what is left inside the range is too little to be that moment.
+            if duration < 5:
+                self._discard(start, end, 'under 5 seconds inside the selected range')
+                continue
 
             visual_times = getattr(self, '_current_visual_frame_times', [])
             if not transcript and visual_times:

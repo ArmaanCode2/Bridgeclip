@@ -201,3 +201,20 @@ class TestSnapShortfall:
         monkeypatch.setattr(planner_module, "find_sentence_start_boundary",
                             lambda segments, timestamp_ms, *args, **kwargs: timestamp_ms + 1500)
         assert planner._bounded_clips([pick(60, 90)]) == []
+
+
+@pytest.mark.parametrize("start,end,kept", [
+    (100, 160, None),  # Wholly before the range: it became the range's first 30 seconds (BUG-235).
+    (560, 600, None), (1200, 1240, None), (1500, 1560, None),
+    (598, 603, None),  # Three seconds of it lie inside.
+    (590, 640, (600, 640)), (700, 740, (700, 740)), (1160, 1230, (1160, 1200)),
+])
+def test_only_picks_inside_the_chosen_range_are_kept(start, end, kept):
+    planner = make_planner()
+    planner._current_min_duration, planner._current_max_duration = 15, 60
+    planner._current_duration_ranges = None
+    planner._current_transcript = []
+    planner._start_time_seconds, planner._end_time_seconds = 600, 1200
+    planner._current_target_platform = "tiktok"
+    clips = planner._bounded_clips([pick(start, end)])
+    assert [(c.start_time_ms // 1000, c.end_time_ms // 1000) for c in clips] == ([kept] if kept else [])
