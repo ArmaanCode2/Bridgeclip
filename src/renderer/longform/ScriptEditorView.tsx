@@ -3,6 +3,7 @@ import { Check, RefreshCw, RotateCcw, Save, ShieldCheck } from 'lucide-react'
 import type { ScriptClaim, ScriptParagraph, ScriptView } from '../../shared/longform-content'
 import { lengthLabel } from '../../shared/longform-videos'
 import { getApi } from '../lib/ipc'
+import { registerUnsavedWork, reportUnsavedWork } from '../lib/unsaved-work'
 import { cn, errorMessage } from '../lib/utils'
 import { BackLink } from '../components/ClipList'
 import { Badge } from '../components/ui/Badge'
@@ -32,6 +33,11 @@ function spokenWords(text: string): number {
 
 function isChanged(paragraph: ScriptParagraph, draft: Draft | undefined): boolean {
   return draft !== undefined && (draft.text !== paragraph.text || !sameList(visualList(draft.visuals), paragraph.visuals))
+}
+
+/** The paragraphs whose text or visual ideas differ from the saved script. */
+function changedParagraphs(script: ScriptView | null, drafts: Record<string, Draft>): string[] {
+  return (script?.chapters ?? []).flatMap((chapter) => chapter.paragraphs).filter((paragraph) => isChanged(paragraph, drafts[paragraph.id])).map((paragraph) => paragraph.id)
 }
 
 /** A text area that grows with what is typed in it. */
@@ -134,6 +140,10 @@ export function ScriptEditorView({ videoId }: { videoId: string }): React.JSX.El
   const seq = useRef(0)
   const scriptRef = useRef<ScriptView | null>(null)
   const dirtyRef = useRef(false)
+  const draftsRef = useRef(drafts)
+  draftsRef.current = drafts
+  /** The save going on now, so a close waits for it instead of starting another. */
+  const inFlight = useRef<Promise<string | null> | null>(null)
   const savingRef = useRef(false)
   const videoIdRef = useRef(videoId)
   videoIdRef.current = videoId
@@ -159,7 +169,7 @@ export function ScriptEditorView({ videoId }: { videoId: string }): React.JSX.El
   }, [videoId])
 
   const paragraphs = useMemo(() => (script ? script.chapters.flatMap((chapter) => chapter.paragraphs) : []), [script])
-  const changedIds = useMemo(() => paragraphs.filter((paragraph) => isChanged(paragraph, drafts[paragraph.id])).map((paragraph) => paragraph.id), [paragraphs, drafts])
+  const changedIds = useMemo(() => changedParagraphs(script, drafts), [script, drafts])
   const dirty = changedIds.length > 0
   dirtyRef.current = dirty
   scriptRef.current = script
@@ -226,8 +236,12 @@ export function ScriptEditorView({ videoId }: { videoId: string }): React.JSX.El
     trigger.current?.focus()
   }, [])
 
-  const save = async (): Promise<void> => {
-    if (!script || !dirty || savingRef.current) return
+  /** Null once saved, else why it wasn't. Reads the refs: a close can ask again before this page has drawn the last save. */
+  const saveNow = async (): Promise<string | null> => {
+    const script = scriptRef.current
+    const drafts = draftsRef.current
+    const changedIds = changedParagraphs(script, drafts)
+    if (!script || changedIds.length === 0 || savingRef.current) return null
     const targetVideoId = videoId
     savingRef.current = true
     setSaving(true)
@@ -242,21 +256,29 @@ export function ScriptEditorView({ videoId }: { videoId: string }): React.JSX.El
         })
       }
       const next = await getApi().longform.saveScript(targetVideoId, edit)
-      if (!mountedRef.current || videoIdRef.current !== targetVideoId) return
+      if (!mountedRef.current || videoIdRef.current !== targetVideoId) return null
       seq.current++
       setScript(next)
-      setDrafts((current) => {
+      const unsent = (current: Record<string, Draft>): Record<string, Draft> => {
         const remaining: Record<string, Draft> = {}
         for (const [id, draft] of Object.entries(current)) {
           const sent = submitted.get(id)
           if (!sent || draft.text !== sent.text || draft.visuals !== sent.visuals) remaining[id] = draft
         }
         return remaining
-      })
+      }
+      // Known at once, not after the next render: a close that waits for this save asks right after it.
+      scriptRef.current = next
+      draftsRef.current = unsent(draftsRef.current)
+      dirtyRef.current = changedParagraphs(next, draftsRef.current).length > 0
+      setDrafts(unsent)
       setStale(false)
       void useVideosStore.getState().loadDetail(targetVideoId)
+      return null
     } catch (err) {
-      if (mountedRef.current && videoIdRef.current === targetVideoId) setSaveError(errorMessage(err, 'Could not save the script.'))
+      const problem = errorMessage(err, 'Could not save the script.')
+      if (mountedRef.current && videoIdRef.current === targetVideoId) setSaveError(problem)
+      return problem
     } finally {
       if (videoIdRef.current === targetVideoId) {
         savingRef.current = false
@@ -264,6 +286,28 @@ export function ScriptEditorView({ videoId }: { videoId: string }): React.JSX.El
       }
     }
   }
+
+  const save = (): Promise<string | null> => {
+    if (inFlight.current) return inFlight.current
+    const saving = saveNow().finally(() => { if (inFlight.current === saving) inFlight.current = null })
+    inFlight.current = saving
+    return saving
+  }
+  const saveRef = useRef(save)
+  saveRef.current = save
+
+  // Closing BridgeClip asks about a changed script, like the clip editor (BUG-209), and Save saves it here.
+  useEffect(() => registerUnsavedWork({
+    kind: 'script',
+    dirty: () => dirtyRef.current,
+    save: async () => {
+      await inFlight.current
+      const problem = dirtyRef.current ? await saveRef.current() : null
+      if (problem) throw new Error(problem)
+      if (dirtyRef.current) throw new Error('The script changed while it was being saved. Save it again.')
+    }
+  }), [])
+  useEffect(() => { reportUnsavedWork() }, [dirty])
 
   const recheck = async (): Promise<void> => {
     const targetVideoId = videoId

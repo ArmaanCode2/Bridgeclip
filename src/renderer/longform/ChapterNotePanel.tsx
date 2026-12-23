@@ -185,6 +185,8 @@ interface RunChapterDialogProps {
   label: string
   confirmLabel: string
   initialNote: string
+  /** Each change, so the text is still there after Cancel or a crash (BUG-209). */
+  onNote: (note: string) => void
   /** Saves the note when it changed, then starts the chapter. Resolves to null, or to the error to show. */
   onConfirm: (note: string) => Promise<string | null>
   /** Must be stable. */
@@ -192,7 +194,7 @@ interface RunChapterDialogProps {
 }
 
 /** Start or Redo from the Chapter view: the note goes with the run. */
-export function RunChapterDialog({ title, body, label, confirmLabel, initialNote, onConfirm, onClose }: RunChapterDialogProps): React.JSX.Element {
+export function RunChapterDialog({ title, body, label, confirmLabel, initialNote, onNote, onConfirm, onClose }: RunChapterDialogProps): React.JSX.Element {
   const panelRef = useRef<HTMLDivElement>(null)
   const fieldRef = useRef<HTMLTextAreaElement>(null)
   const titleId = useId()
@@ -230,7 +232,7 @@ export function RunChapterDialog({ title, body, label, confirmLabel, initialNote
             value={note}
             disabled={busy}
             placeholder={NOTE_PLACEHOLDER}
-            onChange={(event) => setNote(event.target.value)}
+            onChange={(event) => { setNote(event.target.value); onNote(event.target.value) }}
           />
         </Field>
         <p className="mt-1.5 font-mono text-2xs tabular text-ink-subtle">{characters(note.length)}</p>

@@ -3,7 +3,7 @@ import { getApi } from './ipc'
 import { errorMessage } from './utils'
 
 /** Work a close or quit must not drop silently (BUG-062). Main allows exactly these kinds. */
-export type UnsavedKind = 'editor' | 'settings'
+export type UnsavedKind = 'editor' | 'script' | 'settings'
 
 export interface UnsavedWork {
   kind: UnsavedKind
@@ -24,7 +24,7 @@ export function registerUnsavedWork(work: UnsavedWork): () => void {
 
 export function unsavedKinds(): UnsavedKind[] {
   const dirty = new Set([...works].filter((work) => work.dirty()).map((work) => work.kind))
-  return (['editor', 'settings'] as const).filter((kind) => dirty.has(kind))
+  return (['editor', 'script', 'settings'] as const).filter((kind) => dirty.has(kind))
 }
 
 /**

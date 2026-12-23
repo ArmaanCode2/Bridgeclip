@@ -16,6 +16,7 @@ import { skillOlderThan } from './ChapterNotePanel'
 import { Disclosure, VideoPlayer } from './final-shared'
 import { clockWithDate } from './format'
 import { PhaseChoices } from './PhaseRow'
+import { reviewDraftName, useKeptText } from './use-drafts-store'
 import { useLongformStore } from './use-longform-store'
 import { useVideosStore } from './use-videos-store'
 
@@ -82,7 +83,9 @@ export function ReviewPanel({ video, phase, view }: ReviewPanelProps): React.JSX
   const [pointing, setPointing] = useState<ReviewPointing | null>(null)
   const [composing, setComposing] = useState<{ time: number } | null>(null)
   const [chosen, setChosen] = useState<number[]>([])
-  const [text, setText] = useState('')
+  // Kept as it is typed (BUG-209); the spot it was about has to be pointed at again.
+  const [keptText, setText] = useKeptText(reviewDraftName(video.id, chapter))
+  const text = keptText ?? ''
   const [notes, setNotes] = useState<ReviewNotesView | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
@@ -203,12 +206,15 @@ export function ReviewPanel({ video, phase, view }: ReviewPanelProps): React.JSX
     }
   }
 
-  const dropComposer = (): void => {
+  const closeComposer = (): void => {
     setPointing(null)
     setComposing(null)
-    setText('')
     setChosen([])
     void api.reviewClearMark().catch(() => {})
+  }
+  const dropComposer = (): void => {
+    closeComposer()
+    setText('')
   }
 
   const saveNote = async (): Promise<void> => {
@@ -275,7 +281,7 @@ export function ReviewPanel({ video, phase, view }: ReviewPanelProps): React.JSX
               </Button>
             ))}
             <Button size="sm" variant="ghost" icon={<StickyNote className="h-3.5 w-3.5" />} disabled={player !== 'ready' || !canEdit}
-              tooltip="A note about this whole moment, without pointing" onClick={() => { dropComposer(); setComposing({ time: state?.time ?? 0 }) }}>
+              tooltip="A note about this whole moment, without pointing" onClick={() => { closeComposer(); setComposing({ time: state?.time ?? 0 }) }}>
               Note this moment
             </Button>
           </div>
@@ -287,6 +293,7 @@ export function ReviewPanel({ video, phase, view }: ReviewPanelProps): React.JSX
         </div>
         {mode && <p className="text-xs text-ink-muted">{mode === 'point' ? 'Click the thing you mean in the player.' : `Drag a ${mode} around the thing you mean in the player.`} Pause first so it stays still.</p>}
         {notice && <p role="status" className="text-xs text-ink-subtle">{notice}</p>}
+        {!composing && text.trim() && <p className="text-xs text-ink-muted">The note you were writing is kept. Point at something, or press Note this moment, to go on with it.</p>}
         {error && <Callout tone="danger" onDismiss={() => setError(null)}>{error}</Callout>}
 
         <Panel>

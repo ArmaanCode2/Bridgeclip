@@ -2,9 +2,9 @@
  * What the renderer reports as unsaved, for the prompt a blocked close or quit shows (BUG-062).
  * The renderer blocks the unload itself; this only chooses the words.
  */
-export type UnsavedKind = 'editor' | 'settings'
+export type UnsavedKind = 'editor' | 'script' | 'settings'
 
-const KINDS: readonly UnsavedKind[] = ['editor', 'settings']
+const KINDS: readonly UnsavedKind[] = ['editor', 'script', 'settings']
 let current: UnsavedKind[] = []
 
 export function setUnsavedWork(kinds: unknown): void {
@@ -21,6 +21,20 @@ export function clearUnsavedWork(): void { current = [] }
 export function unsavedCloseMessage(kinds: readonly UnsavedKind[]): { message: string; detail: string } {
   const editor = kinds.includes('editor')
   const settings = kinds.includes('settings')
+  if (kinds.includes('script')) {
+    if (!editor && !settings) {
+      return {
+        message: 'Save your script changes?',
+        detail: 'Your latest changes to the script of a Long-form video are not saved yet. If you discard them, the script stays as you last saved it.'
+      }
+    }
+    const work = [...(editor ? ['your latest clip edits'] : []), 'your script changes', ...(settings ? ['text you typed in Settings'] : [])]
+    const list = `${work.slice(0, -1).join(', ')} and ${work[work.length - 1]}`
+    return {
+      message: 'Save your changes?',
+      detail: `${list[0].toUpperCase()}${list.slice(1)} are not saved yet. If you discard them, BridgeClip keeps what was last saved.`
+    }
+  }
   if (editor && !settings) {
     return {
       message: 'Save your clip edits?',

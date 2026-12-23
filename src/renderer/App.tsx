@@ -135,7 +135,7 @@ export default function App(): React.JSX.Element {
     return clearUnsavedProblems
   }, [settingsOpen])
 
-  // Unsaved clip edits or typed Settings text block a close, quit or reload. Main then asks Save /
+  // Unsaved clip edits, script changes or typed Settings text block a close, quit or reload. Main then asks Save /
   // Discard / Cancel and, for Save, asks for all of it to be saved before the close goes on (BUG-062).
   useEffect(() => {
     reportUnsavedWork()
@@ -145,8 +145,8 @@ export default function App(): React.JSX.Element {
       void saveAllUnsavedWork().then((saved) => {
         setNoticeOverDialog(modalOpen())
         // Settings text that couldn't be saved may be on a page that isn't open: go where it is explained. With unsaved
-        // clip edits, or a dialog open, that isn't possible, and UnsavedSettingsNotice explains it here.
-        if (!saved && unsavedProblems().length > 0 && !unsavedKinds().includes('editor')) navigateRoot('settings')
+        // clip edits or script changes, or a dialog open, that isn't possible, and UnsavedSettingsNotice explains it here.
+        if (!saved && unsavedProblems().length > 0 && unsavedKinds().every((kind) => kind === 'settings')) navigateRoot('settings')
         return getApi().editor.closeReady(saved)
       }, () => getApi().editor.closeReady(false)).catch(() => {})
     })

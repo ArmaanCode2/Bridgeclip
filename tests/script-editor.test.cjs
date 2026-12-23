@@ -25,7 +25,8 @@ async function loadScriptEditor() {
   }
   const bundled = (await build({
     stdin: {
-      contents: `export { ScriptEditorView } from './src/renderer/longform/ScriptEditorView'`,
+      contents: `export { ScriptEditorView } from './src/renderer/longform/ScriptEditorView'
+        export { unsavedKinds, saveAllUnsavedWork } from './src/renderer/lib/unsaved-work'`,
       resolveDir: path.resolve(__dirname, '..'),
       loader: 'tsx'
     },
@@ -151,7 +152,7 @@ async function mountScriptEditor(api) {
     navigator: {}, console, setTimeout, clearTimeout, Promise, Object, Array, Map, Set, Math, Error
   }
   vm.runInNewContext(await getBundle(), context)
-  const { ScriptEditorView } = module.exports
+  const { ScriptEditorView, unsavedKinds, saveAllUnsavedWork } = module.exports
 
   let rendering = false
   function render() {
@@ -175,6 +176,8 @@ async function mountScriptEditor(api) {
   }
   render()
   return {
+    unsavedKinds: () => [...unsavedKinds()],
+    saveAllUnsavedWork,
     getTree: () => lastTree,
     findAll: (pred) => findAll(lastTree, pred),
     unmount: () => { mounted = false; cleanups.splice(0).forEach((fn) => fn()) },
@@ -233,4 +236,54 @@ test('ScriptEditorView preserves edits typed while saveScript is in flight and g
   saveGate2.resolve(makeScript('r3'))
   await new Promise((r) => setTimeout(r, 20))
   assert.deepEqual(view.postUnmountWrites, [])
+})
+
+test('closing BridgeClip asks about a changed script, and its Save waits for the script to be stored (BUG-209)', async () => {
+  const saved = []
+  let stored = makeScript('r1')
+  let refuse = null
+  let gate = null
+  const api = {
+    longform: {
+      script: async () => stored,
+      saveScript: async (_id, edit) => {
+        if (gate) await gate.promise
+        if (refuse) throw new Error(refuse)
+        assert.equal(edit.revision, stored.revision, 'saved on top of the last one')
+        saved.push(edit.paragraphs.map((p) => `${p.id}:${p.text}`).join(' '))
+        const text = (id, before) => edit.paragraphs.find((p) => p.id === id)?.text ?? before
+        const [one, two] = stored.chapters[0].paragraphs
+        stored = makeScript(`r${saved.length + 1}`, text('P1', one.text), text('P2', two.text))
+        return stored
+      },
+      detail: async () => ({ id: 'vid-1', title: 'Video', phases: [] }),
+      videos: async () => []
+    }
+  }
+  const view = await mountScriptEditor(api)
+  await new Promise((r) => setTimeout(r, 20))
+  const type = (id, text) => view.findAll((n) => n.props && n.props.paragraph && n.props.onText).find((c) => c.props.paragraph.id === id).props.onText(id, text)
+  assert.deepEqual(view.unsavedKinds(), [])
+  type('P1', 'Alpha edited')
+  assert.deepEqual(view.unsavedKinds(), ['script'])
+
+  // It can't be saved: the window stays open and the text is still there.
+  refuse = 'The script changed on disk.'
+  assert.equal(await view.saveAllUnsavedWork(), false)
+  assert.deepEqual(view.unsavedKinds(), ['script'])
+  refuse = null
+
+  // Closed while a save is running, with more typed since: both are stored before the close goes on.
+  gate = deferred()
+  view.findAll((n) => n.props && typeof n.props.onClick === 'function' && n.props.children === 'Save')[0].props.onClick()
+  type('P2', 'Beta edited')
+  const closing = view.saveAllUnsavedWork()
+  gate.resolve()
+  assert.equal(await closing, true)
+  assert.deepEqual(saved, ['P1:Alpha edited', 'P2:Beta edited'])
+  assert.deepEqual(view.unsavedKinds(), [])
+
+  type('P1', 'Left behind')
+  view.unmount()
+  assert.deepEqual(view.unsavedKinds(), [], 'a page that was left asks nothing')
 })

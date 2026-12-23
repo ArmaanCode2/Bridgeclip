@@ -21,6 +21,7 @@ import { answerFor, type AnsweredPreview, type ApplyQuestion } from './apply-pre
 import { Disclosure, useDialogKeys } from './final-shared'
 import { clockWithDate, tokenCount } from './format'
 import { MediaImage, Swatch } from './look-shared'
+import { styleDraftName, useKeptText } from './use-drafts-store'
 import { useStylesStore } from './use-styles-store'
 
 /**
@@ -44,7 +45,9 @@ export interface ChatDraft { text: string; key: number }
 export function StyleChatPanel({ name, onChanged, onRunning, draft }: { name: string; onChanged: () => void; onRunning: (running: boolean) => void; draft?: ChatDraft | null }): React.JSX.Element {
   const api = getApi().longform
   const [view, setView] = useState<StyleChatView | null>(null)
-  const [text, setText] = useState('')
+  // Kept as it is typed, per style (BUG-209).
+  const [keptText, setText] = useKeptText(styleDraftName(name))
+  const text = keptText ?? ''
   const [model, setModel] = useState('sonnet')
   const [effort, setEffort] = useState<LongformEffort>('medium')
   const [error, setError] = useState<string | null>(null)
@@ -66,7 +69,7 @@ export function StyleChatPanel({ name, onChanged, onRunning, draft }: { name: st
       box?.setSelectionRange(box.value.length, box.value.length)
     })
     return () => cancelAnimationFrame(frame)
-  }, [draft, inputId])
+  }, [draft, inputId, setText])
 
   const load = useCallback((): void => {
     api.styleChat(name).then((next) => {

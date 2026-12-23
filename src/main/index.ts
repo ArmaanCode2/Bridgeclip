@@ -174,7 +174,7 @@ function createWindow(): void {
     mainWindow = null
   })
 
-  // The renderer blocks unload while clip edits or typed Settings text are unsaved. Without this
+  // The renderer blocks unload while clip edits, script changes or typed Settings text are unsaved. Without this
   // handler Electron silently cancels the close (and a quit), so ask what to do.
   const window = mainWindow
   window.on('close', () => { if (closeIntent !== 'quit') closeIntent = 'close' })

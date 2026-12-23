@@ -199,7 +199,7 @@ export interface BridgeClipAPI {
     /** The assistant asked the window to show a page. */
     onNavigate: (cb: (target: { page: AssistantNavigationPage; runDir: string | null }) => void) => () => void
     /** Which kinds of work are unsaved, so a blocked close can name them. */
-    setUnsavedWork: (kinds: ('editor' | 'settings')[]) => Promise<void>
+    setUnsavedWork: (kinds: ('editor' | 'script' | 'settings')[]) => Promise<void>
   }
   editor: {
     open: (path: string) => Promise<EditorSession>

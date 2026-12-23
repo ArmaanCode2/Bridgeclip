@@ -7,11 +7,13 @@ const { loadMain } = require('../zernio/support/load-main.cjs')
 
 const load = () => loadMain("export * from './src/main/unsaved-work'", { electron: {} })
 
-test('only the editor and Settings can be reported as unsaved, in a fixed order', () => {
+test('only the clip editor, the script and Settings can be reported as unsaved, in a fixed order', () => {
   const work = load()
   assert.deepEqual(work.unsavedWork(), [])
   work.setUnsavedWork(['settings', 'editor'])
   assert.deepEqual(work.unsavedWork(), ['editor', 'settings'])
+  work.setUnsavedWork(['settings', 'script', 'editor'])
+  assert.deepEqual(work.unsavedWork(), ['editor', 'script', 'settings'])
   work.setUnsavedWork([])
   assert.deepEqual(work.unsavedWork(), [])
   for (const bad of [null, 'editor', {}, ['editor', 'editor', 'settings'], ['admin'], [1], ['editor', 'settings', 'settings']]) {
@@ -36,6 +38,12 @@ test('the close prompt names what is unsaved; the clip editor keeps its words', 
   assert.equal(both.message, 'Save your changes?')
   assert.match(both.detail, /clip edits/)
   assert.match(both.detail, /Settings/)
+  // The script of a Long-form video (BUG-209).
+  const script = unsavedCloseMessage(['script'])
+  assert.equal(script.message, 'Save your script changes?')
+  assert.match(script.detail, /the script stays as you last saved it/)
+  assert.match(unsavedCloseMessage(['script', 'settings']).detail, /^Your script changes and text you typed in Settings are not saved yet/)
+  assert.match(unsavedCloseMessage(['editor', 'script', 'settings']).detail, /^Your latest clip edits, your script changes and text you typed in Settings/)
   // Nothing reported yet (a report still on its way): neutral words, not the editor's.
   const unknown = unsavedCloseMessage([])
   assert.equal(unknown.message, 'Save your changes?')

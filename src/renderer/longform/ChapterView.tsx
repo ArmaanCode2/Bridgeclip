@@ -21,6 +21,7 @@ import { clockWithDate, phaseName } from './format'
 import { heldHint } from './old-steps'
 import { PHASE_STATUS } from './PhaseRow'
 import { stamp, useVideoData } from './look-shared'
+import { noteDraftName, useDraftsStore } from './use-drafts-store'
 import { useVideosStore } from './use-videos-store'
 
 const LIVE = ['running', 'queued', 'stopping']
@@ -79,14 +80,16 @@ export function ChapterView({ videoId, chapter }: { videoId: string; chapter: st
     }
   }
 
-  // The Note box's text. While it is untouched it follows the saved note (saved here, on the row, or by hand).
+  // The Note box's text, kept as it is typed (BUG-209). While it is untouched it follows the saved note
+  // (saved here, on the row, or by hand).
   const savedNote = phase?.note ?? ''
-  const [draft, setDraft] = useState(savedNote)
-  const [draftBase, setDraftBase] = useState(savedNote)
-  if (savedNote !== draftBase) {
-    setDraftBase(savedNote)
-    if (draft === draftBase) setDraft(savedNote)
-  }
+  const draftName = noteDraftName(videoId, chapter)
+  const keptNote = useDraftsStore((s) => s.drafts[draftName])
+  const draft = typeof keptNote === 'string' ? keptNote : savedNote
+  const setDraft = useCallback((text: string): void => useDraftsStore.getState().keep(draftName, text), [draftName])
+  // Once it says what is saved, it is no draft any more: left behind, it would bring old text back later.
+  const noteLoaded = phase !== undefined && phase !== null
+  useEffect(() => { if (noteLoaded && keptNote === savedNote) useDraftsStore.getState().keep(draftName, undefined) }, [noteLoaded, keptNote, savedNote, draftName])
 
   const name = view?.title || phaseName(chapter)
   const back = <BackLink label="Back to video" onClick={() => useVideosStore.getState().selectView(null)} />
@@ -172,6 +175,7 @@ export function ChapterView({ videoId, chapter }: { videoId: string; chapter: st
       label={running === 'start' ? 'Special instructions for this chapter' : 'What should change?'}
       confirmLabel={running === 'start' ? 'Start chapter' : 'Redo chapter'}
       initialNote={draft}
+      onNote={setDraft}
       onConfirm={runChapter}
       onClose={closeRun}
     />

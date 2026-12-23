@@ -1,9 +1,7 @@
-import { useEffect, useId, useMemo, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useState } from 'react'
 import { ChevronRight, ListChecks, Play, Settings } from 'lucide-react'
 import { COSTLY_EFFORTS, LONGFORM_TASK_INFO, type LongformTaskChoice, type LongformTaskId } from '../../shared/longform'
-import {
-  LANDSCAPE_LENGTHS, SHORT_LENGTHS, lengthLabel, shortsSkillProblemOf, type NewVideoRequest, type RunMode, type VideoFormat
-} from '../../shared/longform-videos'
+import { lengthLabel, shortsSkillProblemOf, type NewVideoRequest, type RunMode, type VideoFormat } from '../../shared/longform-videos'
 import { getApi } from '../lib/ipc'
 import { cn, errorMessage } from '../lib/utils'
 import { Page } from '../components/ui/Page'
@@ -17,6 +15,8 @@ import { Select, type SelectOption } from '../components/ui/Select'
 import { SettingRow } from '../components/ui/SettingRow'
 import { Switch } from '../components/ui/Switch'
 import { TaskChoiceEditor } from './TaskChoiceEditor'
+import { LENGTHS, isEmptyVideo, videoDraft, type NewVideoDraft } from './new-video-draft'
+import { NEW_VIDEO_DRAFT, useDraftsStore } from './use-drafts-store'
 import { useLongformStore } from './use-longform-store'
 import { useVideosStore } from './use-videos-store'
 import { useVoicesStore } from './use-voices-store'
@@ -25,11 +25,6 @@ import { useStylesStore } from './use-styles-store'
 const NEW_STYLE = '__new__'
 /** The style's own voice; saved voice names can't hold underscores. */
 const STYLE_VOICE = '__style__'
-/** Each frame's lengths, and the one chosen when the frame is picked. */
-const LENGTHS: Record<VideoFormat, { values: string[]; start: string }> = {
-  landscape: { values: LANDSCAPE_LENGTHS.map(String), start: '7' },
-  vertical: { values: SHORT_LENGTHS.map(String), start: '1' }
-}
 const FORMATS: { value: VideoFormat; label: string }[] = [
   { value: 'landscape', label: '16:9 video' },
   { value: 'vertical', label: 'Vertical short' }
@@ -66,37 +61,34 @@ export function NewVideoPage({ onOpenVideo, onOpenSettings }: { onOpenVideo: (vi
   const topicId = useId()
   const modelsId = useId()
 
-  const [topic, setTopic] = useState('')
-  const [format, setFormat] = useState<VideoFormat>('landscape')
-  // A short's captions: on unless turned off.
-  const [captions, setCaptions] = useState(true)
-  const [minutes, setMinutes] = useState(LENGTHS.landscape.start)
+  // The whole form is kept as it is filled in (BUG-209): a trip to Settings, or a crash, loses nothing.
+  const kept = useDraftsStore((s) => s.drafts[NEW_VIDEO_DRAFT])
+  const form = useMemo(() => videoDraft(kept), [kept])
+  const change = useCallback((patch: Partial<NewVideoDraft>): void => {
+    const { drafts, keep } = useDraftsStore.getState()
+    const next = { ...videoDraft(drafts[NEW_VIDEO_DRAFT]), ...patch }
+    keep(NEW_VIDEO_DRAFT, isEmptyVideo(next) ? undefined : next)
+  }, [])
+  const { topic, format, captions, minutes, audience, angle, notes, newStyleName, research, youtube, runMode, autonomous, style: styleChoice, models: edited } = form
+  // Said once, when the page opens with something in it.
+  const [restored, setRestored] = useState(() => !isEmptyVideo(form))
   const skill = useLongformStore((s) => s.skill)
   // The same rule main applies at Create and before each phase; shown only once the skill info has loaded.
   const shortsSkillProblem = format === 'vertical' && skill ? shortsSkillProblemOf(skill, captions) : null
-  const [audience, setAudience] = useState('')
-  const [angle, setAngle] = useState('')
-  const [notes, setNotes] = useState('')
   const [styles, setStyles] = useState<string[] | null>(null)
   const [stylesError, setStylesError] = useState<string | null>(null)
-  // A style picked on the Styles page is chosen once, then forgotten.
-  const [styleChoice, setStyleChoice] = useState<string | null>(() => useVideosStore.getState().newVideoStyle)
-  const [newStyleName, setNewStyleName] = useState('')
-  const [voiceChoice, setVoiceChoice] = useState(STYLE_VOICE)
   const voices = useVoicesStore((s) => s.voices)
   const styleSummaries = useStylesStore((s) => s.styles)
-  const [research, setResearch] = useState<NewVideoRequest['researchMode']>('auto')
-  const [youtube, setYoutube] = useState(false)
-  const [runMode, setRunMode] = useState<RunMode>('phases')
-  const [autonomous, setAutonomous] = useState(false)
   const [modelsOpen, setModelsOpen] = useState(false)
-  const [edited, setEdited] = useState<Partial<Record<LongformTaskId, LongformTaskChoice>>>({})
 
   const [touched, setTouched] = useState(false)
   const [creating, setCreating] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
+    // A style picked on the Styles page is chosen once, then forgotten there.
+    const picked = useVideosStore.getState().newVideoStyle
+    if (picked) change({ style: picked })
     useVideosStore.getState().setNewVideoStyle(null)
     void useLongformStore.getState().load()
     void useVoicesStore.getState().load()
@@ -106,7 +98,7 @@ export function NewVideoPage({ onOpenVideo, onOpenSettings }: { onOpenVideo: (vi
       .then((list) => { if (live) setStyles(list) })
       .catch((err) => { if (live) { setStyles([]); setStylesError(errorMessage(err, 'Could not read your styles.')) } })
     return () => { live = false }
-  }, [])
+  }, [change])
 
   // Models come from Settings; anything changed here belongs to this video only.
   const models = useMemo<Record<LongformTaskId, LongformTaskChoice> | null>(
@@ -117,7 +109,9 @@ export function NewVideoPage({ onOpenVideo, onOpenSettings }: { onOpenVideo: (vi
 
   /** The video still making a style: its characters and voice aren't there yet (BUG-221). */
   const madeBy = (name: string | null): string | null => styleSummaries?.find((style) => style.name === name)?.madeBy ?? null
-  const effectiveStyle = styleChoice ?? (styles === null ? null : styles.find((name) => madeBy(name) === null) ?? NEW_STYLE)
+  // A kept choice of a style deleted meanwhile counts as none.
+  const chosen = styleChoice !== null && (styles === null || styleChoice === NEW_STYLE || styles.includes(styleChoice)) ? styleChoice : null
+  const effectiveStyle = chosen ?? (styles === null ? null : styles.find((name) => madeBy(name) === null) ?? NEW_STYLE)
   const isNewStyle = effectiveStyle === NEW_STYLE
   const newFolder = styleFolderName(newStyleName)
   const styleOptions: SelectOption[] = [
@@ -134,7 +128,7 @@ export function NewVideoPage({ onOpenVideo, onOpenSettings }: { onOpenVideo: (vi
     { value: STYLE_VOICE, label: 'The style’s voice', detail: isNewStyle ? 'Designed from the new style' : undefined },
     ...usableVoices.map((voice) => ({ value: voice.name, label: voice.title, detail: voice.kind === 'designed' ? 'Designed' : 'Copied from a file' }))
   ]
-  const chosenVoice = usableVoices.some((voice) => voice.name === voiceChoice) ? voiceChoice : STYLE_VOICE
+  const chosenVoice = form.voice !== null && usableVoices.some((voice) => voice.name === form.voice) ? form.voice : STYLE_VOICE
   const voiceAdvice = chosenVoice === STYLE_VOICE
     ? styleSummaries?.find((style) => style.name === effectiveStyle)?.voice.advice ?? null
     : usableVoices.find((voice) => voice.name === chosenVoice)?.advice ?? null
@@ -171,6 +165,8 @@ export function NewVideoPage({ onOpenVideo, onOpenSettings }: { onOpenVideo: (vi
     setCreating(true)
     try {
       const detail = await getApi().longform.createVideo(request)
+      // Used: the next video starts empty.
+      useDraftsStore.getState().keep(NEW_VIDEO_DRAFT, undefined)
       const store = useVideosStore.getState()
       store.selectVideo(detail.id)
       store.applyDetail(detail)
@@ -188,6 +184,13 @@ export function NewVideoPage({ onOpenVideo, onOpenSettings }: { onOpenVideo: (vi
     <Page width="narrow">
       <PageHeader eyebrow="Long-form" title="New video" description="Start a 5–10 minute explainer, or a vertical short of up to 2 minutes, from a topic." />
 
+      {restored && !isEmptyVideo(form) && (
+        <Callout tone="info" className="mt-4" onDismiss={() => setRestored(false)}
+          action={<Button size="sm" disabled={creating} onClick={() => { useDraftsStore.getState().keep(NEW_VIDEO_DRAFT, undefined); setRestored(false); setTouched(false) }}>Start empty</Button>}>
+          This is what you filled in before. It is kept until you create the video.
+        </Callout>
+      )}
+
       <Panel className="mt-5 space-y-4">
         {loadError && !settings && (
           <Callout tone="danger" title="Could not load Long-form settings" action={<Button size="sm" onClick={() => void useLongformStore.getState().load()}>Try again</Button>}>
@@ -203,7 +206,7 @@ export function NewVideoPage({ onOpenVideo, onOpenSettings }: { onOpenVideo: (vi
             aria-invalid={topicError ? true : undefined}
             aria-required
             disabled={creating}
-            onChange={(event) => setTopic(event.target.value)}
+            onChange={(event) => change({ topic: event.target.value })}
             className={cn(topicError && 'border-danger/60')}
           />
           {topicError && <p role="alert" className="text-xs text-danger">{topicError}</p>}
@@ -215,10 +218,7 @@ export function NewVideoPage({ onOpenVideo, onOpenSettings }: { onOpenVideo: (vi
               label="Frame"
               value={format}
               options={FORMATS}
-              onChange={(value) => {
-                setFormat(value)
-                setMinutes(LENGTHS[value].start)
-              }}
+              onChange={(value) => change({ format: value, minutes: LENGTHS[value].start })}
             />
           </div>
         </Field>
@@ -227,7 +227,7 @@ export function NewVideoPage({ onOpenVideo, onOpenSettings }: { onOpenVideo: (vi
             bare
             title="Captions"
             description="Burned into the short at the final export, word by word, in the style’s caption look. You can change this on the video’s page until the Review phase starts."
-            control={<Switch label="Captions" checked={captions} disabled={creating} onChange={setCaptions} />}
+            control={<Switch label="Captions" checked={captions} disabled={creating} onChange={(value) => change({ captions: value })} />}
           />
         )}
         {shortsSkillProblem && (
@@ -243,7 +243,7 @@ export function NewVideoPage({ onOpenVideo, onOpenSettings }: { onOpenVideo: (vi
                 label={format === 'vertical' ? 'Length' : 'Length in minutes'}
                 value={minutes}
                 options={LENGTHS[format].values.map((value) => ({ value, label: format === 'vertical' ? lengthLabel(Number(value)) : value }))}
-                onChange={setMinutes}
+                onChange={(value) => change({ minutes: value })}
               />
             </div>
           </Field>
@@ -254,7 +254,7 @@ export function NewVideoPage({ onOpenVideo, onOpenSettings }: { onOpenVideo: (vi
               options={styleOptions}
               placeholder={styles === null ? 'Loading styles…' : 'Choose a style'}
               disabled={creating || styles === null}
-              onChange={setStyleChoice}
+              onChange={(value) => change({ style: value })}
             />
           </Field>
         </div>
@@ -268,7 +268,7 @@ export function NewVideoPage({ onOpenVideo, onOpenSettings }: { onOpenVideo: (vi
               maxLength={60}
               disabled={creating}
               aria-invalid={styleError ? true : undefined}
-              onChange={(event) => setNewStyleName(event.target.value)}
+              onChange={(event) => change({ newStyleName: event.target.value })}
               className={cn(styleError && 'border-danger/60')}
             />
             {styleError && <p role="alert" className="text-xs text-danger">{styleError}</p>}
@@ -281,22 +281,22 @@ export function NewVideoPage({ onOpenVideo, onOpenSettings }: { onOpenVideo: (vi
             value={chosenVoice}
             options={voiceOptions}
             disabled={creating}
-            onChange={setVoiceChoice}
+            onChange={(value) => change({ voice: value === STYLE_VOICE ? null : value })}
           />
           {voiceAdvice && <Callout tone="warning" className="mt-2">{voiceAdvice}</Callout>}
         </Field>
 
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Audience" hint="Optional">
-            <TextInput aria-label="Audience" value={audience} placeholder="Who is watching" disabled={creating} onChange={(event) => setAudience(event.target.value)} />
+            <TextInput aria-label="Audience" value={audience} placeholder="Who is watching" disabled={creating} onChange={(event) => change({ audience: event.target.value })} />
           </Field>
           <Field label="Angle" hint="Optional">
-            <TextInput aria-label="Angle" value={angle} placeholder="The take or the question" disabled={creating} onChange={(event) => setAngle(event.target.value)} />
+            <TextInput aria-label="Angle" value={angle} placeholder="The take or the question" disabled={creating} onChange={(event) => change({ angle: event.target.value })} />
           </Field>
         </div>
 
         <Field label="Notes" hint="Optional. Anything the researcher and writer should know.">
-          <TextArea aria-label="Notes" rows={2} value={notes} disabled={creating} onChange={(event) => setNotes(event.target.value)} />
+          <TextArea aria-label="Notes" rows={2} value={notes} disabled={creating} onChange={(event) => change({ notes: event.target.value })} />
         </Field>
 
         <Field label="Research" hint="With My own report or Both, attach the report on the video’s Research row after you create it. Research waits until you press Start.">
@@ -304,7 +304,7 @@ export function NewVideoPage({ onOpenVideo, onOpenSettings }: { onOpenVideo: (vi
             <Segmented<NewVideoRequest['researchMode']>
               label="Research"
               value={research}
-              onChange={setResearch}
+              onChange={(value) => change({ research: value })}
               options={[{ value: 'auto', label: 'Automatic' }, { value: 'imported', label: 'My own report' }, { value: 'both', label: 'Both' }]}
             />
           </div>
@@ -313,7 +313,7 @@ export function NewVideoPage({ onOpenVideo, onOpenSettings }: { onOpenVideo: (vi
         <SettingRow
           title="YouTube files"
           description="Title, description, tags and a thumbnail brief, made at the end."
-          control={<Switch label="YouTube files" checked={youtube} disabled={creating} onChange={setYoutube} />}
+          control={<Switch label="YouTube files" checked={youtube} disabled={creating} onChange={(value) => change({ youtube: value })} />}
         />
 
         <div className="space-y-2">
@@ -330,7 +330,7 @@ export function NewVideoPage({ onOpenVideo, onOpenSettings }: { onOpenVideo: (vi
                   tabIndex={selected ? 0 : -1}
                   disabled={creating}
                   onKeyDown={onRadioKeyDown}
-                  onClick={() => setRunMode(mode.id)}
+                  onClick={() => change({ runMode: mode.id })}
                   className={cn('glass-tile glass-tile-hover rounded-2xl p-3 text-left', selected && 'glass-selected')}
                 >
                   <span className="flex items-center gap-2 text-sm font-medium text-ink">
@@ -346,7 +346,7 @@ export function NewVideoPage({ onOpenVideo, onOpenSettings }: { onOpenVideo: (vi
             <SettingRow
               title="Don't stop for approvals"
               description="Each phase is approved for you and the next one starts. You can still stop at any time."
-              control={<Switch label="Don't stop for approvals" checked={autonomous} disabled={creating} onChange={setAutonomous} />}
+              control={<Switch label="Don't stop for approvals" checked={autonomous} disabled={creating} onChange={(value) => change({ autonomous: value })} />}
             />
           )}
         </div>
@@ -379,7 +379,7 @@ export function NewVideoPage({ onOpenVideo, onOpenSettings }: { onOpenVideo: (vi
                   claude={claude}
                   agy={agy}
                   factcheckClash={info.id === 'factcheck' && models.script.provider === models.factcheck.provider && models.script.model === models.factcheck.model}
-                  onSave={async (next) => { setEdited((current) => ({ ...current, [info.id]: next })); return null }}
+                  onSave={async (next) => { change({ models: { ...videoDraft(useDraftsStore.getState().drafts[NEW_VIDEO_DRAFT]).models, [info.id]: next } }); return null }}
                 />
               ))}
             </div>
