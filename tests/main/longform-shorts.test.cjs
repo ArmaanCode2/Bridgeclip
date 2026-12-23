@@ -181,6 +181,7 @@ test('YouTube files: a 16:9 video still needs chapters and a thumbnail; a short 
   assert.ok(!phases({}).some((problem) => /earlier version|was changed/.test(problem)))
   assert.match(phases({ outOfDate: true })[0], /from an earlier version of the video.*Redo Ending/)
   assert.match(phases({ outOfDate: true }, { outOfDate: true })[0], /Run Review again, then redo Ending/)
+  assert.match(phases({ status: 'interrupted', outOfDate: true })[0], /from an earlier version/, 'a redo that was stopped left the old files')
 
   const short = await app.createVideo(request({ format: 'vertical', targetMinutes: 1, youtube: true, topic: 'Octopus arms, short' }))
   upload(short, shared)

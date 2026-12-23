@@ -178,8 +178,8 @@ export function youtubeView(id: unknown): YouTubeView {
   const ready = !!(titleFile || description)
   const anyFile = !!(titleFile || description || chapters || tags || pinned || checklist || captionsText || thumbnails.length || cover)
 
-  // Something they were made from changed since (BUG-212).
-  if (enabled && anyFile && project.phases.ending?.status === 'done' && project.phases.ending.outOfDate) {
+  // Something they were made from changed since (BUG-212). Also while a redo of Ending is stopped: they are still the old ones.
+  if (enabled && anyFile && project.phases.ending?.outOfDate) {
     problems.unshift(project.phases.review?.outOfDate
       ? 'Something in the video was changed after these files were made. Run Review again, then redo Ending, so the chapter times, captions and description match.'
       : 'These files are from an earlier version of the video. Chapter times, captions and the description may not match. Redo Ending to make them again.')

@@ -27,6 +27,8 @@ export function FinishedVideo({ video }: { video: VideoDetail }): React.JSX.Elem
   // The files were made for an earlier cut (BUG-212). After Review has run again, Ending is what is left to do.
   const ending = video.phases.find((phase) => phase.kind === 'ending') ?? null
   const oldFiles = video.youtube && ending?.status === 'done' && ending.outOfDate && !review?.outOfDate ? ending : null
+  // With YouTube files switched on after the video was finished, there are none yet.
+  const { data: files } = useVideoData(video.id, (id) => getApi().longform.youtube(id), 'Could not read the YouTube files.', { signature: phaseSignature(ending) })
   const redoEnding = async (): Promise<void> => {
     if (!oldFiles) return
     setRedoing(true)
@@ -60,7 +62,8 @@ export function FinishedVideo({ video }: { video: VideoDetail }): React.JSX.Elem
             {review?.outOfDate && <p className="mt-2 text-xs text-warning">Something it was made from was redone since. Run Review again to include the change.</p>}
             {oldFiles && (
               <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2">
-                <p className="min-w-0 flex-1 text-xs text-warning">The YouTube files are from an earlier version of the video. Chapter times, captions and the description may not match.</p>
+                <p className="min-w-0 flex-1 text-xs text-warning">{files && !files.ready ? 'This video has no YouTube files yet. Redo Ending to make them.'
+                  : 'The YouTube files are from an earlier version of the video. Chapter times, captions and the description may not match.'}</p>
                 <Button size="sm" icon={<RotateCcw className="h-3.5 w-3.5" />} loading={redoing} disabled={redoing} onClick={() => setAsked(true)}>Redo Ending</Button>
               </div>
             )}
