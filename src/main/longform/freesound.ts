@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, realpathSync, statSync } from 'fs'
-import { join, relative } from 'path'
+import { dirname, join, relative } from 'path'
 import { writeFileDurable } from '../durable-file'
 import { isWithinDirectory } from '../security'
 import { readJson } from './json-file'
@@ -141,6 +141,25 @@ function describeFailure(error: unknown, signal?: AbortSignal): FreesoundError {
     return new FreesoundError('Freesound took more than 20 seconds to answer. Try again in a moment.')
   }
   return new FreesoundError('Could not reach Freesound. Check the internet connection and try again.')
+}
+
+/** Saving goes wrong on this PC, not on the internet, so it says so (BUG-321). */
+function saveFailure(what: string, error: unknown): FreesoundError {
+  const code = (error as NodeJS.ErrnoException | null)?.code ?? 'unknown error'
+  if (code === 'ENOSPC' || code === 'EDQUOT') return new FreesoundError(`The disk is full, so ${what} could not be saved. Free some space, then try again.`)
+  if (code === 'EPERM' || code === 'EACCES' || code === 'EBUSY') {
+    return new FreesoundError(`${what[0].toUpperCase()}${what.slice(1)} could not be saved: another program has the file open, or its folder can’t be written to (${code}). Close that program, then try again.`)
+  }
+  return new FreesoundError(`${what[0].toUpperCase()}${what.slice(1)} could not be saved on this PC (${code}). Check the storage folder, then try again.`)
+}
+
+function saveSound(target: string, bytes: Buffer): void {
+  try {
+    mkdirSync(dirname(target), { recursive: true })
+    writeFileDurable(target, bytes)
+  } catch (error) {
+    throw saveFailure('the sound', error)
+  }
 }
 
 function statusFailure(status: number): FreesoundError {
@@ -311,7 +330,11 @@ export function addToIndex(indexPath: string, entry: IndexEntry): boolean {
     index = parsed as IndexEntry[]
   }
   if (index.some((existing) => existing && (existing.file === entry.file || (entry.id !== undefined && existing.id === entry.id)))) return false
-  writeFileDurable(indexPath, JSON.stringify([...index, entry], null, 1))
+  try {
+    writeFileDurable(indexPath, JSON.stringify([...index, entry], null, 1))
+  } catch (error) {
+    throw saveFailure('the library’s index.json', error)
+  }
   return true
 }
 
@@ -320,6 +343,7 @@ export async function cachePreview(id: number, folder: string, signal?: AbortSig
   const key = requireKey()
   const target = join(folder, `fs-${id}.mp3`)
   if (existsSync(target) && statSync(target).size > 0) return target
+  let bytes: Buffer
   try {
     const raw = (await apiGet(`sounds/${id}/`, { fields: FIELDS }, key, signal)) as RawSound
     const sound = summarise(raw)
@@ -328,14 +352,13 @@ export async function cachePreview(id: number, folder: string, signal?: AbortSig
     const previews = (raw.previews ?? {}) as Record<string, unknown>
     const link = previews['preview-hq-mp3'] ?? previews['preview-lq-mp3']
     if (typeof link !== 'string' || !URL.canParse(link)) throw new FreesoundError(`Sound ${id} has no MP3 preview.`, undefined, true)
-    const bytes = await fetchPreview(new URL(link), signal)
+    bytes = await fetchPreview(new URL(link), signal)
     if (!looksLikeMp3(bytes)) throw new FreesoundError('Freesound sent something that is not an MP3. Try another sound.', undefined, true)
-    mkdirSync(folder, { recursive: true })
-    writeFileDurable(target, bytes)
-    return target
   } catch (error) {
     throw describeFailure(error, signal)
   }
+  saveSound(target, bytes)
+  return target
 }
 
 export async function downloadSound(request: SoundDownload, signal?: AbortSignal): Promise<SoundSaved> {
@@ -367,13 +390,14 @@ export async function downloadSound(request: SoundDownload, signal?: AbortSignal
   const target = join(folder, name)
   const alreadyHadFile = existsSync(target) && statSync(target).size > 0
   if (!alreadyHadFile) {
+    let bytes: Buffer
     try {
-      const bytes = await fetchPreview(link, signal)
+      bytes = await fetchPreview(link, signal)
       if (!looksLikeMp3(bytes)) throw new FreesoundError('Freesound sent something that is not an MP3. Try another sound.', undefined, true)
-      writeFileDurable(target, bytes)
     } catch (error) {
       throw describeFailure(error, signal)
     }
+    saveSound(target, bytes)
   }
   const indexPath = join(folder, 'index.json')
   const entry = libraryEntry(request.kind, sound, request.query ?? '')

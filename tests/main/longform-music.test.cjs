@@ -749,7 +749,7 @@ test('the starter set takes two of each mood, skips an unusable file, and keeps 
   }
 })
 
-function workspaceWithoutVideo() {
+function workspaceWithoutVideo(mocks = {}) {
   const { dir, cleanup } = tempDir('bridgeclip-music-')
   const storage = path.join(dir, 'storage')
   fs.mkdirSync(storage)
@@ -760,7 +760,7 @@ function workspaceWithoutVideo() {
   const app = loadMain(`
     export * as library from './src/main/longform/sound-library'
     export { setFreesoundKey } from './src/main/longform/settings'
-  `, { electron })
+  `, { electron, ...mocks })
   app.setFreesoundKey(KEY)
   return { app, storage, cleanup: () => { if (before === undefined) delete process.env.ARMAAN_LONGFORM_ROOT; else process.env.ARMAAN_LONGFORM_ROOT = before; cleanup() } }
 }
@@ -802,6 +802,43 @@ test('the YouTube page says when the description names the old music or not the 
     credits(path.join(video, 'audio'), [{ ...now, title: 'Drift', source: 'Pixabay' }])
     assert.deepEqual(problems('Music: Drift (Pixabay)'), [])
   } finally {
+    cleanup()
+  }
+})
+
+test('a sound that can’t be saved is a problem of this PC, not of the internet (BUG-321)', async () => {
+  let code = null
+  const failing = { ...fs, openSync: (file, flags, ...rest) => {
+    if (code && flags === 'wx' && /fs-7\.mp3/.test(String(file))) throw Object.assign(new Error(`${code}: open`), { code })
+    return fs.openSync(file, flags, ...rest)
+  } }
+  const { app, storage, cleanup } = workspaceWithoutVideo({ fs: failing })
+  let online = true
+  const site = freesound((url) => {
+    if (!online) throw new TypeError('fetch failed')
+    return url.hostname === 'cdn.freesound.org' ? reply(MP3) : reply(sound(7))
+  })
+  try {
+    for (const [reason, said] of [['ENOSPC', /^The disk is full, so the sound could not be saved/], ['EBUSY', /^The sound could not be saved: another program has the file open.*EBUSY/], ['EIO', /could not be saved on this PC \(EIO\)/]]) {
+      code = reason
+      for (const save of [() => app.library.addFreesound(7, 'music', 'calm'), () => app.library.listenFreesound(7)]) {
+        await assert.rejects(save(), (error) => said.test(error.message) && !/internet|reach Freesound/.test(error.message), reason)
+      }
+    }
+    assert.equal(fs.existsSync(path.join(storage, 'library', 'music', 'index.json')), false, 'nothing is listed that isn’t there')
+    code = null
+    online = false
+    await assert.rejects(app.library.addFreesound(7, 'music', 'calm'), /Could not reach Freesound/)
+    online = true
+    await app.library.addFreesound(7, 'music', 'calm')
+
+    // One range for the tempo, in the box and in the file.
+    for (const bpm of [20, 300]) assert.equal((await app.library.updateMusic('fs-7.mp3', { bpm })).music[0].bpm, bpm)
+    for (const bpm of [19, 301, 350]) await assert.rejects(app.library.updateMusic('fs-7.mp3', { bpm }), /between 20 and 300/)
+    const box = fs.readFileSync(path.join(ROOT, 'src/renderer/longform/SoundLibraryTab.tsx'), 'utf8')
+    assert.match(box, />= BPM_MIN && Number\(value\) <= BPM_MAX/)
+  } finally {
+    site.restore()
     cleanup()
   }
 })

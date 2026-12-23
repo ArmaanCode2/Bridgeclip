@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { FolderOpen, Music2, Plus, Search, Settings, Trash2 } from 'lucide-react'
+import { BPM_MAX, BPM_MIN } from '../../shared/longform-look'
 import type { FreesoundResult, LibrarySound, MusicEdit, MusicTrack, SoundLibraryView } from '../../shared/longform-look'
 import { getApi } from '../lib/ipc'
 import { cn, errorMessage } from '../lib/utils'
@@ -418,7 +419,7 @@ function MusicRow({ track, playing, onToggle, onLibrary, onRemove }: {
           mono
           inputMode="decimal"
           placeholder="Unknown"
-          validate={(value) => (value === '' || (Number.isFinite(Number(value)) && Number(value) > 0 && Number(value) <= 400) ? null : 'BPM is a number from 1 to 400.')}
+          validate={(value) => (value === '' || (Number.isFinite(Number(value)) && Number(value) >= BPM_MIN && Number(value) <= BPM_MAX) ? null : `BPM is a number from ${BPM_MIN} to ${BPM_MAX}.`)}
           onCommit={(value) => save({ bpm: value === '' ? null : Number(value) })}
         />
       </div>

@@ -205,6 +205,10 @@ export interface FreesoundResult {
   inLibrary: boolean
 }
 
+/** The tempos a track can have, in beats per minute: the box and the saved value keep to the same range (BUG-321). */
+export const BPM_MIN = 20
+export const BPM_MAX = 300
+
 export interface MusicEdit {
   title?: string
   author?: string

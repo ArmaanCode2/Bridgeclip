@@ -8,6 +8,7 @@ import { flushFile } from '../durable-file'
 import { errorSummary, logger } from '../logger'
 import { authorizeAudio, isAudioPath } from '../security'
 import { resolveBinary } from '../tools'
+import { BPM_MAX, BPM_MIN } from '../../shared/longform-look'
 import type { FreesoundMusicPage, FreesoundResult, LibrarySound, MusicEdit, MusicMood, MusicTrack, SoundLibraryView, StarterMusic } from '../../shared/longform-look'
 import { cachePreview, downloadSound, FreesoundError, safeKindFolder, searchSounds, withIndexLock, type SoundSummary } from './freesound'
 import { readJson, writeJsonAtomic } from './json-file'
@@ -201,7 +202,7 @@ function parseMusic(raw: unknown): MusicEntry | null {
       source: cleanText(entry.source, 500),
       license: cleanText(entry.license, MAX_TEXT) || 'unknown',
       mood: textList(entry.mood, MAX_MOOD_TAGS, MAX_MOOD_LENGTH),
-      bpm: bpm !== null && bpm >= 20 && bpm <= 300 ? bpm : null,
+      bpm: bpm !== null && bpm >= BPM_MIN && bpm <= BPM_MAX ? bpm : null,
       duration: duration !== null && duration >= 0 ? duration : null
     }
   }
@@ -672,8 +673,8 @@ function checkedMusicEdit(raw: unknown): MusicEdit {
     result.mood = mood
   }
   if (edit.bpm !== undefined) {
-    if (edit.bpm !== null && (typeof edit.bpm !== 'number' || !Number.isFinite(edit.bpm) || edit.bpm < 20 || edit.bpm > 300)) {
-      throw new Error('The tempo must be between 20 and 300 beats per minute, or empty.')
+    if (edit.bpm !== null && (typeof edit.bpm !== 'number' || !Number.isFinite(edit.bpm) || edit.bpm < BPM_MIN || edit.bpm > BPM_MAX)) {
+      throw new Error(`The tempo must be between ${BPM_MIN} and ${BPM_MAX} beats per minute, or empty.`)
     }
     result.bpm = edit.bpm
   }
