@@ -246,7 +246,7 @@ function ActiveJobsCard({ expanded, onOpen }: { expanded: boolean; onOpen: () =>
       <ProgressBar value={percent} className={cn('h-1', expanded ? 'mt-2' : 'mt-1.5')} />
       {expanded && (
         <p className="mt-1.5 flex items-center gap-1 text-2xs text-ink-subtle">
-          <span className="truncate">{single ? sourceLabel(single.request.videoUrl) : 'View all jobs'}</span>
+          <span className="truncate">{single?.request ? sourceLabel(single.request.videoUrl) : 'View all jobs'}</span>
           <ChevronRight className="ml-auto h-3 w-3 shrink-0 opacity-0 transition-opacity group-hover:opacity-100" />
         </p>
       )}

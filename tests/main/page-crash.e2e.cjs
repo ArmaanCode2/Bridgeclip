@@ -15,13 +15,11 @@ test('a page that fails leaves the sidebar and a Reload; a crashed window loads 
   const sidebar = page.getByRole('navigation', { name: 'Main' })
   await sidebar.getByRole('button', { name: /^Settings/ }).waitFor()
 
-  // A job the page can't draw: it has no request. A waiting one, as the page lists finished jobs from their folders. A
-  // sound job comes first, because the sidebar names a job itself while it is the only one.
-  const sendJob = (job) => app.evaluate(({ BrowserWindow }, sent) => BrowserWindow.getAllWindows()[0].webContents.send('jobs:update',
-    { revision: 1, status: 'queued', queuedAt: '2026-12-23T10:00:00.000Z', startedAt: null, finishedAt: null, step: 'Waiting', percent: 0, ...sent }), job)
-  await sendJob({ id: 'sound', request: { videoUrl: '/videos/talk.mp4' } })
-  await page.getByText('talk.mp4').first().waitFor()
-  await sendJob({ id: 'broken' })
+  // A job the page can't draw: it has no request. A waiting one, as the page lists finished jobs from their folders. The
+  // sidebar draws it too, as the only job, and must stay.
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send('jobs:update',
+    { id: 'broken', revision: 1, status: 'queued', queuedAt: '2026-12-23T10:00:00.000Z', startedAt: null, finishedAt: null, step: 'Waiting', percent: 0 }))
+  await page.getByRole('button', { name: /Open jobs/ }).waitFor()
   const problem = page.getByText('This page ran into a problem')
   await sidebar.getByRole('button', { name: /^Jobs/ }).click()
   await problem.waitFor()
