@@ -71,7 +71,8 @@ test('review editor refines candidates, restores discards, edits captions and ba
   await clickCut(1, .5)
   await page.getByRole('combobox', { name: 'Timeline zoom', exact: true }).click()
   await page.getByRole('option', { name: 'Full source', exact: true }).click()
-  await clickCut(1, .75)
+  // This narrow, only its middle is the cut itself: the trim handles take 11 px on each side.
+  await clickCut(1, .4)
   await page.getByRole('combobox', { name: 'Timeline zoom', exact: true }).click()
   await page.getByRole('option', { name: 'Clip', exact: true }).click()
   await page.getByRole('button', { name: 'Seek within cut 1', exact: true }).press('Enter')
