@@ -28,7 +28,8 @@ from clip_engine.config import CaptionStyle, LayoutStyle, get_settings, is_longf
 from clip_engine.services.video_speed import validate_video_speed
 from clip_engine.services.ai_client import active_model, provider_of, uses_openrouter
 from clip_engine.error_policy import NoClipCandidatesError, NoRequestedMomentsError, safe_failure_code, safe_processing_error
-from clip_engine.services.source_context import SourceContextService, context_for_prompt, transcription_terms
+from clip_engine.services.plan_parts import PLAN_PARTS_NAME, PlanParts
+from clip_engine.services.source_context import SourceContextService, context_for_prompt, saved_context, transcription_terms
 from clip_engine.services.editorial_evidence import discovery_feedback, overlaps
 from clip_engine.services.model_judge import judge_for, judge_model
 from clip_engine.services.coherence_review import CoherenceReviewer, CoherenceRejected, gemini_review_line, gemini_review_summary, no_approved_clips_message, turned_down_unreachable
@@ -372,7 +373,13 @@ class AIClippingPipeline:
                 current_stage = "source_context"
                 self._update_progress(job_id, JobStatus.CONTEXTUALIZING, 12, "Researching the source and building context...")
                 stage_start = time.perf_counter()
-                source_context = await self.source_context_service.build(download_result.metadata)
+                earlier_context = self._earlier_file(request, "source_context")
+                if earlier_context:
+                    source_context = await asyncio.to_thread(
+                        saved_context, earlier_context, download_result.metadata,
+                        self.source_context_service.wants_research(download_result.metadata))
+                if source_context is None:
+                    source_context = await self.source_context_service.build(download_result.metadata)
                 stage_timings["source_context"] = time.perf_counter() - stage_start
                 if self.local_mode:
                     self._save_local_json(job_id, "source_context", source_context)
@@ -531,7 +538,11 @@ class AIClippingPipeline:
             # Reactions heard in the sound (docs/CLIP_PICKING_PLAN.md Phase 3): on this computer, before picking.
             self._sound_report = (await self._listen(job_id, request, download_result.video_path, video_duration, jev_enabled)
                                   if getattr(self.settings, 'listen_for_reactions', True) else None)
+            # Each finished part's picks, so a job that stops here goes on where it was (BUG-210).
+            saved_parts = PlanParts(lambda data: self._save_local_json(job_id, PLAN_PARTS_NAME, data, compact=True),
+                                    self._earlier_file(request, PLAN_PARTS_NAME)) if self.local_mode else None
             planning_args = dict(
+                saved_parts=saved_parts,
                 transcript_result=transcription_result,
                 video_metadata=download_result.metadata,
                 source_context=context_brief,
@@ -814,6 +825,9 @@ class AIClippingPipeline:
             if not accepted:
                 edit_audit['outcome'] = 'no_approved_clips'
                 save_edit_audit()
+                if saved_parts is not None and not unreachable:
+                    # The review turned every pick down: Continue should look for others.
+                    saved_parts.clear()
                 raise CoherenceRejected(no_approved_clips_message([entry['report'] for entry in edit_audit['candidates']]))
 
             plan_data = {
@@ -1001,6 +1015,8 @@ class AIClippingPipeline:
             edit_audit['outcome'] = 'completed' if successes else 'no_approved_clips'
             save_edit_audit()
             if not successes:
+                if saved_parts is not None and all(isinstance(error, CoherenceRejected) for _, error in failures):
+                    saved_parts.clear()
                 raise failures[0][1]
             rendered_clips = [(path, segment) for _, path, segment in successes]
             if jev_enabled:
@@ -1759,6 +1775,13 @@ class AIClippingPipeline:
             else:
                 costs.estimated_cost_usd += usage['cost']
             costs.attempts += 1
+
+    @staticmethod
+    def _earlier_file(request: ClippingJobRequest, name: str) -> Optional[str]:
+        """A file the run this one continues left beside its transcript, or None for a new run."""
+        if not request.resume_transcript_path:
+            return None
+        return os.path.join(os.path.dirname(request.resume_transcript_path), f"{name}.json")
 
     def _get_local_output_dir(self, job_id: str) -> str:
         """Get the local output directory for a job, creating it if needed."""

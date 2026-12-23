@@ -122,6 +122,7 @@ OPENROUTER_ERRORS = {
     "no_endpoint": "OpenRouter cannot run the chosen model",
     "rate_limit": "OpenRouter is rate limiting requests",
     "unavailable": "OpenRouter or the model is unavailable",
+    "timeout": "OpenRouter took too long to answer",
     "bad_request": "OpenRouter rejected the request",
     "invalid_response": "OpenRouter returned an unusable response",
 }

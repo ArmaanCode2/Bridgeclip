@@ -2,7 +2,9 @@
 import asyncio
 import json
 import math
+import os
 import re
+import stat
 import time
 from datetime import datetime, timezone
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -141,9 +143,45 @@ def transcription_terms(user_terms, record):
     return terms or None
 
 
+def saved_context(path, metadata, research_wanted):
+    """The background an earlier run of this video prepared, for the run that continues it (BUG-210).
+
+    A new brief would be worded differently: every finished part of the plan would then be asked
+    and paid for again, as would the web search. None when it's missing, damaged, about other
+    metadata, or was made with web research set differently.
+    """
+    try:
+        info = os.lstat(path)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 1024 * 1024:
+            return None
+        with open(path, encoding='utf-8') as handle:
+            saved = json.load(handle)
+        source = metadata_for_context(metadata)
+        if not isinstance(saved, dict) or saved.get('version') != 1 or saved.get('source') != source:
+            return None
+        researched = saved.get('research_status') in ('completed', 'unavailable')
+        if researched != research_wanted or saved.get('research_status') not in ('completed', 'unavailable', 'disabled', 'not_applicable'):
+            return None
+        citations = [{'url': url, 'title': text(item.get('title'), 300) or url[:300]} for item in (saved.get('citations') or [])[:4]
+                     if isinstance(item, dict) and (url := public_url(item.get('url')))]
+        brief = validate_brief(saved['brief'], source, citations) if saved.get('brief') is not None else None
+        return {'version': 1, 'status': 'ready' if brief else 'metadata_only', 'source': source, 'brief': brief, 'citations': citations,
+                'research_status': saved['research_status'], 'created_at': text(saved.get('created_at'), 80),
+                # Nothing was asked or paid for this time.
+                'requests': [], 'cost_usd': 0.0, 'cost_incomplete': False, 'reason': 'reused_from_the_earlier_run'}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return None
+
+
 class SourceContextService:
     def __init__(self, settings):
         self.settings = settings
+
+    def wants_research(self, metadata):
+        """Whether build() would search the web for this video."""
+        source = metadata_for_context(metadata)
+        public_source = source['source_type'] in ('youtube', 'twitch') and source['title'] not in ('', 'Unknown')
+        return bool(self.settings.openrouter_api_key and public_source and getattr(self.settings, 'source_context_web_research', False))
 
     async def build(self, metadata):
         source = metadata_for_context(metadata)

@@ -25,6 +25,7 @@ from clip_engine.config import DURATION_RANGES, get_settings, is_longform, resol
 from clip_engine.services import clip_judge, final_check, length_repair
 from clip_engine.services.chat_signals import reactions_between
 from clip_engine.services.picture_strips import MAX_STRIPS_PER_REQUEST, clock as strip_clock
+from clip_engine.services.plan_parts import PlanParts, fingerprint
 from clip_engine.services.sound_reactions import reactions_in as sound_reactions_in
 from clip_engine.services.editorial_evidence import parse_moment, overlaps
 from clip_engine.services.sponsor_policy import SPONSOR_DISCOVERY_RULE
@@ -399,6 +400,8 @@ class ClipPlanResponse:
     skipped_weak: int = 0
     # Candidates the clip judge scored; 0 when it was off or failed.
     candidates_judged: int = 0
+    # The picks of one request as the model gave them, lengths repaired: what plan_parts.py keeps.
+    raw_picks: Optional[list] = field(default=None, repr=False)
 
 
 @dataclass
@@ -594,6 +597,7 @@ class IntelligencePlannerService:
         chat_reactions: Optional[list[dict]] = None,
         picture_strips: Optional[Any] = None,
         sound_reactions: Optional[list[dict]] = None,
+        saved_parts: Optional[PlanParts] = None,
     ) -> ClipPlanResponse:
         """
         Plan viral clips from video content.
@@ -634,6 +638,8 @@ class IntelligencePlannerService:
             sound_reactions: Reactions heard in the stream's sound (sound_reactions.picker_sound_reactions);
                 each request is shown those inside its part, and close-ups of the job's strongest
                 reactions (sound and chat) go with the picture strips.
+            saved_parts: Where the picks of each finished part are kept, and taken from when the
+                run continues an earlier one (plan_parts.PlanParts).
 
         Returns:
             ClipPlanResponse with identified clips
@@ -668,6 +674,11 @@ class IntelligencePlannerService:
         self._strips = (picture_strips if picture_strips is not None and chat_moment is None and not frames
                         and discovery_feedback is None
                         and getattr(transcript_result, 'segments', None) and self.sees_images() else None)
+        # A model that refuses pictures loses its strips on the way, but was asked the same.
+        began_with_strips = self._strips is not None
+        self._unpriced_request = False
+        if discovery_feedback is not None or chat_moment is not None:
+            saved_parts = None
         # Follow-up requests (length repair) report progress through this too.
         self._progress = progress
         if (discovery_feedback is None and chat_moment is None) or not hasattr(self, 'audit'):
@@ -980,13 +991,42 @@ class IntelligencePlannerService:
         # Picks that break the length bounds get one follow-up request. Jev treats length as a
         # preference, longform plans with skips, and a second discovery pass is already narrow.
         repairing = bool(transcript) and not jev_enabled and not longform and discovery_feedback is None and chat_moment is None
-        if len(windows) == 1:
+
+        def part_key(part: int) -> Optional[str]:
+            if saved_parts is None:
+                return None
+            return fingerprint(messages_for(part)[0], {
+                "provider": provider_of(self.settings), "model": self._requested_model(model_name), "fallbacks": fallback_models,
+                "mode": self.settings.clipping_mode, "effort": self.settings.planner_reasoning_effort, "pictures": began_with_strips,
+                "repair": repairing, "jev": jev_enabled, "bounds": [min_duration_seconds, max_duration_seconds],
+                "range": [start_time_seconds, end_time_seconds]})
+
+        def picks_kept(key: Optional[str]) -> Optional[ClipPlanResponse]:
+            """The answer an earlier run already got for this part (BUG-210)."""
+            picks = saved_parts.get(key) if saved_parts is not None and key else None
+            if picks is None:
+                return None
+            try:
+                return self._plan_from_data(*picks)
+            except IntelligencePlanningError:
+                return None
+
+        def keep_picks(key: Optional[str], result: ClipPlanResponse) -> None:
+            if saved_parts is not None and key and result.raw_picks is not None:
+                saved_parts.put(key, result.raw_picks, result.insights)
+
+        if len(windows) == 1 and (kept := picks_kept(part_key(0))) is not None:
+            logger.info("Using the picks the earlier run saved")
+            segments, insights = kept.segments, [kept.insights] if kept.insights else []
+        elif len(windows) == 1:
+            key = part_key(0)
             strips = await part_strips(0)
             messages, _, _ = messages_for(0, strips)
             whole = (transcript[0].start_time_ms, transcript[-1].end_time_ms) if repairing else None
             result = await self._plan_with_pictures(
                 lambda with_strips: messages if with_strips else messages_for(0)[0], bool(strips),
                 max_attempts, tally, 2 if discovery_feedback is not None else 1, whole, insights)
+            keep_picks(key, result)
             # A note from a request resent without pictures stays with the plan's own insights.
             segments, insights = result.segments, insights + ([result.insights] if result.insights else [])
         else:
@@ -995,8 +1035,18 @@ class IntelligencePlannerService:
             extension_ms = int(self.settings.sentence_extension_max_seconds * 1000) + 1000
             lead_ms = int(self.settings.start_boundary_max_adjustment_seconds * 1000) + 1000
             stop = asyncio.Event()
+            # Parts this service would not answer: too slow, too long, or their text refused.
+            unanswered: list[IntelligencePlanningError] = []
+            answered = 0
 
             async def search(part: int) -> tuple[ClipPlanResponse, tuple[int, int]]:
+                nonlocal answered
+                key = part_key(part)
+                kept = picks_kept(key)
+                if kept is not None:
+                    logger.info(f"Part {part + 1} of {len(windows)}: using the picks the earlier run saved")
+                    answered += 1
+                    return kept, messages_for(part)[2]
                 async with slots:
                     if stop.is_set():
                         raise _PartSkipped()
@@ -1007,28 +1057,41 @@ class IntelligencePlannerService:
                         raise _PartSkipped()
                     messages, _, span = messages_for(part, strips)
                     try:
-                        return await self._plan_with_pictures(
+                        result = await self._plan_with_pictures(
                             lambda with_strips: messages if with_strips else messages_for(part)[0], bool(strips),
-                            max_attempts, tally, 1, span if repairing else None, insights), span
+                            max_attempts, tally, 1, span if repairing else None, insights)
+                        answered += 1
+                        keep_picks(key, result)
+                        return result, span
                     except IntelligencePlanningError as e:
-                        if not e.retryable:
-                            stop.set()  # a bad key or a missing model fails every part: spend no more
+                        if e.kind in ("job", "limit"):
+                            stop.set()  # a bad key, a missing model or a used-up plan fails every part: spend no more
+                        elif e.kind == "part":
+                            unanswered.append(e)
+                            # A slow service would keep every part waiting as long, and one that refuses
+                            # everything would refuse the rest too.
+                            if sum(error.timed_out for error in unanswered) >= MAX_PART_TIMEOUTS \
+                                    or (len(unanswered) >= MAX_PART_TIMEOUTS and not answered):
+                                stop.set()
                         raise
 
             outcomes = await asyncio.gather(*(search(part) for part in range(len(windows))), return_exceptions=True)
             failures = [o for o in outcomes if isinstance(o, BaseException) and not isinstance(o, _PartSkipped)]
             for failure in failures:
-                # A bad key, a missing model or a bug fails every part alike: stop.
-                if not isinstance(failure, IntelligencePlanningError) or not failure.retryable:
+                # A bad key, a missing model or a bug fails every part alike: stop. So does a plan's or a day's
+                # limit, which Continue picks up from: the finished parts are saved (BUG-210).
+                if not isinstance(failure, IntelligencePlanningError) or failure.kind in ("job", "limit"):
                     raise failure
-            if len(failures) == len(outcomes):
+            if all(isinstance(outcome, BaseException) for outcome in outcomes):
                 raise failures[0]
+            not_asked = next((str(error) for error in unanswered if error.timed_out), str(unanswered[0]) if unanswered else "")
             for part, outcome in enumerate(outcomes):
                 first, last = windows[part]
                 label = f"Part {part + 1} of {len(windows)} ({transcript[first].start_time_ms // 60000}-{-(-transcript[last - 1].end_time_ms // 60000)} min)"
                 if isinstance(outcome, BaseException):
-                    logger.warning(f"{label} could not be searched: {outcome}")
-                    insights.append(f"{label} could not be searched: {outcome}")
+                    why = not_asked if isinstance(outcome, _PartSkipped) else str(outcome)
+                    logger.warning(f"{label} could not be searched: {why}")
+                    insights.append(f"{label} could not be searched: {why}")
                     continue
                 result, (span_start, span_end) = outcome
                 # A clip must come from the part the model read, its share of a silence included.
@@ -1102,6 +1165,8 @@ class IntelligencePlannerService:
             skipped_weak=skipped,
             candidates_judged=judged,
         )
+        if not final and saved_parts is not None:
+            saved_parts.clear()
         result.api_costs = PlanningApiCosts(
             provider=provider_of(self.settings),
             model=tally.served_by,
@@ -1110,7 +1175,7 @@ class IntelligencePlannerService:
             total_tokens=tally.total_tokens,
             estimated_cost_usd=round(tally.cost, 6),
             attempts=tally.attempts,
-            cost_incomplete=tally.cost_incomplete,
+            cost_incomplete=tally.cost_incomplete or self._unpriced_request,
         )
         logger.info(
             f"Planning API cost: ${tally.cost:.6f} "
@@ -1220,6 +1285,7 @@ class IntelligencePlannerService:
                 if repair_span is not None:
                     clips_data = await self._repair_lengths(clips_data, repair_span, tally, discovery_pass)
                 plan = self._plan_from_data(clips_data, insights)
+                plan.raw_picks = clips_data
                 record['status'] = 'parsed'
                 return plan
             except IntelligencePlanningError as e:
@@ -2055,9 +2121,14 @@ Do not overlap clips by more than 5 seconds."""
             # Other providers already waited out their rate limits inside ai_client (BUG-030).
             # A 429 status, or a 429 OpenRouter reported inside a 200 reply: both carry the rate_limit reason.
             openrouter_limit = uses_openrouter(self.settings) and getattr(e, "openrouter_reason", None) == "rate_limit"
+            if getattr(e, "unpriced", False):
+                self._unpriced_request = True
+            reason = _provider_reason(e)
             raise IntelligencePlanningError(
-                str(e), retryable=e.retryable, rate_limited=openrouter_limit,
-                retry_after=getattr(e, "retry_after", None) if openrouter_limit else None,
+                # A request that timed out would only wait as long again, and may be billed again (BUG-255).
+                str(e), retryable=e.retryable and reason not in TIMEOUT_REASONS, rate_limited=openrouter_limit,
+                retry_after=getattr(e, "retry_after", None) if openrouter_limit else None, kind=_failure_kind(e),
+                timed_out=reason in TIMEOUT_REASONS,
             ) from e
 
     def _parse_clip_plan_response(self, response: dict) -> ClipPlanResponse:
@@ -2701,16 +2772,48 @@ class IntelligencePlanningError(Exception):
     """Exception raised when intelligence planning fails.
 
     `unusable_reply` marks a reply that could not be read as a plan, so a failed job says so (BUG-005).
+
+    `kind` says what the failure means for the other parts of a long video (BUG-210): "passing" (this
+    part, for now), "part" (this part only: too slow, too long, refused), "limit" (the plan or the day
+    is used up; Continue does the rest later) or "job" (a wrong key, no credit, a missing model, a bug).
     """
 
     def __init__(self, message: str, retryable: bool = False, unusable_reply: bool = False,
-                 rate_limited: bool = False, retry_after: Optional[float] = None):
+                 rate_limited: bool = False, retry_after: Optional[float] = None,
+                 kind: Optional[str] = None, timed_out: bool = False):
         super().__init__(message)
+        self._kind = kind
+        self.timed_out = timed_out
         self.retryable = retryable
         self.unusable_reply = unusable_reply
         # An OpenRouter 429, and the wait its Retry-After asked for (BUG-030).
         self.rate_limited = rate_limited
         self.retry_after = retry_after
+
+    @property
+    def kind(self) -> str:
+        return self._kind or ("passing" if self.retryable else "job")
+
+
+# How AiClientError.reason and OpenRouterError.openrouter_reason sort into the kinds above.
+TIMEOUT_REASONS = frozenset({"timeout", "claude_timeout", "agy_timeout"})
+LIMIT_REASONS = frozenset({"plan_limit", "agy_limit", "daily_limit"})
+PART_REASONS = TIMEOUT_REASONS | {"too_long", "refused", "bad_request", "invalid_response"}
+# Parts that may time out before no more are asked.
+MAX_PART_TIMEOUTS = 2
+
+
+def _provider_reason(error: BaseException) -> Optional[str]:
+    return getattr(error, "reason", None) or getattr(error, "openrouter_reason", None)
+
+
+def _failure_kind(error: OpenRouterError) -> str:
+    reason = _provider_reason(error)
+    if reason in LIMIT_REASONS:
+        return "limit"
+    if reason in PART_REASONS or getattr(error, "status", None) in (400, 413, 422):
+        return "part"
+    return "passing" if error.retryable else "job"
 
 
 def _refused_request(error: BaseException) -> bool:

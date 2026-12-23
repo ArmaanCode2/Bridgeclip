@@ -43,9 +43,11 @@ class OpenRouterError(Exception):
     """
 
     def __init__(self, message: str, retryable: bool = False, openrouter_reason: Optional[str] = None,
-                 status: Optional[int] = None, retry_after: Optional[float] = None):
+                 status: Optional[int] = None, retry_after: Optional[float] = None, unpriced: bool = False):
         super().__init__(message)
         self.retryable = retryable
+        # The request was sent but no answer came: it may be billed, and nothing says for how much (BUG-255).
+        self.unpriced = unpriced
         self.openrouter_reason = openrouter_reason
         # The HTTP status and the wait its Retry-After asked for, so a rate limit can wait that long (BUG-030).
         self.status = status
@@ -176,8 +178,13 @@ async def _chat_completion(
                 content.extend(chunk)
             status = response.status_code
             retry_after = retry_after_seconds(response.headers)
-    except (httpx.TimeoutException, httpx.TransportError):
+    except (httpx.ConnectTimeout, httpx.ConnectError, httpx.PoolTimeout):
         raise OpenRouterError("OpenRouter request failed", retryable=True, openrouter_reason="unavailable") from None
+    except httpx.TimeoutException:
+        # Retryable for the short checks that use this too; the planner does not ask again (BUG-255).
+        raise OpenRouterError("OpenRouter took too long to answer", retryable=True, openrouter_reason="timeout", unpriced=True) from None
+    except httpx.TransportError:
+        raise OpenRouterError("OpenRouter request failed", retryable=True, openrouter_reason="unavailable", unpriced=True) from None
 
     if status == 402:
         raise OpenRouterError(

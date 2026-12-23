@@ -80,8 +80,8 @@ class AiClientError(OpenRouterError):
     """
 
     def __init__(self, message: str, retryable: bool = False, reason: str = "error",
-                 status: Optional[int] = None, detail: str = "", retry_after: Optional[float] = None):
-        super().__init__(message, retryable=retryable)
+                 status: Optional[int] = None, detail: str = "", retry_after: Optional[float] = None, unpriced: bool = False):
+        super().__init__(message, retryable=retryable, unpriced=unpriced)
         self.reason = reason
         self.status = status
         self.detail = detail
@@ -567,7 +567,7 @@ async def _send_chat_completion(client: httpx.AsyncClient, payload: dict[str, An
     except httpx.TimeoutException:
         # Asking again would wait just as long: a slow model needs a longer wait
         # setting or a smaller model, not a retry.
-        raise AiClientError("AI provider took too long to answer", reason="timeout") from None
+        raise AiClientError("AI provider took too long to answer", reason="timeout", unpriced=True) from None
     except httpx.TransportError:
         raise AiClientError("AI provider could not be reached", retryable=True, reason="network") from None
 

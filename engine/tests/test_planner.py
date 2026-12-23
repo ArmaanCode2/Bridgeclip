@@ -429,11 +429,18 @@ class TestPlanClips:
         content = json.dumps({"insights": "x", "clips": [clip(10, 40)]})
         result = self._plan(planner, [
             (429, {"error": {"message": "rate limited"}}),
-            httpx.ReadTimeout("slow"),
+            httpx.ConnectTimeout("slow"),
             (200, completion(content)),
         ])
         assert result.api_costs.attempts == 3
         assert len(result.segments) == 1
+
+    def test_a_request_that_timed_out_is_not_sent_again(self, no_sleep):
+        # BUG-255: it may already be billed, and would only wait as long again.
+        planner = make_planner()
+        with pytest.raises(IntelligencePlanningError) as caught:
+            self._plan(planner, [httpx.ReadTimeout("slow")])
+        assert caught.value.timed_out and len(planner._http_client.payloads) == 1
 
     # BUG-030: a rate limit waits as long as OpenRouter asks, within the same bound as other providers.
     def test_rate_limit_waits_as_long_as_openrouter_asks(self, sleeps):

@@ -79,6 +79,13 @@ class BridgeTests(unittest.TestCase):
                     self.assertLessEqual(len(text), 300)
                     self.assertIsNone(re.search(r"https?://|[\\/]|(?:token|secret|key)\s*[:=]", text, re.I), text)
 
+        from clip_engine.services.openrouter import OpenRouterError as Slow
+        slow = Slow("OpenRouter took too long to answer", retryable=True, openrouter_reason="timeout")
+        failure = bridge.describe_failure(safe_processing_error(slow))
+        self.assertEqual(failure["message"], "OpenRouter took too long to answer.")
+        self.assertIn("Press Continue", failure["hint"])
+        self.assertEqual(safe_failure_code(slow), "planning.openrouter_timeout")
+
         # The last attempt's own failure wins over an earlier request's error in its context (a resend
         # without pictures runs inside the first request's `except`).
         from clip_engine.services.intelligence_planner import IntelligencePlanningError
