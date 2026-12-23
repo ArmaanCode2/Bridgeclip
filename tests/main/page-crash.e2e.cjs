@@ -15,9 +15,10 @@ test('a page that fails leaves the sidebar and a Reload; a crashed window loads 
   const sidebar = page.getByRole('navigation', { name: 'Main' })
   await sidebar.getByRole('button', { name: /^Settings/ }).waitFor()
 
-  // A job the page can't draw: it has no request.
-  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send('jobs:update',
-    { id: 'broken', revision: 1, status: 'failed', queuedAt: '2026-12-23T10:00:00.000Z', finishedAt: '2026-12-23T10:01:00.000Z', step: 'Failed', percent: 0 }))
+  // Jobs the page can't draw: they have no request. Waiting ones, as the page lists finished jobs from their folders,
+  // and two, as the sidebar names a single one itself.
+  for (const id of ['broken', 'broken-too']) await app.evaluate(({ BrowserWindow }, id) => BrowserWindow.getAllWindows()[0].webContents.send('jobs:update',
+    { id, revision: 1, status: 'queued', queuedAt: '2026-12-23T10:00:00.000Z', startedAt: null, finishedAt: null, step: 'Waiting', percent: 0 }), id)
   const problem = page.getByText('This page ran into a problem')
   await sidebar.getByRole('button', { name: /^Jobs/ }).click()
   await problem.waitFor()
