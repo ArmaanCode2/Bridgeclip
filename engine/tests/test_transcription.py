@@ -2,6 +2,8 @@
 
 import pytest
 
+from clip_engine.services.transcription_service import TranscriptSegment, TranscriptWord, find_sentence_end_boundary, last_sentence_end_between, split_long_lines, whole_word_end
+
 from clip_engine.error_policy import safe_failure_code, safe_processing_error
 from clip_engine.services.transcription_service import (
     TranscriptionError,
@@ -89,6 +91,72 @@ class TestParseTranscriptionResponse:
         result = parse([word("Hi.", 0.0, 0.2)], usage={"seconds": 3.5, "cost": 0.01})
         assert result.api_costs.audio_duration_seconds == 3.5
         assert result.api_costs.estimated_cost_usd == 0.01
+
+
+def spoken(count, *, word_ms=300, gap_ms=100, pauses=(), start=0):
+    """Words without punctuation; `pauses` maps a word's index to the silence before it."""
+    words, at, pauses = [], start, dict(pauses)
+    for index in range(count):
+        at += pauses.get(index, 0)
+        words.append(TranscriptWord(f"w{index}", at, at + word_ms))
+        at += word_ms + gap_ms
+    return TranscriptSegment(words[0].start_time_ms, words[-1].end_time_ms, " ".join(w.word for w in words), "S1", words, ["(laughter)"])
+
+
+def test_words_an_older_transcript_saved_without_a_length_get_one():
+    from clip_engine.services.transcription_service import _saved_segment, _with_lengths
+    lines = [[("So", 1000, 1400), ("it.", 1500, 1500)], [("Really", 1500, 1500), ("began", 1500, 2100), ("late", 9000, 9000)]]
+    first, second = _with_lengths([_saved_segment({
+        "start_time_ms": raw[0][1], "end_time_ms": raw[-1][2], "text": " ".join(w for w, _, _ in raw),
+        "words": [{"word": w, "start_time_ms": a, "end_time_ms": b} for w, a, b in raw]}) for raw in lines])
+    assert [(w.start_time_ms, w.end_time_ms) for w in first.words] == [(1000, 1400), (1500, 1700)]
+    assert [(w.start_time_ms, w.end_time_ms) for w in second.words] == [(1700, 1900), (1900, 2100), (9000, 9040)]
+    assert (first.end_time_ms, second.start_time_ms, second.end_time_ms) == (1700, 1700, 9040)
+
+
+class TestSpeechWithoutPunctuation:
+    """BUG-225: a minute on one line, and clips that ended inside a word."""
+
+    def test_a_long_line_is_split_at_its_longest_pauses(self):
+        line = spoken(150, pauses={40: 900, 90: 1200, 120: 500})
+        lines = split_long_lines([line])
+        assert all(part.end_time_ms - part.start_time_ms <= 20_000 for part in lines)
+        assert {"w40", "w90"} <= {part.words[0].word for part in lines}
+        assert [w for part in lines for w in part.words] == line.words, "every word stays, with its times"
+        assert " ".join(part.text for part in lines) == line.text
+        assert {part.speaker_label for part in lines} == {"S1"}
+        assert [part.audio_events for part in lines] == [[]] * (len(lines) - 1) + [["(laughter)"]]
+
+    def test_without_any_pause_it_is_split_near_the_middle(self):
+        lines = split_long_lines([spoken(75, gap_ms=0)])
+        assert [len(part.words) for part in lines] in ([37, 38], [38, 37])
+
+    def test_short_lines_and_lines_without_word_times_stay(self):
+        whole = TranscriptSegment(0, 90_000, "no word times")
+        short = spoken(10)
+        assert split_long_lines([whole, short]) == [whole, short]
+
+    def test_a_clip_ends_at_the_next_pause(self):
+        lines = split_long_lines([spoken(150, pauses={90: 1200})])
+        end = next(w.end_time_ms for part in lines for w in part.words if w.word == "w89")
+        assert find_sentence_end_boundary(lines, end - 3000) == end
+        assert find_sentence_end_boundary(lines, end + 100) == end, "just after it: the same end"
+        assert find_sentence_end_boundary(lines, end + 700) == end + 700, "already in the silence"
+        assert last_sentence_end_between(lines, end - 5000, end + 5000) == end
+
+    def test_without_a_pause_near_it_ends_after_the_word(self):
+        lines = split_long_lines([spoken(150)])
+        assert find_sentence_end_boundary(lines, 20_150) == 20_300
+        assert find_sentence_end_boundary(lines, 20_350) == 20_350, "between two words"
+        assert last_sentence_end_between(lines, 10_000, 30_000) is None
+        assert whole_word_end(lines, 20_150) == 20_000
+        assert whole_word_end(lines, 20_350) == 20_350
+
+    def test_a_sentence_end_still_comes_first(self):
+        words = [TranscriptWord("One", 0, 400), TranscriptWord("pause", 1500, 1900), TranscriptWord("end.", 2000, 2400), TranscriptWord("More", 2500, 2900)]
+        line = TranscriptSegment(0, 2900, "One pause end. More", None, words)
+        assert find_sentence_end_boundary([line], 300, tolerance_ms=0) == 2400
+        assert last_sentence_end_between([line], 0, 2900) == 2400
 
 
 class TestNormalizeKeyterms:

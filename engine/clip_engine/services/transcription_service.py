@@ -140,8 +140,12 @@ class TranscriptionResult:
     api_costs: Optional[TranscriptionApiCosts] = None
 
 
-# Sentence-ending punctuation marks
-SENTENCE_END_PUNCTUATION = {'.', '!', '?', '。', '！', '？'}
+# Sentence-ending punctuation marks, also Hindi (danda, double danda), Urdu and Arabic ones (BUG-225).
+SENTENCE_END_PUNCTUATION = {'.', '!', '?', '。', '！', '？', '।', '॥', '۔', '؟'}
+# A line longer than this is split at its best pause (BUG-225). Speech transcribed without
+# punctuation otherwise becomes minutes on one line, and the planner can only pick whole lines.
+MAX_LINE_MS = 20_000
+MIN_SPLIT_LINE_MS = 3_000
 
 # The planner sees times rounded to 0.1 s, so a clip end it copies from a
 # transcript line can land up to 50 ms after the real sentence end. Treat a
@@ -356,8 +360,9 @@ def find_sentence_end_boundary(
             this many ms either side of the timestamp (absorbs display rounding)
         
     Returns:
-        Adjusted timestamp in milliseconds at sentence boundary,
-        or original timestamp if no boundary found within max_extension
+        Adjusted timestamp in milliseconds at sentence boundary. Searching forward
+        without one within max_extension: the first pause of END_PAUSE_MS, else the
+        end of the word the timestamp falls in (BUG-225)
     """
     if not segments:
         return timestamp_ms
@@ -413,12 +418,7 @@ def find_sentence_end_boundary(
             if end_time < timestamp_ms:
                 continue
             if end_time > timestamp_ms + max_extension_ms:
-                # Exceeded max extension, return original
-                logger.debug(
-                    f"Sentence boundary: no boundary found within {max_extension_ms}ms of {timestamp_ms}ms, "
-                    f"using original timestamp"
-                )
-                return timestamp_ms
+                break
             
             # Check if word ends with sentence punctuation
             word_stripped = word.rstrip()
@@ -428,6 +428,11 @@ def find_sentence_end_boundary(
                     f"extended from {timestamp_ms}ms by {end_time - timestamp_ms}ms"
                 )
                 return end_time
+
+        # No sentence ends near: speech without punctuation, or one very long sentence.
+        end_time = _pause_or_word_end(segments, timestamp_ms, max_extension_ms, tolerance_ms)
+        logger.debug(f"Sentence boundary: no boundary found within {max_extension_ms}ms of {timestamp_ms}ms, ending at {end_time}ms")
+        return end_time
     else:
         # For backward search, find last sentence boundary before timestamp
         last_boundary = None
@@ -457,6 +462,51 @@ def _ends_sentence(word: str) -> bool:
     return bool(stripped) and stripped[-1] in SENTENCE_END_PUNCTUATION
 
 
+def _spoken_between(segments: list[TranscriptSegment], earliest_ms: int, latest_ms: int) -> list[tuple[int, int]]:
+    """(start, end) of the words from the last one before earliest_ms to the first one after latest_ms."""
+    spoken: list[tuple[int, int]] = []
+    before: Optional[tuple[int, int]] = None
+    for segment in segments:
+        for start, end in [(w.start_time_ms, w.end_time_ms) for w in segment.words] or [(segment.start_time_ms, segment.end_time_ms)]:
+            if end < earliest_ms:
+                before = (start, end)
+                continue
+            if before is not None:
+                spoken.append(before)
+                before = None
+            spoken.append((start, end))
+            if start > latest_ms:
+                return spoken
+    return spoken
+
+
+def _pause_or_word_end(segments: list[TranscriptSegment], timestamp_ms: int, max_extension_ms: int, tolerance_ms: int) -> int:
+    """Where a clip meant to end at timestamp_ms can end without a sentence end near it."""
+    latest = timestamp_ms + max_extension_ms
+    spoken = _spoken_between(segments, timestamp_ms - tolerance_ms, latest)
+    word_end = timestamp_ms
+    for index, (start, end) in enumerate(spoken):
+        following = spoken[index + 1][0] if index + 1 < len(spoken) else None
+        if end <= timestamp_ms:
+            # The time lies in a silence already.
+            if following is not None and following > timestamp_ms and following - end >= END_PAUSE_MS:
+                return end if timestamp_ms - end <= tolerance_ms else timestamp_ms
+            continue
+        if end > latest:
+            break
+        if start < timestamp_ms:
+            word_end = end
+        # The last word of the transcript is followed by silence too.
+        if following is None or following - end >= END_PAUSE_MS:
+            return end
+    return word_end
+
+
+def whole_word_end(segments: list[TranscriptSegment], timestamp_ms: int) -> int:
+    """timestamp_ms, or where the word it falls inside starts: a cut never leaves half a word."""
+    return next((start for start, end in _spoken_between(segments, timestamp_ms, timestamp_ms) if start < timestamp_ms < end), timestamp_ms)
+
+
 def last_sentence_end_between(
     segments: list[TranscriptSegment],
     earliest_ms: int,
@@ -465,7 +515,9 @@ def last_sentence_end_between(
     """End time of the last sentence finishing inside [earliest_ms, latest_ms].
 
     Used to shorten an over-long clip to its last complete sentence instead
-    of cutting it mid-sentence. Returns None when no sentence ends there.
+    of cutting it mid-sentence. Where no sentence ends (speech without
+    punctuation), the last pause of END_PAUSE_MS counts as an end (BUG-225).
+    Returns None when there is neither.
     """
     last = None
     for segment in segments:
@@ -477,7 +529,40 @@ def last_sentence_end_between(
         for word, end_time in timed:
             if earliest_ms <= end_time <= latest_ms and _ends_sentence(word):
                 last = end_time
+    if last is not None:
+        return last
+    spoken = _spoken_between(segments, earliest_ms, latest_ms)
+    for (_, end_time), (following, _) in zip(spoken, spoken[1:]):
+        if earliest_ms <= end_time <= latest_ms and following - end_time >= END_PAUSE_MS:
+            last = end_time
     return last
+
+
+def split_long_lines(segments: list[TranscriptSegment], longest_ms: int = MAX_LINE_MS) -> list[TranscriptSegment]:
+    """Lines of at most longest_ms, each long one split at its longest pause (BUG-225).
+
+    Without any pause it is split between the two words nearest its middle. Words and
+    their times never change. A line without word times stays whole.
+    """
+    lines: list[TranscriptSegment] = []
+    waiting = list(reversed(segments))
+    while waiting:
+        line = waiting.pop()
+        words = line.words
+        if line.end_time_ms - line.start_time_ms <= longest_ms or len(words) < 2:
+            lines.append(line)
+            continue
+        first, last = words[0].start_time_ms, words[-1].end_time_ms
+        middle = (first + last) / 2
+        # Never a sliver: each side keeps a few seconds where the words allow it.
+        cuts = [i for i in range(1, len(words)) if words[i - 1].end_time_ms - first >= MIN_SPLIT_LINE_MS
+                and last - words[i].start_time_ms >= MIN_SPLIT_LINE_MS] or list(range(1, len(words)))
+        at = max(cuts, key=lambda i: (max(0, words[i].start_time_ms - words[i - 1].end_time_ms), -abs(words[i].start_time_ms - middle)))
+        # What was heard after the line (laughter) stays after its last part.
+        for part, events in ((words[at:], list(line.audio_events)), (words[:at], [])):
+            waiting.append(TranscriptSegment(part[0].start_time_ms, part[-1].end_time_ms, " ".join(w.word for w in part),
+                                             line.speaker_label, part, events))
+    return lines
 
 
 def next_start_at_or_after(
@@ -508,6 +593,8 @@ def next_start_at_or_after(
 # A silence this long before a word makes it a natural place to start a clip,
 # even without punctuation: live commentary is often transcribed without any.
 START_PAUSE_MS = 700
+# The same silence after a word makes it a natural place to end one.
+END_PAUSE_MS = START_PAUSE_MS
 # The planner reads line times rounded to 0.1 s (and models round further), so
 # a sentence starting this soon after the requested time is the one meant.
 START_TOLERANCE_MS = 500
@@ -883,7 +970,7 @@ class TranscriptionService:
                         logger.warning("Could not save the transcript so far", exc_info=True)
         costs.estimated_cost_usd = round(costs.estimated_cost_usd, 8)
         return TranscriptionResult(
-            segments=segments, full_text=" ".join(segment.text for segment in segments),
+            segments=split_long_lines(segments), full_text=" ".join(segment.text for segment in segments),
             language=locked_language or detected_language, duration_seconds=duration,
             model=costs.model,
             api_costs=costs,
@@ -1509,6 +1596,35 @@ def _saved_text(value: object, limit: int = MAX_SAVED_TEXT_CHARS) -> str:
     return value
 
 
+def _with_lengths(segments: list[TranscriptSegment]) -> list[TranscriptSegment]:
+    """Transcripts saved before BUG-222 was fixed hold words without a length: those with
+    one start share the time their group was given, as local_whisper.normalize_words does.
+    A group can go on in the next line, so all lines are looked at together."""
+    words = [word for segment in segments for word in segment.words]
+    if all(word.end_time_ms > word.start_time_ms for word in words):
+        return segments
+    index = 0
+    while index < len(words):
+        start, after = words[index].start_time_ms, index + 1
+        while after < len(words) and words[after].start_time_ms == start:
+            after += 1
+        group = words[index:after]
+        index = after
+        if all(word.end_time_ms > start for word in group):
+            continue
+        end = max(max(word.end_time_ms for word in group), start + 40 * len(group))
+        if after < len(words) and words[after].start_time_ms > start:
+            end = max(min(end, words[after].start_time_ms), start + len(group))
+        for position, word in enumerate(group):
+            word.start_time_ms = start + (end - start) * position // len(group)
+            word.end_time_ms = start + (end - start) * (position + 1) // len(group)
+    for segment in segments:
+        if segment.words:
+            segment.start_time_ms = segment.words[0].start_time_ms
+            segment.end_time_ms = max(word.end_time_ms for word in segment.words)
+    return segments
+
+
 def _saved_segment(raw: object) -> TranscriptSegment:
     if not isinstance(raw, dict):
         raise SavedTranscriptError("Saved transcript has an invalid segment")
@@ -1603,8 +1719,8 @@ def load_partial_transcript(path: str, wanted_range: tuple[Optional[float], Opti
     # Every saved word was given to a finished chunk by its midpoint, so all of them belong before `until`;
     # a segment may still end a little after it. Only segments wholly before this run's range are left out.
     start_ms = round(wanted_start * 1000)
-    segments = [segment for segment in (_saved_segment(raw) for raw in data["segments"]) if segment.end_time_ms > start_ms]
-    return segments, language, float(until)
+    segments = [segment for segment in _with_lengths([_saved_segment(raw) for raw in data["segments"]]) if segment.end_time_ms > start_ms]
+    return split_long_lines(segments), language, float(until)
 
 
 def join_after(prefix: list["TranscriptSegment"], continuation: list["TranscriptSegment"], until: float) -> list["TranscriptSegment"]:
@@ -1639,7 +1755,7 @@ def load_saved_transcript(path: str, wanted_range: tuple[Optional[float], Option
     data = _read_saved_transcript(path, duration_seconds)
     if not _covers(data.get("source_range"), wanted_range, duration_seconds):
         raise SavedTranscriptError("Saved transcript covers a different part of the video")
-    segments = [_saved_segment(raw) for raw in data["segments"]]
+    segments = split_long_lines(_with_lengths([_saved_segment(raw) for raw in data["segments"]]))
     language = data.get("language")
     if language is not None and (not isinstance(language, str) or len(language) > 32):
         raise SavedTranscriptError("Saved transcript has an invalid language")

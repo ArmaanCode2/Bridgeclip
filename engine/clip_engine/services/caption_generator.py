@@ -26,11 +26,11 @@ from functools import lru_cache
 from typing import Any, Callable, Optional
 
 from clip_engine.config import CaptionStyle, get_settings
-from clip_engine.services.transcription_service import TranscriptSegment, TranscriptWord
+from clip_engine.services.transcription_service import SENTENCE_END_PUNCTUATION, TranscriptSegment, TranscriptWord
 
 logger = logging.getLogger(__name__)
 
-SENTENCE_END_CHARS = frozenset(".!?")
+SENTENCE_END_CHARS = frozenset(SENTENCE_END_PUNCTUATION)
 
 # A group stays up at most this long after its last word ends (silences clear it).
 MAX_LINGER_MS = 700

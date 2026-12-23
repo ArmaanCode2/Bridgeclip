@@ -55,6 +55,7 @@ from clip_engine.services.transcription_service import (
     find_sentence_start_boundary,
     last_sentence_end_between,
     next_start_at_or_after,
+    whole_word_end,
 )
 
 logger = logging.getLogger(__name__)
@@ -2252,8 +2253,7 @@ Do not overlap clips by more than 5 seconds."""
                     sentence_end_ms = last_sentence_end_between(
                         transcript, int((start + min_duration) * 1000), int(end * 1000),
                     )
-                    if sentence_end_ms is not None:
-                        end = sentence_end_ms / 1000
+                    end = (sentence_end_ms if sentence_end_ms is not None else whole_word_end(transcript, int(end * 1000))) / 1000
                 duration = end - start
                 logger.info(
                     f"Trimmed long clip ({original_duration:.1f}s -> {duration:.1f}s) "
@@ -2342,7 +2342,7 @@ Do not overlap clips by more than 5 seconds."""
                     fitting_end_ms = last_sentence_end_between(
                         transcript, start_time_ms + min_duration * 1000, max_end_ms,
                     )
-                    capped_ms = fitting_end_ms if fitting_end_ms is not None else min(original_end_ms, max_end_ms)
+                    capped_ms = fitting_end_ms if fitting_end_ms is not None else whole_word_end(transcript, min(original_end_ms, max_end_ms))
                     logger.debug(
                         f"Sentence boundary at {adjusted_end_ms}ms would exceed max duration, "
                         f"ending at {capped_ms}ms"
