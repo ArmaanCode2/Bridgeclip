@@ -260,6 +260,77 @@ def test_a_stray_sound_and_a_hiss_before_the_first_word_are_not_its_start():
     assert abs(times[1][1] - 1.4) <= 0.05
 
 
+class FakeModel:
+    """find_alignment and transcribe with set answers; the sound itself is only measured."""
+
+    def __init__(self, pieces, hears=()):
+        self.model = self
+        self.pieces = [{"word": word, "start": start, "end": end} for word, start, end in pieces]
+        self.hears, self.heard = list(hears), []
+
+    def feature_extractor(self, samples):
+        import numpy as np
+
+        return np.zeros((80, int(len(samples) / RATE * 100)))
+
+    def encode(self, features):
+        return features
+
+    def find_alignment(self, tokenizer, tokens, features, frames):
+        return [self.pieces]
+
+    def transcribe(self, samples, **options):
+        self.heard.append(round(len(samples) / RATE, 2))
+        text = self.hears.pop(0)
+        words = [SimpleNamespace(word=f" {word}", start=i * 0.3, end=i * 0.3 + 0.3) for i, word in enumerate(text.split())]
+        return [SimpleNamespace(words=words, text=text)], SimpleNamespace(language="en")
+
+
+def real_aligner(monkeypatch, model):
+    audio = SimpleNamespace(pad_or_trim=lambda features: features)
+    monkeypatch.setitem(sys.modules, "faster_whisper", SimpleNamespace(audio=audio))
+    monkeypatch.setitem(sys.modules, "faster_whisper.audio", audio)
+    aligner = voice_tools.Aligner(model, "en")
+    aligner.tokenizer = lambda samples: SimpleNamespace(encode=lambda text: [1, 2, 3])
+    return aligner
+
+
+def test_the_pause_after_a_comma_is_not_part_of_the_word_before_it(monkeypatch):
+    # "Today, one shop": the comma's time covers the pause and the first sound of "one".
+    samples = sound((0.5, -12), (0.6, -60), (0.9, -12))
+    model = FakeModel([(" Today", 0.0, 0.5), (",", 0.5, 1.2), (" one", 1.2, 1.5), (" shop", 1.5, 2.0)])
+    aligner = real_aligner(monkeypatch, model)
+    times = aligner.words(samples, ["Today,", "one", "shop"])
+    assert times[0][0] == 0.0, "the first word is not moved behind its own pause"
+    assert abs(times[0][1] - 0.5) <= 0.01
+    assert voice_tools.take_extent(model, aligner, samples, ["Today,", "one", "shop"])[0] == 0.0
+    assert model.heard == [], "nothing but silence is cut, so nothing is heard again"
+
+
+def test_a_pause_inside_a_number_is_not_before_it(monkeypatch):
+    samples = sound((0.6, -12), (0.4, -60), (1.0, -12))
+    pieces = [(" 2", 0.0, 0.4), (",", 0.4, 0.6), ("500", 0.6, 1.3), (",", 1.3, 1.4), ("000", 1.4, 1.6), (" people", 1.6, 2.0)]
+    times = real_aligner(monkeypatch, FakeModel(pieces)).words(samples, ["2,500,000", "people"])
+    assert times[0] == [0.0, 1.6]
+
+
+def test_a_cut_that_would_lose_a_word_is_not_made(monkeypatch):
+    # The words were placed wrongly: the start is behind the first spoken word.
+    samples = sound((0.5, -12), (0.5, -60), (1.0, -12))
+    pieces = [(" Why", 0.95, 1.2), (" because", 1.2, 1.5), (" nobody", 1.5, 2.0)]
+    words = ["Why?", "Because", "nobody"]
+    model = FakeModel(pieces, ["why because nobody", "because nobody"])
+    assert voice_tools.take_extent(model, real_aligner(monkeypatch, model), samples, words) is None
+    # A stray sound before the first word: the same words are heard without it, so it goes.
+    model = FakeModel(pieces, ["oh why because nobody", "why because nobody"])
+    start, _ = voice_tools.take_extent(model, real_aligner(monkeypatch, model), samples, words)
+    assert abs(start - 1.0) <= 0.06
+    # A script Whisper's words can't be compared with: a short sound may go, half a second of speech may not.
+    model = FakeModel(pieces, ["\u0915\u094d\u092f\u094b\u0902"])
+    long = sound((0.8, -12), (0.15, -60), (1.05, -12))
+    assert voice_tools.take_extent(model, real_aligner(monkeypatch, model), long, words) is None
+
+
 def test_a_pause_belongs_to_no_word_and_a_word_without_one_keeps_its_start():
     samples = sound((0.5, -12), (0.4, -60), (0.5, -12), (0.5, -13))
     times = FakeAligner([[0.0, 0.5], [0.5, 1.4], [1.4, 1.9]]).words(samples, ["wait", "there", "now"])

@@ -611,7 +611,8 @@ export async function runVoiceTask(context: TaskContext, onProgress: (progress: 
     if (extent.stopped) return interruptedOutcome(context)
     const spoken = readExtents(extent.json[0])
     const unfound = script.paragraphs.filter((paragraph) => !spoken.has(paragraph.id)).map((paragraph) => paragraph.id)
-    if (unfound.length) report.notes.push(`The words of ${unfound.join(', ')} could not be found in the sound, so ${unfound.length === 1 ? 'it was' : 'they were'} trimmed by loudness alone. Listen for a stray sound at the start.`)
+    if (extent.code !== 0) report.notes.push(`Finding the first and last words stopped early: ${lastError(extent.stderr)}`)
+    if (unfound.length) report.notes.push(`The words of ${unfound.join(', ')} could not be found in the sound for certain, so ${unfound.length === 1 ? 'it was' : 'they were'} trimmed by loudness alone. Listen for a stray sound at the start.`)
 
     progress('Joining the paragraphs')
     const rate = 48000

@@ -42,6 +42,12 @@ test('a clip that stops mid-word or has noise behind it is named, and a clean on
     const noisy = sound([0.2, -40], [3, -16], [0.6, -40], [3, -17], [0.4, -40])
     assert.deepEqual(app.clipProblems(noisy, RATE), ['There is music or noise behind the voice.'])
     assert.equal(app.clipAdvice([]), null)
+    // The Voice Lab adds a quarter of a second of nothing before it saves a clip: it hid both.
+    const faded = Float32Array.from(sound([0.2, -40], [2, -16], [0.6, -40], [1, -17]))
+    for (let i = 0; i < 720; i++) faded[faded.length - 1 - i] *= i / 720
+    const saved = Float32Array.from([...faded, ...new Float32Array(RATE / 4)])
+    assert.deepEqual(app.clipProblems(saved, RATE), ['The clip stops while the voice is still speaking.', 'There is music or noise behind the voice.'])
+    assert.deepEqual(app.clipProblems(Float32Array.from([...clean, ...new Float32Array(RATE / 4)]), RATE), [])
 
     const file = join(dir, 'ref.wav')
     app.writeWav(file, cutOff, RATE)

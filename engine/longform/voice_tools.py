@@ -559,7 +559,9 @@ class Aligner:
         return self.tokenizers[language]
 
     def spans(self, samples, words):
-        """[start, end] per word in at most 30 s of sound, or None when the words don't come back one by one."""
+        """[start, end, opening] per word in at most 30 s of sound, or None when the words don't come back one by
+        one. `opening` ends the word's first unbroken letters: a pause before it can only be before the word, one
+        after it is inside ("2,500,000")."""
         from faster_whisper.audio import pad_or_trim
 
         if not words or len(samples) < 1600:
@@ -572,12 +574,21 @@ class Aligner:
         if not tokens or len(tokens) > 400:
             return None
         found = self.model.find_alignment(tokenizer, [tokens], self.model.encode(pad_or_trim(features)), frames)
-        out = []
+        out, unbroken = [], False
         for piece in found[0] if found else []:
+            text, end = piece["word"].strip(), float(piece["end"])
             if piece["word"].startswith(" ") or not out:
-                out.append([float(piece["start"]), float(piece["end"])])
+                out.append([float(piece["start"]), end, end])
+                unbroken = text.isalpha() or not any(letter.isalnum() for letter in text)
+            elif any(letter.isalnum() for letter in text):
+                out[-1][1] = max(out[-1][1], end)
+                unbroken = unbroken and text.isalpha()
+                if unbroken:
+                    out[-1][2] = out[-1][1]
             else:
-                out[-1][1] = max(out[-1][1], float(piece["end"]))
+                # A comma or a full stop is the pause after the word, not the word: with it, "Today, one shop"
+                # was taken to start after its pause, and "Today" was cut out of the narration.
+                unbroken = False
         return out if len(out) == len(words) else None
 
     def words(self, samples, words, heard=None):
@@ -602,8 +613,8 @@ class Aligner:
         quiet = speech_level(levels) - PAUSE_UNDER_SPEECH_DB
         previous = 0.0
         out = []
-        for start, end in spans:
-            begin = sound_start(levels, max(start, previous), end, quiet)
+        for start, end, *opening in spans:
+            begin = sound_start(levels, max(start, previous), opening[0] if opening else end, quiet)
             out.append([begin, max(end, begin)])
             previous = out[-1][1]
         out[-1][1] = min(seconds, sound_end(levels, out[-1][1], quiet, seconds))
@@ -638,7 +649,7 @@ class Aligner:
             spans = self.spans(samples[int(begin * 16000):int(min(seconds, until + 0.15) * 16000)], words[first:cut])
             if spans is None:
                 return None
-            out.extend([start + begin, end + begin] for start, end in spans)
+            out.extend([time + begin for time in span] for span in spans)
             first, begin = cut, until
         return out
 
@@ -662,7 +673,39 @@ def take_extent(model, aligner, samples, words, heard=None):
         segments, _ = transcribe_samples(model, samples, aligner.language, words=True)
         heard = heard_words(segments)
     times = aligner.words(samples, spoken, heard)
-    return (times[0][0], times[-1][1]) if times else None
+    if not times:
+        return None
+    start, end = times[0][0], times[-1][1]
+    return (start, end) if cut_is_safe(model, aligner, samples, spoken, start, end) else None
+
+
+# Sound this long outside the words is worth a second look before it is cut away.
+CUT_SECONDS = 0.06
+# More than this is never cut when the transcript can't say whether a word was in it.
+UNSURE_SECONDS = 0.6
+
+
+def cut_is_safe(model, aligner, samples, words, start, end):
+    """Whether cutting to start..end loses no word: the cut take is heard again, and the first and last words of the
+    whole one must still be there. The narration is cut after its check, so nothing later would notice."""
+    levels = sound_levels(samples)
+    loud = levels >= speech_level(levels) - PAUSE_UNDER_SPEECH_DB
+    first, last = int(round(start / SNAP_STEP)), int(round(end / SNAP_STEP))
+    lost = (int(loud[:first].sum()) + int(loud[last:].sum())) * SNAP_STEP
+    if lost < CUT_SECONDS:
+        return True
+
+    def matched(sound):
+        segments, _ = transcribe_samples(model, sound, aligner.language, words=True)
+        kinds = align_paragraph(words, heard_words(segments))[1]
+        return [kind is not None for kind in kinds]
+
+    whole = matched(samples)
+    if not any(whole):
+        return lost < UNSURE_SECONDS
+    kept = matched(samples[int(max(0.0, start - 0.05) * 16000):int((end + 0.12) * 16000)])
+    edges = {0, 1, len(words) - 2, len(words) - 1} & set(range(len(words)))
+    return all(kept[index] for index in edges if whole[index])
 
 
 def command_extent(args):

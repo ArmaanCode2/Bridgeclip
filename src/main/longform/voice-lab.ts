@@ -392,8 +392,7 @@ export function cutVoiceClip(raw: unknown): VoiceLabState {
       '-af', `loudnorm=I=${CUT_LUFS}:TP=-2:LRA=11,afade=t=out:st=${Math.max(0, part - 0.03).toFixed(3)}:d=0.03,apad=pad_dur=${CLIP_TAIL}`, '-ac', '1', '-ar', '24000', '-c:a', 'pcm_s16le', '-y', out], signal)
     const seconds = wavSeconds(out) ?? part
     const samples = await decode(out, 24000, signal)
-    // The silence added after the clip would hide a clip that stops mid-word.
-    const advice = clipAdvice(clipProblems(samples.subarray(0, Math.max(0, samples.length - Math.round((CLIP_TAIL + 0.04) * 24000))), 24000))
+    const advice = clipAdvice(clipProblems(samples, 24000))
     const moved = Math.abs(cut.start - start) > 0.05 || Math.abs(cut.end - end) > 0.05
     removeQuietly(current.clipWav)
     removeQuietly(current.testWav)
