@@ -5,6 +5,7 @@ import { getEnginePath, resolvePythonPath, runtimeEnvironment } from '../pipelin
 import { isWithinDirectory } from '../security'
 import { loadSettings } from '../settings-store'
 import { resolveBinary } from '../tools'
+import { easeOn } from './pc-limit'
 import { skillFolder } from './skill'
 
 /** Runs one of the armaan-longform skill's own Python scripts, with BridgeClip's Python and ffmpeg. */
@@ -52,6 +53,7 @@ export async function runSkillScript(name: string, args: string[], options: { cw
   env.PYTHONDONTWRITEBYTECODE = '1'
 
   const run = spawnCli({ command: python, prefixArgs: [], pathValue: env.PATH }, [script, ...args], { cwd: options.cwd, env })
+  easeOn(run.child)
   run.child.stdin?.on('error', () => {})
   run.child.stdin?.end()
   let stdout = ''

@@ -24,7 +24,7 @@ export function LongformRunningCard({ expanded, onOpen }: { expanded: boolean; o
   const title = running.length === 0
     ? `${queued.length} queued`
     : running.length === 1 ? 'Phase running' : `${running.length} running${queued.length > 0 ? ` · ${queued.length} queued` : ''}`
-  const detail = first && firstTitle ? `${firstTitle} · ${phaseName(first.phaseId)}` : 'Waiting for a free slot'
+  const detail = first && firstTitle ? `${runner?.pcHot ? `Slowed, PC at ${runner.pcHot} °C · ` : ''}${firstTitle} · ${phaseName(first.phaseId)}` : 'Waiting for a free slot'
 
   return (
     <button

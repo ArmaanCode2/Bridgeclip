@@ -13,7 +13,7 @@ const PYTHON = path.join(ROOT, 'engine-venv', process.platform === 'win32' ? 'py
 const PARTS = { mode: 'parts', why: 'only s02 changed', frames: 180, parts: [{ from: 60, to: 120, start: 'x', end: 'y', shots: ['s02'] }] }
 
 /** A chapter with an old render, a skill whose scripts answer as told, and a HyperFrames that writes its name. */
-function chapter({ plan = PARTS, join = { ok: true }, renders = () => true } = {}) {
+function chapter({ plan = PARTS, join = { ok: true }, renders = () => true, cutShort = false } = {}) {
   const { dir, cleanup } = tempDir('bridgeclip-part-render-')
   const folder = path.join(dir, 'storage', 'projects', 'video')
   const { electron } = fakeElectron(dir)
@@ -28,6 +28,7 @@ function chapter({ plan = PARTS, join = { ok: true }, renders = () => true } = {
       'import json, sys', `open(${JSON.stringify(calls)}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')`,
       `plan, join = json.loads(${JSON.stringify(JSON.stringify(plan))}), json.loads(${JSON.stringify(JSON.stringify(join))})`,
       "if sys.argv[1] == 'plan': print(json.dumps(plan))",
+      "if sys.argv[1] == 'snapshot': print(json.dumps({'ok': True, 'continues': __import__('os').path.exists(sys.argv[2] + '/cut-short')}))",
       "if sys.argv[1] == 'join':",
       "    if join['ok']: open(sys.argv[3], 'w').write('joined')",
       '    print(json.dumps(join)); sys.exit(0 if join["ok"] else 1)', ''
@@ -44,8 +45,8 @@ function chapter({ plan = PARTS, join = { ok: true }, renders = () => true } = {
     './hyperframes-cli': {
       RENDER_WAITS: 'waiting', canRenderParts: () => true, rendersTakeTurns: () => true, renderWorkers: () => 2,
       chapterSource: (video, id) => path.join(video, 'video', id),
-      renderChapterVideo: async ({ part, output }) => {
-        rendered.push(part ? `${part.start}-${part.end}` : 'whole')
+      renderChapterVideo: async ({ part, output, continues }) => {
+        rendered.push(part ? `${part.start}-${part.end}` : continues ? 'the rest' : 'whole')
         if (!renders(part)) return { ok: false, detail: 'it stopped' }
         fs.writeFileSync(output, part ? 'part' : 'whole')
         return { ok: true, detail: '' }
@@ -57,6 +58,7 @@ function chapter({ plan = PARTS, join = { ok: true }, renders = () => true } = {
   fs.writeFileSync(path.join(folder, 'renders', 'chapters', 'ch00.mp4'), 'old')
   fs.writeFileSync(path.join(folder, 'video', 'chapters.json'), JSON.stringify({ chapters: [{ id: 'ch00', title: 'Cold open', frames: 180 }] }))
   fs.writeFileSync(path.join(folder, 'video', 'ch00', 'index.html'), '<!doctype html>')
+  if (cutShort) fs.writeFileSync(path.join(folder, 'video', 'ch00', 'cut-short'), '')
   fs.writeFileSync(path.join(folder, 'project.json'), JSON.stringify({
     schema: 2, createdAt: '2026-12-23T09:00:00.000Z', topic: 'Test', slug: 'video', targetMinutes: 5, style: 'default',
     newStyle: false, autonomous: true, runMode: 'phases', youtube: { enabled: false }, models: {}, approvals: {}, tasks: {},
@@ -111,7 +113,9 @@ test('a part that fails, a join that is refused, or no plan renders the whole ch
     [{ renders: (part) => !part }, ['2.000000-4.000000', 'whole']],
     [{ plan: { mode: 'whole', why: 'there is no record', parts: [] } }, ['whole']],
     [{ plan: { ...PARTS, parts: [{ from: 60, to: 999 }] } }, ['whole']],
-    [{ plan: null }, ['whole']]
+    [{ plan: null }, ['whole']],
+    // The PC switched off during a whole render of the same sources: only the rest is made.
+    [{ plan: { mode: 'whole', why: 'there is no record', parts: [] }, cutShort: true }, ['the rest']]
   ]) {
     const it = chapter(options)
     try {

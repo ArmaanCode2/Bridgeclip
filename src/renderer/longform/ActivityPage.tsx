@@ -159,6 +159,7 @@ function RunnerCard({ runner, titles, limits, onOpenVideo }: {
       ) : (
         <div className="mt-3 grid gap-3 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
           <div className="space-y-2">
+            {runner.pcHot !== null && running.length > 0 && <p role="status" className="glass-tile rounded-xl px-3 py-2 text-xs text-warning">Slowed down until the PC has cooled: it reached {runner.pcHot} °C.</p>}
             {running.length === 0 && queued.length === 0 && <p className="glass-tile rounded-xl px-3 py-2 text-xs text-ink-subtle">Nothing is running or waiting.</p>}
             {running.length > 0 && (
               <ul className="space-y-1.5" aria-label="Running phases">

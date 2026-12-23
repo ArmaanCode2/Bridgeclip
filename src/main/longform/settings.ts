@@ -25,6 +25,7 @@ export interface LongformSettings {
   storageFolder: string
   agyLimits: AgyLimits
   claudeAtOnce: number
+  easyOnPc: boolean
   tasks: Record<LongformTaskId, LongformTaskChoice>
   qwen: LongformQwenSettings
   freesoundKey: string
@@ -60,7 +61,7 @@ function defaults(): LongformSettings {
     const value = process.env[name]
     return value && isAbsolute(value) ? value : ''
   }
-  return { storageFolder: fromEnv('ARMAAN_LONGFORM_ROOT'), agyLimits: { ...AGY_LIMIT_DEFAULTS }, claudeAtOnce: CLAUDE_AT_ONCE.default, tasks: defaultTasks(), qwen: { ...DEFAULT_QWEN, dir: fromEnv('QWEN_TTS_DIR') }, freesoundKey: '', freesoundKeyUnreadable: false, accountLabels: [] }
+  return { storageFolder: fromEnv('ARMAAN_LONGFORM_ROOT'), agyLimits: { ...AGY_LIMIT_DEFAULTS }, claudeAtOnce: CLAUDE_AT_ONCE.default, easyOnPc: false, tasks: defaultTasks(), qwen: { ...DEFAULT_QWEN, dir: fromEnv('QWEN_TTS_DIR') }, freesoundKey: '', freesoundKeyUnreadable: false, accountLabels: [] }
 }
 
 function checkedClaudeAtOnce(raw: unknown): number | null {
@@ -126,6 +127,7 @@ export function loadLongformSettings(): LongformSettings {
     storageFolder: typeof raw.storageFolder === 'string' && (raw.storageFolder === '' || isAbsolute(raw.storageFolder)) ? raw.storageFolder : base.storageFolder,
     agyLimits: stricterAgyLimits(raw.agyLimits && typeof raw.agyLimits === 'object' ? raw.agyLimits as Partial<AgyLimits> : {}),
     claudeAtOnce: checkedClaudeAtOnce(raw.claudeAtOnce) ?? base.claudeAtOnce,
+    easyOnPc: raw.easyOnPc === true,
     tasks,
     qwen: checkedQwen(raw.qwen, base.qwen),
     freesoundKey,
@@ -167,6 +169,7 @@ export function longformSettingsView(settings: LongformSettings = loadLongformSe
     storageFolder: settings.storageFolder,
     agyLimits: settings.agyLimits,
     claudeAtOnce: settings.claudeAtOnce,
+    easyOnPc: settings.easyOnPc,
     tasks: settings.tasks,
     qwen: settings.qwen,
     freesoundKeySaved: settings.freesoundKey.length > 0,
@@ -178,7 +181,7 @@ export function longformSettingsView(settings: LongformSettings = loadLongformSe
 /** Task choices and Qwen fields from the renderer. A value a task doesn't allow is refused, not dropped. */
 export function updateLongformSettings(update: unknown): LongformSettingsView {
   if (!update || typeof update !== 'object') throw new Error('Invalid Long-form settings')
-  const { tasks, qwen, agyLimits, claudeAtOnce } = update as LongformSettingsUpdate
+  const { tasks, qwen, agyLimits, claudeAtOnce, easyOnPc } = update as LongformSettingsUpdate
   const settings = loadLongformSettings()
   if (tasks !== undefined) {
     if (!tasks || typeof tasks !== 'object') throw new Error('Invalid task settings')
@@ -210,6 +213,10 @@ export function updateLongformSettings(update: unknown): LongformSettingsView {
     const checked = checkedClaudeAtOnce(claudeAtOnce)
     if (checked === null) throw new Error(`Choose a number from ${CLAUDE_AT_ONCE.min} to ${CLAUDE_AT_ONCE.max}.`)
     settings.claudeAtOnce = checked
+  }
+  if (easyOnPc !== undefined) {
+    if (typeof easyOnPc !== 'boolean') throw new Error('Invalid setting')
+    settings.easyOnPc = easyOnPc
   }
   writeLongformSettings(settings)
   return longformSettingsView(settings)

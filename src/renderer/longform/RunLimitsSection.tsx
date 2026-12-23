@@ -1,22 +1,25 @@
 import { useState } from 'react'
 import { Layers } from 'lucide-react'
-import { CLAUDE_AT_ONCE } from '../../shared/longform'
+import { CLAUDE_AT_ONCE, type LongformSettingsUpdate } from '../../shared/longform'
 import { getApi } from '../lib/ipc'
 import { IconTile } from '../components/ui/IconTile'
 import { Panel, PanelHeader } from '../components/ui/Panel'
 import { Segmented } from '../components/ui/Segmented'
+import { SettingRow } from '../components/ui/SettingRow'
+import { Switch } from '../components/ui/Switch'
 import { useLongformStore } from './use-longform-store'
 
 const CHOICES = Array.from({ length: CLAUDE_AT_ONCE.max - CLAUDE_AT_ONCE.min + 1 }, (_, index) => String(CLAUDE_AT_ONCE.min + index))
 
-/** How many Claude phases may run at the same time, over all videos. */
+/** How many Claude phases may run at the same time, over all videos, and how much of the PC they may take. */
 export function RunLimitsSection(): React.JSX.Element {
   const saved = useLongformStore((s) => s.settings?.claudeAtOnce)
+  const easy = useLongformStore((s) => s.settings?.easyOnPc)
   const [error, setError] = useState<string | null>(null)
   if (saved === undefined) return <></>
-  const choose = async (value: string): Promise<void> => {
+  const save = async (update: LongformSettingsUpdate): Promise<void> => {
     setError(null)
-    setError(await useLongformStore.getState().commit(() => getApi().longform.updateSettings({ claudeAtOnce: Number(value) })))
+    setError(await useLongformStore.getState().commit(() => getApi().longform.updateSettings(update)))
   }
   return (
     <Panel>
@@ -24,9 +27,15 @@ export function RunLimitsSection(): React.JSX.Element {
         icon={<IconTile><Layers /></IconTile>}
         title="Claude runs at once"
         description="How many steps Claude may work on at the same time, across your videos. More at once use up your Claude plan faster."
-        action={<Segmented label="Claude runs at once" value={String(saved)} options={CHOICES.map((value) => ({ value, label: value }))} onChange={(value) => void choose(value)} />}
+        action={<Segmented label="Claude runs at once" value={String(saved)} options={CHOICES.map((value) => ({ value, label: value }))} onChange={(value) => void save({ claudeAtOnce: Number(value) })} />}
       />
-      <p className="mt-2 text-xs text-ink-subtle">Animating and putting the final video together fill the computer, so at most two videos do that at once. The others wait their turn.</p>
+      <p className="mt-2 text-xs text-ink-subtle">Animating and putting the final video together fill the computer, so at most {easy ? 'one video does' : 'two videos do'} that at once. The others wait their turn.</p>
+      <SettingRow
+        className="mt-3"
+        title="Go easy on this PC"
+        description="Long-form uses at most half of the processor, makes one video at a time, and slows down while the PC is hot. Renders take longer. Turn it on if this PC gets very hot or switches off."
+        control={<Switch label="Go easy on this PC" checked={easy === true} onChange={(on) => void save({ easyOnPc: on })} />}
+      />
       {error && <p role="alert" className="mt-2 text-xs text-danger">{error}</p>}
     </Panel>
   )

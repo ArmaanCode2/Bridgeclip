@@ -4,6 +4,7 @@ import { StringDecoder } from 'string_decoder'
 import { spawnCli, type CliRun, type ResolvedCli } from '../assistant/cli-process'
 import { isWithinDirectory } from '../security'
 import { readJson } from './json-file'
+import { easeOn, easyOnPc } from './pc-limit'
 import { longformDataFolder } from './settings'
 import { taskEnvironment } from './task-common'
 
@@ -16,7 +17,9 @@ import { taskEnvironment } from './task-common'
 const CHAPTER_ID = /^ch\d{2}$/
 /** `npx --yes hyperframes@0.9.65 preview` in the chapter's package.json scripts. */
 const PINNED = /hyperframes@(\d{1,3}\.\d{1,3}\.\d{1,4})\b/
-const RENDER_TIMEOUT_MS = 90 * 60 * 1000
+const RENDER_TIMEOUT_MINUTES = 90
+/** With "Go easy on this PC" a render has half the processor and one worker. */
+const EASY_RENDER_TIMEOUT_MINUTES = 240
 /** What HyperFrames prints while another render on this computer has its turn (`--wait`, its default), and the line it adds. */
 const WAITING = /Waiting for another render to finish/i
 const PROGRESS = /^@hf-progress\b/
@@ -114,7 +117,7 @@ export function resolveNpx(): ResolvedCli | null {
  * own folder, so an `.npmrc` or `node_modules` a task left in the chapter is never picked up. Throws a
  * readable error when it can't start.
  */
-export function startHyperframes(options: { videoFolder: string; storageFolder: string; chapter: string; args: string[] }): CliRun {
+export function startHyperframes(options: { videoFolder: string; storageFolder: string; chapter: string; args: string[]; env?: Record<string, string> }): CliRun {
   const folder = chapterSource(options.videoFolder, options.chapter)
   if (!folder) throw new Error(`This chapter has no HyperFrames project yet (video/${options.chapter}/index.html). Run the chapter first.`)
   const version = hyperframesVersion(folder)
@@ -123,10 +126,11 @@ export function startHyperframes(options: { videoFolder: string; storageFolder: 
   if (!npx) throw new Error('Node.js (npx) was not found. HyperFrames needs it; install Node.js, then try again.')
   const [command, ...rest] = options.args
   const env = taskEnvironment(npx.pathValue, { videoFolder: options.videoFolder, storageFolder: options.storageFolder },
-    command === 'play' ? LOOPBACK_ONLY_ENV : {})
+    { ...options.env, ...(command === 'play' ? LOOPBACK_ONLY_ENV : {}) })
   const cwd = join(longformDataFolder(), 'hyperframes')
   mkdirSync(cwd, { recursive: true })
   const run = spawnCli(npx, ['--yes', `hyperframes@${version}`, command, folder, ...rest], { cwd, env })
+  if (command !== 'play') easeOn(run.child)
   run.child.stdin?.on('error', () => {})
   run.child.stdin?.end()
   return run
@@ -162,6 +166,7 @@ function hasThreeDShot(folder: string): boolean {
  * Without one, a chapter with 3D shots renders with two.
  */
 export function renderWorkers(videoFolder: string, chapter: string): number | null {
+  if (easyOnPc()) return 1
   const log = readJson(join(videoFolder, 'logs', 'animate.json'), 4 * 1024 * 1024, videoFolder) as { chapters?: Record<string, { renderWorkers?: unknown }> } | null
   const value = log?.chapters?.[chapter]?.renderWorkers
   if (typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= MAX_WORKERS) return value
@@ -173,7 +178,7 @@ export function renderWorkers(videoFolder: string, chapter: string): number | nu
  * The render arguments: the command tasks/animate.md documents, built here rather than read from a
  * file, so nothing a task wrote is ever run as a command. Only a checked worker count is taken over.
  */
-export function renderArgs(quality: 'delivery' | 'draft', output: string, workers: number | null, options: { part?: { start: string; end: string } | null; keyFrames?: boolean } = {}): string[] {
+export function renderArgs(quality: 'delivery' | 'draft', output: string, workers: number | null, options: { part?: { start: string; end: string } | null; keyFrames?: boolean; continues?: boolean } = {}): string[] {
   if (!isAbsolute(output)) throw new Error('Invalid render output')
   const args = ['render', '--fps', '30', '--quality', quality, '--output', output]
   if (workers !== null && Number.isInteger(workers) && workers >= 1 && workers <= MAX_WORKERS) args.push('--workers', String(workers))
@@ -182,11 +187,18 @@ export function renderArgs(quality: 'delivery' | 'draft', output: string, worker
   if (options.part) {
     if (!/^\d{1,5}\.\d{6}$/.test(options.part.start) || !/^\d{1,5}\.\d{6}$/.test(options.part.end)) throw new Error('Invalid part of a chapter')
     args.push('--start', options.part.start, '--end', options.part.end)
-  }
+  } else if (options.continues) args.push('--resume')
   return args
 }
 
-/** HyperFrames 0.9.65 and later can render a part of a film, and set how often a key frame comes. */
+/**
+ * A whole delivery render is made in pieces of ten seconds, HyperFrames' own way (its default, 100 s, is longer
+ * than a Short), so one that is cut short goes on after the last finished piece. A fresh browser comes after as many
+ * frames as by default. HyperFrames names its pieces by length and not by place, so a part never uses them.
+ */
+const PIECES = { HF_SEGMENTED_CAPTURE: 'true', HF_SEGMENT_FRAMES: '300', HF_SEGMENT_BROWSER_RECYCLE: '30' }
+
+/** HyperFrames 0.9.65 and later can render a part of a film, render in pieces, and set how often a key frame comes. */
 const PARTS_SINCE = [0, 9, 65]
 
 export function canRenderParts(videoFolder: string, chapter: string): boolean {
@@ -213,21 +225,29 @@ export async function renderChapterVideo(options: {
   workers: number | null
   /** Only these seconds of the chapter; all of it without one. */
   part?: { start: string; end: string } | null
+  /** A render of exactly these sources was cut short: go on after its last finished piece (part-render.ts noteSources). */
+  continues?: boolean
   signal: AbortSignal
   onLine?: (line: string) => void
 }): Promise<RenderResult> {
   let run: CliRun
   try {
-    run = startHyperframes({ ...options, args: renderArgs(options.quality, options.output, options.workers, { part: options.part, keyFrames: options.quality === 'delivery' && canRenderParts(options.videoFolder, options.chapter) }) })
+    const newer = options.quality === 'delivery' && canRenderParts(options.videoFolder, options.chapter)
+    run = startHyperframes({
+      ...options,
+      args: renderArgs(options.quality, options.output, options.workers, { part: options.part, keyFrames: newer, continues: newer && options.continues }),
+      env: newer && !options.part ? PIECES : {}
+    })
   } catch (error) {
     return { ok: false, detail: error instanceof Error ? error.message : 'The render could not start.' }
   }
   let output = ''
+  const minutes = easyOnPc() ? EASY_RENDER_TIMEOUT_MINUTES : RENDER_TIMEOUT_MINUTES
   let timedOut = false
   let timer: NodeJS.Timeout | null = null
   const clock = (on: boolean): void => {
     if (timer) clearTimeout(timer)
-    timer = on ? setTimeout(() => { timedOut = true; run.stop() }, RENDER_TIMEOUT_MS) : null
+    timer = on ? setTimeout(() => { timedOut = true; run.stop() }, minutes * 60 * 1000) : null
   }
   clock(true)
   // Waiting for its turn, which has no limit: the page says so, and Stop works. It waits once, before it renders.
@@ -277,6 +297,6 @@ export async function renderChapterVideo(options: {
   // A render that didn't finish leaves no half-written file behind.
   try { rmSync(options.output, { force: true }) } catch { /* in use: the next render replaces it */ }
   if (options.signal.aborted) return { ok: false, detail: 'The render was stopped.' }
-  if (timedOut) return { ok: false, detail: 'The render took longer than 90 minutes and was stopped.' }
+  if (timedOut) return { ok: false, detail: `The render took longer than ${minutes} minutes and was stopped.` }
   return { ok: false, detail: outputTail(output) || `HyperFrames exited with code ${code ?? 'unknown'} and printed nothing.` }
 }

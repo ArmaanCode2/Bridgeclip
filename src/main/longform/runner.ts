@@ -20,6 +20,7 @@ import { chapterRenderView, glitchReason, glitchWhere, rescanInFlight, rescansRu
 import { frameCountMismatch } from '../../shared/longform-final'
 import { checkedNoteText, markNoteUsed, readChapterNote, saveChapterNote } from './chapter-notes'
 import { canRenderParts, chapterSource, RENDER_WAITS, renderChapterVideo, rendersTakeTurns, renderWorkers, type RenderResult } from './hyperframes-cli'
+import { easyOnPc, onPcHeat, pcHot, setEasyOnPc, stopPcLimit } from './pc-limit'
 import { joinParts, noteSources, planParts, sourcesRendered, type PartPlan, type RenderPart } from './part-render'
 import { backUpNotes, markFixRun, notesProblem, openNoteCount } from './review-notes'
 import { forgetReviewVideo, reviewChanged, stopReviewForQuit } from './review-preview'
@@ -120,7 +121,8 @@ export function runnerSnapshot(): RunnerSnapshot {
   return {
     running: [...active.values()].map(({ videoId, phaseId, task, slot, startedAt }) => ({ videoId, phaseId, task, slot, startedAt })),
     queued: queue.map((entry) => ({ videoId: entry.videoId, phaseId: entry.phaseId, slot: entry.slot, waits: slotWait(entry) ?? (holding ? 'Waits: BridgeClip is about to close.' : skipped.get(keyOf(entry.videoId, entry.phaseId)) ?? null), planHeld: planHold !== null && asksPlan(entry) })),
-    agy: agyPacingState()
+    agy: agyPacingState(),
+    pcHot: pcHot()
   }
 }
 
@@ -332,9 +334,15 @@ function queueReady(video: VideoEntry, by: QueueEntry['by'], firstOnly = false):
 let claudeAtOnce: number = CLAUDE_AT_ONCE.default
 const NUMBERS = ['no', 'one', 'two', 'three', 'four', 'five']
 
-/** Reads the setting again. A lower number stops nothing that runs; a higher one starts what was waiting. */
+function readRunLimits(): void {
+  const settings = loadLongformSettings()
+  claudeAtOnce = settings.claudeAtOnce
+  setEasyOnPc(settings.easyOnPc)
+}
+
+/** Reads the settings again. A lower number stops nothing that runs; a higher one starts what was waiting. */
 export function applyRunLimits(): void {
-  try { claudeAtOnce = loadLongformSettings().claudeAtOnce } catch { return /* a damaged settings file: the last number stands */ }
+  try { readRunLimits() } catch { return /* a damaged settings file: the last choices stand */ }
   if (!started) return
   changed()
   pump()
@@ -347,10 +355,12 @@ export function applyRunLimits(): void {
  */
 const MAKES_VIDEO = /^(ch\d{2}|review)$/
 
+const madeAtOnce = (): number => (easyOnPc() ? 1 : VIDEOS_MADE_AT_ONCE)
+
 /** Why one more video can't be made now, the quick renders counted; null when it can. */
-function makingWait(alone: boolean): 'two' | 'older' | null {
+function makingWait(alone: boolean): 'full' | 'older' | null {
   const now = [...[...active.values()].filter((run) => run.making), ...drafts.values()]
-  if (now.length >= VIDEOS_MADE_AT_ONCE) return 'two'
+  if (now.length >= madeAtOnce()) return 'full'
   return now.length > 0 && (alone || now.some((made) => made.alone)) ? 'older' : null
 }
 
@@ -478,7 +488,7 @@ function slotWait(entry: QueueEntry): string | null {
     if ([...drafts.keys()].some((key) => key.startsWith(`${entry.videoId}:`))) return 'Waits for the quick render to finish.'
     const makes = entry.making ?? MAKES_VIDEO.test(entry.phaseId)
     const full = makes ? makingWait(entry.alone === true) : null
-    if (full === 'two') return 'Waits: two videos are being animated or put together now, and two is the most at once.'
+    if (full === 'full') return easyOnPc() ? 'Waits: another video is being animated or put together, and with “Go easy on this PC” that is one at a time.' : 'Waits: two videos are being animated or put together now, and two is the most at once.'
     if (full === 'older') return 'Waits for the other video: one of the two uses an older HyperFrames, which can’t take turns with another render.'
     if (makes && givesWay(entry)) return 'Waits: a chapter that can only be made alone has waited longest, and is next.'
     const alone = ONE_AT_A_TIME.find(({ phase }) => phase.test(entry.phaseId))
@@ -1094,7 +1104,7 @@ async function runRender(video: VideoEntry, run: ActiveRun, def: PhaseDef, defs:
   const temp = join(video.folder, '.work', `app-render-${chapter}.mp4`)
   mkdirSync(dirname(output), { recursive: true })
   mkdirSync(dirname(temp), { recursive: true })
-  await noteSources(video.folder, chapter, run.abort.signal)
+  const continues = await noteSources(video.folder, chapter, run.abort.signal)
   const render = (file: string, label: string, part: RenderPart | null): ReturnType<typeof renderChapterVideo> => renderChapterVideo({
     videoFolder: video.folder,
     storageFolder: storageOf(video),
@@ -1103,6 +1113,7 @@ async function runRender(video: VideoEntry, run: ActiveRun, def: PhaseDef, defs:
     output: file,
     workers: renderWorkers(video.folder, chapter),
     part,
+    continues,
     signal: run.abort.signal,
     onLine: (line) => setProgress(video.id, def.id, { done: 0, total: 1, label: `${label}: ${line}` })
   })
@@ -1116,7 +1127,7 @@ async function runRender(video: VideoEntry, run: ActiveRun, def: PhaseDef, defs:
     else if (!run.abort.signal.aborted) logActivity(video, def.id, 'waiting', { provider: 'app', detail: `The changed part could not be put into the earlier render (${problem}), so the whole chapter is rendered.` })
   }
   if (!result && !run.abort.signal.aborted) {
-    const label = 'Rendering the chapter with HyperFrames'
+    const label = continues ? 'Going on with the render that was cut short' : 'Rendering the chapter with HyperFrames'
     setProgress(video.id, def.id, { done: 0, total: 1, label })
     result = await render(temp, label, null)
   }
@@ -1700,7 +1711,7 @@ export async function quickRender(id: unknown, phaseId: unknown): Promise<Chapte
   if ([...active.values()].some((run) => run.slot === 'claude' && run.videoId === video.id)) throw new Error('A phase of this video is running. Make the quick render when it has finished.')
   const alone = !rendersTakeTurns(video.folder, chapter)
   const full = makingWait(alone)
-  if (full === 'two') throw new Error('Two videos are being animated or put together now, and two is the most at once. A chapter that waits in the queue goes before a quick render, so make it when none waits, or stop one.')
+  if (full === 'full') throw new Error(`${easyOnPc() ? 'Another video is being animated or put together, and with “Go easy on this PC” that is one at a time.' : 'Two videos are being animated or put together now, and two is the most at once.'} A chapter that waits in the queue goes before a quick render, so make it when none waits, or stop one.`)
   if (full === 'older') throw new Error('Another video is being animated or put together, and one of the two uses an older HyperFrames, which can’t take turns with another render. Make the quick render when that has finished.')
   const key = keyOf(video.id, chapter)
   const abort = new AbortController()
@@ -2040,6 +2051,7 @@ export function startLongformRunner(getWindow: Parameters<typeof setLongformWind
     // A record that can't be saved only leaves an old run counted as running; start-up goes on.
     try { recoverAgyGate() } catch (error) { logger.warn('longform.agy_gate.recover_failed', errorSummary(error)) }
     onAgyGateChange(() => sendToWindow('longform:runner', runnerSnapshot()))
+    onPcHeat(() => sendToWindow('longform:runner', runnerSnapshot()))
     onVoiceTurnFree(() => {
       changed()
       pump()
@@ -2075,7 +2087,7 @@ export function startLongformRunner(getWindow: Parameters<typeof setLongformWind
   }
   started = true
   startRetryMs = FIRST_START_RETRY_MS
-  try { claudeAtOnce = loadLongformSettings().claudeAtOnce } catch { /* a damaged settings file: the default stands */ }
+  try { readRunLimits() } catch { /* a damaged settings file: the defaults stand */ }
   // Phases queued while start-up was failing wait behind the saved ones.
   queue = [...saved, ...queue.filter((entry) => !saved.some((other) => other.videoId === entry.videoId && other.phaseId === entry.phaseId))]
   // A plan limit from before the quit still holds; once that is over, one phase tries first.
@@ -2214,5 +2226,6 @@ export function stopLongformForQuit(): void {
   stopStyleChatsForQuit()
   stopMusicForQuit()
   stopRescans()
+  stopPcLimit()
   void stopTaskTools().catch(() => {})
 }

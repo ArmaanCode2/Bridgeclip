@@ -167,6 +167,8 @@ export function taskEnvironment(pathValue: string, context: Pick<TaskContext, 'v
     ARMAAN_LONGFORM_ROOT: context.storageFolder,
     PYTHONIOENCODING: 'utf-8'
   }
+  // "Go easy on this PC": one render worker, and a slower start of the page isn't taken for a hang.
+  if (settings.easyOnPc) Object.assign(env, { PRODUCER_MAX_WORKERS: '1', PRODUCER_PLAYER_READY_TIMEOUT_MS: '180000' })
   if (settings.qwen.dir) env.QWEN_TTS_DIR = settings.qwen.dir
   const python = qwenPython(settings.qwen)
   if (python) env.QWEN_TTS_PYTHON = python

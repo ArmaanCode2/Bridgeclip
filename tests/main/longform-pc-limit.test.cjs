@@ -1,0 +1,102 @@
+'use strict'
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
+const { spawn } = require('node:child_process')
+const { loadMain, tempDir, fakeElectron, ROOT } = require('../zernio/support/load-main.cjs')
+
+const PYTHON = path.join(ROOT, 'engine-venv', process.platform === 'win32' ? 'python.exe' : 'bin/python3')
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+/** The limiter in an app whose helper is a small program that writes down what it is told. */
+async function limiter(run) {
+  const { dir, cleanup } = tempDir('bridgeclip-pc-limit-')
+  const { electron } = fakeElectron(dir)
+  const engine = path.join(dir, 'engine')
+  const told = path.join(dir, 'told.txt')
+  fs.mkdirSync(path.join(engine, 'longform'), { recursive: true })
+  fs.writeFileSync(path.join(engine, 'longform', 'pc_limit.py'), `
+import json, sys
+with open(${JSON.stringify(told)}, 'a') as out:
+    out.write('started %s\\n' % sys.argv[1]); out.flush()
+    for line in sys.stdin:
+        out.write(line); out.flush()
+        if line.startswith('add'): print(json.dumps({'hot': 91}), flush=True)
+        if line.strip() == 'off': break
+    out.write('ended\\n')
+`)
+  const app = loadMain(`
+    export * from './src/main/longform/pc-limit'
+    export { longformSettingsView, updateLongformSettings } from './src/main/longform/settings'
+    export { renderWorkers, renderArgs } from './src/main/longform/hyperframes-cli'
+    export { taskEnvironment } from './src/main/longform/task-common'
+  `, { electron, '../pipeline-runner': { getEnginePath: () => engine, resolvePythonPath: () => (fs.existsSync(PYTHON) ? PYTHON : 'python'), runtimeEnvironment: () => ({ ...process.env }) } })
+  const children = []
+  const program = () => {
+    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true })
+    children.push(child)
+    return child
+  }
+  const said = async (pattern) => {
+    for (let i = 0; i < 100; i++) {
+      const text = fs.existsSync(told) ? fs.readFileSync(told, 'utf8').replace(/\r/g, '') : ''
+      if (pattern.test(text)) return text
+      await wait(50)
+    }
+    return ''
+  }
+  try {
+    await run({ app, program, said, dir, told })
+  } finally {
+    app.stopPcLimit()
+    for (const child of children) child.kill()
+    await wait(100)
+    cleanup()
+  }
+}
+
+test('every program goes under one shared limit, those that already run too, and off frees them', { skip: process.platform !== 'win32' }, () => limiter(async ({ app, program, said, told }) => {
+  const first = program()
+  app.easeOn(first)
+  await wait(150)
+  assert.equal(fs.existsSync(told), false, 'with the setting off nothing is limited')
+  let heat = 0
+  app.onPcHeat(() => { heat++ })
+  app.setEasyOnPc(true)
+  const second = program()
+  app.easeOn(second)
+  const text = await said(new RegExp(`add ${second.pid}`))
+  assert.match(text, /^started 50\n/)
+  assert.ok(text.includes(`add ${first.pid}\n`) && text.includes(`add ${second.pid}\n`))
+  assert.equal(text.match(/started/g).length, 1, 'one helper for all of them')
+  for (let i = 0; i < 40 && app.pcHot() === null; i++) await wait(50)
+  assert.equal(app.pcHot(), 91)
+  assert.ok(heat > 0)
+  app.setEasyOnPc(false)
+  assert.equal(app.pcHot(), null)
+  assert.match(await said(/ended/), /off\nended/)
+}))
+
+test('the setting: off by default, a yes or no only, one worker and more patience when on', () => limiter(async ({ app, dir }) => {
+  assert.equal(app.longformSettingsView().easyOnPc, false)
+  assert.throws(() => app.updateLongformSettings({ easyOnPc: 'yes' }), /Invalid setting/)
+  const video = path.join(dir, 'video')
+  fs.mkdirSync(path.join(video, 'logs'), { recursive: true })
+  fs.writeFileSync(path.join(video, 'logs', 'animate.json'), JSON.stringify({ chapters: { ch00: { renderWorkers: 2 } } }))
+  const env = () => app.taskEnvironment(process.env.PATH, { videoFolder: video, storageFolder: dir })
+  assert.equal(app.renderWorkers(video, 'ch00'), 2)
+  assert.equal(env().PRODUCER_MAX_WORKERS, undefined)
+  assert.equal(app.updateLongformSettings({ easyOnPc: true }).easyOnPc, true)
+  app.setEasyOnPc(true)
+  assert.equal(app.renderWorkers(video, 'ch00'), 1)
+  assert.equal(env().PRODUCER_MAX_WORKERS, '1')
+  assert.ok(app.updateLongformSettings({ claudeAtOnce: 3 }).easyOnPc, 'another change leaves it on')
+}))
+
+test('a render that was cut short goes on, a part never does', () => limiter(async ({ app, dir }) => {
+  const output = path.join(dir, 'ch00.mp4')
+  assert.ok(app.renderArgs('delivery', output, null, { continues: true }).includes('--resume'))
+  assert.equal(app.renderArgs('delivery', output, null, { continues: true, part: { start: '0.000000', end: '2.000000' } }).includes('--resume'), false)
+  assert.equal(app.renderArgs('delivery', output, null).includes('--resume'), false)
+}))

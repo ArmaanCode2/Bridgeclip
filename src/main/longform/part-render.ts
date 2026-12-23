@@ -71,10 +71,15 @@ export async function planParts(videoFolder: string, chapter: string, render: st
   return result.problem || result.code !== 0 ? null : readPlan(result.stdout)
 }
 
-/** Notes the sources a render is about to be made from. A failure only means the next render is a whole one. */
-export async function noteSources(videoFolder: string, chapter: string, signal: AbortSignal): Promise<void> {
-  if (!skillScript(SCRIPT)) return
-  await runSkillScript(SCRIPT, ['snapshot', chapterFolder(videoFolder, chapter)], { cwd: videoFolder, timeoutMs: PLAN_TIMEOUT_MS, signal })
+/**
+ * Notes the sources a render is about to be made from. True when a render of exactly these sources began
+ * before and never finished (the PC switched off, a stop), so its finished pieces can be used. A failure
+ * only means the next render is a whole one.
+ */
+export async function noteSources(videoFolder: string, chapter: string, signal: AbortSignal): Promise<boolean> {
+  if (!skillScript(SCRIPT)) return false
+  const result = await runSkillScript(SCRIPT, ['snapshot', chapterFolder(videoFolder, chapter)], { cwd: videoFolder, timeoutMs: PLAN_TIMEOUT_MS, signal })
+  return !result.problem && result.code === 0 && lastJson(result.stdout)?.continues === true
 }
 
 /** The noted sources were rendered into this file: the next render compares with them. */

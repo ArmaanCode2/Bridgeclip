@@ -1,6 +1,7 @@
 import { createInterface } from 'readline'
 import { once } from 'events'
 import { spawnCli, type CliRun } from '../../assistant/cli-process'
+import { easeOn } from '../pc-limit'
 
 /**
  * The voice task's Python children: Qwen's speak.py and the engine's voice_tools.py. Each runs in
@@ -31,6 +32,7 @@ export function runPython(options: {
 }): Promise<PythonResult> {
   if (options.signal.aborted) return Promise.resolve({ code: null, json: [], stderr: '', stopped: true })
   const run: CliRun = spawnCli({ command: options.python, prefixArgs: [], pathValue: options.env.PATH ?? '' }, options.args, { cwd: options.cwd, env: options.env })
+  easeOn(run.child)
   run.child.stdin?.on('error', () => {})
   run.child.stdin?.end()
   const stop = (): void => run.stop()

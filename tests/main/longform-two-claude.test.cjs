@@ -646,6 +646,21 @@ test('a scan of a finished render, and review changes on an older HyperFrames, h
   } finally { await t.cleanup() }
 })
 
+test('with “Go easy on this PC” one video is made at a time, and turning it off starts the next', async () => {
+  const t = await videos([READY_FOR_CHAPTERS, READY_FOR_CHAPTERS], {}, 5, ({ dir }) => {
+    fs.writeFileSync(path.join(dir, 'userData', 'longform', 'settings.json'), JSON.stringify({ claudeAtOnce: 5, easyOnPc: true }))
+  })
+  try {
+    t.app.startPhase(idOf(0), 'ch00')
+    t.app.startPhase(idOf(1), 'ch00')
+    await until('the first', () => t.running().length === 1)
+    assert.match(t.waits()['1 ch00'], /Go easy on this PC” that is one at a time/)
+    t.app.updateLongformSettings({ easyOnPc: false })
+    t.app.applyRunLimits()
+    await until('both', () => t.running().length === 2)
+  } finally { await t.cleanup() }
+})
+
 test('nothing of a video starts while its music changes, or while a change that was cut short is still half done', async () => {
   const t = await videos([{ ...READY_FOR_STORYBOARD, storyboard: { status: 'interrupted', task: 'storyboard' } }, READY_FOR_STORYBOARD], {}, 5)
   try {

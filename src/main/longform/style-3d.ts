@@ -5,6 +5,7 @@ import { logger, errorSummary } from '../logger'
 import { isWithinDirectory } from '../security'
 import { outputTail, resolveNpx } from './hyperframes-cli'
 import { readJson, writeJsonAtomicAsync } from './json-file'
+import { easeOn } from './pc-limit'
 import { loadLongformSettings, longformDataFolder } from './settings'
 import { skillFolder } from './skill'
 import { holdStyle } from './style-busy'
@@ -153,6 +154,7 @@ async function runSnapshot(dir: string, out: string): Promise<void> {
   const cwd = join(longformDataFolder(), 'hyperframes')
   mkdirSync(cwd, { recursive: true })
   const run = spawnCli(npx, ['--yes', `hyperframes@${HYPERFRAMES_VERSION}`, 'snapshot', dir, '--at', String(TEST_AT), '--no-end', '--output', out], { cwd, env })
+  easeOn(run.child)
   run.child.stdin?.on('error', () => {})
   run.child.stdin?.end()
   let output = ''

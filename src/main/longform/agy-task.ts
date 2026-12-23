@@ -5,6 +5,7 @@ import { resolveCli, spawnCli, type ResolvedCli } from '../assistant/cli-process
 import { checkAgy, parseAgyEmail } from './agy'
 import { AGY_RUN_LIMIT_MS, acquireAgyRun, agyRunActive, onAgyGateChange, sleep, waitForAgyRun, type AgyTicket } from './agy-gate'
 import { findAgyLimit, parseAgyOutput, readAgyLimit, type AgyLimitFound } from './agy-transcript'
+import { easeOn } from './pc-limit'
 import { accountLabel } from './settings'
 import { skillFolder } from './skill'
 import { NO_LOG, clip, interruptedOutcome, outcome, readTaskLog, taskEnvironment, taskPrompt, type TaskContext, type TaskOutcome } from './task-common'
@@ -113,6 +114,7 @@ async function oneRun(cli: ResolvedCli, context: TaskContext, prompt: string, se
       '--settings', settingsFile,
       '--log-file', logFile
     ], { cwd: context.videoFolder, env: taskEnvironment(cli.pathValue, context) })
+    easeOn(run.child)
     run.child.stdin?.on('error', () => {})
     run.child.stdin?.end()
     // The end is kept: the result is the last thing agy prints (BUG-062).

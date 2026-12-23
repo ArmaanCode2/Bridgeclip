@@ -89,7 +89,7 @@ export interface LongformAccountLabel {
 
 /** How many Claude phases may run at once, over all videos. */
 export const CLAUDE_AT_ONCE = { min: 1, max: 5, default: 5 } as const
-/** Of those, the videos being animated or put together: they fill the computer, so this one is fixed. */
+/** Of those, the videos being animated or put together: they fill the computer, so this one is fixed. One with "Go easy on this PC". */
 export const VIDEOS_MADE_AT_ONCE = 2
 
 /** What the renderer sees. The Freesound key itself never leaves main. */
@@ -99,6 +99,8 @@ export interface LongformSettingsView {
   agyLimits: AgyLimits
   /** CLAUDE_AT_ONCE */
   claudeAtOnce: number
+  /** "Go easy on this PC": half the processor at most, one video made at a time, slower while the PC is hot. */
+  easyOnPc: boolean
   tasks: Record<LongformTaskId, LongformTaskChoice>
   qwen: LongformQwenSettings
   freesoundKeySaved: boolean
@@ -111,6 +113,7 @@ export interface LongformSettingsUpdate {
   tasks?: Partial<Record<LongformTaskId, LongformTaskChoice>>
   agyLimits?: Partial<AgyLimits>
   claudeAtOnce?: number
+  easyOnPc?: boolean
   qwen?: Partial<LongformQwenSettings>
 }
 

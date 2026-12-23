@@ -241,6 +241,8 @@ export interface RunnerSnapshot {
   /** `waits`: why it hasn't started, in words; null when it is about to. `planHeld`: only the Claude plan's limit holds it, so it can be tried now. */
   queued: { videoId: string; phaseId: string; slot: RunnerSlot; waits: string | null; planHeld: boolean }[]
   agy: AgyPacingState
+  /** The temperature (°C) that made "Go easy on this PC" slow the work down; null while it runs as usual. */
+  pcHot: number | null
 }
 
 /** Defaults from the plan (§ 5). Settings may make them stricter, never looser. */

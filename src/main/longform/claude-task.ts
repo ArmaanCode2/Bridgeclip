@@ -10,6 +10,7 @@ import { checkAgy, lastAgyStatus } from './agy'
 import { countUntrackedAgyRuns } from './agy-gate'
 import { logger, errorSummary } from '../logger'
 import { IMAGE_TASKS, openTaskTools } from './mcp-tools'
+import { easeOn } from './pc-limit'
 import { accountLabel } from './settings'
 import { NO_LOG, clip, interruptedOutcome, outcome, readTaskLog, taskEnvironment, taskPrompt, type TaskContext, type TaskOutcome } from './task-common'
 import type { SkillTask } from '../../shared/longform-videos'
@@ -158,6 +159,7 @@ export async function runClaudeTask(context: TaskContext): Promise<TaskOutcome> 
     const env = taskEnvironment(cli.pathValue, context, { MCP_TOOL_TIMEOUT: String(MCP_TOOL_TIMEOUT_MS) })
     const startedAt = Date.now()
     const run = spawnCli(cli, args, { cwd: context.videoFolder, env })
+    easeOn(run.child)
     run.child.stdin?.on('error', () => {})
     run.child.stdin?.end()
     const stop = (): void => run.stop()
