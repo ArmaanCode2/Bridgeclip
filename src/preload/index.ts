@@ -433,6 +433,8 @@ export interface BridgeClipAPI {
     /** A Claude or voice task stops now; an agy run is always allowed to finish first. */
     stopPhase: (id: string, phaseId: string) => Promise<VideoDetail>
     continuePhase: (id: string, phaseId: string) => Promise<VideoDetail>
+    /** A phase waiting for the Claude plan's limit starts now, to see whether the plan works again. */
+    tryPlanNow: (id: string, phaseId: string) => Promise<VideoDetail>
     approve: (id: string, approval: ApprovalId, note?: string) => Promise<VideoDetail>
     setRunMode: (id: string, mode: RunMode) => Promise<VideoDetail>
     setPhaseChoice: (id: string, phaseId: string, task: SkillTask, choice: LongformTaskChoice) => Promise<VideoDetail>
@@ -818,6 +820,7 @@ const api: BridgeClipAPI = {
     startPhase: (id, phaseId) => ipcRenderer.invoke('longform:startPhase', id, phaseId),
     stopPhase: (id, phaseId) => ipcRenderer.invoke('longform:stopPhase', id, phaseId),
     continuePhase: (id, phaseId) => ipcRenderer.invoke('longform:continuePhase', id, phaseId),
+    tryPlanNow: (id, phaseId) => ipcRenderer.invoke('longform:tryPlanNow', id, phaseId),
     approve: (id, approval, note) => ipcRenderer.invoke('longform:approve', id, approval, note),
     setRunMode: (id, mode) => ipcRenderer.invoke('longform:setRunMode', id, mode),
     setPhaseChoice: (id, phaseId, task, choice) => ipcRenderer.invoke('longform:setPhaseChoice', id, phaseId, task, choice),

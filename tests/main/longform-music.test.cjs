@@ -84,6 +84,7 @@ function workspace({ stems = 'voice.wav', review = 'done', mocks = {} } = {}) {
     export * from './src/main/longform/change-music'
     export * as library from './src/main/longform/sound-library'
     export { reviewView } from './src/main/longform/review-view'
+    export { musicJobs, stopMusicForQuit } from './src/main/longform/music-swap'
     export { longformDataFolder, setFreesoundKey } from './src/main/longform/settings'
   `, { electron, ...mocks })
   const track = (file, title, extra = {}) => ({ file, title, author: 'Cy', source: 'https://freesound.org/people/Cy/sounds/333/', license: 'Creative Commons 0', mood: ['calm'], bpm: null, duration: 20, ...extra })
@@ -297,6 +298,81 @@ for music in (hats, pad, hats + pad):
   assert.deepEqual(said, Array(3).fill('True False False'))
 })
 
+test('with the video’s own music known, the voice check hears a removed chime in its key and refuses nothing wrongly', mixer, () => {
+  const script = `
+import sys, os, numpy as np
+sys.path.insert(0, sys.argv[1])
+import change_music as c
+SR, n = c.SR, c.SR * 12
+rng = np.random.default_rng(3); t = np.arange(n) / SR
+two = lambda x: np.repeat(x[:, None], 2, 1).astype(np.float32)
+voice = np.convolve(rng.normal(size=n), np.ones(12) / 12, 'same') * 0.4 * ((t % 4) < 2.6)
+music = sum(0.06 * np.sin(2 * np.pi * hz * t) for hz in (220, 277.18, 329.63, 440)) * (0.6 + 0.4 * np.sin(2 * np.pi * 0.4 * t))
+chime = np.zeros(n); k = np.arange(SR) / SR
+for at in (3, 7, 11):
+    chime[int(at * SR):int(at * SR) + SR][:n - int(at * SR)] += 0.09 * np.sin(2 * np.pi * 440 * k) * np.exp(-4 * k)
+gone = chime.copy(); gone[7 * SR:8 * SR] = 0
+known = [(two(0.5 * music), 0), (two(music[2 * SR:]), 2 * SR)]
+for heard in (voice + chime + music, voice + gone + music, music + np.roll(voice, SR) + chime):
+    print(c.same_voice(two(1.3 * heard), two(voice), two(chime), known), end=' ')
+work = sys.argv[2]
+c.ffmpeg(['-v', 'error', '-y', '-f', 'lavfi', '-i', 'sine=f=300:d=90', os.path.join(work, 'long.wav')])
+music, bed, facts = c.prepared({'work': work, 'samples': 4 * SR, 'music': {'file': os.path.join(work, 'long.wav'), 'startS': 1, 'underVoiceLufs': -26, 'gapsLufs': -20}})
+print(bed.looped, round(os.path.getsize(os.path.join(work, 'track.f32')) / 8 / SR, 1))
+`
+  const { dir, cleanup } = tempDir('bridgeclip-voice-check-')
+  const env = { ...process.env, PATH: `${path.join(ROOT, 'engine-bin')}${path.delimiter}${process.env.PATH}`, PYTHONDONTWRITEBYTECODE: '1' }
+  const said = execFileSync(python, ['-c', script, path.join(ROOT, 'engine', 'longform'), dir], { env }).toString().trim()
+  cleanup()
+  // Only the four seconds the video plays are read of a longer track, and one more.
+  assert.equal(said, 'True False False False 4.0')
+})
+
+test('what Review wrote down about the kept tracks is believed only for the very same sound', mixer, async () => {
+  // This voice still has a second Review muted, so listening alone would refuse it.
+  const { app, id, at, cleanup } = workspace({ stems: 'stray.wav' })
+  try {
+    const md5 = (file) => createHash('md5').update(fs.readFileSync(file)).digest('hex')
+    const proof = { sound: 'MD5=0', voice: md5(at('.work', 'review', 'voice.wav')), effects: md5(at('.work', 'review', 'sfx.wav')) }
+    const kept = at('.work', 'review', 'kept.json')
+    fs.writeFileSync(kept, JSON.stringify({ ...proof, sound: stream(at('renders', 'final.mp4'), '0:a:0') }))
+    await app.changeMusic(id, { track: 'New Tune (1).wav', level: 'normal' }, null)
+    assert.deepEqual(json(kept), { ...proof, sound: stream(at('renders', 'final.mp4'), '0:a:0') }, 'it follows the change')
+    await app.musicBack(id)
+    assert.equal(json(kept).sound, stream(at('renders', 'final.mp4'), '0:a:0'), 'and the way back')
+    fs.writeFileSync(kept, JSON.stringify(proof))
+    await assert.rejects(app.changeMusic(id, { track: 'New Tune (1).wav', level: 'louder' }, null), /isn’t the one in the finished video/)
+  } finally { cleanup() }
+})
+
+test('the way back survives a file held open, and words written while the music was being changed stay', mixer, async () => {
+  const real = require('node:fs/promises')
+  let block = true
+  const held = async (from, to) => { if (block && path.basename(to) === 'back') throw Object.assign(new Error('held'), { code: 'EPERM' }); return real.rename(from, to) }
+  const { app, id, at, cleanup } = workspace({ mocks: { 'fs/promises': { ...real, rename: held } } })
+  try {
+    const cues = read(at('audio', 'cues.json'))
+    const change = app.changeMusic(id, { track: 'New Tune (1).wav', level: 'normal' }, null)
+    const music = at('.work', 'music')
+    const exporting = () => fs.existsSync(music) && fs.readdirSync(music).some((name) => fs.existsSync(path.join(music, name, 'export.json')))
+    for (let n = 0; n < 2000 && !exporting(); n++) await new Promise((resolve) => setTimeout(resolve, 5))
+    assert.ok(exporting())
+    fs.appendFileSync(at('upload', 'description.md'), '\nMy own words.\n')
+    const changed = await change
+    const now = read(at('upload', 'description.md'))
+    assert.ok(now.includes('My own words.') && now.includes('New Tune') && !now.includes('Old Tune'), now)
+    assert.equal(changed.music.back, null)
+    assert.ok(fs.existsSync(path.join(music, 'back-next', 'sound.m4a')), 'it is kept until it can be moved')
+    // Also what a start-up finds when BridgeClip closed right after the video was replaced.
+    block = false
+    await app.tidyVideoMusic()
+    assert.equal(app.videoMusicView(id).back?.title, 'Old Tune')
+    await app.musicBack(id)
+    assert.equal(read(at('audio', 'cues.json')), cues)
+    assert.ok(read(at('upload', 'description.md')).includes('My own words.'))
+  } finally { cleanup() }
+})
+
 test('a failure at the last step leaves every file as it was', mixer, async () => {
   const real = require('node:fs/promises')
   let block = true
@@ -362,6 +438,72 @@ test('a change BridgeClip was closed in the middle of is undone, or finished whe
   }
 })
 
+test('closed just after Review was told about new music: the change stays, plan and project together', mixer, async () => {
+  const { app, id, at, cleanup } = workspace({ stems: null })
+  try {
+    const before = read(at('audio', 'cues.json'))
+    await app.changeMusic(id, { track: 'New Tune (1).wav', level: 'normal' }, null)
+    const after = read(at('audio', 'cues.json'))
+    const project = json(at('project.json'))
+    assert.equal(project.phases.review.outOfDate, true)
+    const info = fs.statSync(at('renders', 'final.mp4'))
+    const record = (swap) => fs.writeFileSync(at('.work', 'music', 'swap.json'), JSON.stringify({ id: swap, files: [{ path: path.join('audio', 'cues.json'), text: before, wrote: after }], old: { size: info.size, time: info.mtimeMs } }))
+    // project.json was written: the change was carried out.
+    record(project.musicSwap)
+    await app.openVideoMusic(id)
+    assert.equal(read(at('audio', 'cues.json')), after)
+    assert.equal(fs.existsSync(at('.work', 'music', 'swap.json')), false)
+    // Closed before that: it wasn't.
+    record('another')
+    await app.openVideoMusic(id)
+    assert.equal(read(at('audio', 'cues.json')), before)
+  } finally {
+    cleanup()
+  }
+})
+
+test('quitting stops a mix, and a plan made for a longer video starts its music at the beginning', mixer, async () => {
+  const { app, id, at, snapshot, cleanup } = workspace()
+  try {
+    const before = snapshot()
+    const mix = app.previewMusic(id, { track: 'New Tune (1).wav', level: 'normal' }).then(() => null, (error) => error)
+    while (!app.musicJobs.size) await new Promise((resolve) => setTimeout(resolve, 5))
+    app.stopMusicForQuit()
+    assert.match((await mix).message, /Stopped/)
+    assert.deepEqual(snapshot(), before)
+    const cues = json(at('audio', 'cues.json'))
+    cues.music.start = 900
+    fs.writeFileSync(at('audio', 'cues.json'), JSON.stringify(cues))
+    await app.changeMusic(id, { track: 'New Tune (1).wav', level: 'normal' }, null)
+    assert.equal(json(at('audio', 'cues.json')).music.start, 0, 'the plan says where the music really starts')
+  } finally {
+    cleanup()
+  }
+})
+
+test('the exported sound is never over its peak, and the loudness told is the one used', mixer, () => {
+  const script = `
+import sys
+sys.path.insert(0, sys.argv[1])
+import change_music as c
+said = []
+c.ffmpeg = lambda *a, **k: None
+c.stream = lambda path, which: 'same'
+c.sound_frames = lambda path: 1.0
+c.say = lambda **k: said.append(k)
+job = {"video": "a", "sound": "b", "out": "c", "lufs": -14.0, "samples": c.SR}
+def peaks(values):
+    left = list(values); c.quick = lambda source: (None, left.pop(0))
+    try: c.export(dict(job)); print(round(said[-1]["lufs"], 2), said[-1]["truePeak"])
+    except c.Problem as problem: print(str(problem)[:27])
+peaks([-1.4]); peaks([c.PEAK + 0.5, c.PEAK - 0.2]); peaks([c.PEAK + 0.3] * 9)
+print(round(c.PEAK, 2))
+`
+  const said = execFileSync(python, ['-c', script, path.join(ROOT, 'engine', 'longform')], { env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' } }).toString().trim().split(/\r?\n/)
+  const peak = Number(said[3])
+  assert.deepEqual(said.slice(0, 3), ['-14.0 -1.4', `-14.55 ${(peak - 0.2).toFixed(2).replace(/0$/, '')}`, 'The new sound is too loud f'])
+})
+
 test('an earlier change that can’t be undone yet stops a new one, and the record isn’t lost', mixer, async () => {
   const real = require('node:fs/promises')
   let block = true
@@ -376,8 +518,9 @@ test('an earlier change that can’t be undone yet stops a new one, and the reco
     const record = read(at('.work', 'music', 'swap.json'))
     await assert.rejects(app.changeMusic(id, { track: 'New Tune (1).wav', level: 'normal' }, null), /can’t be put back yet/)
     assert.equal(read(at('.work', 'music', 'swap.json')), record)
+    // The page says so, and doesn't try every time it is read; the person's own change does.
+    assert.match(app.videoMusicView(id).blocked, /stopped halfway/)
     block = false
-    // The page doesn't try every time it is read; the person's own change does.
     await app.openVideoMusic(id)
     assert.equal(read(at('audio', 'cues.json')), half)
     await app.changeMusic(id, { track: 'New Tune (1).wav', level: 'normal' }, null)

@@ -70,6 +70,8 @@ export interface TaskOutcome {
   resumeGuessed?: boolean
   /** The Claude plan's usage limit stopped it: other Claude phases would only hit it too. */
   planLimit?: boolean
+  /** When that limit resets (ms), if Claude Code said so. */
+  limitResetsAt?: number
 }
 
 export const NO_LOG = 'The task ended without writing its log.'

@@ -150,7 +150,10 @@ export function VideoDetailView({ videoId, onOpenStyle }: { videoId: string; onO
 
         <section aria-label="Phases">
           <ul className="space-y-2">
-            {detail.phases.map((phase) => <PhaseRow key={phase.id} video={detail} phase={phase} primary={phase.id === nextId} waits={queued?.find((entry) => entry.videoId === detail.id && entry.phaseId === phase.id)?.waits} onOpenStyle={onOpenStyle} />)}
+            {detail.phases.map((phase) => {
+              const inQueue = queued?.find((entry) => entry.videoId === detail.id && entry.phaseId === phase.id)
+              return <PhaseRow key={phase.id} video={detail} phase={phase} primary={phase.id === nextId} waits={inQueue?.waits} planHeld={inQueue?.planHeld} onOpenStyle={onOpenStyle} />
+            })}
           </ul>
         </section>
 

@@ -222,6 +222,9 @@ export function createCodexStreamParser(): CliStreamParser {
   }
 }
 
+/** How Claude Code says that the plan has nothing left: the session's, the week's, one model's or the spending limit. */
+export const CLAUDE_LIMIT = /rate limit|usage limit|session limit|weekly limit|you[’']ve (?:hit|reached) your [^.·\n]{0,60}limit/i
+
 /**
  * Map a failed CLI's stderr to something the user can act on. Matching is on
  * phrases both CLIs have used for years; anything else shows a trimmed tail.
@@ -232,7 +235,7 @@ export function describeCliFailure(provider: 'claude' | 'codex', stderr: string,
     if (/not logged in|please run \/login|invalid api key|authentication_error|oauth token has expired|not authenticated/.test(text)) {
       return 'Claude Code isn’t signed in on this computer. Open a terminal, run `claude`, sign in with your Claude subscription, then try again.'
     }
-    if (/rate limit|usage limit|session limit|you've hit your limit|you’ve hit your limit/.test(text)) {
+    if (CLAUDE_LIMIT.test(text)) {
       return 'Your Claude subscription has reached its usage limit for now. Try again after it resets.'
     }
     if (/unknown option|unknown argument/.test(text)) {

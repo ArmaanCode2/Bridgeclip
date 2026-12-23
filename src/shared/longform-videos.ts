@@ -238,8 +238,8 @@ export interface AgyPacingState {
 
 export interface RunnerSnapshot {
   running: { videoId: string; phaseId: string; task: SkillTask | null; slot: RunnerSlot; startedAt: string }[]
-  /** `waits`: why it hasn't started, in words; null when it is about to. */
-  queued: { videoId: string; phaseId: string; slot: RunnerSlot; waits: string | null }[]
+  /** `waits`: why it hasn't started, in words; null when it is about to. `planHeld`: only the Claude plan's limit holds it, so it can be tried now. */
+  queued: { videoId: string; phaseId: string; slot: RunnerSlot; waits: string | null; planHeld: boolean }[]
   agy: AgyPacingState
 }
 

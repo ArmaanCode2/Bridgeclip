@@ -256,6 +256,11 @@ function allSheets(folder: string): SheetImage[] {
 
 // ---- The view -------------------------------------------------------------------------------------
 
+/** When a file last changed; 0 when it is gone, which can happen while the page is put together. */
+function changedAt(path: string): number {
+  try { return lstatSync(path).mtimeMs } catch { return 0 }
+}
+
 export async function reviewView(id: unknown): Promise<ReviewView> {
   const video = findVideo(id)
   const folder = video.folder
@@ -291,16 +296,14 @@ export async function reviewView(id: unknown): Promise<ReviewView> {
     let seconds = firstNumber(logFinal, ['durationS', 'seconds', 'duration', 'durationSeconds'])
     let resolution = resolutionOf(logFinal?.resolution)
     if (finalFile && (seconds === null || resolution === null)) {
-      let modified = 0
-      try { modified = lstatSync(finalPath).mtimeMs } catch { /* the file is gone: the probe fails too */ }
-      const probed = await probeFinal(finalPath, finalFile.size, modified)
+      const probed = await probeFinal(finalPath, finalFile.size, changedAt(finalPath))
       seconds ??= probed.seconds
       resolution ??= probed.resolution
     }
     const frames = firstNumber(logFinal, ['frames'])
     // Other music since the review: its own numbers, while they are about this very file (change-music.ts).
     const music = record(readJson(join(folder, '.work', 'music', 'numbers.json'), 64 * 1024, folder))
-    const mixed = finalFile && music?.size === finalFile.size && Math.abs(lstatSync(finalPath).mtimeMs - Number(music.time)) < 1 ? music : null
+    const mixed = finalFile && music?.size === finalFile.size && Math.abs(changedAt(finalPath) - Number(music.time)) < 1 ? music : null
     const size = finalFile ? finalFile.size : firstNumber(logFinal, ['sizeBytes'])
     final = {
       file,

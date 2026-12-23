@@ -19,7 +19,9 @@ const PINNED = /hyperframes@(\d{1,3}\.\d{1,3}\.\d{1,4})\b/
 const RENDER_TIMEOUT_MS = 90 * 60 * 1000
 /** What HyperFrames prints while another render on this computer has its turn (`--wait`, its default), and the line it adds. */
 const WAITING = /Waiting for another render to finish/i
-const WAITING_ALSO = /^\s*Lock:/i
+const PROGRESS = /^@hf-progress\b/
+/** Lines of the two streams can be read this much out of order. */
+const LATE_LINE_MS = 500
 const OUTPUT_LIMIT = 8 * 1024
 const MAX_WORKERS = 16
 /** Terminal colour codes in the CLI's output. */
@@ -211,22 +213,26 @@ export async function renderChapterVideo(options: {
   clock(true)
   // Waiting for its turn, which has no limit: the page says so, and Stop works. It waits once, before it renders.
   let turn: 'before' | 'waiting' | 'mine' = 'before'
-  const line = (text: string): void => {
+  let waitingSince = 0
+  const line = (text: string, errors: boolean): void => {
     if (turn === 'before' && WAITING.test(text)) {
       turn = 'waiting'
+      waitingSince = Date.now()
       clock(false)
       options.onLine?.(RENDER_WAITS)
       return
     }
     if (turn === 'waiting') {
-      if (WAITING.test(text) || WAITING_ALSO.test(text)) return
+      // The wait is told on one stream and the render's progress on the other. A warning, or a line that was
+      // printed before the wait and read after it, doesn't mean the turn has come.
+      if (!PROGRESS.test(text) && (errors || Date.now() - waitingSince < LATE_LINE_MS)) return
       turn = 'mine'
       clock(true)
     }
     options.onLine?.(text.slice(0, 200))
   }
   /** Whole lines of one stream: a line can arrive in pieces, and progress is redrawn after a bare carriage return. */
-  const reader = (): ((chunk: Buffer) => void) => {
+  const reader = (errors: boolean): ((chunk: Buffer) => void) => {
     const decoder = new StringDecoder('utf8')
     let rest = ''
     return (chunk) => {
@@ -236,12 +242,12 @@ export async function renderChapterVideo(options: {
       rest = (parts.pop() ?? '').slice(-OUTPUT_LIMIT)
       for (const part of parts) {
         const clean = part.replace(ANSI, '').trim()
-        if (clean) line(clean)
+        if (clean) line(clean, errors)
       }
     }
   }
-  run.child.stdout?.on('data', reader())
-  run.child.stderr?.on('data', reader())
+  run.child.stdout?.on('data', reader(false))
+  run.child.stderr?.on('data', reader(true))
   const stop = (): void => run.stop()
   options.signal.addEventListener('abort', stop, { once: true })
   if (options.signal.aborted) run.stop()

@@ -156,7 +156,7 @@ async function until(what, check, timeout = 30000) {
 }
 
 test('after a chapter is redone, the final video it replaces can no longer be approved', async () => {
-  const { app, dir, project, status, cleanup } = approveVideo({ approvals: { final: APPROVED } })
+  const { app, dir, project, status, cleanup } = approveVideo({ phases: { ending: { ...DONE } }, approvals: { final: APPROVED } })
   const claude = fakeClaude(dir)
   try {
     const cli = await app.resolveCli('claude')
@@ -204,7 +204,7 @@ test('stopping a queued Continue of a paused phase forgets its resume time, so i
 
 // BUG-084: a redo refused before it starts changes nothing, and is remembered for the retry that runs it.
 test('a chapter redo refused before it starts changes nothing, and the retry that runs it marks later phases', async () => {
-  const { app, dir, folder, project, status, cleanup } = approveVideo({ phases: { ch01: { ...DONE } }, approvals: { final: APPROVED } })
+  const { app, dir, folder, project, status, cleanup } = approveVideo({ phases: { ch01: { ...DONE }, ending: { ...DONE } }, approvals: { final: APPROVED } })
   const claude = fakeClaude(dir)
   try {
     const cli = await app.resolveCli('claude')
@@ -244,7 +244,7 @@ function builtChapter(folder) {
 }
 
 test('a refused Render chapter, continued, does not become a Claude rebuild of the chapter (BUG-084)', async () => {
-  const { app, dir, folder, project, status, cleanup } = approveVideo({ approvals: { final: APPROVED } })
+  const { app, dir, folder, project, status, cleanup } = approveVideo({ phases: { ending: { ...DONE } }, approvals: { final: APPROVED } })
   const claude = fakeClaude(dir)
   try {
     const cli = await app.resolveCli('claude')

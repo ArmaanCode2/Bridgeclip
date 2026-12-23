@@ -5,7 +5,7 @@ import { tmpdir } from 'os'
 import { join } from 'path'
 import { resolveCli, spawnCli } from '../assistant/cli-process'
 import { MCP_SERVER_NAME } from '../assistant/providers'
-import { describeCliFailure } from '../assistant/stream-parsers'
+import { CLAUDE_LIMIT, describeCliFailure } from '../assistant/stream-parsers'
 import { checkAgy, lastAgyStatus } from './agy'
 import { countUntrackedAgyRuns } from './agy-gate'
 import { logger, errorSummary } from '../logger'
@@ -26,8 +26,6 @@ import type { SkillTask } from '../../shared/longform-videos'
 /** A tool call (an image run waiting on the agy gate) may take this long. */
 const MCP_TOOL_TIMEOUT_MS = 3 * 60 * 60 * 1000
 const STDERR_LIMIT = 16 * 1024
-/** Claude Code's usage-limit wording (the same phrases describeCliFailure matches). */
-const USAGE_LIMIT = /rate limit|usage limit|session limit|you've hit your limit|you’ve hit your limit/i
 /** Claude Code's wording for a session it can't resume (the Style chat matches the same, style-chat.ts). */
 const STALE_RESUME = /no conversation found|session .*not found|could not find (?:session|conversation)/i
 
@@ -56,11 +54,13 @@ export function writeMcpConfigFile(mcpUrl: string, token: string): { path: strin
   return { path, remove: () => { try { rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }) } catch { /* The system cleans its temp folder. */ } } }
 }
 
-/** Every way to write "by program name" at the start of a taskkill: either slash style, either case, with /F and /T before it or not. */
-const BY_NAME_FLAGS = ['//', '/'].flatMap((slash) => ['F T IM', 'f t im'].flatMap((letters) => {
-  const [force, tree, name] = letters.split(' ').map((flag) => slash + flag)
-  return [name, `${force} ${name}`, `${tree} ${name}`, `${force} ${tree} ${name}`, `${tree} ${force} ${name}`]
-}))
+/**
+ * Every way to write "by program name" at the start of a taskkill: either slash style, each flag in either case,
+ * with /F and /T before it or not. Rules match the text as written, so each spelling needs its own.
+ */
+const BY_NAME_FLAGS = ['//', '/'].flatMap((slash) => ['IM', 'im', 'Im'].flatMap((name) => ['F', 'f'].flatMap((force) => ['T', 't'].flatMap((tree) =>
+  [[name], [force, name], [tree, name], [force, tree, name], [tree, force, name]].map((flags) => flags.map((flag) => slash + flag).join(' '))))))
+  .filter((flags, index, all) => all.indexOf(flags) === index)
 
 /** Ending programs by name would end another video's too (OTHER_RUNS in task-common.ts says so in words). Git Bash doubles the slash. */
 export const END_BY_NAME = [
@@ -165,6 +165,8 @@ export async function runClaudeTask(context: TaskContext): Promise<TaskOutcome> 
     if (context.signal.aborted) run.stop()
 
     let usageLimited = false
+    // Claude Code's own word that the plan refused the last request, and when it takes them again.
+    let refused: { resetsAt?: number } | null = null
     let sawAssistant = false
     let resultError: string | null = null
     let stderr = ''
@@ -176,6 +178,12 @@ export async function runClaudeTask(context: TaskContext): Promise<TaskOutcome> 
       let event: Record<string, unknown> | null
       try { event = record(JSON.parse(trimmed)) } catch { return }
       if (!event || typeof event.parent_tool_use_id === 'string') return
+      if (event.type === 'rate_limit_event') {
+        const info = record(event.rate_limit_info)
+        const at = typeof info?.resetsAt === 'number' && Number.isFinite(info.resetsAt) ? info.resetsAt : null
+        // In seconds. Extra usage goes on past the plan's own limit.
+        refused = info?.status === 'rejected' && info.isUsingOverage !== true ? (at === null ? {} : { resetsAt: at < 1e12 ? at * 1000 : at }) : null
+      }
       if (event.type === 'assistant') {
         sawAssistant = true
         // Claude Code writes its own messages (a limit, an error) as an answer from the model "<synthetic>".
@@ -196,7 +204,7 @@ export async function runClaudeTask(context: TaskContext): Promise<TaskOutcome> 
         if (isError) {
           const message = typeof event.result === 'string' && event.result.trim() ? event.result : String(event.subtype ?? 'error').replace(/_/g, ' ')
           resultError = clip(message, 400)
-          if (USAGE_LIMIT.test(message)) usageLimited = true
+          if (CLAUDE_LIMIT.test(message)) usageLimited = true
         } else context.onAnswer?.()
       }
     })
@@ -208,8 +216,9 @@ export async function runClaudeTask(context: TaskContext): Promise<TaskOutcome> 
     countUntrackedAgy(context, startedAt)
 
     if (context.signal.aborted) return interruptedOutcome(context)
-    if (usageLimited || (!resultError && code !== 0 && USAGE_LIMIT.test(stderr))) {
-      return { ...outcome('paused', 'Your Claude plan reached its usage limit. Continue this phase after it resets.', null, true), planLimit: true }
+    const refusal = refused as { resetsAt?: number } | null
+    if (usageLimited || (refusal && (resultError || code !== 0)) || (!resultError && code !== 0 && CLAUDE_LIMIT.test(stderr))) {
+      return { ...outcome('paused', 'Your Claude plan reached its usage limit. Continue this phase after it resets.', null, true), planLimit: true, limitResetsAt: refusal?.resetsAt }
     }
     // The saved session is gone (Claude Code cleaned it up, or it was deleted): resuming it fails the same
     // way every time, so the runner runs the task once more in a new session (BUG-021).

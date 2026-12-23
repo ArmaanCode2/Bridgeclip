@@ -10,6 +10,7 @@ The voice and effects are the tracks the Review task kept (voice.wav, sfx.wav): 
 audio/narration.wav does not. The mix follows the skill's tasks/review.md, section 2. Long videos are worked on
 in blocks, so memory stays small. Prints one JSON line per step; the last one has "ok".
 """
+import hashlib
 import json
 import os
 import re
@@ -50,9 +51,9 @@ def raw_input(path):
     return ["-f", "f32le", "-ar", str(SR), "-ac", "2", "-i", path]
 
 
-def decode(path, out):
-    """Any audio file as 48 kHz stereo floats on disk."""
-    ffmpeg(["-v", "error", "-y", "-i", path, "-map", "0:a:0", "-f", "f32le", "-ac", "2", "-ar", str(SR), out])
+def decode(path, out, seconds=None):
+    """Any audio file as 48 kHz stereo floats on disk; only the first `seconds` when that is all the video plays."""
+    ffmpeg(["-v", "error", "-y", *(["-t", f"{seconds:.3f}"] if seconds else []), "-i", path, "-map", "0:a:0", "-f", "f32le", "-ac", "2", "-ar", str(SR), out])
     return opened(out)
 
 
@@ -147,42 +148,81 @@ def trimmed(track, floor=0.001, most=SR // 5):
     return track[first:len(track) - last]
 
 
-def same_voice(video, voice, effects):
-    """The kept voice is the one heard in the video. Dates can't tell (a later Review may have left the sound alone),
-    so each half second is measured for how much of the kept sound is in the video. The same take gives the same
-    amount throughout, whatever music plays; another take gives about none, and so does a sound Review muted later.
+def same_voice(video, voice, effects, music=()):
+    """The kept voice and effects are the ones heard in the video. Dates can't tell (a later Review may have left the
+    sound alone), so for each half second it works out how much of each is in the video, beside the music that plays
+    there. The same take gives the same amount throughout; another take gives about none, and so does a sound Review
+    muted later. `music`: what may be the video's music. Knowing it, a chime in the music's own key isn't mistaken for
+    music, and music isn't mistaken for a chime.
 
-    Measured twice. As steps from sample to sample a kick or a low pad in the music hardly counts, but neither does
+    Measured twice. As steps from sample to sample a kick or a low pad in unknown music hardly counts, but neither does
     a low thud among the effects; as plain samples a thud counts in full, and loud low music is given more room."""
     size, total = SR // 2, min(len(video), len(voice))
     if abs(len(video) - len(voice)) > SR // 10 or total < size:
         return False
     rows = []
     for at in range(0, total - size + 1, size):
-        alone = np.asarray(voice[at:at + size]).mean(1)
-        both = alone + np.asarray(effects[at:at + size]).mean(1)
-        heard = np.asarray(video[at:at + size]).mean(1)
-        rows.append((float(np.dot(alone, alone)) / size, float(np.dot(both, both)) / size,
-                     *amount_of(np.diff(both), np.diff(heard), 3), *amount_of(both, heard, 8)))
-    voiced, level, *measured = np.array(rows).T
-    if voiced.max() < ratio(-60.0) ** 2:
+        kept = [np.asarray(track[at:at + size], np.float64).mean(1) for track in (voice, effects)]
+        parts = kept + [padded(track, start, at, size) for track, start in music]
+        heard = np.asarray(video[at:at + size], np.float64).mean(1)
+        rows.append([float(np.dot(kept[0], kept[0])) / size, float(np.dot(kept[1], kept[1])) / size,
+                     *amounts([np.diff(part) for part in parts], np.diff(heard), 3), *amounts(parts, heard, 8)])
+    voiced, sounds, *measured = np.array(rows).T
+    most = voiced.max()
+    if most < ratio(-60.0) ** 2:
         return False
-    loud, audible = voiced >= voiced.max() * ratio(-12.0) ** 2, level >= voiced.max() * ratio(-40.0) ** 2
-    for amount, unsure in (measured[:2], measured[2:]):
-        usual = float(np.median(amount[loud]))
-        away = np.abs(amount - usual)
-        # One muted sound is enough to refuse, however long the video is.
-        if usual < 0.2 or (audible & (away > 0.4 * usual) & (away > unsure)).any():
+    loud, quiet = voiced >= most * ratio(-12.0) ** 2, most * ratio(-40.0) ** 2
+    for at in (0, 4):
+        spoken, spoken_unsure, effect, effect_unsure = measured[at:at + 4]
+        usual = float(np.median(spoken[loud]))
+        if usual < 0.2:
             return False
+        for level, amount, unsure in ((voiced, spoken, spoken_unsure), (sounds, effect, effect_unsure)):
+            away = np.abs(amount - usual)
+            # One muted sound is enough to refuse, however long the video is.
+            if ((level >= quiet) & (away > 0.4 * usual) & (away > unsure)).any():
+                return False
     return True
 
 
-def amount_of(kept, heard, margin):
-    """How much of `kept` is in `heard` (1 is all of it), and how far the music alone could push that number."""
-    power = max(float(np.dot(kept, kept)), 1e-12)
-    amount = float(np.dot(kept, heard)) / power
-    rest = heard - amount * kept
-    return amount, margin * (float(np.dot(rest, rest)) / power / 200) ** 0.5
+def padded(track, start, at, size):
+    """`size` samples of a track that begins at sample `start` of the video, silent where there is none."""
+    out, first, last = np.zeros(size), max(at, start), min(at + size, start + len(track))
+    if last > first:
+        out[first - at:last - at] = np.asarray(track[first - start:last - start], np.float64).mean(1)
+    return out
+
+
+def amounts(parts, heard, margin):
+    """How much of the first two parts is in `heard` (1 is all of it), and how far what none of them explains could push each number."""
+    grid = np.array(parts)
+    scale = np.maximum(np.sqrt((grid ** 2).sum(1)), 1e-6)
+    grid /= scale[:, None]
+    # Two candidates can be the same music: the inverse leaves out what they share instead of failing on it.
+    inverse = np.linalg.pinv(grid @ grid.T, rcond=1e-6, hermitian=True)
+    found = inverse @ (grid @ heard)
+    rest = heard - found @ grid
+    spread = margin * np.sqrt(float(np.dot(rest, rest)) * np.maximum(np.diag(inverse), 1.0) / 200)
+    return found[0] / scale[0], spread[0] / scale[0], found[1] / scale[1], spread[1] / scale[1]
+
+
+def digest(path):
+    """A fingerprint of a whole file."""
+    found = hashlib.md5()
+    with open(path, "rb") as handle:
+        while piece := handle.read(1 << 22):
+            found.update(piece)
+    return found.hexdigest()
+
+
+def kept_true(job, now):
+    """Review, or the last change, wrote down which sound the video has and which kept tracks went into it: all three are still those."""
+    try:
+        with open(job["kept"], encoding="utf-8") as handle:
+            said = json.load(handle)
+        return all(said[name] == now[name] for name in ("voice", "effects")) and said["sound"] == stream(job["video"], "a:0")
+    except (OSError, ValueError, TypeError, KeyError):
+        return False
 
 
 def spans(job, name, total):
@@ -267,12 +307,22 @@ def mix(job):
     voice, effects = decode(job["voice"], path("voice.f32")), decode(job["effects"], path("effects.f32"))
     if len(voice) != total or len(effects) != total:
         raise Problem("The voice track Review kept is not as long as the video.", "voice")
-    if job.get("video"):
+    now_kept = {"voice": digest(job["voice"]), "effects": digest(job["effects"])}
+    same = True
+    if job.get("video") and not kept_true(job, now_kept):
+        say(step="Listening for the kept voice in the video", progress=0.08)
         heard = decode(job["video"], path("video.f32"))
-        same = same_voice(heard, voice, effects)
-        del heard
-        clear(work, "video.f32")
-    if job.get("video") and not same:
+        music = []
+        for index, old in enumerate((job.get("oldMusic") or [])[:2]):
+            try:
+                skip = max(0, int(old.get("offsetS", 0) * SR))
+                music.append((decode(old["file"], path(f"old{index}.f32"), (skip + total) / SR)[skip:], max(0, int(old.get("startS", 0) * SR))))
+            except Problem:
+                pass  # a track that can't be read any more only makes the check less sure
+        same = same_voice(heard, voice, effects, music)
+        del heard, music
+        clear(work, "video.f32", "old0.f32", "old1.f32")
+    if not same:
         raise Problem("The voice track Review kept is not the one in the finished video.", "voice")
 
     facts, music, bed = None, None, None
@@ -326,7 +376,7 @@ def mix(job):
 
     del limited
     clear(work)
-    say(ok=True, music=facts, lufs=round(now + gain, 2), truePeak=round(peak + gain, 2))
+    say(ok=True, music=facts, kept=now_kept, lufs=round(now + gain, 2), truePeak=round(peak + gain, 2))
 
 
 def track_only(job):
@@ -341,17 +391,19 @@ def track_only(job):
 def prepared(job):
     """The track, how loud it is, and the gains that put it where the plan wants it."""
     music, total, raw = job["music"], int(job["samples"]), os.path.join(job["work"], "track.f32")
-    track = decode(music["file"], raw)
-    loud, _peak = measure(raw_input(raw))
-    if loud is None:
-        raise Problem("That track is silent.")
     start = max(0, int(music.get("startS", 0) * SR))
     if start > total - SR:
         start = 0  # a plan made for a longer video: better from the beginning than not at all
+    # A track can last hours: only what this video plays is read and measured, and a second more, so it isn't taken for a short one.
+    track = decode(music["file"], raw, music.get("offsetS", 0) + (total - start) / SR + 1)
+    loud, _peak = measure(raw_input(raw))
+    if loud is None:
+        raise Problem("That track is silent.")
     bed = Bed(track, int(music.get("offsetS", 0) * SR), total - start, bool(music.get("isLoop")))
     music = {**music, "start": start, "under": music["underVoiceLufs"] - loud, "gap": music["gapsLufs"] - loud,
              "gaps": spans(music, "gapSpans", total), "dips": spans(music, "dipSpans", total)}
-    return music, bed, {"fileLufs": round(loud, 2), "gainDbUnderVoice": round(music["under"], 2), "gainDbGaps": round(music["gap"], 2), "looped": bed.looped, "bed": None}
+    return music, bed, {"fileLufs": round(loud, 2), "gainDbUnderVoice": round(music["under"], 2), "gainDbGaps": round(music["gap"], 2), "looped": bed.looped, "bed": None,
+                        "startS": float(job["music"].get("startS", 0)) if start else 0}
 
 
 def keep_bed(job, music, bed, facts):
@@ -378,16 +430,16 @@ def keep_bed(job, music, bed, facts):
 
 def clear(work, *names):
     """The scratch files are big (0.7 GB each for 30 minutes), so each goes as soon as it has been used."""
-    for name in names or ("voice.f32", "effects.f32", "video.f32", "track.f32", "mix.f32", "limited.f32"):
+    for name in names or ("voice.f32", "effects.f32", "video.f32", "old0.f32", "old1.f32", "track.f32", "mix.f32", "limited.f32"):
         try:
             os.remove(os.path.join(work, name))
         except OSError:
             pass
 
 
-def picture(path):
-    """A fingerprint of the video stream as stored."""
-    return ffmpeg(["-v", "error", "-i", path, "-map", "0:v:0", "-c", "copy", "-f", "md5", "-"]).stdout.strip()
+def stream(path, which):
+    """A fingerprint of the picture (v:0) or the sound (a:0) as stored."""
+    return ffmpeg(["-v", "error", "-i", path, "-map", "0:" + which, "-c", "copy", "-f", "md5", "-"]).stdout.decode("ascii", "replace").strip()
 
 
 def sound_frames(path):
@@ -406,22 +458,25 @@ def export(job):
     codec = ["-c:a", "copy"] if job.get("copySound") else ["-c:a", "aac", "-b:a", "384k", "-ar", str(SR)]
     if job.get("keepSound"):
         ffmpeg(["-v", "error", "-y", "-i", job["video"], "-map", "0:a:0", "-c", "copy", job["keepSound"]])
-    lower = 0.0
-    for _attempt in range(3):
+    lower = applied = 0.0
+    for attempt in range(6):
+        applied = lower
         ffmpeg(["-v", "error", "-y", "-i", job["video"], "-i", job["sound"], "-map", "0:v:0", "-map", "1:a:0", "-map_metadata", "0", "-c:v", "copy", *codec, *(["-af", f"volume=-{lower:.3f}dB"] if lower else []), "-movflags", "+faststart", job["out"]])
         loud, peak = measure(["-i", job["out"]]) if job.get("copySound") else (job.get("lufs"), quick(["-i", job["out"]])[1])
         if job.get("copySound") or peak is None or peak <= PEAK:
             break
-        lower += peak - PEAK + 0.05
+        lower += peak - PEAK + 0.05 * (attempt + 1)
+    else:
+        raise Problem("The new sound is too loud for the video file at its peaks, so it was not used. Pick a quieter level or another track.")
     if loud is not None:
-        loud -= lower
+        loud -= applied
     say(step="Checking the new video", progress=0.7)
-    if picture(job["video"]) != picture(job["out"]):
+    if stream(job["video"], "v:0") != stream(job["out"], "v:0"):
         raise Problem("The picture of the new video is not the same as before, so it was not used.")
     seconds = sound_frames(job["out"])
     if abs(seconds - job["samples"] / SR) > 0.1:
         raise Problem("The sound of the new video is not as long as the picture, so it was not used.")
-    say(ok=True, lufs=None if loud is None else round(loud, 2), truePeak=None if peak is None else round(peak, 2))
+    say(ok=True, lufs=None if loud is None else round(loud, 2), truePeak=None if peak is None else round(peak, 2), was=stream(job["video"], "a:0"), sound=stream(job["out"], "a:0"))
 
 
 def main():

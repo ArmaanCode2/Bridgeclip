@@ -404,9 +404,14 @@ let fillingStarter = false
  * A first set of music: for each mood, the most downloaded of Freesound's best matches the library doesn't
  * have. Stops at the first limit or lost connection and keeps what it added.
  */
+const SOUND_ADDS = 'A video’s Sound phase is running, and it may add to the library too. Add the starter set when it has finished.'
+/** That task writes the library's lists itself, so many adds beside it could lose one of its sounds. */
+const soundRuns = (): boolean => runnerSnapshot().running.some((run) => run.phaseId === 'sound')
+
 export async function addStarterMusic(): Promise<StarterMusic> {
   const { storage } = checkedKey()
   if (fillingStarter) throw new Error('The starter set is already being added.')
+  if (soundRuns()) throw new Error(SOUND_ADDS)
   fillingStarter = true
   let added = 0
   let problem: string | null = null
@@ -419,6 +424,7 @@ export async function addStarterMusic(): Promise<StarterMusic> {
       const best = found.results.filter((sound) => !known.has(`fs-${sound.id}`)).sort((a, b) => b.downloads * (b.rating || 2.5) - a.downloads * (a.rating || 2.5))
       for (const sound of best) {
         if (taken >= STARTER_PER_MOOD) break
+        if (soundRuns()) throw new Error(SOUND_ADDS)
         try {
           await downloadSound({ id: sound.id, kind: 'music', mood: [mood], storageFolder: storage })
           taken++

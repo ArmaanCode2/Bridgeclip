@@ -32,14 +32,16 @@ else console.log(JSON.stringify({ type: 'assistant', message: { model: '<synthet
 const timer = setInterval(() => {
   if (!fs.existsSync(path.join(__dirname, 'release-' + video))) return
   clearInterval(timer)
-  const limit = fs.readFileSync(path.join(__dirname, 'release-' + video), 'utf8') === 'limit'
+  // limit: the plan's limit in words; limit@<seconds>: Claude Code's own event with the reset, and an error that doesn't name it.
+  const how = fs.readFileSync(path.join(__dirname, 'release-' + video), 'utf8'), limit = how.startsWith('limit'), resetsAt = Number(how.split('@')[1])
+  if (resetsAt) console.log(JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt, isUsingOverage: false } }))
   if (!limit) {
     fs.mkdirSync('logs', { recursive: true })
     fs.writeFileSync(path.join('logs', task + '.json'), JSON.stringify({ status: 'done' }))
   }
   say('end')
   console.log(JSON.stringify(limit
-    ? { type: 'result', subtype: 'error', is_error: true, result: 'Claude usage limit reached', session_id: session }
+    ? { type: 'result', subtype: 'error', is_error: true, result: resetsAt ? 'API error' : 'Claude usage limit reached', session_id: session }
     : { type: 'result', subtype: 'success', is_error: false, session_id: session, usage: { output_tokens: 100 + Number(video.slice(-1)) } }))
   if (limit) process.exitCode = 1
 }, 20)
@@ -51,7 +53,7 @@ const timer = setInterval(() => {
 const fs = require('fs'), path = require('path')
 const args = process.argv.slice(2), bin = ${JSON.stringify(bin)}
 const video = path.basename(path.resolve(args[args.indexOf('render') + 1], '..', '..'))
-if (fs.existsSync(path.join(bin, 'busy-' + video))) console.log('  Waiting for another render to finish (pid 1, project X, running 0s).\\n  Lock: X')
+if (fs.existsSync(path.join(bin, 'busy-' + video))) console.error('  Waiting for another render to finish (pid 1, project X, running 0s).\\n  Lock: X')
 const timer = setInterval(() => {
   if (fs.existsSync(path.join(bin, 'busy-' + video))) return
   if (!fs.existsSync(path.join(bin, 'render-' + video))) return
@@ -78,7 +80,7 @@ const timer = setInterval(() => {
 }
 
 /** One video per entry of `phases`, each with those phases, in an app whose Claude Code is the fake one. `atOnce` is the setting; null leaves the app's own. */
-async function videos(phases, extra = {}, atOnce = 2) {
+async function videos(phases, extra = {}, atOnce = 2, before_ = () => {}) {
   const { dir, cleanup } = tempDir('bridgeclip-two-claude-')
   const { electron } = fakeElectron(dir)
   electron.app.getVersion = () => '0.1.19'
@@ -92,11 +94,15 @@ async function videos(phases, extra = {}, atOnce = 2) {
   const app = loadMain(`
     export * from './src/main/longform/runner'
     export { resolveCli } from './src/main/assistant/cli-process'
-    export { setVoiceLabBusy } from './src/main/longform/qwen-turn'
+    export { setVoiceLabBusy, whileVoiceChanges } from './src/main/longform/qwen-turn'
+    export { tidyVideoMusic } from './src/main/longform/change-music'
+    export { addStarterMusic } from './src/main/longform/sound-library'
+    export { setFreesoundKey } from './src/main/longform/settings'
     export { syncKitAfterChapter } from './src/main/longform/style-kit'
     export { taskPrompt } from './src/main/longform/task-common'
     export { longformSettingsView, updateLongformSettings } from './src/main/longform/settings'
     export { claudeTaskArgs } from './src/main/longform/claude-task'
+    export { CLAUDE_LIMIT, describeCliFailure } from './src/main/assistant/stream-parsers'
   `, { electron })
   const folders = phases.map((entry, n) => {
     const folder = path.join(dir, 'storage', 'projects', `video${n}`)
@@ -117,6 +123,7 @@ async function videos(phases, extra = {}, atOnce = 2) {
     assert.ok(cli && [cli.command, ...cli.prefixArgs].some((part) => path.resolve(part).startsWith(path.resolve(bin))), `the ${name} found is not the test's fake`)
   }
   const sent = []
+  before_({ dir, folders })
   app.startLongformRunner(() => ({ isDestroyed: () => false, webContents: { isDestroyed: () => false, send: (channel, value) => sent.push({ channel, value }) } }))
   const events = () => { try { return fs.readFileSync(path.join(bin, 'runs.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)) } catch { return [] } }
   return {
@@ -317,6 +324,111 @@ test('a third video’s phase is held after the plan’s limit, not used up on i
   } finally { await t.cleanup() }
 })
 
+test('a limit is known by its words or by Claude Code’s own event, held until its reset, and can be tried sooner', async () => {
+  const t = await videos([READY_FOR_STORYBOARD, READY_FOR_STORYBOARD, READY_FOR_STORYBOARD], {}, 1)
+  try {
+    for (const text of ['You’ve hit your limit · resets 3pm', "You've hit your weekly limit", "You've hit your Opus limit", 'You\'ve hit your monthly spend limit · x', '5-hour session limit reached']) {
+      assert.match(text, t.app.CLAUDE_LIMIT)
+      assert.match(t.app.describeCliFailure('claude', text, 1), /usage limit/)
+    }
+    assert.doesNotMatch('You’ve hit your stride. There is no limit', t.app.CLAUDE_LIMIT)
+    for (const n of [0, 1, 2]) t.app.startPhase(idOf(n), 'storyboard')
+    await until('one run', () => t.started().length === 1)
+    const reset = Math.floor(Date.now() / 1000) + 2 * 3600
+    t.release(0, `limit@${reset}`)
+    await until('the pause', () => t.status(0, 'storyboard') === 'paused')
+    await settle()
+    assert.equal(t.started().length, 1)
+    const clock = new Date(reset * 1000 + 30_000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+    assert.ok(t.waits()['2 storyboard'].includes(clock), t.waits()['2 storyboard'])
+    assert.deepEqual(t.app.runnerSnapshot().queued.map((entry) => entry.planHeld), [true, true])
+    // The later one is asked to try: it goes first, and the other waits for its answer.
+    t.app.tryPlanNow(idOf(2), 'storyboard')
+    assert.deepEqual(t.running(), ['2 storyboard'])
+    assert.deepEqual(t.app.runnerSnapshot().queued.map((entry) => entry.planHeld), [false])
+    t.release(2)
+    await until('the other', () => t.started().includes('video1 storyboard'))
+  } finally { await t.cleanup() }
+})
+
+test('a fact-check that runs on agy neither ends the hold after a limit nor waits for it', async () => {
+  const runner = ({ dir }) => fs.writeFileSync(path.join(dir, 'userData', 'longform', 'runner.json'), JSON.stringify({ running: [], queue: [], planHold: Date.now() + 40 * 60 * 1000 }))
+  const models = { script: { provider: 'claude', model: 'opus', effort: 'high' }, factcheck: { provider: 'antigravity', model: 'gemini-test', effort: 'high' } }
+  const t = await videos([{ research: DONE, script: { status: 'interrupted', task: 'factcheck', rounds: 2, startedAt: '2026-12-22T10:00:00.000Z' } }, READY_FOR_STORYBOARD], { models, runMode: 'phases' }, 5, runner)
+  try {
+    await t.app.setRunMode(idOf(1), 'one-go')
+    assert.equal(t.app.runnerSnapshot().queued[0].planHeld, true)
+    await t.app.continuePhase(idOf(0), 'script')
+    assert.ok(t.running().includes('0 script'), 'it starts beside the hold')
+    await settle()
+    assert.equal(t.app.runnerSnapshot().queued.find((entry) => entry.videoId === idOf(1)).planHeld, true, 'the hold stands')
+    assert.ok(!t.started().includes('video1 storyboard'))
+  } finally { await t.cleanup() }
+})
+
+test('a chapter redone while its pictures are being made again waits for the new ones', async () => {
+  const pictures = ({ folders }) => {
+    const write = (name, value) => { fs.mkdirSync(path.dirname(path.join(folders[0], name)), { recursive: true }); fs.writeFileSync(path.join(folders[0], name), JSON.stringify(value)) }
+    write('storyboard/storyboard.json', { chapters: [{ id: 'ch00', shots: [{ id: 'ch00-s01' }] }] })
+    write('storyboard/assets.json', [{ id: 'sun', usedIn: ['ch00-s01'] }])
+    write('assets/manifest.json', { sun: { status: 'done' } })
+  }
+  const done = { status: 'done', startedAt: '2026-12-22T10:00:00.000Z' }
+  const t = await videos([{ ...READY_FOR_CHAPTERS, images: done, ch00: done }], {}, 5, pictures)
+  try {
+    t.app.startPhase(idOf(0), 'images')
+    await until('Images to run', () => t.started().includes('video0 images'))
+    t.app.startPhase(idOf(0), 'ch00')
+    assert.match(t.waits()['0 ch00'] ?? '', /Waits for Images to finish/)
+    await settle()
+    assert.deepEqual(t.running(), ['0 images'])
+    t.release(0)
+    await until('the chapter', () => t.started().includes('video0 animate'))
+    assert.equal(t.project(0).phases.images.remaking, undefined)
+  } finally { await t.cleanup() }
+})
+
+test('a chapter that has to be made alone isn’t passed for ever', async () => {
+  const t = await videos(Array.from({ length: 5 }, () => READY_FOR_CHAPTERS), {}, 5)
+  try {
+    const old = path.join(t.folders[1], 'video', 'ch00')
+    fs.mkdirSync(old, { recursive: true })
+    fs.writeFileSync(path.join(old, 'index.html'), '<!doctype html>')
+    fs.writeFileSync(path.join(old, 'package.json'), JSON.stringify({ scripts: { render: 'npx --yes hyperframes@0.8.163 render' } }))
+    for (const n of [0, 1, 2, 3, 4]) t.app.startPhase(idOf(n), 'ch00')
+    assert.deepEqual(t.running(), ['0 ch00', '2 ch00'])
+    await t.app.stopPhase(idOf(0), 'ch00')
+    await until('a second one past it', () => t.running().join() === '2 ch00,3 ch00')
+    await t.app.stopPhase(idOf(2), 'ch00')
+    await until('one place free', () => t.running().join() === '3 ch00')
+    await settle()
+    assert.deepEqual(t.running(), ['3 ch00'], 'the free place is kept')
+    assert.match(t.waits()['4 ch00'], /made alone has waited longest/)
+    await t.app.stopPhase(idOf(3), 'ch00')
+    await until('the old one', () => t.running().join() === '1 ch00')
+    await t.app.stopPhase(idOf(1), 'ch00')
+    await until('the last', () => t.running().join() === '4 ch00')
+  } finally { await t.cleanup() }
+})
+
+test('closed between two steps, a video in Run in one go goes on by itself, and another says what was cut short', async () => {
+  const begun = { status: 'done', startedAt: '2026-12-22T10:00:00.000Z' }
+  const runner = ({ dir, folders }) => {
+    fs.writeFileSync(path.join(dir, 'userData', 'longform', 'runner.json'), JSON.stringify({ queue: [], running: [1, 2].map((n) => ({ videoId: idOf(n), phaseId: 'storyboard', task: null, slot: 'claude', startedAt: '2026-12-23T09:00:00.000Z' })) }))
+    const file = path.join(folders[1], 'project.json')
+    fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), runMode: 'phases' }))
+  }
+  const phases = { research: begun, script: DONE, storyboard: { status: 'pending' } }
+  const t = await videos([phases, phases, phases, READY_FOR_STORYBOARD], { runMode: 'one-go' }, 5, runner)
+  try {
+    await until('both one-go videos', () => t.running().join() === '0 storyboard,2 storyboard')
+    await until('the third', () => t.status(1, 'storyboard') === 'interrupted')
+    await settle()
+    // Nothing of the last one ever ran, so nothing starts it by itself.
+    assert.deepEqual(t.running(), ['0 storyboard', '2 storyboard'])
+  } finally { await t.cleanup() }
+})
+
 test('the hold after a limit ends when Images, which also runs on Claude, is continued', async () => {
   const t = await videos([{ ...READY_FOR_STORYBOARD, storyboard: DONE }, READY_FOR_STORYBOARD])
   try {
@@ -426,6 +538,153 @@ test('a chapter asked for while an earlier step is about to be made again waits 
     t.app.setVoiceLabBusy(false)
     await t.cleanup()
   }
+})
+
+test('the hold after a limit is kept over a restart, and then one phase tries first', async () => {
+  const real = global.setTimeout
+  global.setTimeout = (run, ms, ...rest) => real(run, ms > 30 * 60 * 1000 && ms <= 60 * 60 * 1000 ? 900 : ms, ...rest)
+  const saved = (planHold) => ({ dir }) => fs.writeFileSync(path.join(dir, 'userData', 'longform', 'runner.json'), JSON.stringify({
+    running: [], planHold, queue: [0, 1, 2].map((n) => ({ videoId: idOf(n), phaseId: 'storyboard', slot: 'claude', mode: 'start', by: 'chain', queuedAt: '2026-12-23T09:00:00.000Z' }))
+  }))
+  try {
+    for (const until_ of [Date.now() + 50 * 60 * 1000, 5]) {
+      const t = await videos(Array.from({ length: 3 }, () => READY_FOR_STORYBOARD), { runMode: 'one-go' }, 5, saved(until_))
+      try {
+        if (until_ > 5) {
+          assert.deepEqual(t.running(), [])
+          assert.match(t.waits()['0 storyboard'], /usage limit/)
+        }
+        await until('the first try', () => t.running().length === 1)
+        await settle()
+        assert.deepEqual(t.running(), ['0 storyboard'])
+        assert.match(t.waits()['1 storyboard'], /trying your Claude plan first/)
+        const file = JSON.parse(fs.readFileSync(path.join(t.dir, 'userData', 'longform', 'runner.json'), 'utf8'))
+        assert.ok(file.planHold > 0, 'a quit during the try keeps it careful too')
+      } finally { await t.cleanup() }
+    }
+  } finally { global.setTimeout = real }
+})
+
+test('after a limit, a phase the person stopped or a video that stops after each phase isn’t queued again', async () => {
+  const t = await videos([READY_FOR_STORYBOARD, READY_FOR_STORYBOARD], {}, 5)
+  try {
+    await t.app.setRunMode(idOf(0), 'one-go')
+    await t.app.setRunMode(idOf(1), 'one-go')
+    await until('both', () => t.started().length === 2)
+    // Stop after this phase, chosen while it runs.
+    await t.app.setRunMode(idOf(1), 'phases')
+    t.release(1, 'limit')
+    await until('the pause', () => t.status(1, 'storyboard') === 'paused')
+    await settle()
+    assert.equal(t.waits()['1 storyboard'], undefined)
+    // Stop, clicked at the moment the limit's pause is being saved.
+    const { rename } = fs.promises
+    let stopping = null
+    fs.promises.rename = (from, to) => {
+      if (!stopping && /video0.project\.json$/.test(to) && /"status": *"paused"/.test(fs.readFileSync(from, 'utf8'))) stopping = t.app.stopPhase(idOf(0), 'storyboard')
+      return rename(from, to)
+    }
+    try {
+      t.release(0, 'limit')
+      await until('its end', () => !t.running().includes('0 storyboard'))
+      assert.ok(stopping, 'the stop came while the pause was saved')
+      await stopping
+    } finally { fs.promises.rename = rename }
+    await settle()
+    assert.equal(t.waits()['0 storyboard'], undefined)
+  } finally { await t.cleanup() }
+})
+
+test('the starter set of music waits for a Sound phase, which writes the library’s lists itself', async () => {
+  const t = await videos([READY_FOR_CHAPTERS], {}, 5)
+  try {
+    t.app.setFreesoundKey('PretendKey1234567890')
+    t.app.startPhase(idOf(0), 'sound')
+    await until('sound', () => t.running().includes('0 sound'))
+    await assert.rejects(t.app.addStarterMusic(), /Sound phase is running/)
+  } finally { await t.cleanup() }
+})
+
+test('the phase the person continued stays first when the one that was trying ends without an answer', async () => {
+  const t = await videos(Array.from({ length: 4 }, () => READY_FOR_STORYBOARD), {}, 5)
+  try {
+    t.release(0, 'limit')
+    t.app.startPhase(idOf(0), 'storyboard')
+    await until('the pause', () => t.status(0, 'storyboard') === 'paused')
+    await t.app.setRunMode(idOf(1), 'one-go')
+    t.app.startPhase(idOf(2), 'storyboard')
+    await until('its try', () => t.running().includes('2 storyboard'))
+    t.app.startPhase(idOf(3), 'storyboard')
+    await settle()
+    assert.deepEqual(t.running(), ['2 storyboard'])
+    await t.app.stopPhase(idOf(2), 'storyboard')
+    await until('the next try', () => t.running().length === 1 && !t.running().includes('2 storyboard'))
+    assert.deepEqual(t.running(), ['3 storyboard'], 'not the one queued earlier')
+  } finally { await t.cleanup() }
+})
+
+test('a scan of a finished render, and review changes on an older HyperFrames, hold nothing back', async () => {
+  const old = (folder) => {
+    const chapter = path.join(folder, 'video', 'ch00')
+    fs.mkdirSync(path.join(chapter, 'review'), { recursive: true })
+    fs.writeFileSync(path.join(chapter, 'index.html'), '<!doctype html>')
+    fs.writeFileSync(path.join(chapter, 'package.json'), JSON.stringify({ scripts: { render: 'npx --yes hyperframes@0.8.163 render' } }))
+  }
+  const scanned = { ...READY_FOR_CHAPTERS, ch00: { status: 'blocked', rendered: true, reason: 'x' } }
+  const fixing = { ...READY_FOR_CHAPTERS, ch00: { status: 'interrupted', fixRun: true, task: 'animate', reason: 'x' } }
+  const t = await videos([READY_FOR_CHAPTERS, fixing, scanned, READY_FOR_CHAPTERS], {}, 5, ({ folders }) => folders.slice(1, 3).forEach(old))
+  try {
+    t.app.startPhase(idOf(0), 'ch00')
+    t.app.continuePhase(idOf(1), 'ch00')
+    await until('both', () => t.running().length === 2)
+    // Two are being made: the scan starts all the same, and a third video still waits.
+    const sent = t.sent.length
+    t.app.continuePhase(idOf(2), 'ch00')
+    assert.ok(t.sent.slice(sent).some(({ value }) => value.running?.some((run) => run.videoId === idOf(2))), 'the scan starts at once')
+    t.app.startPhase(idOf(3), 'ch00')
+    assert.match(t.waits()['3 ch00'], /two is the most at once/)
+  } finally { await t.cleanup() }
+})
+
+test('nothing of a video starts while its music changes, or while a change that was cut short is still half done', async () => {
+  const t = await videos([{ ...READY_FOR_STORYBOARD, storyboard: { status: 'interrupted', task: 'storyboard' } }, READY_FOR_STORYBOARD], {}, 5)
+  try {
+    let done
+    const change = t.app.whileVoiceChanges(`video:${idOf(0)}`, () => new Promise((resolve) => { done = resolve }))
+    assert.throws(() => t.app.continuePhase(idOf(0), 'storyboard'), /being changed/)
+    await assert.rejects(t.app.setRunMode(idOf(0), 'one-go'), /being changed/)
+    done()
+    await change
+    // Cut short: the sound plan is the new one, the rest isn't. The video's queued phase waits, the others go on.
+    const at = (...parts) => path.join(t.folders[1], ...parts)
+    for (const folder of [['audio'], ['.work', 'music']]) fs.mkdirSync(at(...folder), { recursive: true })
+    await t.app.setRunMode(idOf(1), 'phases')
+    t.app.setVoiceLabBusy(false)
+    fs.writeFileSync(at('audio', 'cues.json'), 'new')
+    fs.writeFileSync(at('.work', 'music', 'swap.json'), JSON.stringify({ id: 'x', files: [{ path: path.join('audio', 'cues.json'), text: 'old', wrote: 'new' }], old: null }))
+    assert.throws(() => t.app.startPhase(idOf(1), 'storyboard'), /stopped halfway/)
+    await assert.rejects(t.app.setRunMode(idOf(1), 'one-go'), /stopped halfway/)
+    await t.app.tidyVideoMusic()
+    assert.equal(fs.readFileSync(at('audio', 'cues.json'), 'utf8'), 'old')
+    t.app.startPhase(idOf(1), 'storyboard')
+    await until('its start', () => t.running().includes('1 storyboard'))
+  } finally { await t.cleanup() }
+})
+
+test('a phase left in the queue waits at start-up until a half-done music change is put back, then starts', async () => {
+  const t = await videos([READY_FOR_STORYBOARD], {}, 5, ({ dir, folders }) => {
+    for (const folder of ['audio', path.join('.work', 'music')]) fs.mkdirSync(path.join(folders[0], folder), { recursive: true })
+    fs.writeFileSync(path.join(folders[0], 'audio', 'cues.json'), 'new')
+    fs.writeFileSync(path.join(folders[0], '.work', 'music', 'swap.json'), JSON.stringify({ id: 'x', files: [{ path: path.join('audio', 'cues.json'), text: 'old', wrote: 'new' }], old: null }))
+    fs.writeFileSync(path.join(dir, 'userData', 'longform', 'runner.json'), JSON.stringify({ running: [], queue: [{ videoId: idOf(0), phaseId: 'storyboard', slot: 'claude', mode: 'start', by: 'user', queuedAt: '2026-12-23T09:00:00.000Z' }] }))
+  })
+  try {
+    assert.deepEqual(t.running(), [])
+    assert.match(t.waits()['0 storyboard'], /putting its files back/)
+    await t.app.tidyVideoMusic()
+    assert.equal(fs.readFileSync(path.join(t.folders[0], 'audio', 'cues.json'), 'utf8'), 'old')
+    await until('its start', () => t.running().includes('0 storyboard'))
+  } finally { await t.cleanup() }
 })
 
 test('a try that runs for minutes without an answer BridgeClip can read lets the others start', async () => {

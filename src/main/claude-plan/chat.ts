@@ -1,4 +1,5 @@
 import { cliEnvironment, resolveCli, spawnCli, type ResolvedCli } from '../assistant/cli-process'
+import { CLAUDE_LIMIT } from '../assistant/stream-parsers'
 import { claudePlanWorkspace } from './runner'
 
 /**
@@ -48,7 +49,7 @@ const FAILURES: readonly { codes: readonly string[]; words: RegExp; message: str
     message: 'Your Claude plan is not available: Claude Code is not signed in. Open a terminal, run claude and sign in.'
   },
   {
-    codes: ['rate_limit', 'billing_error'], words: /rate limit|usage limit|session limit|weekly limit|hit your \S* ?limit/i, message: LIMIT
+    codes: ['rate_limit', 'billing_error'], words: CLAUDE_LIMIT, message: LIMIT
   },
   { codes: ['model_not_found'], words: /selected model/i, message: 'Your Claude plan cannot use this model. Pick another in Settings.' },
   { codes: [], words: /prompt is too long/i, message: 'Your Claude plan cannot take a request this long. Pick a larger model in Settings.' },

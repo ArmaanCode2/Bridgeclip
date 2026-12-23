@@ -66,12 +66,14 @@ interface PhaseRowProps {
   primary: boolean
   /** Why a queued phase hasn't started yet. */
   waits?: string | null
+  /** Only the Claude plan's limit holds it. */
+  planHeld?: boolean
   /** Opens a style on the Styles page. */
   onOpenStyle: (styleName: string) => void
 }
 
 /** One phase of a video: its state, what it used, its model choices and what you can do with it. */
-export function PhaseRow({ video, phase, primary, waits = null, onOpenStyle }: PhaseRowProps): React.JSX.Element {
+export function PhaseRow({ video, phase, primary, waits = null, planHeld = false, onOpenStyle }: PhaseRowProps): React.JSX.Element {
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [confirm, setConfirm] = useState<Confirm>(null)
@@ -209,6 +211,13 @@ export function PhaseRow({ video, phase, primary, waits = null, onOpenStyle }: P
             <Button size="sm" variant={primary ? 'primary' : 'secondary'} icon={<Play className="h-3.5 w-3.5" />} loading={busy === 'start'} disabled={busy !== null}
               onClick={() => void run('start', () => api.startPhase(video.id, phase.id))}>
               Start
+            </Button>
+          )}
+          {phase.status === 'queued' && planHeld && (
+            <Button size="sm" variant="secondary" icon={<Play className="h-3.5 w-3.5" />} loading={busy === 'try'} disabled={busy !== null}
+              tooltip="Starts this phase now, to see whether your Claude plan works again. The others follow once it does"
+              onClick={() => void run('try', () => api.tryPlanNow(video.id, phase.id))}>
+              Try now
             </Button>
           )}
           {(phase.status === 'running' || phase.status === 'queued') && (

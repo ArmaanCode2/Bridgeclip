@@ -5,6 +5,7 @@ import { join, relative, sep } from 'path'
 import { logger, errorSummary } from '../logger'
 import { readJson, writeJsonAtomic } from './json-file'
 import { downstreamOf, markRedo, type PhaseDef, type ProjectFile } from './phases'
+import { MUSIC_HALF_DONE, musicHalfDone } from './music-swap'
 import { voiceChanging, whileVoiceChanges } from './qwen-turn'
 import { isVideoBusy, runnerSnapshot } from './runner'
 import { holdStyleToCopy } from './style-busy'
@@ -64,6 +65,7 @@ function videoRefusal(video: VideoEntry, project: ProjectFile | null, locked = f
   if (!project) return 'This video’s project.json can’t be read.'
   if (isVideoBusy(video.id)) return VIDEO_BUSY
   if (!locked && voiceChanging(`video:${video.id}`)) return 'This video’s voice, style or music is being changed. Try again in a moment.'
+  if (musicHalfDone(video.folder)) return MUSIC_HALF_DONE
   if (project.newStyle && project.phases.style?.status !== 'done') return 'This video is still making its own new style (its Style phase). Apply a style once that phase is done.'
   for (const folder of [join(video.folder, 'style'), join(video.folder, '.work'), join(video.folder, '.work', 'previous')]) {
     if (!plainFolderOrMissing(folder)) return `This video’s ${relative(video.folder, folder).split(sep).join('/')} isn’t a plain folder (it’s a link), so BridgeClip won’t move its style.`

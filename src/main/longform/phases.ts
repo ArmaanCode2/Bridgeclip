@@ -65,6 +65,8 @@ export interface PhaseState {
    * phases as the redo would have. 'run': a Claude run (Start over, a redo); 'render': Render chapter.
    */
   redoPending?: 'run' | 'render'
+  /** Images is being made again: until it is done, the pictures its manifest calls done are the old ones. */
+  remaking?: boolean
 }
 
 /** The shortest wait before an automatic continue (BUG-090), as agy's own retry wait. */
@@ -135,6 +137,8 @@ export interface ProjectFile {
   approvals: Record<ApprovalId, Approval | null>
   tasks: Record<string, TaskState>
   phases: Record<string, PhaseState>
+  /** The last music change that was carried out without a new video, by its record's id (change-music.ts). */
+  musicSwap?: unknown
   [key: string]: unknown
 }
 
@@ -313,7 +317,8 @@ export function missingNeeds(project: ProjectFile, def: PhaseDef, defs: PhaseDef
     .map((need) => need.label)
   if (def.chapter) {
     const images = defs.find((entry) => entry.id === 'images')!
-    if (!isSatisfied(project, images) && !inputs.chapterAssetsReady(def.chapter)) missing.push('Images')
+    // Being made again: the pictures there are the old ones, however complete they look.
+    if (!isSatisfied(project, images) && (project.phases.images?.remaking === true || !inputs.chapterAssetsReady(def.chapter))) missing.push('Images')
   }
   return missing
 }
@@ -499,7 +504,7 @@ export function reviewForNewMusic(project: ProjectFile, defs: PhaseDef[]): void 
   const review = project.phases.review
   if (!review) return
   if (review.status === 'done') review.outOfDate = true
-  else if (!restartPartWay(project, defs, 'review', 'You picked other music, so Review starts again from the beginning. Continue when you’re ready.')) return
+  else if (!restartPartWay(project, defs, 'review', 'You picked other music, so Review starts again from the beginning. Start it when you’re ready.')) return
   review.inputsChanged = true
   project.approvals.final = null
 }
