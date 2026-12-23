@@ -2333,12 +2333,7 @@ export function guardQuit(event: { preventDefault: () => void }, reopenWindow: (
   void (window ? dialog.showMessageBox(window, options) : dialog.showMessageBox(options)).then(({ response }) => {
     asking = false
     if (response !== 0 && response !== 1) {
-      // Keep BridgeClip open also calls off a quit chosen earlier.
-      if (quitAfterAgy) {
-        quitAfterAgy = false
-        holding = false
-        pump()
-      }
+      callOffQuitAfterAgy()
       reopenWindow()
       return
     }
@@ -2348,6 +2343,20 @@ export function guardQuit(event: { preventDefault: () => void }, reopenWindow: (
     holding = true
     quitWhenAgyDone()
   }).catch(() => { asking = false })
+}
+
+/** A quit was chosen in the agy question, and is waiting for the run or under way. */
+export function quittingAfterAgy(): boolean {
+  return quitAfterAgy
+}
+
+/** Calls off "Quit when this agy run finishes": Keep BridgeClip open, or BridgeClip was opened again (BUG-237). */
+export function callOffQuitAfterAgy(): void {
+  if (!quitAfterAgy) return
+  quitAfterAgy = false
+  holding = false
+  changed()
+  pump()
 }
 
 const QUIT_POLL_MS = 500

@@ -57,7 +57,7 @@ setInterval(() => {}, 1000)
     export * as task from './src/main/longform/agy-task'
     export * as images from './src/main/longform/agy-images'
     export * as gate from './src/main/longform/agy-gate'
-    export { guardQuit } from './src/main/longform/runner'
+    export { callOffQuitAfterAgy, guardQuit, quittingAfterAgy } from './src/main/longform/runner'
     export { longformDataFolder } from './src/main/longform/settings'
     export { resolveCli } from './src/main/assistant/cli-process'
   `, { electron })
@@ -223,5 +223,25 @@ test('an image run past its time limit is ended, says why, and frees the gate', 
     assert.match(result.reason, /time limit/)
     assert.equal(app.gate.agyRunActive(), false)
     assert.deepEqual(reports.map((run) => run.result), ['error'])
+  } finally { cleanup() }
+})
+
+test('opening BridgeClip again calls off the quit that waits for the run (BUG-237)', { timeout: 30000 }, async () => {
+  const { app, bin, context, started, quits, dialogs, answers, cleanup } = hangingAgy()
+  try {
+    await assertFakeAgy(app, bin)
+    const stop = new AbortController()
+    const running = app.task.runAgyTask(context({ signal: stop.signal }))
+    await until('agy to start', () => started() && app.gate.agyRunActive())
+    answers.push('Quit when this agy run finishes')
+    app.guardQuit({ preventDefault: () => {} }, () => {})
+    await until('the answer', () => app.quittingAfterAgy())
+    app.callOffQuitAfterAgy()
+    assert.equal(app.quittingAfterAgy(), false)
+    stop.abort()
+    await running
+    await new Promise((resolve) => setTimeout(resolve, 1200))
+    assert.equal(quits.length, 0)
+    assert.equal(dialogs.length, 1)
   } finally { cleanup() }
 })

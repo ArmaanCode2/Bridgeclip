@@ -20,7 +20,7 @@ import { cancelWhisperSetup, stopLocalTranscriptions } from './whisper-setup'
 import { isAutomationMedia, startAutomationScheduler } from './automations'
 import { sweepDeletingRuns } from './library-management'
 import { registerAssistant, type AssistantRuntime } from './assistant/ipc'
-import { guardQuit, startLongformRunner, stopLongformForQuit } from './longform/runner'
+import { callOffQuitAfterAgy, guardQuit, quittingAfterAgy, startLongformRunner, stopLongformForQuit } from './longform/runner'
 import { reapLeftoverCliRuns } from './cli-reaper'
 import { setCliLedgerPath } from './assistant/cli-ledger'
 import { stopAllCliRuns } from './assistant/cli-process'
@@ -87,10 +87,9 @@ if (!gotTheLock) {
   app.quit()
 } else {
   app.on('second-instance', () => {
-    if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore()
-      mainWindow.focus()
-    }
+    if (!mainWindow) { reopenWindow(); return }
+    if (mainWindow.isMinimized()) mainWindow.restore()
+    mainWindow.focus()
   })
 }
 
@@ -100,6 +99,21 @@ const devIcon = join(__dirname, '../../build/icon.png')
 
 function refreshDevDockIcon(): void {
   if (is.dev && !hiddenForTests) app.dock?.setIcon(devIcon)
+}
+
+/** The start-up is done, and the quit isn't certain yet: only then may a window be opened again. */
+let windowMayReopen = false
+
+/**
+ * BridgeClip was started again, or its Dock icon clicked, while it runs without a window: it waits for an
+ * agy run to end and then quits, or it asks about quitting (BUG-237). Opening it means it is wanted, so a
+ * quit that waits for the run is called off.
+ */
+function reopenWindow(): void {
+  if (!windowMayReopen || mainWindow) return
+  closeIntent = null
+  callOffQuitAfterAgy()
+  createWindow()
 }
 
 // What a close blocked by unsaved editor changes should resume after saving.
@@ -332,6 +346,7 @@ app.whenReady().then(() => {
   stopAutomations = startAutomationScheduler()
   void sweepDeletingRuns()
   createWindow()
+  windowMayReopen = true
   // Restart to update is refused during an agy run and names other work it would stop (BUG-050).
   initAutoUpdater(() => mainWindow, { blocker: restartBlocker, stops: () => restartStops(assistant?.replying() ?? 0) })
   // The quit guards come before Long-form starts, so a start-up failure can't leave quitting unguarded (BUG-088).
@@ -355,9 +370,7 @@ app.whenReady().then(() => {
     // Local runs share Electron's bundle identity. Restore our artwork when
     // returning to the app as well as after the initial window appears.
     refreshDevDockIcon()
-    if (BrowserWindow.getAllWindows().length === 0) {
-      createWindow()
-    }
+    if (BrowserWindow.getAllWindows().length === 0) reopenWindow()
   })
 })
 
@@ -369,6 +382,7 @@ app.on('window-all-closed', () => {
 
 // Stop work only once the quit is certain: an unsaved-edits prompt can still cancel it.
 app.on('will-quit', () => {
+  windowMayReopen = false
   stopForCertainQuit()
   void assistant?.shutdown()
   stopEditorsForQuit()

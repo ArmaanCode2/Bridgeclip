@@ -25,6 +25,7 @@ function launch({ installing = false, runnerThrows = false } = {}) {
   const guards = []
   const handlers = {}
   const ready = []
+  const windows = []
   const stub = anything()
   // Nothing holds the quit: no agy run, no clip jobs. `installing`: Restart to update started the installer.
   const overrides = {
@@ -62,7 +63,7 @@ function launch({ installing = false, runnerThrows = false } = {}) {
   }
   const electron = {
     app: new Proxy(appFields, { get: (target, key) => (key in target ? target[key] : stub) }),
-    BrowserWindow: new Proxy(function () {}, { construct: () => stub, get: () => stub }),
+    BrowserWindow: new Proxy(function () {}, { construct: () => { const on = {}; windows.push(on); return new Proxy({ on: (event, handler) => { on[event] = handler }, isMinimized: () => false }, { get: (target, key) => (key in target ? target[key] : stub) }) }, get: () => stub }),
     dialog: stub, nativeTheme: stub, shell: stub, protocol: stub
   }
   const source = fs.readFileSync(path.join(__dirname, '../../src/main/index.ts'), 'utf8')
@@ -82,7 +83,7 @@ function launch({ installing = false, runnerThrows = false } = {}) {
     for (const handler of handlers[event] ?? []) handler({ preventDefault: () => { prevented.value = true } })
     return prevented.value
   }
-  return { calls, guards, emit, startError }
+  return { calls, guards, emit, startError, windows }
 }
 
 test('a Long-form start-up that throws still leaves both quit guards in place (BUG-088)', () => {
@@ -130,4 +131,20 @@ test('Restart to update closes Review on before-quit, in a way a quit that is ca
   const cancellable = launch()
   cancellable.emit('before-quit')
   assert.equal(cancellable.calls.includes('./longform/review-preview closeReview'), false, 'a quit that can still be cancelled leaves Review open')
+})
+
+test('starting BridgeClip again while it runs without a window opens one and calls off the waiting quit (BUG-237)', () => {
+  const { calls, emit, windows } = launch()
+  assert.equal(windows.length, 1)
+  emit('second-instance')
+  assert.equal(windows.length, 1, 'the open window is only brought to the front')
+  assert.equal(calls.includes('./longform/runner callOffQuitAfterAgy'), false)
+  windows[0].closed()
+  emit('second-instance')
+  assert.equal(windows.length, 2)
+  assert.ok(calls.includes('./longform/runner callOffQuitAfterAgy'))
+  windows[1].closed()
+  emit('will-quit')
+  emit('second-instance')
+  assert.equal(windows.length, 2, 'not once the quit is certain')
 })
