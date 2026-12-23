@@ -9,18 +9,23 @@ BridgeClip renders on your computer and calls providers directly with your keys.
 | Action | Data sent | Destination |
 | --- | --- | --- |
 | Transcription and planning (default) | Source audio and transcript text | OpenRouter |
-| Planning with Gemini or an OpenAI-compatible endpoint | Transcript text, plus sampled frames for visual-only planning and AI framing checks when the model can read images | Google Gemini, or the endpoint you entered |
+| Planning, when the model reads images | Small pictures sampled from the whole video, together with the transcript. Each request holds up to 12 pictures of up to 9 frames each. This is separate from the AI framing checks and has no switch of its own | The provider that plans your clips (never with the Google plan, which reads no images) |
+| Planning with Gemini or an OpenAI-compatible endpoint | Transcript text, plus sampled frames as above, for visual-only planning and for AI framing checks when the model can read images | Google Gemini, or the endpoint you entered |
 | Planning with the Google plan | Transcript text only (agy reads no images) | Google, through the Antigravity CLI on your computer and under your Google plan's terms |
-| Planning with the Claude plan | Transcript text, plus sampled frames for visual-only planning, AI framing checks and the review when **Read images** is on | Anthropic, through Claude Code on your computer and under your plan's terms |
+| Planning with the Claude plan | Transcript text, plus sampled frames for planning, AI framing checks and the review when **Read images** is on | Anthropic, through Claude Code on your computer and under your plan's terms |
 | Local transcription | Nothing. Whisper runs on your computer. Installing a model in Settings downloads it (Hugging Face for faster-whisper, OpenAI's model host for openai-whisper) | None. With a Whisper server, audio goes only to the server URL you entered |
 | Visual-only planning or enabled AI framing checks | Sampled source frames | OpenRouter |
+| A Twitch chat file, if you add one | When chat reacted, how many people did, and up to three short messages, without usernames, for each big reaction | The provider that plans your clips |
+| Review by Gemini Decision, if turned on | The clip’s transcript excerpts, title and diagnostic text, for each clip checked | Google Gemini |
 | Jev review | Bounded transcript excerpts, titles and diagnostic text | TypeSafe Jev through OpenRouter, or your Gemini, OpenAI-compatible or Claude plan model |
 | Optional source research | Public video title, description and channel | OpenRouter web search and brief generation |
 | Social publishing | Selected clip, caption, accounts and publishing options | Zernio and the selected platforms |
 
 For a link, the app downloads the source using your network connection. Audio for MAI Transcribe 2 (Quality), Whisper Turbo (Economy), or your selected transcription model (Advanced) goes to OpenRouter. Quality and Economy retry temporary transcription failures and use fallback models when needed; Economy tries Whisper Large V3 before MAI. Advanced retries only your chosen model. Transcript text for clip planning also goes to OpenRouter.
 
-If the video has no audio or no speech, BridgeClip samples video frames and sends those images to OpenRouter for visual-only planning. In Advanced, the selected planner must support image input for this fallback.
+For a video with speech, planning also gets pictures of the video when the model reads images: with OpenRouter and Gemini, with an OpenAI-compatible model marked as reading images, and with the Claude plan when **Read images** is on. To plan from the transcript alone, use the Google plan or Claude plan with **Read images** off, or a saved model marked as not reading images. **Listen for reactions** runs on your computer and sends no sound.
+
+If the video has no audio or no speech, BridgeClip samples video frames and sends those images to your AI provider for visual-only planning. In Advanced, the selected planner must support image input for this fallback.
 
 Clips made through that fallback have no speech captions. Economy skips optional AI layout checks. If you connect social accounts, BridgeClip sends your Zernio API key to Zernio and receives account/profile metadata; platform sign-in occurs in your browser. When you choose **Post** or **Schedule**, BridgeClip uploads that clip to Zernio's media storage and sends its caption, selected accounts and publishing options to Zernio. Zernio then publishes to those platforms. Provider accounts, charges, retention and data policies are governed by those services.
 
