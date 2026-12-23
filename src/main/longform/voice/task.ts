@@ -181,6 +181,13 @@ export async function runVoiceTask(context: TaskContext, onProgress: (progress: 
       if (!landsInside(dir, folder)) return blocked(`The video’s ${relative(folder, dir).split(sep)[0]} folder, or one inside it, is a link. The voice is only written inside the video’s own folder: make it a plain folder, then try again.`)
       mkdirSync(dir, { recursive: true })
     }
+    // Saved before anything can end this run: a redo that never got to speak still counts when it is continued (BUG-211).
+    const redone: string[] = []
+    if (context.startedOver) {
+      const saved = readManifest(folder)
+      redone.push(...retryFailed(saved))
+      if (redone.length) writeManifest(folder, saved)
+    }
 
     // ---- Inputs ----------------------------------------------------------------------------------
     const project = record(readJson(join(folder, 'project.json')))
@@ -389,10 +396,8 @@ export async function runVoiceTask(context: TaskContext, onProgress: (progress: 
       }
     }
     for (const id of Object.keys(manifest.entries)) if (!script.paragraphs.some((paragraph) => paragraph.id === id)) delete manifest.entries[id]
-    if (context.startedOver) {
-      const again = retryFailed(manifest)
-      if (again.length) report.notes.push(`Spoken again because Voice was started again: ${again.join(', ')}. The best of all takes is kept.`)
-    }
+    const again = redone.filter((id) => manifest.entries[id]?.redoFrom)
+    if (again.length) report.notes.push(`Spoken again because Voice was started again: ${again.join(', ')}. The best of all takes is kept.`)
     writeManifest(folder, manifest)
 
     const total = script.paragraphs.length

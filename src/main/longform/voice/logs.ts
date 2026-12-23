@@ -87,7 +87,7 @@ export function writeVoiceLogs(folder: string, report: VoiceRunReport): void {
     'Names and unusual words were judged only by how the transcript spelled them.',
     'Word times come from lining the script’s own words up with the sound: usually within 0.05 s, and up to about 0.2 s off after a pause.',
     ...(report.words?.byTranscript.length ? [`The word times of ${report.words.byTranscript.join(', ')} come from Whisper’s transcript instead: good to about 0.1 s, and a number’s words can sit too close together.`] : []),
-    ...failed.map(({ paragraph, entry }) => `${paragraph.id} still fails a check after two retries (${entry.note ?? ''}). Listen to it.`)
+    ...failed.map(({ paragraph, entry }) => `${paragraph.id} still fails a check after ${entry.takes.length} takes (${entry.note ?? ''}). Listen to it.`)
   ]
 
   // Only the words found in the transcript: not those the sound placed, nor signs such as a dash, which nobody says (BUG-320).
@@ -175,7 +175,7 @@ export function writeVoiceLogs(folder: string, report: VoiceRunReport): void {
     }
     lines.push(`- Device: CPU. Language ${setup.language}. Speed ${setup.speed}${setup.speed !== 1 ? ' requested; speak.py has no speed setting, so Qwen’s natural pace (1.0) was used' : ''}.`)
     lines.push('- Seed 7 for every first take; retry n uses seed 7 + n (speak.py resets the seed before every item, so the same seed and text give the same take).')
-    lines.push(`- Checks: faster-whisper ${setup.whisper} (CPU, int8, local files only), ${setup.whisperDoubt} to settle a doubt; more than 8% of words different means a retry, at most two per paragraph.`)
+    lines.push(`- Checks: faster-whisper ${setup.whisper} (CPU, int8, local files only), ${setup.whisperDoubt} to settle a doubt; more than 8% of words different means a retry, at most two per paragraph in each run.`)
     if (report.refNote) lines.push(`- Pace band: 0.85–1.35× the reference clip's ${report.refNote.wps} words/s, so ${report.refNote.band[0]}–${report.refNote.band[1]}. Outside it is a note, never a retry.`)
     if (report.rtf) lines.push(`- Real speed: ${report.rtf}× slower than real time (all takes, model loading not counted).`)
     lines.push('')

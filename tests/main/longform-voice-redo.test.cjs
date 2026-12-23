@@ -171,6 +171,22 @@ test('Redo speaks only the failed paragraph again; Continue after a stop goes on
   assert.equal(continued.manifest.entries.p01.takes.length, 1, 'a paragraph that passed is never touched')
 })
 
+test('a Redo that ends before anything is spoken still counts when it is continued (BUG-211)', {
+  skip: !(fs.existsSync(PYTHON) && fs.existsSync(FFMPEG)) && 'needs the engine Python and FFmpeg', timeout: 120_000
+}, async (t) => {
+  const { run, bad, qwen } = voiceVideo(t)
+  bad(['p02-s7.wav', 'p02-s8.wav', 'p02-s9.wav'])
+  assert.equal((await run()).manifest.entries.p02.status, 'failed')
+  // Qwen isn't there when the redo starts.
+  fs.renameSync(path.join(qwen, 'speak.py'), path.join(qwen, 'speak.away'))
+  const refused = await run({ startedOver: true })
+  assert.equal(refused.outcome.status, 'blocked', refused.outcome.reason)
+  fs.renameSync(path.join(qwen, 'speak.away'), path.join(qwen, 'speak.py'))
+  const continued = await run()
+  assert.deepEqual(continued.spoken, ['p02-s10.wav'])
+  assert.equal(continued.manifest.entries.p02.status, 'passed')
+})
+
 test('Voice waits while a [NEEDS SOURCE] mark is left, and says where (BUG-244)', {
   skip: !(fs.existsSync(PYTHON) && fs.existsSync(FFMPEG)) && 'needs the engine Python and FFmpeg', timeout: 120_000
 }, async (t) => {
