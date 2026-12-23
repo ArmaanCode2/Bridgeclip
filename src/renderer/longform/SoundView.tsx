@@ -113,7 +113,7 @@ export function SoundView({ videoId }: { videoId: string }): React.JSX.Element {
           <Panel>
             <PanelHeader title="Narration" description="Listen to the voice, then the cues below." />
             {data.narration ? (
-              <audio controls preload="metadata" src={localFileUrl(data.narration)} aria-label="Full narration" className="mt-3 h-10 w-full" />
+              <audio key={data.narrationVersion ?? ''} controls preload="metadata" src={localFileUrl(data.narration, data.narrationVersion ?? undefined)} aria-label="Full narration" className="mt-3 h-10 w-full" />
             ) : (
               <p className="mt-3 text-xs text-ink-subtle">There is no narration file yet.</p>
             )}

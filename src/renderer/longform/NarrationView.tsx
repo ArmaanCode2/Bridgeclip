@@ -192,7 +192,7 @@ export function NarrationView({ videoId }: { videoId: string }): React.JSX.Eleme
             <PanelHeader title="Narration" description="Every paragraph joined into one file." />
             {data.narration ? (
               <>
-                <audio controls preload="metadata" src={localFileUrl(data.narration.file)} aria-label="Full narration" className="mt-3 h-10 w-full" />
+                <audio key={data.narration.version ?? ''} controls preload="metadata" src={localFileUrl(data.narration.file, data.narration.version ?? undefined)} aria-label="Full narration" className="mt-3 h-10 w-full" />
                 <p className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-ink-subtle">
                   <span><span className="font-mono tabular text-ink-muted">{length(data.narration.seconds)}</span> long</span>
                   <span>{data.narration.lufs !== null ? <><span className="font-mono tabular text-ink-muted">{data.narration.lufs.toFixed(1)}</span> LUFS</> : 'Loudness not measured'}</span>

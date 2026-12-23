@@ -82,6 +82,32 @@ test('a blocked Review offers the step its fix is in, until that step has run ag
     const view = await app.reviewView(VIDEO_ID)
     assert.deepEqual(view.fixSteps.map(({ phaseId, blocks }) => [phaseId, blocks]), [['voice', true], ['sound', false]], 'Review shows what it only noticed too')
     assert.deepEqual(view.fixChapters.map(({ chapter }) => chapter), ['ch00'], 'a chapter joins the fix round')
+    assert.equal(view.clean, false)
+    // Another review log, read by the page as it is; the first one goes back afterwards.
+    const reviewFile = path.join(folder, 'logs', 'review.json')
+    const firstLog = fs.readFileSync(reviewFile, 'utf8')
+    const read = async (log) => { fs.writeFileSync(reviewFile, JSON.stringify(log)); return app.reviewView(VIDEO_ID) }
+    // BUG-264: a Voice line that only names a chapter asks for Voice, not for the chapter.
+    const voice = await read({ status: 'blocked', blocking: ['voice: p07 in ch00 loses its last word'] })
+    assert.deepEqual(voice.fixChapters, [])
+    assert.deepEqual(voice.fixSteps.map(({ phaseId, blocks }) => [phaseId, blocks]), [['voice', true]])
+    assert.deepEqual((await read({ status: 'blocked', blocking: ['ch00 shows the wrong number'] })).fixChapters.map(({ chapter }) => chapter), ['ch00'])
+    // BUG-265: blocked with only a reason, or unreadable, is not "found nothing".
+    assert.equal((await read({ status: 'blocked', reason: 'The sound is too quiet.' })).clean, false)
+    assert.equal((await read({ status: 'done', blocking: [], needsYourCall: [] })).clean, true)
+    fs.writeFileSync(reviewFile, '{ half a lo')
+    assert.equal((await app.reviewView(VIDEO_ID)).clean, false)
+    // BUG-263: a sheet made again under its name has another version.
+    const sheet = path.join(folder, 'review', 'sheets', 'ch00-1.png')
+    fs.mkdirSync(path.dirname(sheet), { recursive: true })
+    fs.writeFileSync(sheet, Buffer.from('89504e470d0a1a0a', 'hex'))
+    const version = async () => (await app.reviewView(VIDEO_ID)).sheets[0].version
+    fs.utimesSync(sheet, 1000, 1000)
+    const before = await version()
+    fs.utimesSync(sheet, 2000, 2000)
+    assert.notEqual(await version(), before)
+    fs.writeFileSync(reviewFile, firstLog)
+    logged('2026-12-17T09:58:00.000Z')
     // As the redo of Voice leaves it (BUG-218): back at the start, with the run it was stopped in.
     write('2026-12-17T10:30:00.000Z', { status: 'interrupted', task: null, reason: 'Voice was redone.', startedAt: null, finishedAt: null, outOfDate: true, inputsChanged: true, stoppedRun: { startedAt: blocked.startedAt, task: 'review', reason: REASON, blocked: true } })
     assert.deepEqual(fixes().map(({ phaseId }) => phaseId), ['ch00'], 'Voice has run since')

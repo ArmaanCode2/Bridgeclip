@@ -42,6 +42,8 @@ export interface ChapterScan {
 export interface SheetImage {
   name: string
   file: string | null
+  /** When the file last changed (ms): made again under the same name, it is shown again. */
+  version?: number | null
 }
 
 export interface ChapterRenderView {
@@ -95,6 +97,8 @@ export interface ReviewView {
   /** logs/review.json `blocking` and `needsYourCall`, as plain lines. */
   blocking: string[]
   needsYourCall: string[]
+  /** The review finished and found nothing that blocks the video. */
+  clean: boolean
   /** Chapters the review asks to fix (named in `blocking` or review.md's fix list), for a fix round. */
   fixChapters: { chapter: string; reason: string }[]
   /** What the review found wrong in other steps (Voice, Sound…), from logs/review.json; a chapter only when it doesn't block. */

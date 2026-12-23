@@ -137,6 +137,9 @@ export interface ImageItem {
   raw: string | null
   /** assets/cut/<id>.png for a green-screen image. */
   cut: string | null
+  /** When those files last changed (ms), so pictures made again under the same name are shown again. */
+  rawVersion: number | null
+  cutVersion: number | null
   tries: number
   model: string | null
   note: string | null
@@ -310,6 +313,8 @@ export interface VideoSoundView {
   credits: { kind: string; id: string; file: string; title: string; author: string; source: string; license: string; edit: string | null }[]
   /** audio/narration.wav, to listen beside the cues. */
   narration: string | null
+  /** When it last changed (ms). */
+  narrationVersion: number | null
   chapters: { id: string; title: string; start: number; end: number }[]
   problems: string[]
 }

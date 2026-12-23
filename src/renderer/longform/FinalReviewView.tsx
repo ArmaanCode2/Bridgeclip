@@ -87,7 +87,6 @@ export function FinalReviewView({ videoId }: { videoId: string }): React.JSX.Ele
   const heldBy = detail && phase ? heldHint(detail, phase) : null
   const waiting = phase?.status === 'waiting-approval' && phase.approval === 'final' && stale === null && heldBy === null
   const approved = data.approved || phase?.approved === true
-  const found = data.blocking.length > 0 || data.needsYourCall.length > 0
 
   const showInFolder = (): void => {
     if (!final?.file) return
@@ -224,7 +223,7 @@ export function FinalReviewView({ videoId }: { videoId: string }): React.JSX.Ele
             <ul className="list-disc space-y-1 pl-4">{data.needsYourCall.map((line, index) => <li key={`${index}-${line}`}>{line}</li>)}</ul>
           </Callout>
         )}
-        {!found && (final || data.reviewMarkdown) && (
+        {data.clean && (
           <Callout tone="success" title="The review found nothing that blocks this video" />
         )}
 

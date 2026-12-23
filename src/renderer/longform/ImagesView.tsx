@@ -177,7 +177,7 @@ function ImageCard({ item }: { item: ImageItem }): React.JSX.Element {
       <div className={cn('grid gap-1.5', sheet && 'grid-cols-2')}>
         <div className="aspect-video overflow-hidden rounded-xl bg-black/30">
           {item.raw ? (
-            <MediaImage file={item.raw} alt={`${item.id}${item.greenScreen ? ', green screen original' : ''}`} />
+            <MediaImage file={item.raw} version={item.rawVersion ?? undefined} alt={`${item.id}${item.greenScreen ? ', green screen original' : ''}`} />
           ) : (
             <div className="flex h-full flex-col items-center justify-center gap-1 px-2 text-center text-ink-subtle">
               <ImageOff className="h-4 w-4" aria-hidden />
@@ -187,7 +187,7 @@ function ImageCard({ item }: { item: ImageItem }): React.JSX.Element {
         </div>
         {sheet && item.cut && (
           <Checkerboard className="aspect-video rounded-xl">
-            <MediaImage file={item.cut} alt={`${item.id}, cut-out`} />
+            <MediaImage file={item.cut} version={item.cutVersion ?? undefined} alt={`${item.id}, cut-out`} />
           </Checkerboard>
         )}
       </div>

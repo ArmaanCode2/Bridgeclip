@@ -4,7 +4,7 @@ import { join } from 'path'
 import { promisify } from 'util'
 import { isWithinDirectory, authorizeImage, authorizeVideo } from '../security'
 import { resolveBinary } from '../tools'
-import { readJson } from './json-file'
+import { readJson, fileTime } from './json-file'
 import { readTextFile } from './research'
 import { upstreamFixes } from './upstream-fixes'
 import { findVideo, phaseInputs, tryReadProject } from './videos'
@@ -177,18 +177,24 @@ function isTableRule(line: string): boolean {
   return /^[\s:|-]*$/.test(line) && line.includes('-')
 }
 
-function fixChaptersOf(blocking: string[], markdown: string | null): ReviewView['fixChapters'] {
+/** `owners`: the steps a line belongs to. One that only names a chapter ("voice: p07 in ch02 …") asks for that step, not the chapter (BUG-264). */
+function fixChaptersOf(blocking: string[], markdown: string | null, owners: (line: string) => string[]): ReviewView['fixChapters'] {
   const found = new Map<string, string>()
+  const asked = (line: string): string[] => {
+    const named = chaptersIn(line)
+    const steps = named.length ? owners(line) : []
+    return steps.length ? named.filter((chapter) => steps.includes(chapter)) : named
+  }
   const add = (chapter: string, reason: string): void => {
     if (!found.has(chapter)) found.set(chapter, reason || 'named in the review')
   }
-  for (const line of blocking) for (const chapter of chaptersIn(line)) add(chapter, plain(line, MAX_REASON))
+  for (const line of blocking) for (const chapter of asked(line)) add(chapter, plain(line, MAX_REASON))
   if (markdown) {
     for (const section of sectionsOf(markdown)) {
       if (!FIX_HEADING.test(section.heading) || saysNone(section)) continue
       for (const line of section.lines) {
         if (isTableRule(line)) continue
-        for (const chapter of chaptersIn(line)) add(chapter, reasonOf(line))
+        for (const chapter of asked(line)) add(chapter, reasonOf(line))
       }
     }
   }
@@ -248,7 +254,7 @@ function allSheets(folder: string): SheetImage[] {
   }
   return names.map((name) => {
     try {
-      return { name, file: authorizeImage(join(sheets, name), folder) }
+      return { name, file: authorizeImage(join(sheets, name), folder), version: fileTime(join(sheets, name)) }
     } catch {
       return { name, file: null }
     }
@@ -334,7 +340,7 @@ export async function reviewView(id: unknown): Promise<ReviewView> {
   // The rest of what it found, by the step that owns it: chapters join the fix round, other steps get their own button.
   const chapters = (phaseInputs(folder).chapters ?? []).map((chapter) => chapter.id)
   const upstream = upstreamFixes(log, { self: 'review', chapters, reason: status === 'blocked' && typeof log?.reason === 'string' ? log.reason : null })
-  const fixChapters = fixChaptersOf(blocking, markdown)
+  const fixChapters = fixChaptersOf(blocking, markdown, (line) => upstreamFixes({ blocking: [line] }, { self: 'review', chapters }).map(({ phaseId }) => phaseId))
   // Only what stops the video asks for a chapter again; the rest are notes, with the same button.
   for (const { phaseId, lines, blocks } of upstream) {
     if (blocks && chapters.includes(phaseId) && !fixChapters.some((fix) => fix.chapter === phaseId)) fixChapters.push({ chapter: phaseId, reason: plain(lines.join(' '), MAX_REASON) })
@@ -345,6 +351,8 @@ export async function reviewView(id: unknown): Promise<ReviewView> {
     reviewMarkdown: markdown,
     blocking,
     needsYourCall,
+    // Said only when the review finished and nothing in it stops the video (BUG-265).
+    clean: status === 'done' && !blocking.length && !needsYourCall.length && !fixChapters.length && !upstream.some(({ blocks }) => blocks),
     fixChapters: fixChapters.sort((a, b) => a.chapter.localeCompare(b.chapter)),
     fixSteps: upstream.filter(({ phaseId }) => !fixChapters.some((fix) => fix.chapter === phaseId)),
     reviewedAt: log ? new Date(changedAt(logPath)).toISOString() : null,

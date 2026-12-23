@@ -1,7 +1,7 @@
 import { lstatSync, readdirSync } from 'fs'
 import { join } from 'path'
 import { isWithinDirectory, authorizeImage, authorizeVideo } from '../security'
-import { readJson } from './json-file'
+import { readJson, fileTime } from './json-file'
 import { readNoteHistory } from './chapter-notes'
 import { chapterSource } from './hyperframes-cli'
 import { isVideoBusy } from './runner'
@@ -245,7 +245,7 @@ function chapterSheets(folder: string, chapter: string): SheetImage[] {
   }
   return names.map((name) => {
     try {
-      return { name, file: authorizeImage(join(sheets, name), folder) }
+      return { name, file: authorizeImage(join(sheets, name), folder), version: fileTime(join(sheets, name)) }
     } catch {
       return { name, file: null }
     }

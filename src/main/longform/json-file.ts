@@ -7,6 +7,11 @@ import { writeFileDurable, writeFileDurableAsync } from '../durable-file'
  * renamed over the old file, so a crash, a power cut or a reader never sees half a file (durable-file.ts).
  */
 
+/** When the file last changed (ms), so a page shows one made again under the same name; null when it can't be read. */
+export function fileTime(path: string): number | null {
+  try { return lstatSync(path).mtimeMs } catch { return null }
+}
+
 /**
  * The file's text, or null when it is missing, too big or not a plain file. With `within`, also null
  * unless the file's real path is inside that folder (a linked parent folder is refused).

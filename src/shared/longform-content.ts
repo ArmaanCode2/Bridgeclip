@@ -173,7 +173,7 @@ export interface NarrationView {
     /** The clip's modified time, so a player reloads a clip replaced at the same path. */
     version: number | null
   }
-  narration: { file: string; seconds: number; lufs: number | null } | null
+  narration: { file: string; seconds: number; lufs: number | null; version: number | null } | null
   paragraphs: NarrationParagraph[]
   chapters: { id: string; title: string; start: number; end: number; frames: number }[] | null
   /** logs/voice.md, for people. */

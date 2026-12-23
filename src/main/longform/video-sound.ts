@@ -2,7 +2,7 @@ import { existsSync } from 'fs'
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'path'
 import { authorizeAudio, isWithinDirectory } from '../security'
 import type { SoundCue, VideoSoundView } from '../../shared/longform-look'
-import { readJson } from './json-file'
+import { readJson, fileTime } from './json-file'
 import { libraryNames } from './sound-library'
 import { findVideo } from './videos'
 
@@ -226,6 +226,7 @@ export function videoSoundView(id: unknown): VideoSoundView {
     cues: sfx,
     credits,
     narration: fileFor('audio/narration.wav'),
+    narrationVersion: fileTime(join(folder, 'audio', 'narration.wav')),
     chapters,
     problems
   }

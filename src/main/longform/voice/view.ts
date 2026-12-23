@@ -1,7 +1,7 @@
 import { readFileSync, statSync } from 'fs'
 import { join } from 'path'
 import { authorizeAudio } from '../../security'
-import { readJson, readPlainText } from '../json-file'
+import { readJson, readPlainText, fileTime } from '../json-file'
 import { loadLongformSettings } from '../settings'
 import { findVideo } from '../videos'
 import { videoVoice, videoVoiceOutdated } from '../voices'
@@ -36,11 +36,6 @@ function readText(file: string, max = 64 * 1024): string | null {
   } catch {
     return null
   }
-}
-
-/** When the file last changed, so a player reloads a clip replaced at the same path. */
-function modifiedAt(file: string): number | null {
-  try { return statSync(file).mtimeMs } catch { return null }
 }
 
 function num(value: unknown): number | null {
@@ -128,9 +123,9 @@ export function narrationView(id: unknown): NarrationView {
       description,
       seconds: refFile ? wavSeconds(refFile) : null,
       saved: saved ? { name: saved.name, title: saved.title, broken: saved.broken, outdated: videoVoiceOutdated(saved, folder) } : null,
-      version: refFile ? modifiedAt(refFile) : null
+      version: refFile ? fileTime(refFile) : null
     },
-    narration: narrationFile ? { file: narrationFile, seconds: wavSeconds(narrationFile) ?? 0, lufs: log.lufs } : null,
+    narration: narrationFile ? { file: narrationFile, seconds: wavSeconds(narrationFile) ?? 0, lufs: log.lufs, version: fileTime(narrationFile) } : null,
     paragraphs,
     chapters,
     log: log.markdown

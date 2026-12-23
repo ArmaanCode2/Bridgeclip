@@ -164,7 +164,7 @@ export function Fact({ label, value }: { label: string; value: ReactNode }): Rea
 
 /** Contact sheets or thumbnails as a lazy grid; each opens full size. */
 export function SheetGrid({ sheets, label }: { sheets: SheetImage[]; label: string }): React.JSX.Element {
-  const [open, setOpen] = useState<{ name: string; file: string } | null>(null)
+  const [open, setOpen] = useState<{ name: string; file: string; version?: number } | null>(null)
   const close = useCallback(() => setOpen(null), [])
   return (
     <>
@@ -175,10 +175,10 @@ export function SheetGrid({ sheets, label }: { sheets: SheetImage[]; label: stri
               <button
                 type="button"
                 aria-label={`Open ${sheet.name} full size`}
-                onClick={() => setOpen({ name: sheet.name, file: sheet.file as string })}
+                onClick={() => setOpen({ name: sheet.name, file: sheet.file as string, version: sheet.version ?? undefined })}
                 className="group relative block aspect-video w-full overflow-hidden rounded-xl bg-black/40 shadow-[inset_0_0_0_1px_rgb(255_255_255/0.06)]"
               >
-                <MediaImage file={sheet.file} alt={sheet.name} />
+                <MediaImage file={sheet.file} version={sheet.version ?? undefined} alt={sheet.name} />
                 <span className="glass-chip absolute right-2 top-2 flex h-6 w-6 items-center justify-center rounded-full text-white opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus-visible:opacity-100" aria-hidden>
                   <Maximize2 className="h-3 w-3" />
                 </span>
@@ -193,13 +193,13 @@ export function SheetGrid({ sheets, label }: { sheets: SheetImage[]; label: stri
           </li>
         ))}
       </ul>
-      {open && <ImageLightbox name={open.name} file={open.file} onClose={close} />}
+      {open && <ImageLightbox name={open.name} file={open.file} version={open.version} onClose={close} />}
     </>
   )
 }
 
 /** One picture at full size in a dialog. */
-export function ImageLightbox({ name, file, onClose }: { name: string; file: string; onClose: () => void }): React.JSX.Element {
+export function ImageLightbox({ name, file, version, onClose }: { name: string; file: string; version?: number; onClose: () => void }): React.JSX.Element {
   const panelRef = useRef<HTMLDivElement>(null)
   const closeRef = useRef<HTMLButtonElement>(null)
   const titleId = useId()
@@ -211,7 +211,7 @@ export function ImageLightbox({ name, file, onClose }: { name: string; file: str
         <Button ref={closeRef} size="sm" variant="ghost" iconOnly aria-label="Close" icon={<X className="h-3.5 w-3.5" />} onClick={onClose} />
       </div>
       <div className="min-h-0 flex-1 overflow-auto px-4 pb-4">
-        <img src={localFileUrl(file)} alt={name} decoding="async" draggable={false} className="mx-auto block max-h-[80vh] w-auto max-w-full rounded-xl object-contain" />
+        <img src={localFileUrl(file, version)} alt={name} decoding="async" draggable={false} className="mx-auto block max-h-[80vh] w-auto max-w-full rounded-xl object-contain" />
       </div>
     </Dialog>
   )

@@ -1,7 +1,7 @@
 import { existsSync, lstatSync } from 'fs'
 import { join } from 'path'
 import { agyPacingState } from './agy-gate'
-import { readJson } from './json-file'
+import { readJson, fileTime } from './json-file'
 import { MAX_LOOK_BYTES, loadAssets } from './storyboard'
 import { findVideo } from './videos'
 import { authorizeImage } from '../security'
@@ -94,6 +94,8 @@ export function imagesView(id: unknown): ImagesView {
       status,
       raw,
       cut,
+      rawVersion: raw ? fileTime(raw) : null,
+      cutVersion: cut ? fileTime(cut) : null,
       tries: typeof tries === 'number' && Number.isFinite(tries) && tries >= 0 ? Math.floor(tries) : 0,
       model: textOrNull(entry?.model, 200),
       note: textOrNull(entry?.note, 1000)
