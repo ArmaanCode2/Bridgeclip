@@ -237,7 +237,9 @@ test('clip results retain bounded framing, pacing, and complete cost metrics', (
   const output = parseJobOutput({
     job_id: 'run-one', clips: [], metrics: {
       analysis_duration_seconds: 120,
-      smart_framing_available: true, failed_clip_count: 1,
+      smart_framing_available: true, failed_clip_count: 1, rejected_clip_count: 2,
+      failed_clips: [{ title: 'A clip', reason: 'disk_full', path: 'C:/private' }, { title: 5, reason: 'raw text' }, 'x'],
+      unsearched_parts: [{ start_ms: 0, end_ms: 60_000, reason: 'busy' }, { start_ms: 9, end_ms: 3, reason: 'busy' }, { start_ms: 1, end_ms: 2, reason: 'x' }],
       stage_durations_seconds: { rendering: 12.5, 'invalid/name': 99 },
       clip_layouts: [{ clip_index: 0, layout_type: 'screen_cam', pacing_removed_ms: 1200,
         render_fallback: 'letterbox', shots: [{ start_ms: 0, end_ms: 5000,
@@ -249,6 +251,10 @@ test('clip results retain bounded framing, pacing, and complete cost metrics', (
       secret: 'ignored'
     }
   })
+  assert.deepEqual([output.metrics.failed_clip_count, output.metrics.rejected_clip_count], [1, 2])
+  assert.deepEqual(JSON.parse(JSON.stringify(output.metrics.failed_clips)), [{ title: 'A clip', reason: 'disk_full' }, { title: '', reason: 'other' }])
+  assert.deepEqual(JSON.parse(JSON.stringify(output.metrics.unsearched_parts)),
+    [{ start_ms: 0, end_ms: 60_000, reason: 'busy' }, { start_ms: 1, end_ms: 2, reason: 'unavailable' }])
   assert.equal(output.metrics.clip_layouts[0].pacing_removed_ms, 1200)
   assert.deepEqual(Array.from(output.metrics.clip_layouts[0].shots[0].cam_box), [0.5, 0.5, 0.4, 0.4])
   assert.equal(output.metrics.clip_layouts[0].shots[0].secret, undefined)

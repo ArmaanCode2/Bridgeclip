@@ -20,7 +20,7 @@ const bundled = buildSync({
       export { useSettingsStore, useSetupState } from './src/renderer/store/use-settings-store';
       export { useDraftStore } from './src/renderer/store/use-draft-store';
       export { SourcePicker, isValidSourceLink } from './src/renderer/components/SourcePicker';
-      export { framingProblem, sourceAnalysisNotice } from './src/renderer/components/ClipList';
+      export { failedClipsNotice, framingProblem, rejectedClipsNotice, sourceAnalysisNotice, unsearchedNotice } from './src/renderer/components/ClipList';
       export { parseJobOutput } from './src/shared/job-output';
       export { twitchVodId, normalizeVideoSource } from './src/shared/video-source';`,
     resolveDir: path.resolve(__dirname, '..'),
@@ -38,7 +38,7 @@ const bundled = buildSync({
 
 const form = { exports: {} }
 new Function('module', 'exports', 'require', bundled)(form, form.exports, require)
-const { FormatStep, JobForm, isValidSourceLink, parseTrimRange, framingProblem, sourceAnalysisNotice, parseJobOutput } = form.exports
+const { FormatStep, JobForm, isValidSourceLink, parseTrimRange, framingProblem, sourceAnalysisNotice, failedClipsNotice, rejectedClipsNotice, unsearchedNotice, parseJobOutput } = form.exports
 
 test('setup needs only OpenRouter for clipping', () => {
   const { SetupCard, useSettingsStore } = form.exports
@@ -247,6 +247,25 @@ test('clip list explains when smart framing intentionally keeps the whole frame'
   } })
   assert.ok(classic)
   assert.equal(framingProblem(classic, true), null)
+})
+
+test('a run says which clips could not be made and which minutes were not searched (BUG-204, BUG-205)', () => {
+  const clip = { clip_index: 0, s3_url: '/tmp/clip-0.mp4', duration_ms: 5000, start_time_ms: 0, end_time_ms: 5000, virality_score: 0.5 }
+  const output = (metrics) => parseJobOutput({ clips: [clip], metrics })
+  const full = { title: 'First', reason: 'disk_full' }
+  assert.equal(failedClipsNotice(output({ planned_clip_count: 10, failed_clips: [full, { title: 'Second', reason: 'disk_full' }] })),
+    '2 of 10 clips could not be made: the drive was full. Missing: “First”, “Second”.')
+  const many = failedClipsNotice(output({ planned_clip_count: 10, failed_clip_count: 4, rejected_clip_count: 2,
+    failed_clips: [full, full, full, { title: 'Last', reason: 'timeout' }] }))
+  assert.match(many, /^4 of 10 clips could not be made: the drive was full \(3\), making them took too long \(1\)\./)
+  assert.match(many, / and 1 more\.$/)
+  assert.match(rejectedClipsNotice(output({ rejected_clip_count: 2 })), /^The review left out 2 more clips/)
+  assert.equal(unsearchedNotice(output({ unsearched_parts: [{ start_ms: 4_500_000, end_ms: 11_999_000, reason: 'busy' }] })),
+    'Minutes 75 to 200 weren’t searched: the AI service was busy. To look for clips there, make a new job with that part of the video as its range.')
+  for (const notice of [failedClipsNotice, rejectedClipsNotice, unsearchedNotice]) {
+    assert.equal(notice(output({ planned_clip_count: 10, rendered_clip_count: 10, failed_clip_count: 0, rejected_clip_count: 0, failed_clips: [], unsearched_parts: [] })), null)
+    assert.equal(notice(output(null)), null)
+  }
 })
 
 test('visual-only runs disclose unavailable captions and preserve analysis status', () => {

@@ -101,6 +101,24 @@ function safeShot(value: unknown): Record<string, unknown> | null {
   return shot
 }
 
+/** Why a stretch of the video wasn't searched, or a clip not made: the engine's fixed words (BUG-204, BUG-205). */
+export const UNSEARCHED_REASONS = ['busy', 'timeout', 'refused', 'unreadable', 'unavailable'] as const
+export const FAILED_CLIP_REASONS = ['disk_full', 'timeout', 'render', 'other'] as const
+export interface UnsearchedPart { start_ms: number; end_ms: number; reason: typeof UNSEARCHED_REASONS[number] }
+export interface FailedClip { title: string; reason: typeof FAILED_CLIP_REASONS[number] }
+
+function unsearchedParts(value: unknown): UnsearchedPart[] {
+  if (!Array.isArray(value)) return []
+  return value.slice(0, 50).flatMap((part) => record(part) && nonNegative(part.start_ms) && nonNegative(part.end_ms) && part.end_ms > part.start_ms
+    ? [{ start_ms: part.start_ms, end_ms: part.end_ms, reason: UNSEARCHED_REASONS.find((reason) => reason === part.reason) ?? 'unavailable' }] : [])
+}
+
+function failedClips(value: unknown): FailedClip[] {
+  if (!Array.isArray(value)) return []
+  return value.slice(0, 100).flatMap((clip) => record(clip)
+    ? [{ title: boundedText(clip.title, 200) ?? '', reason: FAILED_CLIP_REASONS.find((reason) => reason === clip.reason) ?? 'other' }] : [])
+}
+
 function safeMetrics(value: unknown): Record<string, unknown> | null {
   if (!record(value)) return null
   const result: Record<string, unknown> = {}
@@ -131,7 +149,11 @@ function safeMetrics(value: unknown): Record<string, unknown> | null {
     if (typeof requested.video_speed === 'number' && Number.isFinite(requested.video_speed) && requested.video_speed >= 1 && requested.video_speed <= 2) safe.video_speed = requested.video_speed
     result.requested_settings = safe
   }
-  for (const field of ['planned_clip_count', 'rendered_clip_count', 'failed_clip_count', 'uploaded_clip_count',
+  const unsearched = unsearchedParts(value.unsearched_parts)
+  if (unsearched.length) result.unsearched_parts = unsearched
+  const failed = failedClips(value.failed_clips)
+  if (failed.length) result.failed_clips = failed
+  for (const field of ['planned_clip_count', 'rendered_clip_count', 'failed_clip_count', 'rejected_clip_count', 'uploaded_clip_count',
     'source_video_size_bytes', 'rendered_output_bytes', 'peak_rss_mb', 'analysis_duration_seconds']) {
     if (nonNegative(value[field])) result[field] = value[field]
   }

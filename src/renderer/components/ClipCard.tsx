@@ -241,7 +241,7 @@ export function ClipCard({
             icon={<TriangleAlert className="h-3 w-3" />}
             className="mt-1.5 self-start"
           >
-            <span title="Smart framing failed to render this clip, so it used the classic whole-frame layout. The log has the details.">
+            <span title="Smart framing failed to render this clip, so it used the classic whole-frame layout.">
               {clip.render_fallback === 'letterbox_natural' ? 'Fallback: whole frame, no cuts' : 'Fallback: whole frame'}
             </span>
           </Badge>

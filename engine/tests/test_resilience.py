@@ -143,6 +143,9 @@ def test_one_failed_clip_does_not_fail_the_job(monkeypatch, tmp_path, debug_capt
     # Durations follow the surviving clips (clip 3 became output #2).
     assert [c.duration_ms for c in clips] == [28_000, 27_000]
     assert result.output.metrics["failed_clip_count"] == 1
+    assert result.output.metrics["rejected_clip_count"] == 0
+    [failed] = result.output.metrics["failed_clips"]
+    assert set(failed) == {"title", "reason"} and failed["reason"] in ("render", "other")
     # Layout records are renumbered with their clips, and the fallback reaches the clip.
     layouts = result.output.metrics["clip_layouts"]
     assert [(c["clip_index"], c["layout_type"]) for c in layouts] == [(0, "talking_head"), (1, "fit")]
@@ -151,6 +154,21 @@ def test_one_failed_clip_does_not_fail_the_job(monkeypatch, tmp_path, debug_capt
     assert result.output.metrics["requested_settings"]["layout_style"] == "auto"
     assert [c["framing_status"] for c in layouts] == ["smart", "fallback"]
     json.dumps(result.output.metrics)  # metrics stay JSON-serializable
+
+
+def test_failed_clips_are_counted_apart_and_get_a_plain_reason():
+    # BUG-204: a failed clip was counted as rendered, and one the review turned down as failed.
+    from clip_engine.services.ai_clipping_pipeline import render_count, render_failure_reason
+    from clip_engine.services.rendering_service import RenderingError, RenderTimeoutError
+    assert render_count(3, 10) == "3 of 10 clips made"
+    assert render_count(7, 10, 3) == "7 of 10 clips made, 3 failed"
+    assert render_count(4, 10, 4, 2) == "4 of 10 clips made, 4 failed, 2 left out by the review"
+    assert render_count(1, 1) == "1 of 1 clip made"
+    assert render_failure_reason(RenderingError("av_write: No space left on device")) == "disk_full"
+    assert render_failure_reason(OSError(28, "full")) == "disk_full"
+    assert render_failure_reason(RenderTimeoutError("x")) == "timeout"
+    assert render_failure_reason(RenderingError("Conversion failed!")) == "render"
+    assert render_failure_reason(KeyError("x")) == "other"
 
 
 def test_saved_local_clips_complete_when_final_bookkeeping_fails(monkeypatch, tmp_path):

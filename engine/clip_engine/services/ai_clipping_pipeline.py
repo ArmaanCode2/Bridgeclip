@@ -27,7 +27,7 @@ from typing import Any, Callable, Optional
 from clip_engine.config import CaptionStyle, LayoutStyle, get_settings, is_longform, resolve_clip_duration_bounds
 from clip_engine.services.video_speed import validate_video_speed
 from clip_engine.services.ai_client import active_model, provider_of, uses_openrouter
-from clip_engine.error_policy import NoClipCandidatesError, NoRequestedMomentsError, safe_failure_code, safe_processing_error
+from clip_engine.error_policy import NoClipCandidatesError, NoRequestedMomentsError, is_disk_full, safe_failure_code, safe_processing_error
 from clip_engine.services.plan_parts import PLAN_PARTS_NAME, PlanParts
 from clip_engine.services.source_context import SourceContextService, context_for_prompt, saved_context, transcription_terms
 from clip_engine.services.editorial_evidence import discovery_feedback, overlaps
@@ -67,9 +67,12 @@ from clip_engine.services.memory_monitor import (
     force_gc,
     log_memory_usage,
 )
+from clip_engine.services.media_process import MediaProcessError, MediaTimeoutError
 from clip_engine.services.rendering_service import (
     RenderRequest,
     RenderResult,
+    RenderTimeoutError,
+    RenderingError,
     RenderingService,
 )
 from clip_engine.services import claude_plan
@@ -221,6 +224,25 @@ def empty_plan_error(request: "ClippingJobRequest", plan: Optional[ClipPlanRespo
     if reason:
         return NoClipCandidatesError(reason)
     return NoRequestedMomentsError() if request.clip_request else NoClipCandidatesError()
+
+
+def render_count(made: int, total: int, failed: int = 0, rejected: int = 0) -> str:
+    """The clips made so far, with those that failed or were left out named as such (BUG-204)."""
+    text = f"{made} of {total} clip{'s' if total != 1 else ''} made"
+    if failed:
+        text += f", {failed} failed"
+    if rejected:
+        text += f", {rejected} left out by the review"
+    return text
+
+
+def render_failure_reason(error: BaseException) -> str:
+    """Why a clip could not be made, as one of the few words the app explains; never FFmpeg's own text."""
+    if is_disk_full(error):
+        return "disk_full"
+    if isinstance(error, (TimeoutError, MediaTimeoutError, RenderTimeoutError)):
+        return "timeout"
+    return "render" if isinstance(error, (RenderingError, MediaProcessError)) else "other"
 
 
 class AIClippingPipeline:
@@ -636,6 +658,7 @@ class AIClippingPipeline:
                     total_clips=0, clips=[], editor_project=True, transcript_url=transcript_upload.s3_url,
                     processing_time_seconds=time.time() - start_time,
                     metrics={'planned_clip_count': len(project['candidates']),
+                        'unsearched_parts': getattr(clip_plan, 'unsearched', []),
                         'api_costs': self._review_costs(clip_plan, costs),
                         'diagnostics': self._diagnostics.snapshot(),
                         'pipeline_stages': self._stage_progress.update('completed'),
@@ -873,6 +896,8 @@ class AIClippingPipeline:
                 request.duration_ranges, request.min_clip_duration_seconds, request.max_clip_duration_seconds,
             )[0])
             clips_finished = 0
+            # Clips that could not be made, and clips the review turned down on their finished cut (BUG-204).
+            clips_failed = clips_rejected = 0
             render_fractions = {}
             finished_renders = set()
             last_render_update = [0.0]
@@ -891,9 +916,15 @@ class AIClippingPipeline:
                 loop.call_soon_threadsafe(report)
 
             async def render_single_clip(i: int, segment: ClipPlanSegment) -> tuple[int, str, ClipPlanSegment]:
-                nonlocal layout_vision_cost
+                nonlocal layout_vision_cost, clips_failed, clips_rejected
                 try:
                     return await render_clip_locked(i, segment)
+                except CoherenceRejected:
+                    clips_rejected += 1
+                    raise
+                except Exception:
+                    clips_failed += 1
+                    raise
                 finally:
                     # Long renders take minutes each: report every finished
                     # (or failed) clip instead of sitting at 50% until all are done.
@@ -903,7 +934,7 @@ class AIClippingPipeline:
                     render_fractions.pop(i, None)
                     self._update_progress(
                         job_id, JobStatus.RENDERING, 50 + 40 * clips_finished / total_clips,
-                        f"Rendered {clips_finished} of {total_clips} clip{'s' if total_clips != 1 else ''}",
+                        render_count(clips_finished - clips_failed - clips_rejected, total_clips, clips_failed, clips_rejected),
                         clips_completed=clips_finished, total_clips=total_clips,
                         stage_percent=100 * clips_finished / total_clips, completed=clips_finished, total=total_clips, unit='clips',
                     )
@@ -1002,6 +1033,10 @@ class AIClippingPipeline:
             )
             for i, error in failures:
                 logger.error(f"Clip {i + 1} failed to render, skipping it: {error}")
+            # A clip the review turned down is a choice, not a failure: the two are counted apart (BUG-204).
+            rejected_clips = sum(isinstance(error, CoherenceRejected) for _, error in failures)
+            failed_clips = [{"title": (clip_plan.segments[i].summary or "")[:200], "reason": render_failure_reason(error)}
+                            for i, error in failures if not isinstance(error, CoherenceRejected)]
             # The person's Gemini Decision limits (or key) stop the job rather than leave it quietly short.
             for _, error in failures:
                 if type(error).__name__ == "GeminiDecisionError":
@@ -1049,7 +1084,7 @@ class AIClippingPipeline:
 
             logger.info(
                 f"{len(rendered_clips)} of {total_clips} clip{'s' if total_clips != 1 else ''} rendered"
-                + (f" ({len(failures)} failed)" if failures else "")
+                + (f" ({len(failed_clips)} failed, {rejected_clips} left out by the review)" if failures else "")
             )
 
             force_gc("after_rendering", job_id)
@@ -1114,7 +1149,10 @@ class AIClippingPipeline:
                     metrics={
                         "planned_clip_count": len(clip_plan.segments),
                         "rendered_clip_count": len(clip_artifacts),
-                        "failed_clip_count": len(failures),
+                        "failed_clip_count": len(failed_clips),
+                        "rejected_clip_count": rejected_clips,
+                        "failed_clips": failed_clips,
+                        "unsearched_parts": getattr(clip_plan, "unsearched", []),
                         "uploaded_clip_count": len(clip_artifacts),
                     },
                 )
@@ -1288,7 +1326,10 @@ class AIClippingPipeline:
                 "clip_upload_durations_seconds": [round(d, 3) for d in clip_upload_durations_seconds],
                 "planned_clip_count": len(clip_plan.segments),
                 "rendered_clip_count": len(rendered_clips),
-                "failed_clip_count": len(failures),
+                "failed_clip_count": len(failed_clips),
+                "rejected_clip_count": rejected_clips,
+                "failed_clips": failed_clips,
+                "unsearched_parts": getattr(clip_plan, "unsearched", []),
                 "uploaded_clip_count": len(clip_artifacts),
                 "source_video_size_bytes": download_result.file_size_bytes,
                 "rendered_output_bytes": rendered_output_bytes,

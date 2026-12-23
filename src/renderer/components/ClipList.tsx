@@ -1,5 +1,5 @@
 import { SavedStageTimings } from './StageBreakdown'
-import { parseJobOutput } from '../../shared/job-output'
+import { parseJobOutput, type FailedClip, type UnsearchedPart } from '../../shared/job-output'
 import { editorProgress } from '../../shared/clip-editor'
 import { ClipEditor } from './ClipEditor'
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
@@ -118,7 +118,11 @@ function ClipRun(props: ClipListProps): React.JSX.Element {
   // Choose the landing view once per run, without interrupting active edits.
   }, [hasEditor, props.outputDir])
   if (opening) return <Page width="wide">{props.leading}<p className="mt-4 text-sm text-ink-muted" role="status">Opening clips…</p></Page>
-  if (editing && props.outputDir) return <ClipEditor key={props.outputDir} outputDir={props.outputDir} leading={props.leading} onExports={async () => {
+  const unsearched = unsearchedNotice(output)
+  const editorLeading = unsearched
+    ? <>{props.leading}<Callout tone="warning" className="mt-3"><span className="text-ink-muted">{unsearched}</span></Callout></>
+    : props.leading
+  if (editing && props.outputDir) return <ClipEditor key={props.outputDir} outputDir={props.outputDir} leading={editorLeading} onExports={async () => {
     const [raw, session] = await Promise.all([getApi().history.getJob(props.outputDir!), getApi().editor.open(props.outputDir!)])
     const fresh = parseJobOutput(raw)
     if (!fresh) throw new Error('Could not load the exported clips. Reopen this Library item to retry.')
@@ -321,6 +325,8 @@ function GeneratedClipList({ output, outputDir: runDirectory, leading, onNewClip
   const costs = readCosts(output.metrics?.api_costs)
   const framingNotice = framingProblem(output, vertical)
   const analysisNotice = sourceAnalysisNotice(output)
+  const missing = [unsearchedNotice(output), failedClipsNotice(output)].filter((text): text is string => !!text)
+  const leftOut = rejectedClipsNotice(output)
 
   const renderGrid = (items: ClipArtifact[]): React.JSX.Element => (
         <div
@@ -407,6 +413,12 @@ function GeneratedClipList({ output, outputDir: runDirectory, leading, onNewClip
       </div>
 
       <SavedStageTimings stages={output.metrics?.pipeline_stages} diagnostics={output.metrics?.diagnostics} />
+      {leftOut && <p className="mt-3 text-xs text-ink-muted">{leftOut}</p>}
+      {missing.map((text) => (
+        <Callout key={text} tone="warning" className="mt-3">
+          <span className="text-ink-muted">{text}</span>
+        </Callout>
+      ))}
       {framingNotice && (
         <Callout tone="warning" className="mt-3">
           <span className="text-ink-muted">{framingNotice}</span>
@@ -649,7 +661,7 @@ export function framingProblem(output: JobOutput, vertical: boolean): string | n
   const fallbacks = output.clips.filter((clip) => clip.render_fallback).length
   const notices: string[] = []
   if (fallbacks > 0) {
-    notices.push(`${fallbacks} of ${output.clips.length} clips couldn't render with smart framing and used the classic whole-frame layout instead. The log has the details.`)
+    notices.push(`${fallbacks} of ${output.clips.length} clips couldn't render with smart framing and used the classic whole-frame layout instead.`)
   }
   const clipIndices = new Set(output.clips.map((clip) => clip.clip_index))
   const wholeFrame = new Set<number>()
@@ -669,6 +681,53 @@ export function framingProblem(output: JobOutput, vertical: boolean): string | n
     notices.push(`Smart framing kept the whole frame for clip${sorted.length === 1 ? '' : 's'} ${shown}${more}. Review the framing if you expected a closer crop.`)
   }
   return notices.join(' ') || null
+}
+
+const UNSEARCHED_WORDS: Record<UnsearchedPart['reason'], string> = {
+  busy: 'the AI service was busy',
+  timeout: 'the AI service took too long to answer',
+  refused: 'the AI service refused them',
+  unreadable: 'the AI service gave no usable answer',
+  unavailable: 'the AI service could not be reached'
+}
+
+/** Which minutes of the video no request could search, and why (BUG-205). */
+export function unsearchedNotice(output: JobOutput): string | null {
+  const parts = output.metrics?.unsearched_parts
+  if (!Array.isArray(parts) || parts.length === 0) return null
+  const lines = (parts as UnsearchedPart[]).map((part) =>
+    `Minutes ${Math.floor(part.start_ms / 60_000)} to ${Math.ceil(part.end_ms / 60_000)} weren’t searched: ${UNSEARCHED_WORDS[part.reason]}.`)
+  return `${lines.join(' ')} To look for clips there, make a new job with that part of the video as its range.`
+}
+
+const FAILED_WORDS: Record<FailedClip['reason'], string> = {
+  disk_full: 'the drive was full',
+  timeout: 'making them took too long',
+  render: 'the video tool stopped with an error',
+  other: 'something unexpected went wrong'
+}
+
+/** Planned clips that could not be made, with the reason and their titles (BUG-204). */
+export function failedClipsNotice(output: JobOutput): string | null {
+  const failed = output.metrics?.failed_clips
+  if (!Array.isArray(failed) || failed.length === 0) return null
+  const clips = failed as FailedClip[]
+  const planned = output.metrics?.planned_clip_count
+  const total = typeof planned === 'number' && planned >= clips.length ? planned : clips.length + output.clips.length
+  const reasons = [...new Set(clips.map((clip) => clip.reason))]
+  const why = reasons.length === 1 ? FAILED_WORDS[reasons[0]]
+    : reasons.map((reason) => `${FAILED_WORDS[reason]} (${clips.filter((clip) => clip.reason === reason).length})`).join(', ')
+  const titles = clips.map((clip) => clip.title).filter(Boolean)
+  const more = titles.length > 3 ? ` and ${titles.length - 3} more` : ''
+  return `${clips.length} of ${total} clip${total === 1 ? '' : 's'} could not be made: ${why}.` +
+    (titles.length ? ` Missing: ${titles.slice(0, 3).map((title) => `“${title}”`).join(', ')}${more}.` : '')
+}
+
+/** Clips the review turned down after seeing the finished cut: a choice, not a failure. */
+export function rejectedClipsNotice(output: JobOutput): string | null {
+  const count = output.metrics?.rejected_clip_count
+  if (typeof count !== 'number' || count <= 0) return null
+  return `The review left out ${count} more clip${count === 1 ? '' : 's'} after checking the finished cut.`
 }
 
 export function sourceAnalysisNotice(output: JobOutput): string | null {
