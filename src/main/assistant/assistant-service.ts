@@ -17,12 +17,13 @@ import {
 } from '../../shared/assistant'
 import { resolveCli, spawnCli, stopAllCliRuns, type ResolvedCli } from './cli-process'
 import { ConversationStore, isConversationId } from './conversation-store'
+import { addressKey, addressKeysIn } from './known-addresses'
 import { LoopbackMcpServer, type McpToolDefinition, type McpToolResult } from './mcp-server'
 import { claudeTurnArgs, claudeTurnEnv, codexTurnArgs, codexTurnEnv } from './providers'
 import { runOpenRouterTurn, type OpenRouterMessage } from './openrouter-agent'
 import { createClaudeStreamParser, createCodexStreamParser, describeCliFailure, type CliStreamEvent } from './stream-parsers'
 import { validateToolInput } from './tool-input'
-import { AssistantToolError, type AssistantToolSpec } from './tool-types'
+import { AssistantToolError, type AssistantConfirmContext, type AssistantToolSpec } from './tool-types'
 
 const FIRST_OUTPUT_TIMEOUT_MS = 3 * 60 * 1000
 const SILENCE_TIMEOUT_MS = 30 * 60 * 1000
@@ -578,6 +579,8 @@ export class AssistantService {
           } else if (event.kind === 'text-delta') {
             this.appendText(turn, event.text, pendingBreak)
             pendingBreak = false
+          } else if (event.kind === 'found') {
+            this.rememberSearched(conversation.id, event.addresses)
           } else if (event.kind === 'activity') {
             this.upsertTool(turn, { id: event.id, name: 'activity', title: event.title, input: null, status: event.status, summary: event.summary })
           } else if (event.kind === 'command') {
@@ -634,7 +637,7 @@ export class AssistantService {
     this.options.emit({ type: 'tool', conversationId: turn.conversation.id, messageId: turn.message.id, tool: { ...tool } })
   }
 
-  /** The tools offered on this provider: the web tools only go to OpenRouter models, which have no web access of their own. */
+  /** The tools offered on this provider: web_search only goes to OpenRouter models, which can't search by themselves. */
   private toolsFor(provider: AssistantProviderId): AssistantToolSpec[] {
     return this.options.tools().filter((tool) => !tool.providers || tool.providers.includes(provider))
   }
@@ -679,9 +682,29 @@ export class AssistantService {
     })
   }
 
+  private rememberSearched(conversationId: string, addresses: string[]): void {
+    const known = this.searched.get(conversationId) ?? new Set<string>()
+    for (const address of addresses) {
+      const key = addressKey(address)
+      if (key && known.size < MAX_SEARCHED_ADDRESSES) known.add(key)
+    }
+    this.searched.set(conversationId, known)
+  }
+
+  private confirmContext(turn: ActiveTurn): AssistantConfirmContext {
+    return {
+      knownAddress: (url) => {
+        const key = addressKey(url)
+        if (!key) return false
+        return this.searched.get(turn.conversation.id)?.has(key) === true || turn.conversation.messages.some((message) =>
+          message.role === 'user' && message.parts.some((part) => part.kind === 'text' && addressKeysIn(part.text ?? '').includes(key)))
+      }
+    }
+  }
+
   /** The card for an approveOncePerReply tool: shown once, and its answer covers the reply's later calls. */
   private async askOncePerReply(turn: ActiveTurn, call: AssistantToolCall, spec: AssistantToolSpec, input: Record<string, unknown>, signal: AbortSignal): Promise<boolean> {
-    const details = spec.confirm ? await spec.confirm(input) : null
+    const details = spec.confirm ? await spec.confirm(input, this.confirmContext(turn)) : null
     if (!details) return true
     if (this.stopped(turn, signal)) return false
     call.status = 'awaiting-approval'
@@ -737,7 +760,7 @@ export class AssistantService {
         }
         allowed = await shared.answer
       } else {
-        const details = spec.confirm ? await spec.confirm(input) : null
+        const details = spec.confirm ? await spec.confirm(input, this.confirmContext(turn)) : null
         // A confirm() that looks something up can finish after Stop: no card, and nothing runs.
         if (this.stopped(turn, signal)) return { text: STOPPED_TOOL, isError: true }
         if (details) {
@@ -768,6 +791,7 @@ export class AssistantService {
       const result = await spec.run(input, { conversationId: turn.conversation.id, signal })
       call.status = 'done'
       call.summary = summarize(result)
+      if (name === 'web_search') this.rememberSearched(turn.conversation.id, resultAddresses(result))
       this.upsertTool(turn, call)
       return { text: stringifyResult(result) }
     } catch (error) {

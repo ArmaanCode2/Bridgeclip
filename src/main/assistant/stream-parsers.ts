@@ -16,6 +16,8 @@ export type CliStreamEvent =
    * its output, so nothing of it is shown or saved (BUG-016).
    */
   | { kind: 'command' }
+  /** Addresses a web search returned: these may be opened without asking (BUG-257). */
+  | { kind: 'found'; addresses: string[] }
   | { kind: 'error'; message: string }
   | { kind: 'done'; error: string | null }
 
@@ -44,6 +46,12 @@ function clip(text: string, max = 280): string {
   return single.length > max ? `${single.slice(0, max - 1)}…` : single
 }
 
+/** Reports every whole web address in a search's result, whichever way the CLI wraps it. */
+function foundBy(content: unknown, events: CliStreamEvent[]): void {
+  const addresses = [...new Set(JSON.stringify(content ?? '').match(/https?:\/\/[^\s"'<>\\]+/g) ?? [])].slice(0, 100)
+  if (addresses.length) events.push({ kind: 'found', addresses })
+}
+
 /** How a use of Claude Code's own web tools reads in the chat. */
 function claudeWebActivity(name: unknown, input: unknown): string | null {
   const fields = record(input)
@@ -61,6 +69,7 @@ export function createClaudeStreamParser(): CliStreamParser {
   let finished = false
   /** Web tool uses waiting for their result, by tool use id. */
   const webTools = new Map<string, string>()
+  const searches = new Set<string>()
   let sawTextThisTurn = false
   const streamedMessages = new Set<string>()
   let currentMessageId: string | null = null
@@ -117,11 +126,13 @@ export function createClaudeStreamParser(): CliStreamParser {
           } else if (block?.type === 'web_search_tool_result' && typeof block.tool_use_id === 'string' && webTools.has(block.tool_use_id)) {
             // A server-side search answers inside the same message.
             events.push({ kind: 'activity', id: `web:${block.tool_use_id}`, title: webTools.get(block.tool_use_id)!, status: 'done', summary: null })
+            foundBy(block.content, events)
             webTools.delete(block.tool_use_id)
           } else if ((block?.type === 'tool_use' || block?.type === 'server_tool_use') && typeof block.id === 'string') {
             const title = claudeWebActivity(block.name, block.input)
             if (title) {
               webTools.set(block.id, title)
+              if (block.name === 'WebSearch' || block.name === 'web_search') searches.add(block.id)
               events.push({ kind: 'activity', id: `web:${block.id}`, title, status: 'running', summary: null })
             }
           }
@@ -136,6 +147,7 @@ export function createClaudeStreamParser(): CliStreamParser {
           const title = toolId ? webTools.get(toolId) : undefined
           if (!toolId || !title) continue
           webTools.delete(toolId)
+          if (searches.delete(toolId) && block?.is_error !== true) foundBy(block?.content, events)
           events.push({ kind: 'activity', id: `web:${toolId}`, title, status: block?.is_error === true ? 'error' : 'done', summary: null })
         }
       } else if (type === 'result') {

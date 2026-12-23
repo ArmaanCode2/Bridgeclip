@@ -8,6 +8,12 @@ export interface AssistantToolContext {
   signal: AbortSignal
 }
 
+/** What a confirm() may ask about the chat its call belongs to. */
+export interface AssistantConfirmContext {
+  /** The user wrote this whole address in the chat, or a web search returned it (BUG-257). */
+  knownAddress: (url: string) => boolean
+}
+
 export interface AssistantToolSpec {
   name: string
   title: string
@@ -17,14 +23,14 @@ export interface AssistantToolSpec {
   readOnly?: boolean
   /** Deletes or overwrites something the user can't get back. */
   destructive?: boolean
-  /** Only offered to these providers (default: all). The web tools are for OpenRouter models; the CLIs use their own web search. */
+  /** Only offered to these providers (default: all). web_search is for OpenRouter models; the CLIs have their own. */
   providers?: readonly AssistantProviderId[]
   /**
    * Plain-language lines describing exactly what will happen, when the call
    * needs the user's approval in the chat first (publishing, spending API
    * credit, deleting). Return null to run without asking.
    */
-  confirm?: (input: Record<string, unknown>) => Promise<string[] | null> | string[] | null
+  confirm?: (input: Record<string, unknown>, context: AssistantConfirmContext) => Promise<string[] | null> | string[] | null
   /**
    * The state an approval card rests on (accounts, queue order, captions), as a string. Read just
    * before the card is built and again after Allow; if it changed while the card was open, nothing

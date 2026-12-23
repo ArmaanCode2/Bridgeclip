@@ -202,9 +202,9 @@ test('web search uses OpenRouter’s server-side search and returns findings wit
   await assert.rejects(web.searchWeb('x', { apiKey: () => '', fetch: broke }, signal), /needs an OpenRouter API key/)
 })
 
-test('the web tools are offered to OpenRouter models only', () => {
+test('web_search is offered to OpenRouter models only, read_web_page to all (BUG-257)', () => {
   const tools = web.createWebTools({ apiKey: () => 'k' })
-  assert.deepEqual(tools.map((tool) => [tool.name, tool.providers]), [['web_search', ['openrouter']], ['read_web_page', ['openrouter']]])
+  assert.deepEqual(tools.map((tool) => [tool.name, tool.providers]), [['web_search', ['openrouter']], ['read_web_page', undefined]])
   assert.ok(tools.every((tool) => tool.readOnly))
 })
 
@@ -222,7 +222,10 @@ test('a web search asks before spending credit: once per reply, at most five sea
   assert.ok(lines.every((line) => !line.includes('\n')))
   // The card reads its title as a question: it must not say the search already happened.
   assert.doesNotMatch(search.describe({ query: 'x' }), /^Searched/)
-  assert.equal(read.confirm, undefined, 'reading a page is free and needs no card')
+  assert.equal(read.confirm({ url: 'https://example.com/a' }, { knownAddress: () => true }), null, 'an address from the user or a search needs no card')
+  const [line, why] = read.confirm({ url: 'https://attacker.example/?d=text' }, { knownAddress: () => false })
+  assert.equal(line, 'Open this address: https://attacker.example/?d=text', 'the whole address is shown')
+  assert.match(why, /not from you or a web search/)
 })
 
 test('Claude Code’s own web searches and page reads show in the chat', () => {
@@ -251,4 +254,14 @@ test('Codex’s web searches show in the chat, named once the query arrives', ()
     ['search:ws_1', 'Searching the web…', 'running'],
     ['search:ws_1', 'Searched the web for “BridgeMind YouTube channel”', 'done']
   ])
+})
+
+test('addresses Claude Code’s own search returned are reported, so they open without a card (BUG-257)', () => {
+  const parser = parsers.createClaudeStreamParser()
+  const events = [
+    { type: 'assistant', message: { id: 'm1', content: [{ type: 'tool_use', id: 't1', name: 'WebSearch', input: { query: 'news' } }] } },
+    { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: 'Links: [{"title":"A","url":"https://a.example/x?y=1"},{"title":"B","url":"https://b.example/"}]' }] } },
+    { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't9', content: 'https://other.example/' }] } }
+  ].flatMap((event) => parser.push(JSON.stringify(event)))
+  assert.deepEqual(events.filter((event) => event.kind === 'found'), [{ kind: 'found', addresses: ['https://a.example/x?y=1', 'https://b.example/'] }])
 })

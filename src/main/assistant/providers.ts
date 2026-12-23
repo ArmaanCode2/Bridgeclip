@@ -93,12 +93,15 @@ function tomlString(value: string): string {
   return JSON.stringify(value)
 }
 
-/** Claude Code's own tools the assistant may use: reading the web, nothing that runs code or touches files. */
-export const CLAUDE_WEB_TOOLS = ['WebSearch', 'WebFetch'] as const
+/**
+ * Claude Code's own tools the assistant may use: searching the web, nothing that runs code or touches files.
+ * Not WebFetch, which opens any address without asking: pages are read with BridgeClip's read_web_page (BUG-257).
+ */
+export const CLAUDE_WEB_TOOLS = ['WebSearch'] as const
 
 /**
  * Claude Code runs as a BridgeClip assistant, not a coding agent: of its
- * built-in tools only web search and fetch, plus BridgeClip's MCP server; no
+ * built-in tools only web search, plus BridgeClip's MCP server; no
  * project settings, hooks or other MCP servers, and anything that would prompt
  * is denied. The bearer token reaches the MCP config through the child's
  * environment, never argv.
@@ -141,7 +144,8 @@ export function claudeTurnEnv(cli: ResolvedCli, token: string): Record<string, s
 /**
  * Codex runs read-only with approvals off, ignoring the user's config.toml so
  * their own MCP servers and profiles don't join a BridgeClip conversation.
- * Live web search is on: it's a hosted tool, outside the read-only sandbox.
+ * Web search is on, a hosted tool outside the read-only sandbox, but only over OpenAI's index of the web: live,
+ * it opens any address without asking. Pages are read with BridgeClip's read_web_page, which asks (BUG-257).
  * The system prompt goes in developer_instructions on every turn.
  */
 export function codexTurnArgs(options: TurnCommandOptions): string[] {
@@ -155,7 +159,7 @@ export function codexTurnArgs(options: TurnCommandOptions): string[] {
     '--cd', options.cwd,
     '-s', 'read-only',
     '-c', 'approval_policy="never"',
-    '-c', 'web_search="live"',
+    '-c', 'web_search="cached"',
     // Built-in tools off where Codex's config allows it (BUG-016). Its other command tool
     // (unified_exec) ignores a user opt-out, so a command it starts still stops the reply.
     '-c', 'features.shell_tool=false',
