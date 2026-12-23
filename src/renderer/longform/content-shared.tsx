@@ -41,7 +41,7 @@ export function fileSize(bytes: number): string {
 
 /** Changes whenever the phase starts, finishes or changes state, so a view knows to read its files again. */
 export function phaseSignature(phase: PhaseView | null): string {
-  return phase ? `${phase.status}|${phase.startedAt ?? ''}|${phase.finishedAt ?? ''}|${phase.approved ? 1 : 0}` : ''
+  return phase ? `${phase.status}|${phase.startedAt ?? ''}|${phase.finishedAt ?? ''}|${phase.approved ? 1 : 0}${phase.outOfDate ? '!' : ''}` : ''
 }
 
 /** The open video's detail and one of its phases, loading the detail when the view opens first. */

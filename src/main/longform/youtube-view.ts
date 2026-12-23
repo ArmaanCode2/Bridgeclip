@@ -176,6 +176,12 @@ export function youtubeView(id: unknown): YouTubeView {
   const ready = !!(titleFile || description)
   const anyFile = !!(titleFile || description || chapters || tags || pinned || checklist || captionsText || thumbnails.length || cover)
 
+  // Something they were made from changed since (BUG-212).
+  if (enabled && anyFile && project.phases.ending?.status === 'done' && project.phases.ending.outOfDate) {
+    problems.unshift(project.phases.review?.outOfDate
+      ? 'Something in the video was changed after these files were made. Run Review again, then redo Ending, so the chapter times, captions and description match.'
+      : 'These files are from an earlier version of the video. Chapter times, captions and the description may not match. Redo Ending to make them again.')
+  }
   if (!enabled) problems.unshift('YouTube files are off for this video')
   if (!anyFile) {
     problems.push(enabled ? 'upload/ is empty. Run the Ending phase to make the YouTube files.' : 'upload/ is empty')

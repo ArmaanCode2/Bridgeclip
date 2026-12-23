@@ -1,16 +1,18 @@
-import { useState } from 'react'
-import { Check, ClipboardCheck, FolderOpen, Music2, Youtube } from 'lucide-react'
+import { useCallback, useState } from 'react'
+import { Check, ClipboardCheck, FolderOpen, Music2, RotateCcw, Youtube } from 'lucide-react'
 import type { VideoDetail } from '../../shared/longform-videos'
 import { getApi } from '../lib/ipc'
 import { cn, errorMessage, formatTimecode } from '../lib/utils'
 import { Badge } from '../components/ui/Badge'
 import { Button } from '../components/ui/Button'
 import { Callout } from '../components/ui/Callout'
+import { ConfirmDialog } from '../components/ui/ConfirmDialog'
 import { Panel } from '../components/ui/Panel'
 import { Skeleton } from '../components/ui/Skeleton'
 import { fileSize, phaseSignature } from './content-shared'
 import { Fact, VideoPlayer } from './final-shared'
 import { useVideoData } from './look-shared'
+import { redoHint } from './PhaseRow'
 import { useVideosStore, type VideoView } from './use-videos-store'
 
 /** A finished video's page starts with the video. Its settings and steps come after it. */
@@ -18,6 +20,25 @@ export function FinishedVideo({ video }: { video: VideoDetail }): React.JSX.Elem
   const review = video.phases.find((phase) => phase.kind === 'review') ?? null
   const { data, error, reload } = useVideoData(video.id, (id) => getApi().longform.review(id), 'Could not read the final video.', { signature: phaseSignature(review) })
   const [folderError, setFolderError] = useState<string | null>(null)
+  const [asked, setAsked] = useState(false)
+  const closeAsked = useCallback(() => setAsked(false), [])
+  const [redoing, setRedoing] = useState(false)
+  const [redoError, setRedoError] = useState<string | null>(null)
+  // The files were made for an earlier cut (BUG-212). After Review has run again, Ending is what is left to do.
+  const ending = video.phases.find((phase) => phase.kind === 'ending') ?? null
+  const oldFiles = video.youtube && ending?.status === 'done' && ending.outOfDate && !review?.outOfDate ? ending : null
+  const redoEnding = async (): Promise<void> => {
+    if (!oldFiles) return
+    setRedoing(true)
+    setRedoError(null)
+    try {
+      useVideosStore.getState().applyDetail(await getApi().longform.startPhase(video.id, oldFiles.id))
+    } catch (cause) {
+      setRedoError(errorMessage(cause, 'Could not redo Ending.'))
+    } finally {
+      setRedoing(false)
+    }
+  }
   const tall = video.format === 'vertical'
   const final = data?.final ?? null
   const open = (view: VideoView): void => useVideosStore.getState().selectView(view)
@@ -37,6 +58,13 @@ export function FinishedVideo({ video }: { video: VideoDetail }): React.JSX.Elem
               {data?.approved && <Badge tone="success" icon={<Check className="h-3 w-3" />}>Approved</Badge>}
             </div>
             {review?.outOfDate && <p className="mt-2 text-xs text-warning">Something it was made from was redone since. Run Review again to include the change.</p>}
+            {oldFiles && (
+              <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2">
+                <p className="min-w-0 flex-1 text-xs text-warning">The YouTube files are from an earlier version of the video. Chapter times, captions and the description may not match.</p>
+                <Button size="sm" icon={<RotateCcw className="h-3.5 w-3.5" />} loading={redoing} disabled={redoing} onClick={() => setAsked(true)}>Redo Ending</Button>
+              </div>
+            )}
+            {redoError && <p role="alert" className="mt-2 text-xs text-danger" data-selectable>{redoError}</p>}
             <dl className={cn('mt-4 grid gap-x-6 gap-y-3', tall ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-4')}>
               <Fact label="Duration" value={final?.seconds != null ? formatTimecode(final.seconds * 1000) : null} />
               <Fact label="Resolution" value={final?.resolution ?? null} />
@@ -57,6 +85,9 @@ export function FinishedVideo({ video }: { video: VideoDetail }): React.JSX.Elem
           {folderError && <p role="alert" className="text-xs text-danger">{folderError}</p>}
         </div>
       </div>
+      {asked && oldFiles && <ConfirmDialog onClose={closeAsked} request={{
+        title: 'Redo Ending?', body: redoHint(oldFiles), confirmLabel: 'Redo Ending', tone: 'primary', onConfirm: () => void redoEnding()
+      }} />}
     </Panel>
   )
 }

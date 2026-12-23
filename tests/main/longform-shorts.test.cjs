@@ -170,6 +170,18 @@ test('YouTube files: a 16:9 video still needs chapters and a thumbnail; a short 
   assert.ok(view.problems.some((problem) => /chapters\.txt has 1 chapter; YouTube needs at least 3/.test(problem)))
   assert.equal(view.cover, null, 'a 16:9 video doesn’t read cover.png')
 
+  // Made for an earlier cut (BUG-212): said first, and only while it is so.
+  const projectFile = path.join(landscape.folder, 'project.json')
+  const phases = (ending, review = {}) => {
+    const project = JSON.parse(fs.readFileSync(projectFile, 'utf8'))
+    Object.assign(project.phases, { ending: { status: 'done', ...ending }, review: { status: 'done', ...review } })
+    fs.writeFileSync(projectFile, JSON.stringify(project))
+    return app.youtubeView(landscape.id).problems
+  }
+  assert.ok(!phases({}).some((problem) => /earlier version|was changed/.test(problem)))
+  assert.match(phases({ outOfDate: true })[0], /from an earlier version of the video.*Redo Ending/)
+  assert.match(phases({ outOfDate: true }, { outOfDate: true })[0], /Run Review again, then redo Ending/)
+
   const short = await app.createVideo(request({ format: 'vertical', targetMinutes: 1, youtube: true, topic: 'Octopus arms, short' }))
   upload(short, shared)
   view = app.youtubeView(short.id)
