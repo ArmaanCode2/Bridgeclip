@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, type ReactNode } from 'react'
 import { Button } from './Button'
 import { Dialog, DialogFooter } from './Dialog'
+import { useNewest } from '../../lib/use-newest'
 
 export interface ConfirmRequest {
   title: string
@@ -15,16 +16,17 @@ export interface ConfirmRequest {
   onConfirm: () => void
 }
 
-/** Asks before an action. Cancel has focus; Escape and the backdrop cancel. Pass a stable `onClose`. */
+/** Asks before an action. Cancel has focus; Escape and the backdrop cancel. */
 export function ConfirmDialog({ request, onClose }: { request: ConfirmRequest; onClose: () => void }): React.JSX.Element {
   const titleId = useId()
   const panelRef = useRef<HTMLDivElement>(null)
   const cancelRef = useRef<HTMLButtonElement>(null)
+  const closeRef = useNewest(onClose)
   useEffect(() => {
     const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
     cancelRef.current?.focus()
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') { event.preventDefault(); onClose(); return }
+      if (event.key === 'Escape') { event.preventDefault(); closeRef.current(); return }
       if (event.key !== 'Tab') return
       const controls = panelRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled), a[href], input:not(:disabled), [tabindex="0"]')
       if (!controls?.length) return
@@ -38,7 +40,7 @@ export function ConfirmDialog({ request, onClose }: { request: ConfirmRequest; o
     }
     document.addEventListener('keydown', onKeyDown)
     return () => { document.removeEventListener('keydown', onKeyDown); previousFocus?.focus() }
-  }, [onClose])
+  }, [closeRef])
   return (
     <Dialog ref={panelRef} role="alertdialog" aria-labelledby={titleId} onBackdropMouseDown={onClose} panelClassName="max-w-[420px]">
       <div className="px-5 pb-5 pt-5">

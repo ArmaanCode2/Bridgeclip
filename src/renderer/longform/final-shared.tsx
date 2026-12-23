@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { Check, ChevronDown, Copy, ImageOff, Maximize2, X } from 'lucide-react'
 import { getApi } from '../lib/ipc'
+import { useNewest } from '../lib/use-newest'
 import type { SheetImage } from '../../shared/longform-final'
 import type { VideoDetail } from '../../shared/longform-videos'
 import { cn, localFileUrl } from '../lib/utils'
@@ -24,6 +25,7 @@ const FOCUSABLE = 'button:not(:disabled), a[href], input:not(:disabled), textare
  * panel, Escape closes (but not while a video is full screen), and focus returns to where it was.
  */
 export function useDialogKeys(panelRef: RefObject<HTMLElement | null>, initialRef: RefObject<HTMLElement | null>, onClose: () => void): void {
+  const closeRef = useNewest(onClose)
   useEffect(() => {
     const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
     initialRef.current?.focus()
@@ -31,7 +33,7 @@ export function useDialogKeys(panelRef: RefObject<HTMLElement | null>, initialRe
       if (event.key === 'Escape') {
         if (document.fullscreenElement) return
         event.preventDefault()
-        onClose()
+        closeRef.current()
         return
       }
       if (event.key !== 'Tab') return
@@ -47,7 +49,7 @@ export function useDialogKeys(panelRef: RefObject<HTMLElement | null>, initialRe
     }
     document.addEventListener('keydown', onKeyDown)
     return () => { document.removeEventListener('keydown', onKeyDown); previousFocus?.focus() }
-  }, [panelRef, initialRef, onClose])
+  }, [panelRef, initialRef, closeRef])
 }
 
 /** A video from disk with controls and a plain note when it will not play. `version` reloads it when the file changes. */

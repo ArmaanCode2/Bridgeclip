@@ -104,6 +104,7 @@ export function ClipEditor({ outputDir, leading, onExports }: { outputDir: strin
   const previewCutRef = useRef(previewCut); previewCutRef.current = previewCut
   const [panel, setPanel] = useState(0)
   const [showAudit, setShowAudit] = useState(false)
+  const closeAudit = useCallback(() => setShowAudit(false), [])
   const [undo, setUndo] = useState<EditorCandidate[][]>([])
   const [redo, setRedo] = useState<EditorCandidate[][]>([])
   const [editingCaption, setEditingCaption] = useState<number | null>(null)
@@ -804,7 +805,7 @@ export function ClipEditor({ outputDir, leading, onExports }: { outputDir: strin
         </div>
       </aside>
     </div>
-    {showAudit && <EditInspector outputDir={outputDir} onClose={() => setShowAudit(false)} />}
+    {showAudit && <EditInspector outputDir={outputDir} onClose={closeAudit} />}
   </section>
 }
 function CaptionSuppression({ ranges, cuts, time, duration, disabled, onChange, seek }: {

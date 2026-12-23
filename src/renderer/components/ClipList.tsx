@@ -205,6 +205,11 @@ function GeneratedClipList({ output, outputDir: runDirectory, leading, onNewClip
   }, [output])
 
   const [inspectEdits, setInspectEdits] = useState(false)
+  // Stable: the Post dialog and others set their focus again when they get a new one (BUG-223).
+  const closeSorting = useCallback(() => setSorting(false), [])
+  const closePosting = useCallback(() => setPosting(null), [])
+  const closeBank = useCallback(() => setBankClips(null), [])
+  const closeInspector = useCallback(() => setInspectEdits(false), [])
   const firstClip = output.clips[0]
   const outputDir = runDirectory ?? (firstClip ? clipFilePath(firstClip.s3_url).replace(/[\\/][^\\/]+$/, '') : '')
 
@@ -556,7 +561,7 @@ function GeneratedClipList({ output, outputDir: runDirectory, leading, onNewClip
         clips={visibleClips}
         run={outputDir}
         vertical={vertical}
-        onClose={() => setSorting(false)}
+        onClose={closeSorting}
         onKeep={(indices) => {
           // Posting history can arrive while sorting: a clip that moved to a folded group must not be selected unseen.
           const shown = new Set(visibleClips.map((clip) => clip.clip_index))
@@ -566,12 +571,12 @@ function GeneratedClipList({ output, outputDir: runDirectory, leading, onNewClip
         onDeleteSkipped={(indices) => { setSorting(false); confirmDelete(indices) }}
       />}
       {confirm && <ConfirmDialog request={confirm} onClose={closeConfirm} />}
-      {posting && <PostDialog clips={posting} onClose={() => setPosting(null)} onNavigate={onNavigate} />}
-      {inspectEdits && <EditInspector outputDir={outputDir} onClose={() => setInspectEdits(false)} />}
+      {posting && <PostDialog clips={posting} onClose={closePosting} onNavigate={onNavigate} />}
+      {inspectEdits && <EditInspector outputDir={outputDir} onClose={closeInspector} />}
       {bankClips && outputDir && <AddToAutomationDialog
         outputDir={outputDir}
         clipIndices={bankClips}
-        onClose={() => setBankClips(null)}
+        onClose={closeBank}
         onAdded={(name) => {
           setBankClips(null)
           setSelected(new Set())

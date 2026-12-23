@@ -9,6 +9,7 @@ import { JsonViewer } from './ui/JsonViewer'
 import { Segmented } from './ui/Segmented'
 import { Callout } from './ui/Callout'
 import { JevTrace } from './JevTrace'
+import { useNewest } from '../lib/use-newest'
 
 export function EditInspector({ outputDir, onClose }: { outputDir: string; onClose: () => void }): React.JSX.Element {
   const panel = useRef<HTMLDivElement>(null)
@@ -21,11 +22,12 @@ export function EditInspector({ outputDir, onClose }: { outputDir: string; onClo
     Promise.resolve().then(() => getApi().edits.inspect(outputDir)).then(v => { if (active) setAudit(v) }).catch(e => { if (active) setError(errorMessage(e, 'No saved transcript or edit trace is available.')) })
     return () => { active = false }
   }, [outputDir])
+  const closeRef = useNewest(onClose)
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null
     panel.current?.focus()
     const key = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') { e.preventDefault(); onClose() }
+      if (e.key === 'Escape') { e.preventDefault(); closeRef.current() }
       if (e.key === 'Tab') {
         const items = [...(panel.current?.querySelectorAll<HTMLElement>('button:not(:disabled):not([tabindex="-1"]), input, textarea, select, summary, [tabindex="0"]') ?? [])].filter(item => item.getClientRects().length > 0)
         if (e.shiftKey && (document.activeElement === items[0] || document.activeElement === panel.current)) { e.preventDefault(); items.at(-1)?.focus() }
@@ -34,7 +36,7 @@ export function EditInspector({ outputDir, onClose }: { outputDir: string; onClo
     }
     document.addEventListener('keydown', key)
     return () => { document.removeEventListener('keydown', key); previous?.focus() }
-  }, [onClose])
+  }, [closeRef])
   return <Dialog ref={panel} aria-label="Inspect transcript and edits" panelClassName="h-[min(640px,80dvh)] max-w-[900px]" onBackdropMouseDown={onClose}>
     <header className="flex shrink-0 items-center gap-3 border-b border-white/[0.07] px-5 py-4">
       <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-white/5"><FileText className="h-4 w-4 text-ink-muted" /></div>

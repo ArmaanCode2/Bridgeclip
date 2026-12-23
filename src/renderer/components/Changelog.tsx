@@ -5,6 +5,7 @@ import { UNRELEASED, hasChanges, parseChangelog, parseChangelogText, type Change
 import { APP_NAME, APP_VERSION, RELEASES_URL } from '../config/brand'
 import { getApi } from '../lib/ipc'
 import { openOrTell } from '../lib/open-or-tell'
+import { useNewest } from '../lib/use-newest'
 import { Badge } from './ui/Badge'
 import { Button } from './ui/Button'
 import { Dialog, DialogFooter } from './ui/Dialog'
@@ -61,12 +62,13 @@ export function ChangelogDialog({ onClose }: { onClose: () => void }): React.JSX
   const panelRef = useRef<HTMLDivElement>(null)
   const bodyRef = useRef<HTMLDivElement>(null)
   const [linkError, setLinkError] = useState<string | null>(null)
+  const closeRef = useNewest(onClose)
   useEffect(() => {
     const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
     // The scrolling list takes focus so arrow keys and Page Down read it right away.
     bodyRef.current?.focus()
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') { event.preventDefault(); onClose(); return }
+      if (event.key === 'Escape') { event.preventDefault(); closeRef.current(); return }
       if (event.key !== 'Tab') return
       const controls = panelRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled), [tabindex="0"]')
       if (!controls?.length) return
@@ -80,7 +82,7 @@ export function ChangelogDialog({ onClose }: { onClose: () => void }): React.JSX
     }
     document.addEventListener('keydown', onKeyDown)
     return () => { document.removeEventListener('keydown', onKeyDown); previousFocus?.focus() }
-  }, [onClose])
+  }, [closeRef])
 
   return (
     <Dialog ref={panelRef} aria-labelledby={titleId} onBackdropMouseDown={onClose} panelClassName="h-[min(680px,85dvh)] max-w-[640px]">
