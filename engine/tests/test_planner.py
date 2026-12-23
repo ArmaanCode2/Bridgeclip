@@ -16,6 +16,7 @@ from clip_engine.services.intelligence_planner import (
     ClipPlanSegment,
     IntelligencePlannerService,
     IntelligencePlanningError,
+    RUBRIC_DIMENSIONS,
 )
 from clip_engine.services.transcription_service import (
     TranscriptSegment,
@@ -195,6 +196,27 @@ class TestParsing:
         planner._current_transcript = []
         plan = planner._parse_clip_plan_response(completion('Plan: {"insights": "ok", "clips": []} done'))
         assert plan.insights == "ok" and plan.segments == []
+
+    @pytest.mark.parametrize("reply", ['{"insights": "nothing here"}', '{"clips": null}', '{"clips": {"start_time": 1}}', '"clips"', "7"])
+    def test_a_reply_without_a_list_of_clips_is_asked_again(self, reply):
+        """BUG-315: it was read as "no clips found"."""
+        planner = make_planner()
+        planner._current_transcript = []
+        with pytest.raises(IntelligencePlanningError) as exc:
+            planner._parse_clip_plan_response(completion(reply))
+        assert exc.value.retryable and exc.value.unusable_reply
+
+    def test_scores_on_another_scale_are_dropped_for_the_whole_reply_and_the_clips_stay(self):
+        """BUG-315: scores out of 100 gave every clip full marks. A low one there (7 of 100) must not read as 7 of 10."""
+        clips = [{"start_time": 0, "end_time": 20, "scores": dict.fromkeys(RUBRIC_DIMENSIONS, 85)},
+                 {"start_time": 30, "end_time": 50, "scores": dict.fromkeys(RUBRIC_DIMENSIONS, 7)}, "odd"]
+        picks, _ = make_planner()._parse_plan_payload(completion(json.dumps({"clips": clips})))
+        assert picks == [{"start_time": 0, "end_time": 20}, {"start_time": 30, "end_time": 50}, "odd"]
+        whole = [{"start_time": 0, "end_time": 20, "virality_score": 92}]
+        assert make_planner()._parse_plan_payload(completion(json.dumps({"clips": whole})))[0] == [{"start_time": 0, "end_time": 20}]
+        # On the asked scale, nothing is touched.
+        picks, _ = make_planner()._parse_plan_payload(completion(json.dumps({"clips": clips[1:2]})))
+        assert picks == clips[1:2]
 
     def test_unclosed_hostile_json_fails_in_linear_time(self):
         import time

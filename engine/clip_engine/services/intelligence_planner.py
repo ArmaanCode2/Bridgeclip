@@ -2182,18 +2182,19 @@ Do not overlap clips by more than 5 seconds."""
                 clips_data = parsed
                 insights = None
             else:
-                clips_data = parsed.get("clips", [])
+                # No list at all isn't "nothing found", which is an empty one: ask again (BUG-315).
+                if not isinstance(parsed, dict) or not isinstance(parsed.get("clips"), list):
+                    raise IntelligencePlanningError("Planner reply has no list of clips")
+                clips_data = parsed["clips"]
                 insights = parsed.get("insights")
                 if insights is not None and not isinstance(insights, str):
                     insights = json.dumps(insights, ensure_ascii=False)
             
             logger.info(f"Found {len(clips_data)} clips in response before validation")
-            if not isinstance(clips_data, list):
-                raise IntelligencePlanningError("Planner clips are not a list")
-            return clips_data, insights
+            return self._with_usable_scores(clips_data), insights
 
         except IntelligencePlanningError as e:
-            # The checks above: no content, no JSON, or clips that are not a list. A crash in
+            # The checks above: no content, no JSON, or no list of clips. A crash in
             # BridgeClip's own code below stays a plain failure instead of blaming the model.
             e.retryable = True
             e.unusable_reply = True
@@ -2201,6 +2202,24 @@ Do not overlap clips by more than 5 seconds."""
         except Exception as e:
             logger.error(f"Failed to parse clip plan response: {e}")
             raise IntelligencePlanningError(f"Failed to parse clip plan: {e}", retryable=True)
+
+    @staticmethod
+    def _with_usable_scores(clips_data: list) -> list:
+        """The picks, without their scores when the reply doesn't keep to the 0-10 it was asked for (BUG-315).
+
+        One score above 10 means that the whole reply uses another scale, so its low scores can't be read either. The
+        picks are good without them: they count as unscored, and the clip judge ranks them where it runs.
+        """
+        def off(clip: Any) -> bool:
+            whole = clip.get("virality_score")
+            return clip_judge.over_scale(clip.get("scores"), RUBRIC_DIMENSIONS) or (
+                isinstance(whole, (int, float)) and not isinstance(whole, bool) and whole > 1)
+
+        if not any(isinstance(clip, dict) and off(clip) for clip in clips_data):
+            return clips_data
+        logger.warning("Planner scores are not on the 0-10 scale; the clips count as unscored")
+        return [{key: value for key, value in clip.items() if key not in ("scores", "virality_score")}
+                if isinstance(clip, dict) else clip for clip in clips_data]
 
     def _plan_from_data(self, clips_data: list, insights: Optional[str]) -> ClipPlanResponse:
         """Bounded (or, with Jev, editorial) clips from a planner reply's raw picks."""

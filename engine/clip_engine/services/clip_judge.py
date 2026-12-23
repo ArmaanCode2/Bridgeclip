@@ -31,6 +31,8 @@ MAX_ATTEMPTS = 2
 MAX_JUDGED_CLIP_SECONDS = 300
 # A judgment needs at least this many of the five scores to count.
 MIN_SCORES = 3
+# The top of the scale every rubric asks for.
+MAX_SCORE = 10.0
 MAX_REASON_CHARS = 200
 
 DIMENSIONS = ("hook", "payoff", "standalone", "energy", "shareable")
@@ -95,14 +97,31 @@ def candidate_count(keep: int, max_fit: Optional[int] = None) -> int:
 
 def rubric_mean(scores: Any, dimensions: Iterable[str], minimum: int = 1,
                 fraction_scale: bool = True) -> Optional[float]:
-    """The mean of 0-10 rubric scores as 0-1, or None with fewer than `minimum` readable scores.
+    """The mean of 0-10 rubric scores as 0-1, or None with fewer than `minimum` readable scores or with one above 10.
 
-    Accepts "8/10" and "8 out of 10". With `fraction_scale`, scores all at most 1
+    Accepts "8/10" and "8 out of 10". A score above 10 is on another scale (often 0-100): cut to 10 it would give
+    every clip full marks (BUG-315). With `fraction_scale`, scores all at most 1
     with a fraction among them are read as a model that scored 0-1 instead of 0-10.
     """
-    if not isinstance(scores, dict):
+    values = _scores(scores, dimensions)
+    if len(values) < minimum or any(v > MAX_SCORE for v in values):
         return None
-    values = []
+    # Some models score 0-1 instead of 0-10.
+    if fraction_scale and all(v <= 1.0 for v in values) and any(v != int(v) for v in values):
+        values = [v * 10 for v in values]
+    return round(sum(max(0.0, v) for v in values) / len(values) / MAX_SCORE, 3)
+
+
+def over_scale(scores: Any, dimensions: Iterable[str]) -> bool:
+    """Whether a score is above the 10 the prompt asks for at most."""
+    return any(v > MAX_SCORE for v in _scores(scores, dimensions))
+
+
+def _scores(scores: Any, dimensions: Iterable[str]) -> list[float]:
+    """The readable numbers among a rubric's scores."""
+    values: list[float] = []
+    if not isinstance(scores, dict):
+        return values
     for dim in dimensions:
         value = scores.get(dim)
         if isinstance(value, bool):
@@ -117,13 +136,7 @@ def rubric_mean(scores: Any, dimensions: Iterable[str], minimum: int = 1,
             continue
         if math.isfinite(number):
             values.append(number)
-    if len(values) < minimum:
-        return None
-    # Some models score 0-1 instead of 0-10.
-    if fraction_scale and all(v <= 1.0 for v in values) and any(v != int(v) for v in values):
-        values = [v * 10 for v in values]
-    values = [min(10.0, max(0.0, v)) for v in values]
-    return round(sum(values) / len(values) / 10.0, 3)
+    return values
 
 
 def excerpt(start_ms: int, end_ms: int, transcript: list) -> str:
