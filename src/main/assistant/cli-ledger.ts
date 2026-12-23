@@ -1,5 +1,7 @@
 import { randomUUID } from 'crypto'
-import { readFileSync, renameSync, rmSync, writeFileSync } from 'fs'
+import { copyFileSync, readFileSync } from 'fs'
+import { writeFileDurable } from '../durable-file'
+import { logger } from '../logger'
 
 /**
  * A record of the CLI processes BridgeClip starts through spawnCli (Claude Code, Codex, agy and the
@@ -7,7 +9,9 @@ import { readFileSync, renameSync, rmSync, writeFileSync } from 'fs'
  * (BUG-091; the reaper is ../cli-reaper.ts). Each entry says when the process was started and when it
  * was last known alive, which is what proves a process is ours: while BridgeClip holds a child, its
  * process id can't go to another program. Recording never blocks a spawn: a ledger that can't be
- * written is skipped, and one that can't be read is never written over.
+ * written is skipped, and one that can't be read right now is never written over. One that is damaged
+ * (a power cut left it full of zeros) names nothing any more, so it is kept aside and a new one starts:
+ * refusing it for good had turned the whole check off (BUG-220).
  */
 
 export interface CliLedgerEntry {
@@ -53,8 +57,8 @@ const isEntry = (value: unknown): value is CliLedgerEntry => {
     && (entry.token === null || typeof entry.token === 'string') && (entry.exitedAt === null || time('exitedAt'))
 }
 
-/** The entries, [] when there is no ledger, or null when it exists but can't be read. */
-function readEntries(path: string): CliLedgerEntry[] | null {
+/** The entries, [] when there is no ledger, 'damaged' when it was read and isn't one, or null when it can't be read now. */
+function readEntries(path: string): CliLedgerEntry[] | 'damaged' | null {
   let text: string
   try {
     text = readFileSync(path, 'utf8')
@@ -63,39 +67,33 @@ function readEntries(path: string): CliLedgerEntry[] | null {
   }
   try {
     const raw: unknown = JSON.parse(text)
-    return Array.isArray(raw) ? raw.filter(isEntry) : null
+    return Array.isArray(raw) ? raw.filter(isEntry) : 'damaged'
   } catch {
-    return null
+    return 'damaged'
   }
 }
 
 export function readCliLedger(path: string | null = ledgerPath): CliLedgerEntry[] {
-  return path ? readEntries(path) ?? [] : []
+  const entries = path ? readEntries(path) : null
+  return Array.isArray(entries) ? entries : []
 }
 
 /**
  * Read, change and write the ledger in one synchronous step, so writers in this process never interleave.
- * A ledger that can't be read is left as it is, so a passing read error never drops its entries.
+ * A ledger that can't be read now is left as it is, so a passing read error never drops its entries.
  */
 export function updateCliLedger(change: (entries: CliLedgerEntry[]) => CliLedgerEntry[], path: string | null = ledgerPath): void {
   if (!path) return
   const entries = readEntries(path)
-  if (!entries) return
-  const temp = `${path}.${randomUUID()}.tmp`
+  if (entries === null) return
   try {
-    writeFileSync(temp, JSON.stringify(change(entries)), { encoding: 'utf8', mode: 0o600 })
-    // Windows can refuse a rename for a moment (a scanner): a couple of quick tries.
-    for (let attempt = 0; ; attempt++) {
-      try {
-        renameSync(temp, path)
-        break
-      } catch (error) {
-        if (attempt >= 2) throw error
-      }
+    if (entries === 'damaged') {
+      // One copy is enough to look at later; it holds nothing BridgeClip can use.
+      copyFileSync(path, `${path.replace(/\.json$/i, '')}.damaged.json`)
+      logger.warn('cli_ledger.damaged', { note: 'A new record of started AI programs was begun; the damaged one is kept beside it.' })
     }
-  } catch {
-    try { rmSync(temp, { force: true }) } catch { /* nothing more to do */ }
-  }
+    writeFileDurable(path, JSON.stringify(change(entries === 'damaged' ? [] : entries)), { mode: 0o600 })
+  } catch { /* never in the way of the run it records */ }
 }
 
 /** The run's own file path from its command line, which no other process has (inline JSON is not one). */

@@ -157,15 +157,42 @@ test('a reused id never lets the new program’s processes be taken for leftover
   } finally { cleanup() }
 })
 
-test('a ledger that can’t be read is never written over, so its entries aren’t lost', () => {
-  const { dir, cleanup } = tempDir('bridgeclip-ledger-bad-')
+test('a ledger that can’t be read right now is never written over, so its entries aren’t lost', () => {
+  const { dir, cleanup } = tempDir('bridgeclip-ledger-held-')
   try {
-    const app = load(dir)
     const file = path.join(dir, 'cli-runs.json')
-    fs.writeFileSync(file, '{ not json')
-    app.ledger.setCliLedgerPath(file)
-    app.ledger.updateCliLedger((entries) => [...entries, entry(1)])
-    assert.equal(fs.readFileSync(file, 'utf8'), '{ not json')
-    app.ledger.setCliLedgerPath(null)
+    fs.writeFileSync(file, JSON.stringify([entry(1)]))
+    let held = true
+    const { electron } = fakeElectron(dir)
+    // Another program holds the file, as a virus scanner does for a moment.
+    const readFileSync = (target, ...rest) => {
+      if (held && target === file) throw Object.assign(new Error('busy'), { code: 'EBUSY' })
+      return fs.readFileSync(target, ...rest)
+    }
+    const { ledger } = loadMain("export * as ledger from './src/main/assistant/cli-ledger'", { electron, fs: { ...fs, readFileSync } })
+    ledger.updateCliLedger((entries) => [...entries, entry(2)], file)
+    held = false
+    assert.deepEqual(ledger.readCliLedger(file).map(({ pid }) => pid), [1])
+    ledger.updateCliLedger((entries) => [...entries, entry(2)], file)
+    assert.deepEqual(ledger.readCliLedger(file).map(({ pid }) => pid), [1, 2])
   } finally { cleanup() }
+})
+
+test('a ledger that a power cut left full of zeros is kept aside, and the next run is recorded (BUG-220)', () => {
+  for (const damaged of [Buffer.alloc(295), Buffer.from('{ not json'), Buffer.from('{"pid":1}')]) {
+    const { dir, cleanup } = tempDir('bridgeclip-ledger-bad-')
+    try {
+      const app = load(dir)
+      const file = path.join(dir, 'cli-runs.json')
+      fs.writeFileSync(file, damaged)
+      assert.deepEqual(app.ledger.readCliLedger(file), [])
+      app.ledger.setCliLedgerPath(file)
+      const run = app.ledger.recordCliRun(4321, '/bin/claude', [], T0, T0 + 5)
+      assert.deepEqual(app.ledger.readCliLedger(file).map(({ pid }) => pid), [4321], 'the leftover check works again')
+      assert.deepEqual(fs.readFileSync(path.join(dir, 'cli-runs.damaged.json')), damaged)
+      run.closed()
+      assert.deepEqual(app.ledger.readCliLedger(file), [])
+      app.ledger.setCliLedgerPath(null)
+    } finally { cleanup() }
+  }
 })
