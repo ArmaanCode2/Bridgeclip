@@ -440,6 +440,17 @@ function waitForJob(jobId: string, timeoutMs: number, signal: AbortSignal): Prom
 }
 
 /** The full Create-page request for start_clip_job's input, with the Create page's defaults. */
+/** The part of the video a clip job uses and pays for, always on its card (BUG-292). */
+export function clipRangeLine(start: unknown, end: unknown): string {
+  const at = (value: unknown): string => {
+    const seconds = Math.max(0, Math.round(Number(value)))
+    const [h, m, s] = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
+    return `${h ? `${h}:${String(m).padStart(2, '0')}` : m}:${String(s).padStart(2, '0')}`
+  }
+  const from = typeof start === 'number' && start > 0, to = typeof end === 'number'
+  return !from && !to ? 'Part: the whole video' : `Part: ${from ? at(start) : 'the start'} to ${to ? at(end) : 'the end'}`
+}
+
 export function clipJobRequestFromInput(input: Record<string, unknown>): ClipJobRequest {
   const mode = (input.mode as 'quality' | 'economy' | undefined) ?? 'quality'
   const aspectRatio = (input.aspectRatio as string | undefined) ?? '9:16'
@@ -624,9 +635,14 @@ export function createBridgeClipTools(host: ToolHost): AssistantToolSpec[] {
           : `Uses your ${chosen.aiProvider === 'claude-plan' ? 'Claude plan' : chosen.aiProvider === 'agy-plan' ? 'Google plan' : `${AI_PROVIDER_LABELS[chosen.aiProvider]} account`} for planning. ${chosen.transcriptionSource === 'cloud' ? 'Transcription uses your OpenRouter credit.' : transcriptionUse}`
         return [
           `Video: ${label}`,
+          clipRangeLine(input.startSeconds, input.endSeconds),
           `${input.workflow === 'review' ? 'Review & edit' : 'Automatic'} · ${input.mode === 'economy' ? 'Economy' : 'Quality'} · ${input.aspectRatio ?? '9:16'}${input.speed && input.speed !== 1 ? ` · ${input.speed}×` : ''}`,
           `${typeof input.maxClips === 'number' ? `${input.maxClips} clips` : 'BridgeClip picks the number of clips'} · ${durations.join(', ')}`,
           input.captions === false ? 'No captions' : `Captions: ${preset?.name ?? 'Pop'}`,
+          // Only what isn't the default: the card stays short (BUG-292).
+          ...(input.layout === 'fill' ? ['Layout: always full frame'] : input.layout === 'fit' ? ['Layout: the whole picture, fitted in'] : []),
+          ...(input.pacing === 'natural' ? ['Pacing: natural, pauses stay in'] : []),
+          ...(input.titleCard === false && input.workflow !== 'review' ? ['No title card'] : []),
           ...(input.clipRequest ? [`Focus: “${String(input.clipRequest).slice(0, 200)}”`] : []),
           usage
         ]
