@@ -231,7 +231,8 @@ test('opening BridgeClip again calls off the quit that waits for the run (BUG-23
   try {
     await assertFakeAgy(app, bin)
     const stop = new AbortController()
-    const running = app.task.runAgyTask(context({ signal: stop.signal }))
+    // Stop never ends a run that is going (only its time limit does), so it needs a short one here.
+    const running = app.task.runAgyTask(context({ agyRunLimitMs: 2500, signal: stop.signal }))
     await until('agy to start', () => started() && app.gate.agyRunActive())
     answers.push('Quit when this agy run finishes')
     app.guardQuit({ preventDefault: () => {} }, () => {})
