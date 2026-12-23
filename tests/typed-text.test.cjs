@@ -84,9 +84,12 @@ function openDialog(use) {
   const slots = []
   let at = 0
   let waiting = []
-  class Element { focus() { page.activeElement = this; page.focused.push(this) } querySelectorAll() { return [] } contains() { return true } }
+  class Element { focus() { page.activeElement = this; page.focused.push(this) } querySelectorAll() { return [] } contains() { return true } closest() { return null } }
   const page = { activeElement: new Element(), focused: [], keys: new Set(), body: {}, fullscreenElement: null,
-    addEventListener: (_type, fn) => page.keys.add(fn), removeEventListener: (_type, fn) => page.keys.delete(fn) }
+    addEventListener: (_type, fn) => page.keys.add(fn), removeEventListener: (_type, fn) => page.keys.delete(fn),
+    // The one dialog that is open, so the keys are for it (BUG-322).
+    querySelectorAll: () => [panel] }
+  const panel = new Element()
   const slot = (make) => { const i = at++; if (!(i in slots)) slots[i] = make(); return slots[i] }
   const React = { ...real,
     useRef: (init) => slot(() => ({ current: init })), useId: () => slot(() => 'id'), useState: (init) => [slot(() => init), () => {}], useMemo: (fn) => fn(), useCallback: (fn) => fn,
@@ -101,7 +104,7 @@ function openDialog(use) {
     at = 0
     use(module.exports, onClose, { useRef: React.useRef })
     // What React does after drawing: the elements are there, then the effects run.
-    for (const entry of slots) if (entry && typeof entry === 'object' && 'current' in entry && entry.current === null) entry.current = new Element()
+    for (const entry of slots) if (entry && typeof entry === 'object' && 'current' in entry && entry.current === null) entry.current = panel
     const run = waiting
     waiting = []
     for (const effect of run) effect()
