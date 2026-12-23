@@ -27,8 +27,8 @@ interface TrackedJob {
 
 const jobs = new Map<string, TrackedJob>()
 const queue: string[] = []
-/** Jobs whose bridge process has started and not yet exited. */
-const running = new Set<string>()
+/** Jobs whose bridge process has started and not yet exited, with the folders that process works in. */
+const running = new Map<string, readonly string[]>()
 let getSink: () => JobEventSink | null = () => null
 const listeners = new Set<(snapshot: JobSnapshot) => void>()
 
@@ -140,7 +140,7 @@ function pump(): void {
     const jobId = queue.shift()!
     const job = jobs.get(jobId)
     if (!job || job.snapshot.status !== 'queued') continue
-    running.add(jobId)
+    running.set(jobId, [job.snapshot.outputDir, ...(job.config.resumeTranscript ? [dirname(resolve(job.config.resumeTranscript))] : [])])
     update(jobId, { status: 'pending', step: 'Starting…', startedAt: new Date().toISOString() })
     logger.info('jobs.start', { jobId, running: running.size, queued: queue.length })
     const sink: JobEventSink = {
@@ -261,6 +261,14 @@ export function liveResumeFolders(): ReadonlySet<string> {
   return new Set([...jobs.values()]
     .filter((job) => isActiveJobStatus(job.snapshot.status) && job.config.resumeTranscript)
     .map((job) => dirname(resolve(job.config.resumeTranscript as string))))
+}
+
+/**
+ * Run folders a job's process still works in. A cancelled job is finished in the list at once, but its process
+ * needs a moment to end, and would make a folder deleted meanwhile again, without its record (BUG-306).
+ */
+export function foldersInUse(): ReadonlySet<string> {
+  return new Set([...running.values()].flat())
 }
 
 /** On quit, queued jobs will never start: record them as cancelled rather than interrupted. */

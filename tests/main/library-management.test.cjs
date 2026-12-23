@@ -16,16 +16,16 @@ function fixture(extraMocks = {}) {
   fs.writeFileSync(clip, 'clip bytes')
   const output = { source_video_title: 'Test run', clips: [{ clip_index: 0, s3_url: `file://${clip}`, duration_ms: 1000, start_time_ms: 0, end_time_ms: 1000, summary: 'Clip', virality_score: 0.8 }] }
   fs.writeFileSync(path.join(run, 'job_output.json'), JSON.stringify(output))
-  const active = new Set(), dismissed = [], resuming = new Set()
+  const active = new Set(), dismissed = [], resuming = new Set(), inUse = new Set()
   const mocks = {
     electron: fakeElectron(temp.dir).electron,
-    './job-manager': { liveJobIds: () => active, dismissJob: (id) => dismissed.push(id), liveResumeFolders: () => resuming },
+    './job-manager': { liveJobIds: () => active, dismissJob: (id) => dismissed.push(id), liveResumeFolders: () => resuming, foldersInUse: () => inUse },
     ...extraMocks
   }
   const source = "export * from './src/main/library-management'; export * as files from './src/main/file-manager'; export * as settings from './src/main/settings-store'"
   const main = loadMain(source, mocks)
   main.settings.savePublicSettings({ outputDirectory: library, pythonPath: 'python3' })
-  return { ...temp, library, run, clip, output, active, dismissed, resuming, main, reload: () => loadMain(source, mocks) }
+  return { ...temp, library, run, clip, output, active, dismissed, resuming, inUse, main, reload: () => loadMain(source, mocks) }
 }
 
 test('favorites persist across reloads and are returned in Library history', async () => {
@@ -534,5 +534,19 @@ test('an output folder that is gone is named, the default one may not exist yet 
     fs.rmSync(standard, { recursive: true })
     assert.throws(() => assertLibraryFolder(standard, standard), /can’t be found/)
     assert.equal(path.basename(f.main.settings.DEFAULT_OUTPUT_DIRECTORY), 'BridgeClip')
+  } finally { f.cleanup() }
+})
+
+test('a run is deleted only once the process of its cancelled job has ended (BUG-306)', async () => {
+  const f = fixture()
+  try {
+    f.inUse.add(f.run)
+    await assert.rejects(f.main.deleteLibraryRun(f.run), /still stopping/)
+    await assert.rejects(f.main.deleteLibraryClips(f.run, [0]), /still stopping/)
+    assert.ok(fs.existsSync(f.clip))
+    await f.main.setLibraryFavorite(f.run, true)
+    f.inUse.clear()
+    await f.main.deleteLibraryRun(f.run)
+    assert.equal(fs.existsSync(f.run), false)
   } finally { f.cleanup() }
 })

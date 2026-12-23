@@ -10,7 +10,7 @@ import { removeRunSessions } from './claude-plan/sessions'
 import { removeAgyRunSessions } from './agy-plan/sessions'
 import { parseJobOutput, type JobOutput } from '../shared/job-output'
 import { parseEditorProject } from '../shared/clip-editor'
-import { dismissJob, liveJobIds, liveResumeFolders } from './job-manager'
+import { dismissJob, foldersInUse, liveJobIds, liveResumeFolders } from './job-manager'
 import { readRunRecord } from './run-history'
 import { loadSettings } from './settings-store'
 
@@ -51,6 +51,11 @@ async function checkedRun(raw: unknown, unfinished = false): Promise<CheckedRun<
   return { check, output, library, identity: { dev: original.dev, ino: original.ino } }
 }
 
+/** Files go only once no job's process works in the folder any more: one just cancelled may still be ending (BUG-306). */
+function assertNoProcess(run: string): void {
+  if (foldersInUse().has(run)) throw new Error('The job of this run is still stopping. Try again in a moment.')
+}
+
 export async function setLibraryFavorite(outputDir: unknown, favorite: unknown): Promise<boolean> {
   if (typeof favorite !== 'boolean') throw new Error('Choose a valid favorite value.')
   const { check } = await checkedRun(outputDir)
@@ -69,12 +74,14 @@ const isDeletingRun = (name: string): boolean => name.startsWith(DELETING_RUN_PR
 
 export async function deleteLibraryRun(outputDir: unknown): Promise<void> {
   const { check, output, library, identity } = await checkedRun(outputDir, true)
+  assertNoProcess(check())
   if (output) removeRunThumbnails(check(), output)
   // Rename right after the final check (no await in between), then delete.
   // The Library never lists a half-deleted run, a locked file on Windows
   // fails the rename before anything is removed, and a crash leaves a hidden
   // folder that the next startup finishes removing.
   const path = check()
+  assertNoProcess(path)
   const trash = join(library, `${DELETING_RUN_PREFIX}${randomUUID()}`)
   renameSync(path, trash)
   const moved = lstatSync(trash)
@@ -159,6 +166,7 @@ export async function deleteLibraryClips(outputDir: unknown, indices: unknown): 
   }
   const { check } = await checkedRun(outputDir)
   const run = check(), canonical = realpathSync(run)
+  assertNoProcess(run)
   // No awaits below: re-read after validation so overlapping requests cannot
   // overwrite a newer manifest or race an editor operation in this process.
   const raw = readRunJson(run, 'job_output.json'), parsed = parseJobOutput(raw)

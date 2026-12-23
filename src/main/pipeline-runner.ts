@@ -828,7 +828,9 @@ export function cancelJob(jobId: string): boolean {
         if (proc.pid) pendingProcessGroups.delete(proc.pid)
       }
     })
-    terminateProcessTree(proc, false)
+    // Windows has no polite way to end a worker without a window: taskkill without /F only refuses, and the
+    // job went on for the five seconds until the timer above (BUG-306).
+    terminateProcessTree(proc, process.platform === 'win32')
     return true
   }
   return false

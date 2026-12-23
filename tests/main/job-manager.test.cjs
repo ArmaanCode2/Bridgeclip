@@ -277,3 +277,16 @@ test('saved stage timing boundary rejects invalid values and strips arbitrary fi
   const output = jobOutput.parseJobOutput({ job_id: 'x', clips: [], metrics: { pipeline_stages: [valid] } })
   assert.equal(output.metrics.pipeline_stages[0].elapsed_ms, 5000)
 })
+
+test('a cancelled job holds its folders until its process has ended, even when taken off the list (BUG-306)', () => {
+  const { manager, starts, enqueue } = setup()
+  const earlier = path.resolve('/clips/earlier')
+  manager.enqueueJob('a', { videoUrl: '/videos/a.mp4', resumeTranscript: path.join(earlier, 'transcript.json') }, '/clips')
+  enqueue('b')
+  assert.equal(manager.cancelTrackedJob('a'), true)
+  assert.deepEqual([...manager.liveJobIds()], ['b'], 'it is finished in the list')
+  manager.dismissJob('a')
+  assert.deepEqual([...manager.foldersInUse()].sort(), [earlier, path.join('/clips', 'a'), path.join('/clips', 'b')].sort())
+  starts[0].onExit()
+  assert.deepEqual([...manager.foldersInUse()], [path.join('/clips', 'b')])
+})

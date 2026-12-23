@@ -1128,3 +1128,34 @@ test('one unreadable Jev field falls back to its default without hiding saved ke
     assert.throws(() => store.savePublicSettings({ ...store.publicSettings(loaded), jevEnabled: 'maybe' }), /Invalid Jev/)
   } finally { fs.rmSync(root, { recursive: true, force: true }) }
 })
+
+test('on Windows Cancel ends a job and what it started at once (BUG-306)', () => {
+  const { PassThrough } = require('node:stream')
+  const { EventEmitter } = require('node:events')
+  const child = new EventEmitter()
+  child.pid = 4321
+  child.stdin = new PassThrough()
+  child.stdout = new PassThrough()
+  child.stderr = new PassThrough()
+  const ended = []
+  const runner = loadSource('pipeline-runner.ts', {
+    electron: { app: { isPackaged: false, getPath: () => TEST_WORK_HOME } },
+    fs: { ...fs, existsSync: () => true },
+    child_process: { execFile: (file, args) => ended.push([file, ...args]), spawn: () => child },
+    './settings-store': { loadSettings: () => ({ openrouterApiKey: '', outputDirectory: '/tmp', pythonPath: 'python3', enginePath: '/tmp' }), getSettingsForBridge: () => ({}), vocabularyTerms: () => [] },
+    './job-gates': jobGates,
+    './claude-plan/runner': { claudePlanEnvironment: () => ({}) },
+    './agy-plan/runner': { agyPlanEnvironment: () => ({}) },
+    './logger': { logger: { info() {}, error() {}, warn() {} } },
+    '../shared/job-output': jobOutput,
+    './run-history': runHistory,
+    '../shared/job-contract': jobContract,
+    './tools': { resolveBinary: () => 'ffmpeg' }
+  }, { process: { ...process, platform: 'win32' }, setTimeout: () => ({ unref() {} }), clearTimeout: () => {} })
+  runner.startClipJob('cancel-job', { videoUrl: '/tmp/video.mp4' }, { isDestroyed: () => false, webContents: { isDestroyed: () => false, send() {} } })
+  assert.equal(runner.cancelJob('cancel-job'), true)
+  assert.deepEqual(ended, [['taskkill', '/PID', '4321', '/T', '/F']])
+  assert.equal(runner.hasActiveJobs(), true, 'until its process has really ended')
+  child.emit('close', 1, null)
+  assert.equal(runner.hasActiveJobs(), false)
+})
