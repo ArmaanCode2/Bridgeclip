@@ -270,6 +270,31 @@ test('Apply changes queues a fix run only with open notes; the fix prompt names 
   }
 })
 
+test('a chapter made from old material takes no fix run, until it is kept (BUG-217)', async () => {
+  const marks = [{ outOfDate: true, inputsChanged: true }, { outOfDate: true, styleRedo: true }]
+  for (const mark of marks) {
+    const { app, folder, project, notesFile, cleanup } = reviewVideo({ ...BUILT, ...mark })
+    markBuilt(folder)
+    try {
+      app.notes.saveReviewNote(VIDEO_ID, 'ch01', { pointingId: null, targets: [], time: 1, text: 'Brighter sky.' })
+      const status = () => app.getVideo(VIDEO_ID).phases.find((phase) => phase.id === 'ch01').status
+      const why = mark.styleRedo ? /style changed since the chapter was made/ : /An earlier phase changed since this chapter was made/
+      assert.throws(() => app.applyReview(VIDEO_ID, 'ch01'), why, 'the run would end in a chapter that can’t be rendered')
+      assert.throws(() => app.renderChapter(VIDEO_ID, 'ch01'), why)
+      assert.equal(status(), 'done', 'nothing was queued')
+      assert.ok(!fs.existsSync(path.join(folder, 'review', 'notes', 'ch01.before-fix.json')))
+      assert.equal(JSON.parse(fs.readFileSync(notesFile, 'utf8')).length, 1, 'the notes stay')
+      await app.keepSteps(VIDEO_ID, ['ch01'])
+      app.applyReview(VIDEO_ID, 'ch01')
+      assert.equal(status(), 'queued')
+      assert.equal(project().phases.ch01.kept, true)
+      await app.stopPhase(VIDEO_ID, 'ch01')
+    } finally {
+      cleanup()
+    }
+  }
+})
+
 test('Apply changes and Render chapter refuse a chapter never built, and Apply refuses a skill older than 1.3.0', () => {
   const unbuilt = reviewVideo()
   try {

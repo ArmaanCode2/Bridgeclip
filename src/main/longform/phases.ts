@@ -351,6 +351,17 @@ export function oldInputs(project: ProjectFile, defs: PhaseDef[], def: PhaseDef)
     && isOld(project.phases[up.id]) && downstreamOf(defs, up.id).includes(def.id))
 }
 
+/**
+ * Why a chapter's sources can't be changed or rendered as they are, or null (BUG-217): they were made from material
+ * that changed since, and the person didn't keep the chapter.
+ */
+export function oldSources(saved: PhaseState | undefined): string | null {
+  if (!saved || saved.kept) return null
+  if (saved.styleRedo) return 'This video’s style changed since the chapter was made, so its sources still have the old look. Redo the chapter: it’s rebuilt for the new style.'
+  if (saved.inputsChanged) return 'An earlier phase changed since this chapter was made, so its sources still use the old material. Continue or redo the chapter: it’s rebuilt from the current files.'
+  return null
+}
+
 /** Its work no longer matches what it was made from. */
 export function markOutOfDate(saved: PhaseState): void {
   saved.outOfDate = true
@@ -452,6 +463,7 @@ export function phaseViews(
       note: def.chapter ? inputs.chapterNote(def.chapter) : null,
       renderPending: def.kind === 'chapter' && saved?.renderPending === true,
       fixRun: def.kind === 'chapter' && saved?.fixRun === true,
+      oldSources: def.kind === 'chapter' ? oldSources(saved) : null,
       fixes: status === 'blocked' && !(def.kind === 'chapter' && saved?.rendered === true) ? openFixes(def, saved) : [],
       costHint: costHint(def),
       progress: status === 'running' || status === 'stopping' ? progress.get(def.id) ?? null : null

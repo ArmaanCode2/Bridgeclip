@@ -372,9 +372,10 @@ export function ReviewPanel({ video, phase, view }: ReviewPanelProps): React.JSX
             </p>
           )}
           {!live && <PhaseChoices video={video} phase={phase} tasks={phase.tasks} />}
+          {phase.oldSources && <p className="mt-2 text-xs text-warning">{phase.oldSources} Your notes stay.</p>}
           <div className="mt-3 flex flex-wrap items-center gap-2">
             <Button size="sm" variant="primary" icon={<Wand2 className="h-3.5 w-3.5" />} loading={busy === 'apply'}
-              disabled={busy !== null || live || openCount === 0 || !!notes?.problem} onClick={() => void runChapter('apply')}>
+              disabled={busy !== null || live || openCount === 0 || !!notes?.problem || phase.oldSources !== null} tooltip={phase.oldSources ?? undefined} onClick={() => void runChapter('apply')}>
               {openCount > 0 ? `Apply changes (${openCount} open)` : 'Apply changes'}
             </Button>
           </div>
@@ -389,7 +390,7 @@ export function ReviewPanel({ video, phase, view }: ReviewPanelProps): React.JSX
           />
           <div className="mt-3">
             <Button size="sm" variant={phase.renderPending ? 'primary' : 'secondary'} icon={<Check className="h-3.5 w-3.5" />} loading={busy === 'render'}
-              disabled={busy !== null || live || !view.hasSource} onClick={() => void runChapter('render')}>
+              disabled={busy !== null || live || !view.hasSource || phase.oldSources !== null} tooltip={phase.oldSources ?? undefined} onClick={() => void runChapter('render')}>
               Render chapter
             </Button>
           </div>

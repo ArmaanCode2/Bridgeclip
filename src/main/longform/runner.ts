@@ -32,7 +32,7 @@ import { syncKitAfterChapter } from './style-kit'
 import { stopStyleChatsForQuit } from './style-chat'
 import type { ChapterDraft } from '../../shared/longform-review'
 import {
-  MAX_REWRITE_ROUNDS, burnsCaptions, choiceFor, downstreamOf, formatOf, keepAsItIs, madeBefore, missingNeeds, nextPause, nextTask, oldInputs, redoMarks, type LivePhase, type PhaseDef, type ProjectFile
+  MAX_REWRITE_ROUNDS, burnsCaptions, choiceFor, downstreamOf, formatOf, keepAsItIs, madeBefore, missingNeeds, nextPause, nextTask, oldInputs, oldSources, redoMarks, type LivePhase, type PhaseDef, type ProjectFile
 } from './phases'
 import {
   APPROVAL_IDS, SKILL_TASKS, UUID, addOnce, createVideoFiles, factcheckProblem, findVideo, loadRegistry, phaseState, readFactcheck,
@@ -1736,9 +1736,17 @@ function reviewableChapter(id: unknown, phaseId: unknown, action: string, built:
   return { ...loaded, chapter: def.chapter }
 }
 
+/** A chapter is changed or rendered from its own sources only while those are current, or kept (BUG-217). A quick render is only a look, so it may. */
+function assertSourcesCurrent(video: VideoEntry, project: ProjectFile, def: PhaseDef, mode: QueueEntry['mode']): void {
+  const old = oldSources(project.phases[def.id])
+  if (old) throw new Error(project.phases[def.id]?.status === 'done' ? `${old} Or choose Keep as it is on its step.` : old)
+  assertInputsCurrent(video, project, def, mode)
+}
+
 /** Apply changes: one Claude fix run applies the chapter's open review notes to its sources, without rendering. */
 export function applyReview(id: unknown, phaseId: unknown): VideoDetail {
   const { video, project, def, chapter } = reviewableChapter(id, phaseId, 'apply the changes', true)
+  assertSourcesCurrent(video, project, def, 'fix')
   // An older skill doesn't know `fix=`: it would rebuild or skip the chapter and spend a run.
   const skill = skillInfo()
   if (!skill.found || versionBelow(skill.version, FIX_SKILL_VERSION)) {
@@ -1757,12 +1765,7 @@ export function applyReview(id: unknown, phaseId: unknown): VideoDetail {
 export function renderChapter(id: unknown, phaseId: unknown): VideoDetail {
   const { video, project, def, chapter } = reviewableChapter(id, phaseId, 'render the chapter', true)
   if (isQuickRendering(video.id, chapter)) throw new Error('A quick render of this chapter is running. Wait for it, or stop it first.')
-  if (project.phases[def.id]?.styleRedo === true) {
-    throw new Error('This video’s style changed since the chapter was made, so rendering its sources again would mix the two looks. Redo the chapter instead: it’s rebuilt for the new style.')
-  }
-  if (project.phases[def.id]?.inputsChanged === true) {
-    throw new Error('An earlier phase changed since this chapter was made, so rendering its sources again would use the old material. Continue or redo the chapter instead: it’s rebuilt from the current files.')
-  }
+  assertSourcesCurrent(video, project, def, 'render')
   enqueue(video, project, def, 'render', 'user')
   return getVideo(video.id)
 }

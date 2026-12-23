@@ -119,6 +119,8 @@ export interface PhaseView {
   renderPending: boolean
   /** A chapter's fix run (review notes) is running or stopped partway; Continue carries on with it. */
   fixRun: boolean
+  /** A chapter whose sources were made from material that changed since: why review changes and a render of them are refused. */
+  oldSources: string | null
   /** A blocked phase whose fix is in other steps that haven't run again since: Continue alone would stop the same way. */
   fixes: PhaseFix[]
   costHint: string
