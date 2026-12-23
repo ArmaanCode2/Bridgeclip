@@ -797,6 +797,7 @@ class AIClippingPipeline:
                 except Exception:
                     # A failed optional search must not discard already approved clips.
                     edit_audit['discovery']['status'] = 'unavailable'
+                    self._mark_unpriced(clip_plan)
                     pending = []
                 edit_audit['planner'] = getattr(self.intelligence_planner, 'audit', {'requests': []})
                 save_edit_audit()
@@ -1839,6 +1840,8 @@ class AIClippingPipeline:
                     if plan is None:
                         # The planner bills each attempt before it fails; those calls still cost money.
                         self._add_failed_request_costs(clip_plan, new_records)
+                if plan is None:
+                    self._mark_unpriced(clip_plan)
             if reason:
                 spike['check'] = {'status': 'no_clip', 'reason': reason}
                 if reason == 'review_budget':
@@ -1874,6 +1877,13 @@ class AIClippingPipeline:
         for name in ('prompt_tokens', 'completion_tokens', 'total_tokens', 'estimated_cost_usd', 'attempts'):
             setattr(clip_plan.api_costs, name, getattr(clip_plan.api_costs, name) + getattr(extra.api_costs, name))
         clip_plan.api_costs.cost_incomplete = clip_plan.api_costs.cost_incomplete or extra.api_costs.cost_incomplete
+
+    def _mark_unpriced(self, clip_plan: ClipPlanResponse) -> None:
+        """After a follow-up request that failed: when nobody can tell what it cost, the run's total says so (BUG-255)."""
+        if getattr(self.intelligence_planner, '_unpriced_request', False) is True:
+            if not clip_plan.api_costs:
+                clip_plan.api_costs = PlanningApiCosts(provider=provider_of(self.settings))
+            clip_plan.api_costs.cost_incomplete = True
 
     def _add_failed_request_costs(self, clip_plan: ClipPlanResponse, records: list[dict]) -> None:
         """Count planner requests that were billed but ended in an error, from their audit records."""

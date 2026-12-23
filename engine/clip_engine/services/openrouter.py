@@ -224,7 +224,7 @@ async def _chat_completion(
     try:
         body = json.loads(content)
     except (ValueError, UnicodeError, RecursionError):
-        raise OpenRouterError("OpenRouter returned invalid JSON", openrouter_reason="invalid_response") from None
+        raise OpenRouterError("OpenRouter returned invalid JSON", openrouter_reason="invalid_response", unpriced=True) from None
     if not isinstance(body, dict):
         raise OpenRouterError("OpenRouter returned an invalid response", openrouter_reason="invalid_response")
 
