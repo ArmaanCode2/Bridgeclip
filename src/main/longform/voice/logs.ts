@@ -90,8 +90,11 @@ export function writeVoiceLogs(folder: string, report: VoiceRunReport): void {
     ...failed.map(({ paragraph, entry }) => `${paragraph.id} still fails a check after two retries (${entry.note ?? ''}). Listen to it.`)
   ]
 
+  // A word the sound placed was not in the transcript as written, so it is no match (BUG-320).
+  const words = report.words
+  const matched = words ? `${words.total - (words.unmatched ?? 0) - words.placed} of ${words.total} script words matched the transcript${words.placed ? `; ${words.placed} more were written another way there and got their time from the sound` : ''}.` : ''
   const summary = report.status === 'done'
-    ? `${report.paragraphs.length} paragraphs narrated${setup?.designOnly ? ' with VoiceDesign' : ' with the cloned voice'}. narration.wav is ${narrationSeconds ?? '?'} s${report.targetSeconds ? ` against a ${duration(report.targetSeconds)} target` : ''}, ${report.join?.lufs ?? '?'} LUFS, ${report.join?.truePeak ?? '?'} dBTP. ${report.words ? `${report.words.total - (report.words.unmatched ?? 0)} of ${report.words.total} script words matched the transcript.` : ''}${failed.length ? ` ${failed.length} paragraph(s) still fail a check.` : ''}`
+    ? `${report.paragraphs.length} paragraphs narrated${setup?.designOnly ? ' with VoiceDesign' : ' with the cloned voice'}. narration.wav is ${narrationSeconds ?? '?'} s${report.targetSeconds ? ` against a ${duration(report.targetSeconds)} target` : ''}, ${report.join?.lufs ?? '?'} LUFS, ${report.join?.truePeak ?? '?'} dBTP. ${matched}${failed.length ? ` ${failed.length} paragraph(s) still fail a check.` : ''}`
     : `Stopped: ${report.reason ?? 'blocked'}`
 
   const json = {
@@ -209,7 +212,8 @@ export function writeVoiceLogs(folder: string, report: VoiceRunReport): void {
     lines.push('## Chapter cuts', '')
     lines.push('| Chapter | Paragraphs | Start | End | Frames |', '|---|---|---|---|---|')
     for (const chapter of report.chapters.chapters) lines.push(`| ${chapter.id} ${chapter.title} | ${chapter.paragraphs.join(', ')} | ${chapter.start.toFixed(3)} | ${chapter.end.toFixed(3)} | ${chapter.frames} |`)
-    lines.push('', 'Frames add up to the narration plus its 2 s tail, and every word lies inside its chapter.', '')
+    const tail = report.chapters.chapters.at(-1)?.tailSilence
+    lines.push('', `Frames add up to the narration plus its ${tail === undefined ? 'silent' : `${tail} s`} tail, and every word lies inside its chapter.`, '')
   }
   if (report.notes.length) {
     lines.push('## Notes', '')

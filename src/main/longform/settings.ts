@@ -85,8 +85,7 @@ function checkedQwen(raw: unknown, fallback: LongformQwenSettings): LongformQwen
   const value = raw as Record<string, unknown>
   const path = (key: 'dir' | 'python'): string => (typeof value[key] === 'string' && (value[key] === '' || isAbsolute(value[key] as string)) ? value[key] as string : fallback[key])
   const name = (key: 'designModel' | 'baseModel'): string => (typeof value[key] === 'string' && MODEL_NAME.test(value[key] as string) ? value[key] as string : fallback[key])
-  const speed = typeof value.speed === 'number' && value.speed >= 0.5 && value.speed <= 2 ? value.speed : fallback.speed
-  return { dir: path('dir'), python: path('python'), designModel: name('designModel'), baseModel: name('baseModel'), speed }
+  return { dir: path('dir'), python: path('python'), designModel: name('designModel'), baseModel: name('baseModel') }
 }
 
 function checkedLabels(raw: unknown): LongformAccountLabel[] {
@@ -204,7 +203,6 @@ export function updateLongformSettings(update: unknown): LongformSettingsView {
     const next = checkedQwen({ ...settings.qwen, ...rest }, settings.qwen)
     if (rest.designModel !== undefined && next.designModel !== rest.designModel) throw new Error('Enter a model folder name, such as Qwen3-TTS-12Hz-1.7B-Base.')
     if (rest.baseModel !== undefined && next.baseModel !== rest.baseModel) throw new Error('Enter a model folder name, such as Qwen3-TTS-12Hz-1.7B-Base.')
-    if (rest.speed !== undefined && next.speed !== rest.speed) throw new Error('Speed must be between 0.5 and 2.')
     settings.qwen = next
   }
   if (agyLimits !== undefined) {

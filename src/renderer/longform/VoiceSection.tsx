@@ -10,22 +10,14 @@ import { StatusDot } from '../components/ui/Badge'
 import { CommitInput } from './CommitInput'
 import { useLongformStore } from './use-longform-store'
 
-const MIN_SPEED = 0.5
-const MAX_SPEED = 2
-
-function validateSpeed(draft: string): string | null {
-  const speed = Number(draft)
-  return Number.isFinite(speed) && speed >= MIN_SPEED && speed <= MAX_SPEED ? null : `Speed is a number from ${MIN_SPEED} to ${MAX_SPEED}.`
-}
-
-/** Qwen3-TTS: where it lives, whether it works, which models speak and how fast. */
+/** Qwen3-TTS: where it lives, whether it works and which models speak. It has no speed to choose (BUG-320). */
 export function VoiceSection(): React.JSX.Element {
   const qwen = useLongformStore((s) => s.settings?.qwen)
   const check = useLongformStore((s) => s.qwen)
   const checking = useLongformStore((s) => s.checkingQwen)
   const [choosing, setChoosing] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const ids = { design: useId(), base: useId(), speed: useId() }
+  const ids = { design: useId(), base: useId() }
 
   const choose = async (): Promise<void> => {
     setChoosing(true)
@@ -80,20 +72,6 @@ export function VoiceSection(): React.JSX.Element {
         </Field>
         <Field label="Base model" htmlFor={ids.base}>
           <CommitInput id={ids.base} label="Base model" value={qwen.baseModel} onCommit={(baseModel) => saveQwen({ baseModel })} />
-        </Field>
-        <Field label="Speed" htmlFor={ids.speed} hint={`${MIN_SPEED} to ${MAX_SPEED}, 1 is normal.`}>
-          <CommitInput
-            id={ids.speed}
-            label="Speed"
-            type="number"
-            min={MIN_SPEED}
-            max={MAX_SPEED}
-            step={0.05}
-            value={String(qwen.speed)}
-            validate={validateSpeed}
-            onCommit={(speed) => saveQwen({ speed: Math.round(Number(speed) * 100) / 100 })}
-            className="max-w-[140px]"
-          />
         </Field>
       </div>
 

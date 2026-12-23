@@ -265,3 +265,27 @@ test('installing a skill never replaces a link or goes through a linked skills f
     assert.match(read(path.join(skills, 'brand-colors', 'SKILL.md')), /# New/)
   } finally { cleanup() }
 })
+
+test('the voice log counts words the sound placed apart, and names the tail that is really there (BUG-320)', () => {
+  const { app, video, cleanup } = workspace()
+  const report = (words, tailSilence) => ({
+    startedAt: '', status: 'done', reason: null, setup: null, refNote: null, designed: null, notes: [], paragraphs: [], strays: [],
+    join: { seconds: 40, lufs: -16, truePeak: -1.6, gapInChapter: 0.4, gapBetweenChapters: 0.8, lead: 0.1, tail: 0.12 },
+    words: { total: 100, exact: 90, fuzzy: 5, placed: 5, unmatched: 0, unmatchedShare: 0, fuzzyWords: [], missed: [], lastWordEnd: 39.8, byTranscript: [], ...words },
+    chapters: { chapters: [{ id: 'ch00', title: 'All of it', paragraphs: ['p01'], start: 0, end: 40.5, frames: 1215, tailSilence }] },
+    targetSeconds: null, rtf: null, outputs: []
+  })
+  const logs = () => [JSON.parse(fs.readFileSync(path.join(video, 'logs', 'voice.json'), 'utf8')).summary, fs.readFileSync(path.join(video, 'logs', 'voice.md'), 'utf8')]
+  try {
+    fs.mkdirSync(path.join(video, 'logs'), { recursive: true })
+    app.voiceLogs.writeVoiceLogs(video, report({}, 0.5))
+    let [summary, markdown] = logs()
+    assert.match(summary, /95 of 100 script words matched the transcript; 5 more were written another way/)
+    assert.doesNotMatch(summary, /100 of 100/)
+    assert.match(markdown, /plus its 0\.5 s tail/)
+    app.voiceLogs.writeVoiceLogs(video, report({ exact: 93, placed: 0, unmatched: 2 }, 2))
+    ;[summary, markdown] = logs()
+    assert.match(summary, /98 of 100 script words matched the transcript\./)
+    assert.match(markdown, /plus its 2 s tail/)
+  } finally { cleanup() }
+})

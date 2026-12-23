@@ -597,7 +597,7 @@ function projectFor(request: NewVideoRequest, slug: string, skillVersion: string
     research: { mode: request.researchMode, imported: [] },
     voice: {
       engine: 'qwen3-tts', device: 'cpu', designModel: qwen.designModel, model: qwen.baseModel,
-      voice: request.voice ? 'voice/ref.wav' : 'style/voice/ref.wav', speed: qwen.speed, allowKokoroFallback: false,
+      voice: request.voice ? 'voice/ref.wav' : 'style/voice/ref.wav', speed: 1, allowKokoroFallback: false,
       preset: request.voice, presetTitle: voiceTitle
     },
     output: request.format === 'vertical' ? { width: 1080, height: 1920, fps: 30 } : { width: 1920, height: 1080, fps: 30 },

@@ -218,7 +218,7 @@ export async function runVoiceTask(context: TaskContext, onProgress: (progress: 
     if (!existsSync(refWav) && baseModel && !designModel) return blocked(`style/voice/ref.wav is missing and the VoiceDesign model (${designName}) isn’t installed to make it.`)
     const language = text(project.language) ?? text(style.language) ?? 'English'
     const english = /^(english|en)$/i.test(language)
-    const speedValue = typeof projectVoice.speed === 'number' ? projectVoice.speed : typeof style.speed === 'number' ? style.speed : settings.qwen.speed
+    const speedValue = typeof projectVoice.speed === 'number' ? projectVoice.speed : typeof style.speed === 'number' ? style.speed : 1
     const enginePython = resolvePythonPath(getEnginePath(), loadSettings().pythonPath)
     const voiceTools = join(getEnginePath(), 'longform', 'voice_tools.py')
     const styleName = typeof project.style === 'string' && STYLE_NAME.test(project.style) ? project.style : null

@@ -67,8 +67,8 @@ test('unreadable encrypted Freesound key does not brick Long-form settings and p
     assert.ok(lib.problems.some((p) => /unlock|keychain/i.test(p)))
 
     // Unrelated update preserves the unreadable ciphertext verbatim.
-    const updated = t.app.updateLongformSettings({ qwen: { speed: 1.25 } })
-    assert.equal(updated.qwen.speed, 1.25)
+    const updated = t.app.updateLongformSettings({ qwen: { designModel: 'Another-VoiceDesign' } })
+    assert.equal(updated.qwen.designModel, 'Another-VoiceDesign')
     assert.equal(updated.freesoundKeyUnreadable, true)
     assert.deepEqual(t.readRaw().freesoundKey, original)
     assert.equal('freesoundKeyUnreadable' in t.readRaw(), false, 'flag must not be persisted to disk')
@@ -116,7 +116,7 @@ test('legacy plain base64 Freesound key when keychain is unavailable is recovera
     assert.equal(loaded.freesoundKeyUnreadable, true)
 
     // Unrelated save preserves the legacy value.
-    t.app.updateLongformSettings({ qwen: { speed: 1.5 } })
+    t.app.updateLongformSettings({ qwen: { designModel: 'Another-VoiceDesign' } })
     assert.equal(t.readRaw().freesoundKey, legacy)
 
     // Clearing removes it cleanly.

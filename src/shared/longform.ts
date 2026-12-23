@@ -75,11 +75,10 @@ export interface LongformQwenSettings {
   python: string
   designModel: string
   baseModel: string
-  speed: number
 }
 
 export const DEFAULT_QWEN: LongformQwenSettings = {
-  dir: '', python: '', designModel: 'Qwen3-TTS-12Hz-1.7B-VoiceDesign', baseModel: 'Qwen3-TTS-12Hz-1.7B-Base', speed: 1
+  dir: '', python: '', designModel: 'Qwen3-TTS-12Hz-1.7B-VoiceDesign', baseModel: 'Qwen3-TTS-12Hz-1.7B-Base'
 }
 
 export interface LongformAccountLabel {
