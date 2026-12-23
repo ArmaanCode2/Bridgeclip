@@ -435,6 +435,7 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(bridge.describe_failure("Transcription request rejected by provider")["message"], "OpenRouter rejected the transcription audio request.")
         self.assertEqual(bridge.describe_failure("Transcription response lacked word timestamps")["message"], "OpenRouter returned a transcript without word timestamps.")
         self.assertEqual(bridge.describe_failure("Video render failed")["message"], "Clip rendering failed.")
+        self.assertEqual(bridge.describe_failure("Video render took too long")["message"], "Making the clips took too long, so none was finished.")
         self.assertEqual(bridge.describe_failure("Not enough disk space to save clips")["message"],
                          "There is not enough free disk space to finish this video.")
         self.assertEqual(bridge.describe_failure("Video download failed")["message"], "The video could not be downloaded.")

@@ -931,6 +931,8 @@ class AIClippingPipeline:
             clips_finished = 0
             # Clips that could not be made, and clips the review turned down on their finished cut (BUG-204).
             clips_failed = clips_rejected = 0
+            def clips_made():
+                return clips_finished - clips_failed - clips_rejected
             render_fractions = {}
             finished_renders = set()
             last_render_update = [0.0]
@@ -944,7 +946,7 @@ class AIClippingPipeline:
                     last_render_update[0] = now
                     fraction = (clips_finished + sum(render_fractions.values())) / total_clips
                     self._update_progress(job_id, JobStatus.RENDERING, 50 + 40 * fraction,
-                        f'Clip {i + 1} of {total_clips}: {detail}', clips_finished, total_clips,
+                        f'Clip {i + 1} of {total_clips}: {detail}', clips_made(), total_clips,
                         stage_percent=100 * fraction, completed=clips_finished, total=total_clips, unit='clips')
                 loop.call_soon_threadsafe(report)
 
@@ -967,8 +969,8 @@ class AIClippingPipeline:
                     render_fractions.pop(i, None)
                     self._update_progress(
                         job_id, JobStatus.RENDERING, 50 + 40 * clips_finished / total_clips,
-                        render_count(clips_finished - clips_failed - clips_rejected, total_clips, clips_failed, clips_rejected),
-                        clips_completed=clips_finished, total_clips=total_clips,
+                        render_count(clips_made(), total_clips, clips_failed, clips_rejected),
+                        clips_completed=clips_made(), total_clips=total_clips,
                         stage_percent=100 * clips_finished / total_clips, completed=clips_finished, total=total_clips, unit='clips',
                     )
 
@@ -1087,7 +1089,8 @@ class AIClippingPipeline:
             if not successes:
                 if saved_parts is not None and all(isinstance(error, CoherenceRejected) for _, error in failures):
                     saved_parts.clear()
-                raise failures[0][1]
+                # A clip that could not be made says more than one the review left out.
+                raise next((error for _, error in failures if not isinstance(error, CoherenceRejected)), failures[0][1])
             rendered_clips = [(path, segment) for _, path, segment in successes]
             if jev_enabled:
                 await review_duplicate_candidates(editorial_service, [segment for _, _, segment in successes])
@@ -1131,12 +1134,12 @@ class AIClippingPipeline:
                 self._update_progress(
                     job_id, JobStatus.UPLOADING, 90,
                     "Saving clips locally...",
-                    clips_completed=total_clips, total_clips=total_clips,
+                    clips_completed=len(rendered_clips), total_clips=total_clips,
                 )
                 stage_start = time.perf_counter()
                 def save_progress(done, total):
                     loop.call_soon_threadsafe(lambda: self._update_progress(job_id, JobStatus.UPLOADING,
-                        90 + 5 * done / total, f'Saving clip {done} of {total}', total_clips, total_clips,
+                        90 + 5 * done / total, f'Saving clip {done} of {total}', len(rendered_clips), total_clips,
                         stage_percent=100 * done / total, completed=done, total=total, unit='clips'))
                 unsaved: list[tuple[int, Exception]] = []
                 clip_artifacts = await asyncio.to_thread(self._save_clips_locally, job_id, rendered_clips, clip_durations_ms, save_progress, unsaved)
@@ -1215,7 +1218,7 @@ class AIClippingPipeline:
                 self._update_progress(
                     job_id, JobStatus.UPLOADING, 90,
                     "Uploading clips to storage...",
-                    clips_completed=total_clips, total_clips=total_clips,
+                    clips_completed=len(rendered_clips), total_clips=total_clips,
                 )
                 upload_semaphore = asyncio.Semaphore(self.settings.max_concurrent_uploads)
 
@@ -1460,7 +1463,7 @@ class AIClippingPipeline:
             self._update_progress(
                 job_id, JobStatus.COMPLETED, 100,
                 "Processing complete!",
-                clips_completed=total_clips, total_clips=total_clips,
+                clips_completed=len(clip_artifacts), total_clips=total_clips,
                 output=webhook_output,
             )
 
@@ -1944,6 +1947,7 @@ class AIClippingPipeline:
         `review_source`: the video Review & edit will keep beside its project. It is copied there when it is the
         person's own file (`local`) or lies on another drive, and a preview of it is made.
         """
+        needed = MIN_OUTPUT_FREE_BYTES
         try:
             output_dir = os.path.abspath(self.settings.local_output_dir)
             os.makedirs(output_dir, exist_ok=True)

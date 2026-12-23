@@ -267,6 +267,8 @@ def safe_processing_error(error: Exception) -> str:
             "saved_transcript_unusable": SAVED_TRANSCRIPT_ERROR,
             **LOCAL_WHISPER_ERRORS,
         }.get(getattr(error, "reason", None), "Transcription failed")
+    if type(error).__name__ == "RenderTimeoutError":
+        return "Video render took too long"
     if type(error).__name__ == "RenderingError":
         message = str(error).lower()
         if "no space left on device" in message or "disk quota exceeded" in message:
@@ -310,7 +312,7 @@ def safe_failure_code(error: Exception) -> str:
     if type(error).__name__ == "VideoDownloadError":
         reason = getattr(error, "reason", None)
         return f"download.{reason}" if reason in TWITCH_ERRORS or reason in DOWNLOAD_ERRORS else "download.failed"
-    if type(error).__name__ == "RenderingError":
+    if type(error).__name__ in ("RenderingError", "RenderTimeoutError"):
         return "render.failed"
     return "pipeline.failed"
 
@@ -337,7 +339,7 @@ def safe_job_error_text(error: str | None) -> str | None:
         "Transcription audio chunk exceeded the size limit",
         "Transcription response lacked word timestamps",
         SAVED_TRANSCRIPT_ERROR,
-        "Video render failed",
+        "Video render failed", "Video render took too long",
         *LOCAL_WHISPER_ERRORS.values(),
         *TRANSCRIPTION_GEMINI_ERRORS.values(),
         *GEMINI_DECISION_ERRORS.values(), "Gemini Decision review failed",

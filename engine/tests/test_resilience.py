@@ -153,7 +153,13 @@ def test_one_failed_clip_does_not_fail_the_job(monkeypatch, tmp_path, debug_capt
     monkeypatch.setattr(pipeline.rendering_service, "capture_framing_source", preview)
     monkeypatch.setattr(settings.__class__, "temp_directory", property(lambda self: str(tmp_path / "work")))
     completed_outputs = []
-    monkeypatch.setattr(pipeline, "_update_progress", lambda *args, **kwargs: completed_outputs.append(kwargs["output"]) if kwargs.get("output") else None)
+    counts = []
+    def progress(*args, **kwargs):
+        if kwargs.get("output"):
+            completed_outputs.append(kwargs["output"])
+        if "clips_completed" in kwargs:
+            counts.append((kwargs["clips_completed"], kwargs["total_clips"]))
+    monkeypatch.setattr(pipeline, "_update_progress", progress)
 
     result = asyncio.run(pipeline.process_video(ClippingJobRequest(video_url="local.mp4", job_id="job1", debug_capture=debug_capture)))
 
@@ -174,6 +180,8 @@ def test_one_failed_clip_does_not_fail_the_job(monkeypatch, tmp_path, debug_capt
     assert [c.duration_ms for c in clips] == [28_000, 27_000]
     assert result.output.metrics["failed_clip_count"] == 1
     assert result.output.metrics["rejected_clip_count"] == 0
+    # The page of the running job counts the clips that were made, not the attempts (BUG-204).
+    assert max(done for done, _ in counts) == 2 and counts[-1] == (2, 3)
     [failed] = result.output.metrics["failed_clips"]
     assert set(failed) == {"title", "reason"} and failed["reason"] in ("render", "other")
     # Layout records are renumbered with their clips, and the fallback reaches the clip.
@@ -199,6 +207,9 @@ def test_failed_clips_are_counted_apart_and_get_a_plain_reason():
     assert render_failure_reason(RenderTimeoutError("x")) == "timeout"
     assert render_failure_reason(RenderingError("Conversion failed!")) == "render"
     assert render_failure_reason(KeyError("x")) == "other"
+    # When not one clip was made, the app says why with these.
+    from clip_engine.error_policy import safe_processing_error
+    assert safe_processing_error(RenderTimeoutError("x")) == "Video render took too long"
 
 
 def test_saved_local_clips_complete_when_final_bookkeeping_fails(monkeypatch, tmp_path):
