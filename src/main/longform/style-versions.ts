@@ -170,22 +170,24 @@ const stamp = (): string => new Date().toISOString().replace(/[:.]/g, '-')
 /**
  * The list is damaged (a power cut) but the versions are there (BUG-215): the list is made again from them. What the
  * style's files are compared with is the last version, so a change made since is still seen as one. Versions that
- * can't rebuild a state are moved aside inside .versions, where nothing copies them into a video, and never deleted.
+ * can't rebuild a state are moved aside inside .versions, where nothing copies them into a video, and never deleted:
+ * `aside` is the folder they are in then.
  */
-async function rebuildIndex(folder: string): Promise<boolean> {
+async function rebuildIndex(folder: string): Promise<{ rebuilt: boolean; aside: string | null }> {
   const versions = versionsFolder(folder)
   const names = versionNames(folder)
   try {
     assertIntact(folder)
   } catch (error) {
     logger.warn('longform.style_versions.kept_aside', errorSummary(error))
-    const aside = join(versions, `damaged-${stamp()}`)
+    const name = `damaged-${stamp()}`
+    const aside = join(versions, name)
     await mkdir(aside, { recursive: true })
     // The list goes last: stopped halfway, the next try still finds it damaged and moves the rest.
-    for (const name of [...names, 'baseline', 'index.json']) {
-      if (lstatSync(join(versions, name), { throwIfNoEntry: false })) await rename(join(versions, name), join(aside, name))
+    for (const item of [...names, 'baseline', 'index.json']) {
+      if (lstatSync(join(versions, item), { throwIfNoEntry: false })) await rename(join(versions, item), join(aside, item))
     }
-    return false
+    return { rebuilt: false, aside: names.length ? name : null }
   }
   const kept = manifests(folder)
   const last = stateAt(folder, kept.length ? kept[kept.length - 1].n : 0)
@@ -202,19 +204,21 @@ async function rebuildIndex(folder: string): Promise<boolean> {
     tracked, next: Math.max(0, ...names.map(Number)) + 1, baselineAt: lstatSync(baselineFolder(folder)).mtime.toISOString()
   } satisfies Index)
   logger.warn('longform.style_versions.list_rebuilt', { versions: kept.length })
-  return true
+  return { rebuilt: true, aside: null }
 }
 
 /**
  * The starting copy, made the first time: every file of the style as it is now. Without an index,
  * older version folders can't be trusted (they would lay stale files over the new start), so they go.
+ * Returns the folder in .versions that damaged versions were just moved to, or null.
  */
-export async function ensureBaseline(folder: string): Promise<void> {
+export async function ensureBaseline(folder: string): Promise<string | null> {
   const index = indexFile(folder)
-  if (index.state === 'ok') return
+  if (index.state === 'ok') return null
   if (index.state === 'unreadable') throw new Error('The saved versions of this style can’t be read right now, so nothing was changed. Try again in a moment.')
   if (!landsInside(baselineFolder(folder), folder)) throw refusedLink('.versions/baseline')
-  if (index.state === 'damaged' && await rebuildIndex(folder)) return
+  const { rebuilt, aside } = index.state === 'damaged' ? await rebuildIndex(folder) : { rebuilt: false, aside: null }
+  if (rebuilt) return null
   const files = trackedFiles(folder)
   try {
     for (const name of readdirSync(versionsFolder(folder))) {
@@ -226,6 +230,18 @@ export async function ensureBaseline(folder: string): Promise<void> {
   for (const path of files.keys()) await copyInto(toDisk(folder, path), toDisk(baselineFolder(folder), path), folder)
   await mkdir(versionsFolder(folder), { recursive: true })
   writeJsonAtomic(indexPath(folder), { tracked: Object.fromEntries(files), next: 1, baselineAt: new Date().toISOString() } satisfies Index)
+  return aside
+}
+
+/** The newest folder of versions that were moved aside because they were damaged, for the page to name (BUG-215). */
+function versionsAside(folder: string): string | null {
+  try {
+    const versions = versionsFolder(folder)
+    const names = readdirSync(versions).filter((name) => name.startsWith('damaged-') && readdirSync(join(versions, name)).some((item) => /^\d{1,7}$/.test(item)))
+    return names.sort().at(-1) ?? null
+  } catch {
+    return null
+  }
 }
 
 /**
@@ -409,7 +425,8 @@ async function sameContent(a: string, b: string): Promise<boolean> {
  */
 export async function restoreVersion(folder: string, n: number): Promise<number | null> {
   // A damaged list is made again first, and one that can't be read now stops here.
-  if (indexFile(folder).state !== 'missing') await ensureBaseline(folder)
+  const aside = indexFile(folder).state !== 'missing' ? await ensureBaseline(folder) : null
+  if (aside) throw new Error(`The saved versions of this style are damaged, so it can’t go back. They are kept in the style’s folder, in .versions/${aside}, and new versions are counted from the style as it is now.`)
   if (readIndex(folder)) {
     assertIntact(folder)
     const preKept = manifests(folder)
@@ -528,8 +545,11 @@ async function putBack(folder: string, state: Map<string, string | null>, paths:
 export function styleVersions(folder: string): StyleVersionsView {
   const index = readIndex(folder)
   const kept = manifests(folder)
+  const aside = versionsAside(folder)
+  // While the list is damaged, the starting copy itself says when it was made.
+  const started = index?.baselineAt ?? (lstatSync(baselineFolder(folder), { throwIfNoEntry: false })?.mtime ?? new Date(0)).toISOString()
   const versions: StyleVersion[] = [
-    { n: 0, at: index?.baselineAt ?? new Date(0).toISOString(), message: 'Starting point', files: [], bytes: 0 },
+    { n: 0, at: started, message: aside ? `Starting point. The versions before it were damaged and are kept in .versions/${aside}.` : 'Starting point', files: [], bytes: 0 },
     ...kept.map(({ n, at, message, files, bytes }) => ({ n, at, message, files: files.map((file) => `${file.change === 'delete' ? '− ' : ''}${file.path}`).slice(0, 200), bytes }))
   ]
   return { versions, current: kept.length ? kept[kept.length - 1].n : 0 }

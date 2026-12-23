@@ -321,6 +321,7 @@ test('a damaged list of versions is made again from the versions, and a locked o
       assert.deepEqual(fs.readFileSync(index), before)
 
       fs.writeFileSync(index, damaged)
+      assert.notEqual(app.versions.styleVersions(folder).versions[0].at.slice(0, 4), '1970', 'the start keeps its date')
       await app.versions.ensureBaseline(folder)
       assert.deepEqual(versions(), [0, 1, 2, 3], what)
       assert.equal(await app.versions.recordVersion(folder, 'nothing changed'), null, 'the files are still known')
@@ -336,9 +337,10 @@ test('a damaged list of versions is made again from the versions, and a locked o
       // Versions that can't rebuild a state are kept aside, inside .versions, and the history starts again.
       fs.rmSync(path.join(folder, '.versions', '2', 'files'), { recursive: true })
       fs.writeFileSync(index, damaged)
-      await app.versions.ensureBaseline(folder)
+      await assert.rejects(app.versions.restoreVersion(folder, 1), /versions of this style are damaged.*\.versions\/damaged-/, 'going back says why it can’t')
       assert.deepEqual(versions(), [0])
       const [aside] = fs.readdirSync(path.join(folder, '.versions')).filter((name) => name.startsWith('damaged-'))
+      assert.ok(app.versions.styleVersions(folder).versions[0].message.includes(aside), 'and the page says where they are')
       assert.equal(fs.readFileSync(path.join(folder, '.versions', aside, '1', 'files', 'frame.md'), 'utf8'), 'one')
       assert.equal(fs.readFileSync(frame, 'utf8'), 'changed meanwhile', 'the style itself is untouched')
       assert.deepEqual(fs.readdirSync(folder).filter((name) => name.startsWith('damaged')), [])
