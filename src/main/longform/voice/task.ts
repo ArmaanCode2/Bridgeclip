@@ -15,7 +15,7 @@ import { getEnginePath, resolvePythonPath, runtimeEnvironment } from '../../pipe
 import { loadSettings } from '../../settings-store'
 import { decode, joinSamples, level, measureFile, runFfmpeg, trimSpeech, writeWav } from './audio'
 import { chapterCuts, checkWords, tailSilenceFor, type ParagraphRange, type WordTime } from './chapters'
-import { readManifest, writeManifest, type TakeRecord, type VoiceManifest } from './manifest'
+import { FIRST_SEED, nextSeed, readManifest, retryFailed, triesUsed, writeManifest, type TakeRecord, type VoiceManifest } from './manifest'
 import { savedClipAdvice } from './clip-health'
 import { lastError, lastLines, readCheckAnswer, readExtents, runPython } from './python'
 import { parseScript, spokenWords, type VoiceParagraph, type VoiceScript } from './script-text'
@@ -28,8 +28,6 @@ import type { PhaseProgress } from '../../../shared/longform-videos'
  * and frame-exact chapter cuts. No Claude, no agy, no network.
  */
 
-const FIRST_SEED = 7
-const MAX_TAKES = 3
 const MATCH_PASS = 0.92
 const MAX_PAUSE = 0.8
 const PACE_LOW = 0.85
@@ -388,13 +386,17 @@ export async function runVoiceTask(context: TaskContext, onProgress: (progress: 
       }
     }
     for (const id of Object.keys(manifest.entries)) if (!script.paragraphs.some((paragraph) => paragraph.id === id)) delete manifest.entries[id]
+    if (context.startedOver) {
+      const again = retryFailed(manifest)
+      if (again.length) report.notes.push(`Spoken again because Voice was started again: ${again.join(', ')}. The best of all takes is kept.`)
+    }
     writeManifest(folder, manifest)
 
     const total = script.paragraphs.length
     const settled = (): number => script.paragraphs.filter((paragraph) => manifest.entries[paragraph.id].status !== 'todo').length
     const needsTake = (paragraph: VoiceParagraph): boolean => {
       const entry = manifest.entries[paragraph.id]
-      return entry.status === 'todo' && entry.takes.length < MAX_TAKES
+      return entry.status === 'todo' && !triesUsed(entry)
     }
     const takeCount = (): number => Object.values(manifest.entries).reduce((sum, entry) => sum + entry.takes.length, 0)
     /** Generation time over audio length across every take; null before any. */
@@ -478,9 +480,9 @@ export async function runVoiceTask(context: TaskContext, onProgress: (progress: 
       if (!best.problems.length) {
         entry.status = best.notes.length ? 'noted' : 'passed'
         entry.note = [...best.notes, keptNote].filter(Boolean).join('; ') || null
-      } else if (entry.takes.length >= MAX_TAKES) {
+      } else if (triesUsed(entry)) {
         entry.status = 'failed'
-        entry.note = `still ${best.problems.join(', ')} after ${MAX_TAKES - 1} retries; kept seed ${best.seed}`
+        entry.note = `still ${best.problems.join(', ')} after ${entry.takes.length - 1} retries; kept seed ${best.seed}`
       } else {
         entry.status = 'todo'
         entry.note = `retry ${entry.takes.length} next: ${problems.join(', ')}`
@@ -579,7 +581,7 @@ export async function runVoiceTask(context: TaskContext, onProgress: (progress: 
     for (const paragraph of script.paragraphs) {
       const entry = manifest.entries[paragraph.id]
       const spoken = entry.spoken
-      if (!spoken || entry.status !== 'todo' || spoken.seed !== FIRST_SEED + entry.takes.length) continue
+      if (!spoken || entry.status !== 'todo' || spoken.seed !== nextSeed(entry)) continue
       const pieces = paragraph.pieces.length === 1
         ? [join(takesFolder, `${paragraph.id}-s${spoken.seed}.wav`)]
         : paragraph.pieces.map((_, index) => join(takesFolder, `${paragraph.id}-s${spoken.seed}-${index + 1}.wav`))
@@ -588,8 +590,8 @@ export async function runVoiceTask(context: TaskContext, onProgress: (progress: 
     }
     while (script.paragraphs.some(needsTake)) {
       const pending = script.paragraphs.filter(needsTake)
-      const seed = Math.min(...pending.map((paragraph) => FIRST_SEED + manifest.entries[paragraph.id].takes.length))
-      const group = pending.filter((paragraph) => FIRST_SEED + manifest.entries[paragraph.id].takes.length === seed)
+      const seed = Math.min(...pending.map((paragraph) => nextSeed(manifest.entries[paragraph.id])))
+      const group = pending.filter((paragraph) => nextSeed(manifest.entries[paragraph.id]) === seed)
       const before = takeCount()
       const spoke = await speakRound(seed, group)
       // A round that adds no take (a path speak.py did not report, a paragraph that crashed) would repeat for ever.

@@ -43,6 +43,8 @@ export interface ManifestEntry {
   match: number | null
   note: string | null
   takes: TakeRecord[]
+  /** Takes there were when a new run was started over: that run may make MAX_TAKES more (BUG-211). */
+  redoFrom?: number
   /** A take speak.py finished whose checks hadn't run when the task stopped; checked on the next run. */
   spoken: { seed: number; tookSeconds: number; audioSeconds: number } | null
 }
@@ -72,6 +74,33 @@ function spokenTake(raw: unknown): ManifestEntry['spoken'] {
   return seed === null ? null : { seed, tookSeconds: num(value.tookSeconds) ?? 0, audioSeconds: num(value.audioSeconds) ?? 0 }
 }
 
+/** Never more than the takes that exist, so a damaged number can't hand out endless tries. */
+function redoFrom(item: Record<string, unknown>): number {
+  const from = num(item.redoFrom)
+  return from !== null && Number.isInteger(from) && from > 0 && Array.isArray(item.takes) ? Math.min(from, item.takes.length) : 0
+}
+
+export const FIRST_SEED = 7
+/** Tries a paragraph gets in one run: the first take and two retries. */
+export const MAX_TAKES = 3
+
+/** The seed of a paragraph's next take. Every take has its own, so a new try never repeats an old one. */
+export const nextSeed = (entry: ManifestEntry): number => FIRST_SEED + entry.takes.length
+
+/** Whether the paragraph's tries for this run are used up. */
+export const triesUsed = (entry: ManifestEntry): boolean => entry.takes.length >= (entry.redoFrom ?? 0) + MAX_TAKES
+
+/**
+ * The person started Voice again: every paragraph that failed its checks gets new tries (BUG-211).
+ * Its earlier takes stay, and the best of all of them is kept. Where the new tries begin is saved
+ * with it, so Stop and Continue don't hand out more. Returns the ids.
+ */
+export function retryFailed(manifest: VoiceManifest): string[] {
+  const again = Object.entries(manifest.entries).filter(([, entry]) => entry.status === 'failed')
+  for (const [, entry] of again) Object.assign(entry, { status: 'todo', redoFrom: entry.takes.length, spoken: null, note: 'spoken again: Voice was started again' })
+  return again.map(([id]) => id)
+}
+
 export function readManifest(videoFolder: string): VoiceManifest {
   const raw = readJson(manifestPath(videoFolder), undefined, videoFolder)
   const manifest: VoiceManifest = { version: 1, model: null, settings: null, entries: {} }
@@ -94,6 +123,7 @@ export function readManifest(videoFolder: string): VoiceManifest {
       match: num(item.match),
       note: typeof item.note === 'string' ? item.note : null,
       takes: Array.isArray(item.takes) ? item.takes.filter((take): take is TakeRecord => !!take && typeof take === 'object' && typeof (take as TakeRecord).seed === 'number') : [],
+      ...(redoFrom(item) ? { redoFrom: redoFrom(item) } : {}),
       spoken: spokenTake(item.spoken)
     }
   }

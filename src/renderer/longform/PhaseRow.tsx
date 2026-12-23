@@ -57,7 +57,7 @@ const LIVE: readonly PhaseStatus[] = ['running', 'queued', 'stopping']
 /** What a redo of a step costs, said where another step asks for it. */
 export function redoHint(step: Pick<PhaseView, 'kind'>): string {
   const after = 'Steps made from it become out of date'
-  if (step.kind === 'voice') return `Voice keeps every paragraph that passed, joins them and times the words again. ${after}.`
+  if (step.kind === 'voice') return `Voice keeps every paragraph that passed and speaks those that failed their checks again, then joins them and times the words. ${after}.`
   return `It runs again with your settings. ${after}.`
 }
 
@@ -396,6 +396,7 @@ export function PhaseRow({ video, phase, primary, waits = null, planHeld = false
                 {confirm === 'restart'
                   ? `Starting over runs ${phase.label.toLowerCase()} again as a new run, from its first step, instead of continuing the stopped one. Phases that used its output become out of date.`
                   : `Redoing ${phase.label.toLowerCase()} runs it again. Phases that used its output become out of date.`}
+                {phase.kind === 'voice' && ' Paragraphs that passed are kept; those that failed their checks are spoken again.'}
               </p>
               {isChapter && (
                 <Field className="mt-2" label="What should change?" htmlFor={noteId} hint="Saved as this chapter’s note, then the chapter runs again. Leave it empty for no note.">

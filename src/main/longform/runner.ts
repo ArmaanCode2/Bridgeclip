@@ -906,6 +906,7 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
     const state = phaseState(project, def.id)
     context.inputsChanged = state.inputsChanged === true && !fixing && current === def.tasks[0]
     context.remakeSince = context.inputsChanged && !fresh ? state.startedAt ?? null : null
+    context.startedOver = fresh && !fixing && firstTask && (entry.mode === 'start' || redoPending)
     // Not for a later round or a fix run: the log of the round before says done as well.
     context.attemptSince = !fresh && !fixing && rounds === 0 && firstTask ? state.startedAt ?? null : null
     const noImages = current === 'images' && nothingToMake(video.folder)

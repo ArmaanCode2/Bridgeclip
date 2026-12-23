@@ -42,6 +42,8 @@ export interface TaskContext {
   inputsChanged?: boolean
   /** With inputsChanged, when making the work again began: files older than this are old, newer ones are kept (BUG-050). Null in the run that begins it. */
   remakeSince?: string | null
+  /** The person started this phase again (Redo, Start over), so work that failed its checks is tried again (BUG-211). */
+  startedOver?: boolean
   /** Continue: when this attempt at the phase began. A log it wrote as done before it was cut short still counts, if this run finds nothing left to do. */
   attemptSince?: string | null
   /** Stop. A Claude task ends at once; an agy run finishes first (only its time limit or the quit dialog ends it), the waits around it end. */
