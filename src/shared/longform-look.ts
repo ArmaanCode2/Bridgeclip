@@ -43,8 +43,9 @@ export interface StyleSummary {
   /**
    * `preset`: the saved voice it was given on the style page (style.json `voice.preset`), if any.
    * `version`: the clip's modified time, so a player reloads a clip replaced at the same path.
+   * `advice`: why the clip may not copy well, or null.
    */
-  voice: { file: string | null; text: string | null; description: string | null; preset: VoiceUse | null; version: number | null }
+  voice: { file: string | null; text: string | null; description: string | null; preset: VoiceUse | null; version: number | null; advice: string | null }
   /** How many videos were made with this style (their own copies stay when it changes). */
   usedBy: number
   /** Has everything contract § 6 lists (style.json, frame.md, the sample, a voice). */

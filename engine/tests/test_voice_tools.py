@@ -211,3 +211,94 @@ def test_voice_checks_load_the_same_installed_copy_as_clip_jobs(tmp_path, monkey
         voice_tools.load_model("tiny")
     assert "Whisper tiny is not in the local model cache" in capsys.readouterr().out
     assert len(loaded) == 1
+
+
+# ---- Word times from the sound --------------------------------------------------------------------------
+
+RATE = 16000
+
+
+def sound(*parts):
+    """Parts of (seconds, dB) as one steady tone each."""
+    import numpy as np
+
+    out = []
+    for seconds, level in parts:
+        t = np.arange(int(seconds * RATE)) / RATE
+        out.append(np.sqrt(2) * 10 ** (level / 20) * np.sin(2 * np.pi * 220 * t))
+    return np.concatenate(out).astype("float32")
+
+
+class FakeAligner(voice_tools.Aligner):
+    """Answers with the given spans, moved by where the piece of sound starts; keeps what was asked."""
+
+    def __init__(self, spans):
+        super().__init__(None, "en")
+        self.answer = spans
+        self.asked = []
+
+    def spans(self, samples, words):
+        self.asked.append((round(len(samples) / RATE, 2), list(words)))
+        return self.answer(samples, words) if callable(self.answer) else self.answer
+
+
+def test_a_number_whisper_writes_as_one_word_gives_every_script_word_its_own_time():
+    words = ["about", "seven", "hundred", "and", "fifty", "billion", "dollars"]
+    heard = [{"w": "about", "start": 0.1, "end": 0.5}, {"w": "$750", "start": 0.5, "end": 1.4}, {"w": "billion", "start": 1.4, "end": 2.0}]
+    spans = [[0.1, 0.5], [0.5, 0.8], [0.8, 1.05], [1.05, 1.15], [1.15, 1.4], [1.4, 2.0], [2.0, 2.6]]
+    times = voice_tools.paragraph_times(FakeAligner(spans), sound((2.8, -14)), words, 0.0, 2.8, heard)
+    assert all(end - start >= 0.09 for start, end in times), times
+    assert [round(start, 2) for start, _ in times] == [0.1, 0.5, 0.8, 1.05, 1.15, 1.4, 2.0]
+
+
+def test_a_stray_sound_and_a_hiss_before_the_first_word_are_not_its_start():
+    # 0.2 s of stray sound, 0.5 s of hiss louder than a clean room, then the word and the rest.
+    samples = sound((0.2, -19), (0.5, -36), (0.3, -12), (0.4, -13), (0.3, -40))
+    times = FakeAligner([[0.0, 1.0], [1.0, 1.4]]).words(samples, ["What", "if"])
+    assert abs(times[0][0] - 0.7) <= 0.03
+    # The last word ends with its sound, not with the file.
+    assert abs(times[1][1] - 1.4) <= 0.05
+
+
+def test_a_pause_belongs_to_no_word_and_a_word_without_one_keeps_its_start():
+    samples = sound((0.5, -12), (0.4, -60), (0.5, -12), (0.5, -13))
+    times = FakeAligner([[0.0, 0.5], [0.5, 1.4], [1.4, 1.9]]).words(samples, ["wait", "there", "now"])
+    assert times[0][0] == 0.0
+    assert abs(times[1][0] - 0.9) <= 0.03
+    assert abs(times[2][0] - 1.4) <= 0.01
+
+
+def test_times_far_from_the_transcript_are_not_trusted():
+    heard = [{"w": "one", "start": 0.0, "end": 0.4}, {"w": "more", "start": 0.4, "end": 0.9}]
+    aligner = FakeAligner([[1.0, 1.5], [1.5, 2.0]])
+    assert aligner.words(sound((2.2, -12)), ["one", "more"], heard) is None
+    assert voice_tools.paragraph_times(aligner, sound((2.2, -12)), ["one", "more"], 0.0, 2.2, heard) is None
+
+
+def test_a_long_paragraph_is_lined_up_in_parts_cut_at_a_sentence():
+    words = [f"word{i}" + ("." if i in (9, 19) else "") for i in range(40)]
+    heard = [{"w": word, "start": float(i), "end": i + 0.9} for i, word in enumerate(words)]
+
+    def answer(samples, part):
+        return [[float(i), i + 0.9] for i in range(len(part))]
+
+    aligner = FakeAligner(answer)
+    times = aligner.words(sound((40.5, -12)), words, heard)
+    assert all(seconds <= 28.2 for seconds, _ in aligner.asked)
+    assert aligner.asked[0][1][-1] == "word19."
+    assert [len(part) for _, part in aligner.asked] == [20, 20]
+    assert len(times) == 40 and all(b[0] >= a[0] for a, b in zip(times, times[1:]))
+    # Without a transcript there is no safe place to cut.
+    assert FakeAligner(answer).words(sound((40.5, -12)), words) is None
+
+
+def test_symbols_between_words_and_a_failed_lookup():
+    aligner = FakeAligner([[0.0, 0.5], [0.5, 1.0]])
+    times = voice_tools.paragraph_times(aligner, sound((1.1, -12)), ["cats", "—", "dogs"], 0.0, 1.1, [])
+    assert aligner.asked[0][1] == ["cats", "dogs"]
+    assert times[0][1] <= times[1][0] <= times[1][1] <= times[2][0] + 1e-9
+
+    def broken(samples, words):
+        raise RuntimeError("no memory")
+
+    assert voice_tools.paragraph_times(FakeAligner(broken), sound((1.1, -12)), ["cats"], 0.0, 1.1, []) is None

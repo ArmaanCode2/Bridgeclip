@@ -63,7 +63,7 @@ export function runPython(options: {
 
 /** What `voice_tools.py check` answered for one file. */
 export type CheckAnswer =
-  | { kind: 'match'; match: number; heard: string | null }
+  | { kind: 'match'; match: number; heard: string | null; speech: { start: number; end: number } | null }
   | { kind: 'not-comparable' }
   | { kind: 'failed' }
 
@@ -74,8 +74,27 @@ export type CheckAnswer =
  */
 export function readCheckAnswer(code: number | null, line: Record<string, unknown> | undefined): CheckAnswer {
   if (code !== 0 || !line) return { kind: 'failed' }
-  if (typeof line.match === 'number') return { kind: 'match', match: line.match, heard: typeof line.heard === 'string' ? line.heard : null }
+  if (typeof line.match === 'number') return { kind: 'match', match: line.match, heard: typeof line.heard === 'string' ? line.heard : null, speech: readSpan(line.speech) }
   return line.match === null ? { kind: 'not-comparable' } : { kind: 'failed' }
+}
+
+/** Where the words start and end in a file, in seconds, as the voice tools found them. */
+export function readSpan(value: unknown): { start: number; end: number } | null {
+  if (!Array.isArray(value) || value.length !== 2) return null
+  const [start, end] = value as unknown[]
+  return typeof start === 'number' && typeof end === 'number' && Number.isFinite(start) && Number.isFinite(end) && start >= 0 && end > start ? { start, end } : null
+}
+
+/** What `voice_tools.py extent` answered: the spoken part of each take it could find, by paragraph id. */
+export function readExtents(line: Record<string, unknown> | undefined): Map<string, { start: number; end: number }> {
+  const found = new Map<string, { start: number; end: number }>()
+  for (const take of Array.isArray(line?.takes) ? line.takes as unknown[] : []) {
+    if (!take || typeof take !== 'object') continue
+    const { id, start, end } = take as Record<string, unknown>
+    const span = readSpan([start, end])
+    if (typeof id === 'string' && span) found.set(id, span)
+  }
+  return found
 }
 
 /** The last useful stderr line, for a blocked reason. */

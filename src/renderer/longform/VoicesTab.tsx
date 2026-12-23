@@ -155,6 +155,8 @@ function VoiceRow({ voice, onDelete, onError }: { voice: SavedVoice; onDelete: (
         )}
       </div>
 
+      {voice.advice && <Callout tone="warning">{voice.advice}</Callout>}
+
       <div className="space-y-1 text-xs">
         {voice.text ? <p className="leading-relaxed text-ink-muted" data-selectable>&ldquo;{voice.text}&rdquo;</p> : <p className="text-warning">The words (ref.txt) are missing, so this voice can’t be used.</p>}
         {voice.description && <p className="leading-relaxed text-ink-subtle" data-selectable>{voice.description}</p>}

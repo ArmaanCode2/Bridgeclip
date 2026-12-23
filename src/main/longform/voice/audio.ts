@@ -151,11 +151,17 @@ export function writeWav(file: string, samples: Float32Array, rate: number): voi
   }
 }
 
-/** Speech only, with `lead` seconds kept before and `tail` after, and short fades at both ends. */
-export function trimSpeech(samples: Float32Array, rate: number, lead: number, tail: number, fade: number): Float32Array {
+/**
+ * Speech only, with `lead` seconds kept before and `tail` after, and short fades at both ends. Loudness
+ * alone takes a stray sound or a hiss for speech, so `words` (where the words were found in the sound)
+ * narrows it when it is known.
+ */
+export function trimSpeech(samples: Float32Array, rate: number, lead: number, tail: number, fade: number, words: { start: number; end: number } | null = null): Float32Array {
   const measure = measureSamples(samples, rate)
-  const from = Math.max(0, Math.floor((measure.speechStart - lead) * rate))
-  const to = Math.min(samples.length, Math.ceil((measure.speechEnd + tail) * rate))
+  const start = words ? Math.max(measure.speechStart, words.start) : measure.speechStart
+  const end = words && words.end > start ? Math.min(measure.speechEnd, words.end) : measure.speechEnd
+  const from = Math.max(0, Math.floor((start - lead) * rate))
+  const to = Math.min(samples.length, Math.ceil((end + tail) * rate))
   const out = samples.slice(from, Math.max(from, to))
   const fadeSamples = Math.min(Math.floor(fade * rate), Math.floor(out.length / 2))
   for (let i = 0; i < fadeSamples; i++) {

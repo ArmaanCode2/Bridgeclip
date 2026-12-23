@@ -20,6 +20,7 @@ import { TaskChoiceEditor } from './TaskChoiceEditor'
 import { useLongformStore } from './use-longform-store'
 import { useVideosStore } from './use-videos-store'
 import { useVoicesStore } from './use-voices-store'
+import { useStylesStore } from './use-styles-store'
 
 const NEW_STYLE = '__new__'
 /** The style's own voice; saved voice names can't hold underscores. */
@@ -83,6 +84,7 @@ export function NewVideoPage({ onOpenVideo, onOpenSettings }: { onOpenVideo: (vi
   const [newStyleName, setNewStyleName] = useState('')
   const [voiceChoice, setVoiceChoice] = useState(STYLE_VOICE)
   const voices = useVoicesStore((s) => s.voices)
+  const styleSummaries = useStylesStore((s) => s.styles)
   const [research, setResearch] = useState<NewVideoRequest['researchMode']>('auto')
   const [youtube, setYoutube] = useState(false)
   const [runMode, setRunMode] = useState<RunMode>('phases')
@@ -98,6 +100,7 @@ export function NewVideoPage({ onOpenVideo, onOpenSettings }: { onOpenVideo: (vi
     useVideosStore.getState().setNewVideoStyle(null)
     void useLongformStore.getState().load()
     void useVoicesStore.getState().load()
+    void useStylesStore.getState().load()
     let live = true
     getApi().longform.styles()
       .then((list) => { if (live) setStyles(list) })
@@ -127,6 +130,9 @@ export function NewVideoPage({ onOpenVideo, onOpenSettings }: { onOpenVideo: (vi
     ...usableVoices.map((voice) => ({ value: voice.name, label: voice.title, detail: voice.kind === 'designed' ? 'Designed' : 'Copied from a file' }))
   ]
   const chosenVoice = usableVoices.some((voice) => voice.name === voiceChoice) ? voiceChoice : STYLE_VOICE
+  const voiceAdvice = chosenVoice === STYLE_VOICE
+    ? styleSummaries?.find((style) => style.name === effectiveStyle)?.voice.advice ?? null
+    : usableVoices.find((voice) => voice.name === chosenVoice)?.advice ?? null
 
   const topicTrimmed = topic.trim()
   const topicError = touched && (topicTrimmed.length < TOPIC_MIN ? `Enter a topic of at least ${TOPIC_MIN} characters.` : topicTrimmed.length > TOPIC_MAX ? `Keep the topic to ${TOPIC_MAX} characters or fewer.` : null)
@@ -271,6 +277,7 @@ export function NewVideoPage({ onOpenVideo, onOpenSettings }: { onOpenVideo: (vi
             disabled={creating}
             onChange={setVoiceChoice}
           />
+          {voiceAdvice && <Callout tone="warning" className="mt-2">{voiceAdvice}</Callout>}
         </Field>
 
         <div className="grid gap-4 sm:grid-cols-2">

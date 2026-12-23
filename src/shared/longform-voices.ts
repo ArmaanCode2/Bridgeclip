@@ -25,6 +25,8 @@ export interface SavedVoice {
   preview: string | null
   previewText: string | null
   createdAt: string | null
+  /** Why the clip may not copy well (it stops mid-word, or has noise behind it), or null. */
+  advice: string | null
 }
 
 export type VoiceLabStep = 'design' | 'open' | 'cut' | 'test'

@@ -11,7 +11,8 @@ import { checkQwen } from './qwen'
 import { setVoiceLabBusy, voiceLabBusy } from './qwen-turn'
 import { runnerSnapshot } from './runner'
 import { loadLongformSettings } from './settings'
-import { runFfmpeg, wavSeconds } from './voice/audio'
+import { decode, runFfmpeg, wavSeconds } from './voice/audio'
+import { clipAdvice, clipLevels, clipProblems, pauseNear } from './voice/clip-health'
 import { lastError, readCheckAnswer, runPython, type PythonResult } from './voice/python'
 import { modelFolder } from './voice/task'
 import { checkedTitle, clearVoiceScratch, createVoice, voicesRoot } from './voices'
@@ -32,6 +33,10 @@ const MAX_SEED = 2 ** 31 - 1
 const MAX_SOURCE_SECONDS = 20 * 60
 const MAX_SOURCE_BYTES = 4 * 1024 * 1024 * 1024
 const CUT_LUFS = -20
+/** A cut moves this far at most to end, or start, in a pause of the voice. */
+const PAUSE_REACH = 1.2
+/** Silence after a copied clip: the clean designed clips end in it, and the narrator copies the end. */
+const CLIP_TAIL = 0.25
 const MATCH_PASS = 0.92
 const FILE_EXTENSIONS = ['wav', 'mp3', 'm4a', 'aac', 'flac', 'ogg', 'opus', 'webm', 'wma', 'mp4', 'mov', 'mkv']
 const LOW_MEMORY = /not enough memory|DefaultCPUAllocator|MemoryError|out of memory/i
@@ -345,6 +350,26 @@ export async function openVoiceFile(): Promise<VoiceLabState> {
   })
 }
 
+/**
+ * The chosen part with both ends in a pause of the voice, when one is near. A clip that stops in the
+ * middle of a word came back as a stray sound at the start of every paragraph.
+ */
+async function endsInPauses(source: string, start: number, end: number, signal: AbortSignal): Promise<{ start: number; end: number }> {
+  const from = Math.max(0, start - PAUSE_REACH - 0.5)
+  const until = end + PAUSE_REACH + 0.5
+  const { stdout } = await runFfmpeg(['-v', 'error', '-nostdin', '-ss', from.toFixed(3), '-t', (until - from).toFixed(3), '-i', source, '-f', 'f32le', '-ac', '1', '-ar', '24000', '-'], signal)
+  const samples = new Float32Array(Math.floor(stdout.length / 4))
+  for (let i = 0; i < samples.length; i++) samples[i] = stdout.readFloatLE(i * 4)
+  const levels = clipLevels(samples, 24000)
+  const before = pauseNear(levels, start - from, PAUSE_REACH)
+  const after = pauseNear(levels, end - from, PAUSE_REACH)
+  // Just inside the pause: a little quiet before the first word, and room for the last one to ring out.
+  const first = before ? from + Math.max(before.start, before.end - 0.1) : start
+  const last = after ? from + Math.min(after.end, after.start + 0.2) : end
+  const length = last - first
+  return length >= VOICE_LIMITS.minCut && length <= VOICE_LIMITS.maxCut ? { start: first, end: last } : { start, end }
+}
+
 /** Cuts the chosen part, levels it, and has Whisper write down its words. */
 export function cutVoiceClip(raw: unknown): VoiceLabState {
   const value = record(raw)
@@ -361,14 +386,25 @@ export function cutVoiceClip(raw: unknown): VoiceLabState {
   const folder = current.folder
   return startJob('cut', 'Cutting the part', true, async (signal) => {
     const out = nextFile(folder, 'clip')
-    await runFfmpeg(['-v', 'error', '-nostdin', '-ss', start.toFixed(3), '-t', length.toFixed(3), '-i', source,
-      '-af', `loudnorm=I=${CUT_LUFS}:TP=-2:LRA=11`, '-ac', '1', '-ar', '24000', '-c:a', 'pcm_s16le', '-y', out], signal)
-    const seconds = wavSeconds(out) ?? length
+    const cut = await endsInPauses(source, start, end, signal)
+    const part = cut.end - cut.start
+    await runFfmpeg(['-v', 'error', '-nostdin', '-ss', cut.start.toFixed(3), '-t', part.toFixed(3), '-i', source,
+      '-af', `loudnorm=I=${CUT_LUFS}:TP=-2:LRA=11,afade=t=out:st=${Math.max(0, part - 0.03).toFixed(3)}:d=0.03,apad=pad_dur=${CLIP_TAIL}`, '-ac', '1', '-ar', '24000', '-c:a', 'pcm_s16le', '-y', out], signal)
+    const seconds = wavSeconds(out) ?? part
+    const samples = await decode(out, 24000, signal)
+    // The silence added after the clip would hide a clip that stops mid-word.
+    const advice = clipAdvice(clipProblems(samples.subarray(0, Math.max(0, samples.length - Math.round((CLIP_TAIL + 0.04) * 24000))), 24000))
+    const moved = Math.abs(cut.start - start) > 0.05 || Math.abs(cut.end - end) > 0.05
     removeQuietly(current.clipWav)
     removeQuietly(current.testWav)
     Object.assign(current, {
-      clipWav: out, clip: { file: playable(out, folder), seconds }, cut: { start, end },
-      text: '', match: null, heard: null, test: null, testWav: null, notes: [lengthNote(seconds)].filter((note): note is string => !!note)
+      clipWav: out, clip: { file: playable(out, folder), seconds }, cut: { start: Math.round(cut.start * 100) / 100, end: Math.round(cut.end * 100) / 100 },
+      text: '', match: null, heard: null, test: null, testWav: null,
+      notes: [
+        moved ? `Moved the cut to ${cut.start.toFixed(1)}–${cut.end.toFixed(1)} s, where the voice pauses.` : null,
+        lengthNote(seconds),
+        advice
+      ].filter((note): note is string => !!note)
     })
     changed()
     setLabel('Writing down the words with Whisper')

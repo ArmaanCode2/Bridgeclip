@@ -31,6 +31,8 @@ export interface VoiceRunReport {
   designed: { seconds: number; seed: number; match: number | null; copiedTo: string | null; description: string } | null
   notes: string[]
   paragraphs: { paragraph: VoiceParagraph; entry: ManifestEntry }[]
+  /** Stray sound or hiss cut from around a paragraph's words. */
+  strays: { id: string; seconds: number }[]
   join: { seconds: number; lufs: number; truePeak: number; gapInChapter: number; gapBetweenChapters: number; lead: number; tail: number } | null
   words: {
     total: number
@@ -41,6 +43,10 @@ export interface VoiceRunReport {
     fuzzyWords: string[][]
     missed: string[][]
     lastWordEnd: number | null
+    /** Words Whisper wrote another way ("$750 billion"); the sound gave their times. */
+    placed: number
+    /** Paragraphs whose times come from the transcript, because the words could not be lined up with the sound. */
+    byTranscript: string[]
   } | null
   chapters: ChaptersFile | null
   targetSeconds: number | null
@@ -79,7 +85,8 @@ export function writeVoiceLogs(folder: string, report: VoiceRunReport): void {
   const notVerified = [
     NOT_LISTENED,
     'Names and unusual words were judged only by how the transcript spelled them.',
-    'Word times come from Whisper word timestamps snapped to the sound at 10 ms steps: good to about 0.1 s; the first word after a pause can be up to 0.3 s late.',
+    'Word times come from lining the script’s own words up with the sound: usually within 0.05 s, and up to about 0.2 s off after a pause.',
+    ...(report.words?.byTranscript.length ? [`The word times of ${report.words.byTranscript.join(', ')} come from Whisper’s transcript instead: good to about 0.1 s, and a number’s words can sit too close together.`] : []),
     ...failed.map(({ paragraph, entry }) => `${paragraph.id} still fails a check after two retries (${entry.note ?? ''}). Listen to it.`)
   ]
 
@@ -121,7 +128,7 @@ export function writeVoiceLogs(folder: string, report: VoiceRunReport): void {
       },
       gaps: { betweenParagraphsInChapterSeconds: report.join.gapInChapter, betweenChaptersSeconds: report.join.gapBetweenChapters, leadPadSeconds: report.join.lead, tailPadSeconds: report.join.tail }
     } : {}),
-    ...(report.words ? { wordMatch: { scriptWords: report.words.total, exact: report.words.exact, fuzzy: report.words.fuzzy, unmatched: report.words.unmatched, unmatchedShare: report.words.unmatchedShare, fuzzyWords: report.words.fuzzyWords, missed: report.words.missed } } : {}),
+    ...(report.words ? { wordMatch: { scriptWords: report.words.total, exact: report.words.exact, fuzzy: report.words.fuzzy, unmatched: report.words.unmatched, unmatchedShare: report.words.unmatchedShare, placed: report.words.placed, byTranscript: report.words.byTranscript, fuzzyWords: report.words.fuzzyWords, missed: report.words.missed } } : {}),
     ...(report.refNote ? { reference: { file: setup?.reference ?? 'style/voice/ref.wav', seconds: report.refNote.seconds, wordsPerSecond: report.refNote.wps, paceBand: report.refNote.band } } : {}),
     ...(report.designed ? { designedReference: report.designed } : {}),
     paragraphs: report.paragraphs.map(({ paragraph, entry }) => ({
@@ -137,6 +144,7 @@ export function writeVoiceLogs(folder: string, report: VoiceRunReport): void {
       note: entry.note,
       takes: entry.takes.map((take) => ({ seed: take.seed, wps: take.wps, match: take.match, matchModel: take.matchModel, longestPause: take.longestPause, peakDbfs: take.peakDbfs, clipped: take.clipped, tookSeconds: take.tookSeconds, audioSeconds: take.audioSeconds, problems: take.problems, notes: take.notes }))
     })),
+    strays: report.strays,
     retries: { total: retries },
     generation: { realtimeFactor: report.rtf, note: 'Seed 7 for every first take; retry n uses seed 7 + n, because speak.py resets the seed before every item.' },
     ...(report.chapters ? { chapters: report.chapters.chapters.map((chapter) => ({ id: chapter.id, start: chapter.start, end: chapter.end, frames: chapter.frames })) } : {}),
@@ -184,14 +192,16 @@ export function writeVoiceLogs(folder: string, report: VoiceRunReport): void {
   if (report.join) {
     lines.push('## Join and level', '')
     lines.push(`- Each paragraph trimmed to its speech with ${report.join.lead} s kept before and ${report.join.tail} s after, 12 ms fades.`)
+    if (report.strays.length) lines.push(`- Cut a stray sound or hiss from around the words: ${report.strays.map(({ id, seconds }) => `${id} ${seconds} s`).join(', ')}.`)
     lines.push(`- Gaps: ${report.join.gapInChapter} s between paragraphs in a chapter, ${report.join.gapBetweenChapters} s between chapters.`)
     lines.push(`- Two-pass loudnorm to −16 LUFS with a −1.5 dBTP ceiling: measured ${report.join.lufs} LUFS, ${report.join.truePeak} dBTP.`)
     lines.push(`- \`audio/narration.wav\`: ${report.join.seconds} s (${duration(report.join.seconds)}), mono 48 kHz.`, '')
   }
   if (report.words) {
     lines.push('## Word timings', '')
-    lines.push(`- Transcribed \`narration.wav\` with faster-whisper ${setup?.whisper ?? ''} and lined it up with the script's own words, paragraph by paragraph. The script gives the text; the transcript gives only the times. Digits were mapped back to the script's words, each paragraph's first word was clamped to its start, and word edges were snapped to the sound.`)
-    lines.push(`- ${report.words.total} words: ${report.words.exact ?? '?'} exact, ${report.words.fuzzy ?? '?'} near, ${report.words.unmatched ?? '?'} unmatched (${Math.round(report.words.unmatchedShare * 1000) / 10}%), whose times were shared out between their neighbours.`)
+    lines.push(`- Lined the script's own words up with \`narration.wav\` (faster-whisper ${setup?.whisper ?? ''}), paragraph by paragraph, and moved each word's start to where its sound begins after a pause. Whisper's transcript was the check that the right words were said.`)
+    if (report.words.byTranscript.length) lines.push(`- From the transcript's times instead: ${report.words.byTranscript.join(', ')}.`)
+    lines.push(`- ${report.words.total} words: ${report.words.exact ?? '?'} exact, ${report.words.fuzzy ?? '?'} near, ${report.words.placed} written another way by Whisper (numbers, symbols) and placed by the sound, ${report.words.unmatched ?? '?'} unmatched (${Math.round(report.words.unmatchedShare * 1000) / 10}%), whose times were shared out between their neighbours.`)
     if (report.words.missed.length) lines.push(`- Unmatched: ${report.words.missed.map(([word, id]) => `“${word}” (${id})`).join(', ')}.`)
     lines.push('- Checked: every script word once, in order, inside its paragraph, with no overlaps.', '')
   }

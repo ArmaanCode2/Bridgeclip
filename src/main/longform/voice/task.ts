@@ -15,7 +15,8 @@ import { loadSettings } from '../../settings-store'
 import { decode, joinSamples, level, measureFile, runFfmpeg, trimSpeech, writeWav } from './audio'
 import { chapterCuts, checkWords, tailSilenceFor, type ParagraphRange, type WordTime } from './chapters'
 import { readManifest, writeManifest, type TakeRecord, type VoiceManifest } from './manifest'
-import { lastError, lastLines, readCheckAnswer, runPython } from './python'
+import { savedClipAdvice } from './clip-health'
+import { lastError, lastLines, readCheckAnswer, readExtents, runPython } from './python'
 import { parseScript, spokenWords, type VoiceParagraph, type VoiceScript } from './script-text'
 import { writeVoiceLogs, type VoiceRunReport } from './logs'
 import type { PhaseProgress } from '../../../shared/longform-videos'
@@ -45,6 +46,8 @@ const DEFAULT_RTF = 13
 /** Whisper checks share the CPU with Qwen while it speaks the next paragraph. */
 const CHECK_THREADS = 2
 const MODEL_LOAD_SECONDS = 20
+/** Less than this around the words is the take's own silence, not a stray sound worth a line in the log. */
+const STRAY_SECONDS = 0.15
 
 /** The sample's narrator, for a project whose style names none. */
 const SAMPLE_DESCRIPTION = 'A clear, warm adult narrator with steady diction and a natural conversational pace, like a curious teacher telling a gripping story to a friend. Expressive without exaggeration: gentle emphasis on key words, a slight lift on questions, never theatrical or announcer-like.'
@@ -161,7 +164,7 @@ export async function runVoiceTask(context: TaskContext, onProgress: (progress: 
   const startedAt = new Date().toISOString()
   const report: VoiceRunReport = {
     startedAt, status: 'blocked', reason: null, setup: null, refNote: null, designed: null, notes: [],
-    paragraphs: [], join: null, words: null, chapters: null, targetSeconds: null, rtf: null, outputs: []
+    paragraphs: [], strays: [], join: null, words: null, chapters: null, targetSeconds: null, rtf: null, outputs: []
   }
   const signal = context.signal
   const stopped = (): boolean => signal.aborted
@@ -259,7 +262,7 @@ export async function runVoiceTask(context: TaskContext, onProgress: (progress: 
     }
 
     // ---- Whisper check on one file -------------------------------------------------------------------------
-    const whisperCheck = async (wav: string, spoken: string, model: string): Promise<{ match: number; heard: string } | null> => {
+    const whisperCheck = async (wav: string, spoken: string, model: string): Promise<{ match: number; heard: string; speech: { start: number; end: number } | null } | null> => {
       const textFile = join(work, `${basename(wav)}.txt`)
       writeFileSync(textFile, spoken, 'utf8')
       const args = [voiceTools, 'check', wav, textFile, '--model', model, '--language', setup.whisper.language, '--threads', String(CHECK_THREADS)]
@@ -277,7 +280,7 @@ export async function runVoiceTask(context: TaskContext, onProgress: (progress: 
         report.notes.push(`Whisper ${model} could not check ${basename(wav)}: ${text(line?.error) ?? lastError(result.stderr)}`)
         return null
       }
-      return { match: answer.match, heard: answer.heard ?? '' }
+      return { match: answer.match, heard: answer.heard ?? '', speech: answer.speech }
     }
 
     // Qwen 1.7B needs about 7–8 GB in float32. When Windows can't give it that (the commit limit, often
@@ -343,6 +346,8 @@ export async function runVoiceTask(context: TaskContext, onProgress: (progress: 
 
     // Pace band from the reference clip.
     let paceBand = FALLBACK_PACE
+    const advice = setup.designOnly || !existsSync(refWav) ? null : savedClipAdvice(refWav)
+    if (advice) report.notes.push(`The narrator’s clip (${savedVoice ? 'voice/ref.wav' : 'style/voice/ref.wav'}): ${advice}`)
     if (existsSync(refWav) && refText) {
       const measure = await measureFile(refWav, signal)
       const refWords = spokenWords(refText).length
@@ -436,8 +441,6 @@ export async function runVoiceTask(context: TaskContext, onProgress: (progress: 
     const checkTake = async (paragraph: VoiceParagraph, seed: number, wav: string, took: number, audio: number): Promise<void> => {
       const entry = manifest.entries[paragraph.id]
       const measure = await measureFile(wav, signal)
-      const speech = Math.max(0.1, measure.speechEnd - measure.speechStart)
-      const wps = paragraph.words.length / speech
       let check = await whisperCheck(wav, paragraph.text, setup.whisper.small)
       let matchModel = check ? setup.whisper.small : null
       // The small model misspells names; the medium one settles a doubt before a retry.
@@ -448,6 +451,9 @@ export async function runVoiceTask(context: TaskContext, onProgress: (progress: 
           matchModel = setup.whisper.medium
         }
       }
+      // Between the words, when they were found: a stray sound before them made a good take look slow.
+      const speech = Math.max(0.1, check?.speech ? check.speech.end - check.speech.start : measure.speechEnd - measure.speechStart)
+      const wps = paragraph.words.length / speech
       const problems: string[] = []
       const notes: string[] = []
       if (measure.clipped > 0) problems.push(`clips (${measure.clipped} samples at full scale)`)
@@ -594,12 +600,29 @@ export async function runVoiceTask(context: TaskContext, onProgress: (progress: 
     report.paragraphs = script.paragraphs.map((paragraph) => ({ paragraph, entry: manifest.entries[paragraph.id] }))
 
     // ---- 4. Join --------------------------------------------------------------------------------------------
+    progress('Finding the first and last word of every paragraph')
+    const takesList = join(work, 'extent-input.json')
+    writeJsonAtomic(takesList, script.paragraphs.map((paragraph) => ({ id: paragraph.id, wav: narrationFile(paragraph.id), words: paragraph.words })))
+    const extent = await runPython({
+      python: enginePython,
+      args: [voiceTools, 'extent', takesList, '--model', setup.whisper.small, '--language', setup.whisper.language],
+      cwd: work, env: whisperEnv, signal
+    })
+    if (extent.stopped) return interruptedOutcome(context)
+    const spoken = readExtents(extent.json[0])
+    const unfound = script.paragraphs.filter((paragraph) => !spoken.has(paragraph.id)).map((paragraph) => paragraph.id)
+    if (unfound.length) report.notes.push(`The words of ${unfound.join(', ')} could not be found in the sound, so ${unfound.length === 1 ? 'it was' : 'they were'} trimmed by loudness alone. Listen for a stray sound at the start.`)
+
     progress('Joining the paragraphs')
     const rate = 48000
     const parts: Float32Array[] = []
     const gaps: number[] = []
     for (const [index, paragraph] of script.paragraphs.entries()) {
-      parts.push(trimSpeech(await decode(narrationFile(paragraph.id), rate, signal), rate, LEAD, TAIL, FADE))
+      const samples = await decode(narrationFile(paragraph.id), rate, signal)
+      const byWords = trimSpeech(samples, rate, LEAD, TAIL, FADE, spoken.get(paragraph.id) ?? null)
+      const stray = (trimSpeech(samples, rate, LEAD, TAIL, FADE).length - byWords.length) / rate
+      if (stray >= STRAY_SECONDS) report.strays.push({ id: paragraph.id, seconds: round(stray) })
+      parts.push(byWords)
       const next = script.paragraphs[index + 1]
       if (next) gaps.push(next.chapterIndex === paragraph.chapterIndex ? GAP_IN_CHAPTER : GAP_BETWEEN_CHAPTERS)
     }
@@ -649,16 +672,19 @@ export async function runVoiceTask(context: TaskContext, onProgress: (progress: 
     if (wordProblems.length) return blocked(`The word timings didn’t line up with the script: ${wordProblems.join('; ')}.`)
     await copyAtomic(wordsOut, join(folder, 'audio', 'words.json'))
     const wordList = words as WordTime[]
+    const byTranscript = Array.isArray(summary.fromTranscript) ? summary.fromTranscript.filter((id): id is string => typeof id === 'string') : []
     const unmatchedShare = typeof summary.unmatchedShare === 'number' ? summary.unmatchedShare : 0
     report.words = {
       total: wordList.length,
       exact: typeof summary.exact === 'number' ? summary.exact : null,
       fuzzy: typeof summary.fuzzy === 'number' ? summary.fuzzy : null,
+      placed: typeof summary.placed === 'number' ? summary.placed : 0,
       unmatched: typeof summary.unmatched === 'number' ? summary.unmatched : null,
       unmatchedShare,
       fuzzyWords: Array.isArray(summary.fuzzyWords) ? summary.fuzzyWords as string[][] : [],
       missed: Array.isArray(summary.missed) ? summary.missed as string[][] : [],
-      lastWordEnd: wordList.length ? wordList[wordList.length - 1].end : null
+      lastWordEnd: wordList.length ? wordList[wordList.length - 1].end : null,
+      byTranscript
     }
     if (unmatchedShare > 0.03) report.notes.push(`${Math.round(unmatchedShare * 1000) / 10}% of the script's words could not be matched to the transcript; their times are shared out between their neighbours.`)
     const lastEnd = report.words.lastWordEnd ?? 0

@@ -63,6 +63,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Mai
 
 ### Fixed
 
+- Long-form narration: a stray sound or a hiss before the first word is cut, so a video starts with its first word. Numbers such as “seven hundred and fifty billion” now get the right time for each word, so captions and pictures land on them.
+- A narrator voice copied from a file is cut where the voice pauses, and BridgeClip says when a voice clip stops mid-word or has noise behind it, on **Voices**, on a style’s page and in **New video**.
 - Gaming clips no longer take a game character's still portrait for your webcam when your real webcam is in another corner: the webcam is now the face that looks most like one (inside a found border, there through the whole clip, moving like a person), not the steadiest one. Following the webcam through a shot no longer jumps to another face when its face is missed for a moment.
 - Smooth camera movement in the editor works in installed apps.
 - **Bake all** keeps going when one clip fails, and says what went wrong.

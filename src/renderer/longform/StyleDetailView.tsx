@@ -245,7 +245,7 @@ export function StyleDetailView({ name, onNewVideo }: { name: string; onNewVideo
 
 /** `locked` while the chat is writing a reply: the voice is part of the style it is changing. */
 function VoicePanel({ style, locked }: { style: StyleSummary; locked: boolean }): React.JSX.Element {
-  const { file, text, description, preset } = style.voice
+  const { file, text, description, preset, advice } = style.voice
   const voices = useVoicesStore((s) => s.voices)
   const [open, setOpen] = useState<'use' | 'save' | null>(null)
   const [choice, setChoice] = useState('')
@@ -298,6 +298,7 @@ function VoicePanel({ style, locked }: { style: StyleSummary; locked: boolean })
       ) : (
         <p className="mt-3 text-xs text-ink-subtle">There is no voice clip yet. The first Voice phase with this style designs one, or give it a saved voice.</p>
       )}
+      {advice && <Callout tone="warning" className="mt-3">{advice}</Callout>}
       {(text || description || preset) && (
         <div className="mt-3 space-y-1.5 text-xs">
           {preset && <p className="text-ink-subtle">From the saved voice <span className="text-ink-muted">{preset.title}</span></p>}

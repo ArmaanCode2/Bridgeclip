@@ -5,11 +5,16 @@ Whisper checks for Long-form's voice task, run with BridgeClip's engine Python.
         Loads the model from the local cache only. Prints {"ok": true} or {"error": ...}.
     voice_tools.py check <wav> <text-file> [--model small.en] [--language en] [--threads N]
         Transcribes one paragraph and compares it with its text.
-        Prints {"heard", "match", "heardWords", "textWords", "seconds"}.
+        Prints {"heard", "match", "heardWords", "textWords", "seconds"}, and "speech": [start, end]
+        when the words could be found in the sound.
+    voice_tools.py extent <takes.json> [--model small.en] [--language en] [--threads N]
+        takes.json: [{"id": "p01", "wav": "...", "words": ["An", "octopus", ...]}].
+        Where the first word starts and the last word ends in each take, so a stray sound or a hiss
+        around the words can be cut. Prints {"takes": [{"id", "start", "end"} or {"id", "error"}]}.
     voice_tools.py align <narration.wav> <paragraphs.json> <out words.json> [--model small.en] [--language en] [--threads N]
         paragraphs.json: [{"id": "p01", "start": 0.0, "end": 9.84, "words": ["An", "octopus", ...]}].
-        Transcribes the whole narration once and lines the transcript up with the script's own
-        words, paragraph by paragraph. The script gives the text, the transcript only the times.
+        Lines the script's own words up with the sound, paragraph by paragraph. The transcript of the
+        whole narration says which words were heard, and gives the times where that can't be done.
         Writes [{"w", "start", "end", "p"}] with every script word once, in order, no overlaps,
         and prints a summary.
 
@@ -30,6 +35,18 @@ FIRST_WORD_LEAD = 0.04
 MIN_WORD = 0.02
 SNAP_STEP = 0.01
 SNAP_DB = -42.0
+
+# Whisper reads 30 s of sound at a time; a longer paragraph is lined up in parts.
+WINDOW_SECONDS = 28.0
+PART_SECONDS = 24.0
+# Measured on two real narrations whose word times were corrected by hand (262 words): starts within
+# 0.01 s for half of the words, 0.07 s for nine in ten and 0.21 s for the worst one.
+PAUSE_UNDER_SPEECH_DB = 14.0
+PAUSE_STEPS = 12
+RISE_DB = 8.0
+RISE_STEPS = 15
+# Lined-up times that sit this far from the transcript's belong to other sound.
+TRUST_SECONDS = 0.35
 
 _ONES = ("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen "
          "sixteen seventeen eighteen nineteen").split()
@@ -311,7 +328,11 @@ def load_model(name, threads=0):
 
 def transcribe(model, path, language, words=False):
     """Segments (read to the end) and info. Timestamps are seconds from the file's start."""
-    segments, info = model.transcribe(read_wav(path), language=language, word_timestamps=words, beam_size=5,
+    return transcribe_samples(model, read_wav(path), language, words)
+
+
+def transcribe_samples(model, samples, language, words=False):
+    segments, info = model.transcribe(samples, language=language, word_timestamps=words, beam_size=5,
                                       condition_on_previous_text=False, vad_filter=False)
     segments = list(segments)
     return segments, info
@@ -330,12 +351,21 @@ def command_check(args):
     with open(args.text, encoding="utf-8") as handle:
         text = handle.read()
     model = load_model(args.model, args.threads)
-    segments, info = transcribe(model, args.wav, language_arg(args.language))
+    samples = read_wav(args.wav)
+    segments, info = transcribe_samples(model, samples, language_arg(args.language))
     heard = " ".join(segment.text.strip() for segment in segments).strip()
     ratio, a, b = check_ratio(text, heard)
+    speech = None
+    try:
+        # Only a take that was understood: words that were not said can't be found in it.
+        if ratio is not None and ratio >= 0.8:
+            speech = take_extent(model, Aligner(model, language_arg(args.language) or getattr(info, "language", None)), samples, text.split())
+    except Exception:  # noqa: BLE001 - the check itself is done; the pace is then measured by loudness
+        speech = None
     # "match" is null when the line could not be compared (BUG-120); the app shows it as not checked.
     print(json.dumps({"heard": heard, "match": None if ratio is None else round(ratio, 3), "heardWords": len(b), "textWords": len(a),
-                      "seconds": round(float(info.duration), 2)}, ensure_ascii=False), flush=True)
+                      "seconds": round(float(info.duration), 2),
+                      "speech": [round(value, 3) for value in speech] if speech else None}, ensure_ascii=False), flush=True)
 
 
 def char_ratio(a, b):
@@ -442,19 +472,257 @@ def snap(start, end, run):
     return new_start, new_end
 
 
-def command_align(args):
-    with open(args.paragraphs, encoding="utf-8") as handle:
-        paragraphs = json.load(handle)
-    if not isinstance(paragraphs, list) or not paragraphs:
-        fail("paragraphs.json has no paragraphs")
-    model = load_model(args.model, args.threads)
-    segments, info = transcribe(model, args.wav, language_arg(args.language), words=True)
+def sound_levels(samples, rate=16000):
+    """Loudness in dB per 10 ms, smoothed over 30 ms."""
+    import numpy as np
+
+    size = int(rate * SNAP_STEP)
+    count = len(samples) // size
+    if count == 0:
+        return np.full(1, -100.0)
+    power = (samples[: count * size].reshape(count, size).astype(np.float64) ** 2).mean(axis=1)
+    if count >= 3:
+        power = np.convolve(power, np.ones(3) / 3, "same")
+    return 10 * np.log10(power + 1e-10)
+
+
+def speech_level(levels):
+    """The usual level of the voice: louder than three quarters of the 10 ms steps."""
+    import numpy as np
+
+    return float(np.percentile(levels, 75)) if len(levels) else -100.0
+
+
+def sound_start(levels, start, end, quiet):
+    """Where a word's own sound starts. Whisper counts a pause as part of the word after it, so the
+    start moves past the last real pause before `end`, then back over a soft first letter."""
+    import numpy as np
+
+    first = max(0, int(round(start / SNAP_STEP)))
+    last = min(int(round(end / SNAP_STEP)), len(levels))
+    if last - first < 4:
+        return start
+    below = levels[first:last] < quiet
+    pause = None
+    i = 0
+    while i < len(below):
+        j = i
+        while j < len(below) and below[j]:
+            j += 1
+        if j - i >= PAUSE_STEPS and len(below) - j >= 4:
+            pause = (i, j)
+        i = max(j, i + 1)
+    if pause is None:
+        return start
+    i, j = pause
+    floor = float(np.percentile(levels[first + i:first + j], 30))
+    k = j
+    while k > i + 1 and j - k < RISE_STEPS and levels[first + k - 1] > floor + RISE_DB:
+        k -= 1
+    return (first + k) * SNAP_STEP
+
+
+def sound_end(levels, end, quiet, limit):
+    """Where the last word's sound dies away: 50 ms under `quiet`, at most 0.4 s after its end."""
+    at = max(0, int(round(end / SNAP_STEP)))
+    stop = min(len(levels), int(round(min(limit, end + 0.4) / SNAP_STEP)))
+    under = 0
+    for i in range(at, stop):
+        under = under + 1 if levels[i] < quiet else 0
+        if under == 5:
+            return max(end, (i - 4) * SNAP_STEP)
+    return max(end, stop * SNAP_STEP)
+
+
+class Aligner:
+    """Finds known words in the sound with Whisper's own attention. The script's words go in, so words
+    that Whisper writes as one ("$750 billion") still get a time each."""
+
+    def __init__(self, model, language):
+        self.model = model
+        self.language = language
+        self.tokenizers = {}
+
+    def tokenizer(self, samples):
+        from faster_whisper.tokenizer import Tokenizer
+
+        if not self.model.model.is_multilingual:
+            language = None
+        else:
+            language = self.language
+            if language is None:
+                language = self.language = self.model.detect_language(samples)[0]
+        if language not in self.tokenizers:
+            multilingual = language is not None
+            self.tokenizers[language] = Tokenizer(
+                self.model.hf_tokenizer, multilingual, task="transcribe" if multilingual else None, language=language)
+        return self.tokenizers[language]
+
+    def spans(self, samples, words):
+        """[start, end] per word in at most 30 s of sound, or None when the words don't come back one by one."""
+        from faster_whisper.audio import pad_or_trim
+
+        if not words or len(samples) < 1600:
+            return None
+        tokenizer = self.tokenizer(samples)
+        features = self.model.feature_extractor(samples)
+        frames = min(features.shape[-1], 3000)
+        tokens = tokenizer.encode(" " + " ".join(words))
+        # Whisper's text window is 448 tokens, with room for its own marks.
+        if not tokens or len(tokens) > 400:
+            return None
+        found = self.model.find_alignment(tokenizer, [tokens], self.model.encode(pad_or_trim(features)), frames)
+        out = []
+        for piece in found[0] if found else []:
+            if piece["word"].startswith(" ") or not out:
+                out.append([float(piece["start"]), float(piece["end"])])
+            else:
+                out[-1][1] = max(out[-1][1], float(piece["end"]))
+        return out if len(out) == len(words) else None
+
+    def words(self, samples, words, heard=None):
+        """[start, end] per word of one paragraph's sound, starts moved to where the sound begins; None
+        when it can't be done. `heard` (the transcript's words, in the same time) splits a long paragraph
+        and is what the result is checked against."""
+        import numpy as np
+
+        seconds = len(samples) / 16000
+        times, kinds = align_paragraph(words, heard) if heard is not None else (None, None)
+        if seconds <= WINDOW_SECONDS:
+            spans = self.spans(samples, words)
+        else:
+            spans = self.long_spans(samples, words, times, kinds, seconds)
+        if spans is None:
+            return None
+        if kinds is not None:
+            off = [abs(spans[i][1] - times[i][1]) for i, kind in enumerate(kinds) if kind == "exact"]
+            if off and float(np.median(off)) > TRUST_SECONDS:
+                return None
+        levels = sound_levels(samples)
+        quiet = speech_level(levels) - PAUSE_UNDER_SPEECH_DB
+        previous = 0.0
+        out = []
+        for start, end in spans:
+            begin = sound_start(levels, max(start, previous), end, quiet)
+            out.append([begin, max(end, begin)])
+            previous = out[-1][1]
+        out[-1][1] = min(seconds, sound_end(levels, out[-1][1], quiet, seconds))
+        return out
+
+    def long_spans(self, samples, words, times, kinds, seconds):
+        if times is None:
+            return None
+        out = []
+        first, begin = 0, 0.0
+        while first < len(words):
+            if seconds - begin <= WINDOW_SECONDS:
+                cut, until = len(words), seconds
+            else:
+                best = None
+                for i in range(first, len(words) - 1):
+                    if kinds[i] != "exact" or kinds[i + 1] != "exact":
+                        continue
+                    length = times[i][1] - begin
+                    if length > PART_SECONDS:
+                        break
+                    if length < 4:
+                        continue
+                    # The end of a sentence, then of a clause, then the longest part.
+                    rank = (2 if words[i][-1:] in ".?!…" else 1 if words[i][-1:] in ",;:—" else 0, length)
+                    if best is None or rank > best[0]:
+                        best = (rank, i + 1, times[i][1])
+                if best is None:
+                    return None
+                cut, until = best[1], best[2]
+            # A little sound past the cut, so the last word's end is not clipped.
+            spans = self.spans(samples[int(begin * 16000):int(min(seconds, until + 0.15) * 16000)], words[first:cut])
+            if spans is None:
+                return None
+            out.extend([start + begin, end + begin] for start, end in spans)
+            first, begin = cut, until
+        return out
+
+
+def heard_words(segments):
     heard = []
     for segment in segments:
         for word in segment.words or []:
             text = word.word.strip()
             if text:
                 heard.append({"w": text, "start": float(word.start), "end": float(word.end)})
+    return heard
+
+
+def take_extent(model, aligner, samples, words, heard=None):
+    """(start, end) of the spoken words in one take, or None."""
+    spoken = [word for word in words if not nothing_to_hear(word)]
+    if not spoken:
+        return None
+    if heard is None and len(samples) / 16000 > WINDOW_SECONDS:
+        segments, _ = transcribe_samples(model, samples, aligner.language, words=True)
+        heard = heard_words(segments)
+    times = aligner.words(samples, spoken, heard)
+    return (times[0][0], times[-1][1]) if times else None
+
+
+def command_extent(args):
+    with open(args.takes, encoding="utf-8") as handle:
+        takes = json.load(handle)
+    if not isinstance(takes, list) or not takes:
+        fail("takes.json has no takes")
+    model = load_model(args.model, args.threads)
+    aligner = Aligner(model, language_arg(args.language))
+    out = []
+    for take in takes:
+        try:
+            found = take_extent(model, aligner, read_wav(take["wav"]), take["words"])
+        except SystemExit:
+            raise
+        except Exception as error:  # noqa: BLE001 - one take that can't be read must not lose the others
+            out.append({"id": take["id"], "error": f"{error.__class__.__name__}: {error}"[:300]})
+            continue
+        out.append({"id": take["id"], "start": round(found[0], 3), "end": round(found[1], 3)} if found
+                   else {"id": take["id"], "error": "the words could not be found in the sound"})
+    print(json.dumps({"takes": out}), flush=True)
+
+
+def paragraph_times(aligner, samples, words, lo, hi, heard):
+    """The paragraph's words lined up with its own sound, in the narration's time, or None."""
+    if any(nothing_to_hear(word) for word in words):
+        spoken = [index for index, word in enumerate(words) if not nothing_to_hear(word)]
+    else:
+        spoken = list(range(len(words)))
+    if not spoken:
+        return None
+    # The join leaves silence around a paragraph, so a little more sound on both sides is safe.
+    begin = max(0.0, lo - 0.04)
+    piece = samples[int(begin * 16000):int((hi + 0.04) * 16000)]
+    local = [{"w": word["w"], "start": word["start"] - begin, "end": word["end"] - begin} for word in heard]
+    try:
+        found = aligner.words(piece, [words[index] for index in spoken], local)
+    except Exception:  # noqa: BLE001 - the transcript's times are still there
+        return None
+    if found is None:
+        return None
+    times = [None] * len(words)
+    for index, (start, end) in zip(spoken, found):
+        times[index] = [min(max(lo, start + begin), hi), min(max(lo, end + begin), hi)]
+    # The join keeps a little silence before the first word.
+    first = times[spoken[0]]
+    first[0] = max(first[0], min(lo + FIRST_WORD_LEAD, max(first[0], first[1] - MIN_WORD)))
+    return fill_gaps(times, lo, hi)
+
+
+def command_align(args):
+    with open(args.paragraphs, encoding="utf-8") as handle:
+        paragraphs = json.load(handle)
+    if not isinstance(paragraphs, list) or not paragraphs:
+        fail("paragraphs.json has no paragraphs")
+    model = load_model(args.model, args.threads)
+    samples = read_wav(args.wav)
+    segments, info = transcribe_samples(model, samples, language_arg(args.language), words=True)
+    aligner = Aligner(model, language_arg(args.language) or getattr(info, "language", None))
+    heard = heard_words(segments)
     buckets = {p["id"]: [] for p in paragraphs}
     for word in heard:
         mid = (word["start"] + word["end"]) / 2
@@ -468,27 +736,36 @@ def command_align(args):
 
     run, seconds = sound_frames(args.wav)
     out = []
-    totals = {"exact": 0, "fuzzy": 0, "unmatched": 0}
-    fuzzy_pairs, missed = [], []
+    # "placed": Whisper wrote the word another way ("$750 billion"), and the sound gave its time.
+    totals = {"exact": 0, "fuzzy": 0, "placed": 0, "unmatched": 0}
+    fuzzy_pairs, missed, from_transcript = [], [], []
     for p in paragraphs:
         words = p["words"]
         lo, hi = float(p["start"]), float(p["end"])
         times, kinds = align_paragraph(words, buckets[p["id"]])
+        unheard = []
         for index, kind in enumerate(kinds):
             if kind is None:
                 if nothing_to_hear(words[index]):
                     continue  # a word made only of symbols has nothing to hear; it keeps a time between its neighbours
                 # A word in another script has no token to match: it counts as unmatched, not as nothing (BUG-120).
-                totals["unmatched"] += 1
-                missed.append([words[index], p["id"]])
+                unheard.append([words[index], p["id"]])
             else:
                 totals[kind] += 1
-        times = fill_gaps(times, lo, hi)
-        # Whisper starts the first word after a pause too early, and may run a word past the end.
-        times = [[max(lo, s), min(hi, e)] for s, e in times]
-        if times:
-            times[0][0] = max(times[0][0], min(lo + FIRST_WORD_LEAD, hi))
-        times = [list(snap(s, e, run)) if kinds[i] else [s, e] for i, (s, e) in enumerate(times)]
+        found = paragraph_times(aligner, samples, words, lo, hi, buckets[p["id"]])
+        if found is not None:
+            times = found
+            totals["placed"] += len(unheard)
+        else:
+            from_transcript.append(p["id"])
+            totals["unmatched"] += len(unheard)
+            missed.extend(unheard)
+            times = fill_gaps(times, lo, hi)
+            # Whisper starts the first word after a pause too early, and may run a word past the end.
+            times = [[max(lo, s), min(hi, e)] for s, e in times]
+            if times:
+                times[0][0] = max(times[0][0], min(lo + FIRST_WORD_LEAD, hi))
+            times = [list(snap(s, e, run)) if kinds[i] else [s, e] for i, (s, e) in enumerate(times)]
         # In order and never overlapping, inside the paragraph.
         previous = lo
         for pair in times:
@@ -513,10 +790,12 @@ def command_align(args):
         "heardWords": len(heard),
         "exact": totals["exact"],
         "fuzzy": totals["fuzzy"],
+        "placed": totals["placed"],
         "unmatched": totals["unmatched"],
         "unmatchedShare": round(totals["unmatched"] / total, 4) if total else 0.0,
         "fuzzyWords": fuzzy_pairs[:50],
         "missed": missed[:50],
+        "fromTranscript": from_transcript,
         "seconds": round(seconds, 3),
         "lastWordEnd": out[-1]["end"] if out else None,
     }, ensure_ascii=False), flush=True)
@@ -540,8 +819,13 @@ def main():
     align.add_argument("--model", default="small.en")
     align.add_argument("--language", default="en")
     align.add_argument("--threads", type=int, default=0, help="CPU threads (default: physical cores)")
+    extent = sub.add_parser("extent")
+    extent.add_argument("takes")
+    extent.add_argument("--model", default="small.en")
+    extent.add_argument("--language", default="en")
+    extent.add_argument("--threads", type=int, default=0, help="CPU threads (default: physical cores)")
     args = parser.parse_args()
-    {"probe": command_probe, "check": command_check, "align": command_align}[args.command](args)
+    {"probe": command_probe, "check": command_check, "align": command_align, "extent": command_extent}[args.command](args)
     return 0
 
 

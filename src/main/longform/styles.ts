@@ -10,6 +10,7 @@ import { styleChatBusy, videoLinkRunning } from './style-busy'
 import { voiceChanging } from './qwen-turn'
 import { isVideoBusy, runnerSnapshot } from './runner'
 import { loadLongformSettings, longformDataFolder } from './settings'
+import { savedClipAdvice } from './voice/clip-health'
 import { STYLE_NAME, loadRegistry, styles, tryReadProject } from './videos'
 import { authorizeAudio, authorizeImage } from '../security'
 import type { StyleCharacter, StylePaletteColour, StyleSummary } from '../../shared/longform-look'
@@ -192,7 +193,7 @@ function voiceOf(folder: string, raw: unknown, problems: string[]): StyleSummary
   const preset = presetName ? { name: presetName, title: cleanText(voice?.presetTitle, 60) || presetName } : null
   let version: number | null = null
   try { version = file ? statSync(file).mtimeMs : null } catch { /* no clip */ }
-  return { file, text, description: cleanText(voice?.instruct, 1000) || null, preset, version }
+  return { file, text, description: cleanText(voice?.instruct, 1000) || null, preset, version, advice: file ? savedClipAdvice(file) : null }
 }
 
 /** Folder name → how many registered videos were made with that style. */

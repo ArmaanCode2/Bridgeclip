@@ -6,6 +6,7 @@ import { shell } from 'electron'
 import { readJson, writeJsonAtomic, writeJsonAtomicAsync } from './json-file'
 import { loadLongformSettings } from './settings'
 import { wavSeconds } from './voice/audio'
+import { savedClipAdvice } from './voice/clip-health'
 import { authorizeAudio, isWithinDirectory } from '../security'
 import { VOICE_LIMITS, type SavedVoice, type VoiceKind, type VoiceUse } from '../../shared/longform-voices'
 
@@ -92,7 +93,8 @@ function summaryOf(root: string, name: string): SavedVoice {
     sourceName: cleanText(meta.sourceName, 200) || null,
     preview: playable(join(folder, 'preview.wav'), folder),
     previewText: cleanText(meta.previewText, VOICE_LIMITS.sentence) || null,
-    createdAt: cleanText(meta.createdAt, 40) || null
+    createdAt: cleanText(meta.createdAt, 40) || null,
+    advice: file ? savedClipAdvice(join(folder, 'ref.wav')) : null
   }
 }
 
