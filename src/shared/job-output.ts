@@ -6,6 +6,8 @@ export interface ClipArtifact {
   editorial?: EditorialSummary | null
   clip_index: number
   s3_url: string
+  /** Where the clip was saved when that is not its run's folder today: the library was moved (BUG-233). */
+  moved_from?: string
   duration_ms: number
   start_time_ms: number
   end_time_ms: number

@@ -5,7 +5,7 @@ import { promisify } from 'util'
 const execFileAsync = promisify(execFile)
 import { constants, existsSync, lstatSync, mkdirSync, realpathSync, renameSync, statSync, unlinkSync } from 'fs'
 import { open, readdir } from 'fs/promises'
-import { isAbsolute, join, relative, sep } from 'path'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'path'
 import { resolveBinary } from './tools'
 import { parseJobOutput, shownRunCost, type JobOutput } from '../shared/job-output'
 import { readRunRecord, savedRun } from './run-history'
@@ -60,6 +60,22 @@ function insideLibrary(outputPath: string, libraryDir: string, file: { dev: numb
   return !(isAbsolute(rel) || rel === '..' || rel.startsWith(`..${sep}`)) && file.dev === current.dev && file.ino === current.ino
 }
 
+const filePath = (url: string): string => url.replace(/^file:\/\//, '')
+
+/**
+ * A run's clips lie beside its job_output.json, but each is written there with its full path. In a
+ * library that was moved, renamed or got another drive letter those paths lead nowhere, so a clip is
+ * its run's folder and its own file name (BUG-233). Nothing on disk is changed.
+ */
+export function clipsInRun(output: JobOutput, runDir: string): JobOutput {
+  const key = (path: string): string => process.platform === 'win32' ? resolve(path).toLowerCase() : resolve(path)
+  return { ...output, clips: output.clips.map((clip) => {
+    const saved = filePath(clip.s3_url), name = saved.split(/[\\/]/).pop() ?? ''
+    if (!name || name === '.' || name === '..' || key(dirname(saved)) === key(runDir)) return clip
+    return { ...clip, s3_url: `file://${join(runDir, name)}`, moved_from: saved }
+  }) }
+}
+
 async function readJobOutput(outputPath: string, libraryDir: string): Promise<{ data: JobOutput; modified: Date; identity: FileIdentity } | null> {
   const entry = lstatSync(outputPath)
   if (!entry.isFile() || entry.isSymbolicLink()) return null
@@ -74,7 +90,7 @@ async function readJobOutput(outputPath: string, libraryDir: string): Promise<{ 
         file.dev !== currentEntry.dev || file.ino !== currentEntry.ino) return null
     if (!insideLibrary(outputPath, libraryDir, file)) return null
     const data = parseJobOutput(JSON.parse(await handle.readFile('utf-8')))
-    return data ? { data, modified: file.mtime, identity: { dev: file.dev, ino: file.ino, size: file.size, mtimeMs: file.mtimeMs } } : null
+    return data ? { data: clipsInRun(data, dirname(outputPath)), modified: file.mtime, identity: { dev: file.dev, ino: file.ino, size: file.size, mtimeMs: file.mtimeMs } } : null
   } finally {
     await handle.close()
   }

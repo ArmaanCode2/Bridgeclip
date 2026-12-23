@@ -13,6 +13,7 @@ const ROOT = path.resolve(__dirname, '../..')
 const bundled = buildSync({
   stdin: {
     contents: `export { refreshedOutput } from './src/renderer/components/ClipList';
+      export { missingRunMessage } from './src/renderer/pages/LibraryPage';
       export { parseJobOutput } from './src/shared/job-output';`,
     resolveDir: ROOT,
     loader: 'ts'
@@ -66,4 +67,11 @@ test('the clip list follows the refreshed result without closing an open Post di
   assert.match(reset[1], /setNotice\(null\)/, 'it still clears what belonged to the old result')
   // Cards report their shape once, when the thumbnail loads; forgetting it left the grid in the wrong layout.
   assert.equal(reset[1].includes('setAspect(null)'), false, 'the run keeps its shape')
+})
+
+test('a run saved in another output folder says where it is (BUG-233)', () => {
+  const { missingRunMessage } = mod.exports
+  assert.match(missingRunMessage('D:\\Old\\run-1', 'E:\\New'), /saved in D:\\Old, because/)
+  assert.match(missingRunMessage('/clips/run-1', '/clips/'), /no longer in this Library/)
+  assert.match(missingRunMessage('D:\\clips\\run-1', 'd:/Clips'), /no longer in this Library/)
 })

@@ -423,7 +423,7 @@ test('clip deletion rejects invalid selections and unsafe media without removing
   try {
     for (const ids of [[], null, '0', [0, 0], [1], [-1], [0.1], [1000], ['0']]) await assert.rejects(f.main.deleteLibraryClips(f.run, ids))
     for (const run of [f.library, f.dir, 'relative']) await assert.rejects(f.main.deleteLibraryClips(run, [0]))
-    const keep = path.join(f.dir, 'clip_00.mp4')
+    const keep = path.join(f.dir, 'keep.mp4')
     fs.writeFileSync(keep, 'outside')
     for (const file of [keep, path.join(f.run, 'editor-source.mp4')]) {
       const altered = structuredClone(f.output); altered.clips[0].s3_url = file
@@ -476,5 +476,54 @@ test('clip deletion refuses active jobs and editor operations', async () => {
     busy = false; f.active.add('completed-run')
     await assert.rejects(f.main.deleteLibraryClips(f.run, [0]), /run to finish/)
     assert.ok(fs.existsSync(path.join(f.run, 'clip_00.mp4')))
+  } finally { f.cleanup() }
+})
+
+test('a library that was moved keeps working: every clip is its own run folder and file name (BUG-233)', async () => {
+  const f = fixture()
+  try {
+    const moved = path.join(f.dir, 'elsewhere', 'My clips')
+    fs.mkdirSync(path.dirname(moved))
+    fs.renameSync(f.library, moved)
+    const run = path.join(moved, 'completed-run'), manifest = path.join(run, 'job_output.json'), before = fs.readFileSync(manifest, 'utf8')
+    f.main.settings.savePublicSettings({ outputDirectory: moved, pythonPath: 'python3' })
+    const output = await f.main.files.getJobOutput(run, moved)
+    assert.equal(output.clips[0].s3_url, `file://${path.join(run, 'clip.mp4')}`)
+    assert.equal(output.clips[0].moved_from, f.clip, 'posts made before the move are found by this')
+    assert.equal(fs.readFileSync(manifest, 'utf8'), before, 'nothing on disk is rewritten')
+    // Where it was saved: untouched, so nothing looks changed to a page that already shows it.
+    fs.renameSync(moved, f.library)
+    assert.deepEqual(await f.main.files.getJobOutput(f.run, f.library), f.main.files.clipsInRun(await f.main.files.getJobOutput(f.run, f.library), f.run))
+    assert.equal((await f.main.files.getJobOutput(f.run, f.library)).clips[0].moved_from, undefined)
+    // A Windows path, as in a library that came from another drive; a name that is no name is left alone.
+    const at = (s3_url) => f.main.files.clipsInRun({ clips: [{ s3_url }] }, f.run).clips[0].s3_url
+    assert.equal(at('file://D:\\Clips\\completed-run\\clip_03.mp4'), `file://${path.join(f.run, 'clip_03.mp4')}`)
+    assert.equal(at('/elsewhere/..'), '/elsewhere/..')
+  } finally { f.cleanup() }
+})
+
+test('clips of a copied library are deleted in the copy, never where they came from (BUG-233)', async () => {
+  const f = clipFixture()
+  try {
+    const copy = path.join(f.dir, 'copy')
+    fs.cpSync(f.library, copy, { recursive: true })
+    f.main.settings.savePublicSettings({ outputDirectory: copy, pythonPath: 'python3' })
+    const run = path.join(copy, path.basename(f.run))
+    const left = await f.main.deleteLibraryClips(run, [0])
+    assert.ok(left.clips.every((clip) => clip.s3_url.includes(run)))
+    assert.equal(fs.existsSync(path.join(run, 'clip_00.mp4')), false)
+    assert.ok(fs.existsSync(path.join(f.run, 'clip_00.mp4')))
+  } finally { f.cleanup() }
+})
+
+test('an output folder that is gone is named, the default one may not exist yet (BUG-251)', async () => {
+  const f = fixture()
+  try {
+    const { assertLibraryFolder } = f.main.files
+    const gone = path.join(f.dir, 'unplugged', 'Clips'), standard = path.join(f.dir, 'home', 'BridgeClip')
+    assert.throws(() => assertLibraryFolder(gone, standard), (error) => error.message.includes(gone) && /can’t be found/.test(error.message))
+    assertLibraryFolder(standard, standard)
+    assertLibraryFolder(f.library, standard)
+    assert.equal(path.basename(f.main.settings.DEFAULT_OUTPUT_DIRECTORY), 'BridgeClip')
   } finally { f.cleanup() }
 })

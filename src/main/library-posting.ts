@@ -104,7 +104,8 @@ async function runPostingStatus(outputDir: unknown, library: string, context: Po
   for (const clip of output.clips) {
     const path = mediaPath(clip.s3_url)
     if (!isWithinDirectory(path, run)) throw new Error('A clip is outside its Library run.')
-    const matches = [...(byClip.get(pathKey(path)) ?? [])]
+    // A post keeps the path the clip had then, which is another one once the library was moved (BUG-233).
+    const matches = [...new Set([path, clip.moved_from].flatMap((file) => (file ? byClip.get(pathKey(file)) : null) ?? []))]
     if (bankFiles.size) {
       let original: Fingerprint | null = null
       try { original = await fingerprint(path, library) } catch { /* Direct history remains available for removed originals. */ }

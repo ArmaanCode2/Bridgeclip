@@ -327,7 +327,7 @@ function loadPostingTools(t, { probe = async () => ({}) } = {}) {
   const released = []
   const mod = loadMain("export * from './src/main/assistant/bridgeclip-tools'; export * as settings from './src/main/settings-store'", {
     electron: { ...electron, dialog: {} },
-    '../file-manager': { getJobOutput: async () => output, getJobHistory: () => [] },
+    '../file-manager': { getJobOutput: async () => output, getJobHistory: () => [], clipsInRun: (found) => found, assertLibraryFolder() {} },
     '../zernio/service': { getZernioOverview: async () => ({ accounts }), readCachedOverview: () => null },
     '../zernio/posts': {
       publishClip: async (request) => { published.push(request); return { outcome: 'published', message: 'Posted', warnings: [], post: null } },

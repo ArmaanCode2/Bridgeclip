@@ -24,6 +24,15 @@ import { useLibraryMotion } from '../hooks/use-library-motion'
 import './library.css'
 import type { Page as AppPage } from '../components/Sidebar'
 
+/** Why a run that was just opened isn't in the list. Exported for tests. */
+export function missingRunMessage(run: string, library: string): string {
+  const same = (path: string): string => path.replace(/[\\/]+/g, '/').replace(/\/$/, '').toLowerCase()
+  const folder = run.replace(/[\\/][^\\/]+[\\/]?$/, '')
+  if (!library || same(folder) === same(library)) return 'The source run is no longer in this Library. It may have been moved or deleted.'
+  // The output folder was changed while the job ran (BUG-233).
+  return `These clips were saved in ${folder}, because the output folder was changed while they were being made. Move ${run} into your output folder to use them here, or choose the old folder again in Settings.`
+}
+
 export function LibraryPage({ onNavigate, initialRun, initialClipIndex }: { onNavigate: (page: AppPage) => void; initialRun?: string | null; initialClipIndex?: number }): React.JSX.Element {
   const initialRunOpened = useRef(false)
   const outputDirectory = useSettingsStore((s) => s.outputDirectory)
@@ -164,8 +173,8 @@ export function LibraryPage({ onNavigate, initialRun, initialClipIndex }: { onNa
     initialRunOpened.current = true
     const entry = entries.find((item) => item.outputDir === initialRun)
     if (entry) void openRun(entry, initialClipIndex)
-    else setError('The source run is no longer in this Library. It may have been moved or deleted.')
-  }, [initialRun, initialClipIndex, entries, openRun])
+    else if (!unread) setError(missingRunMessage(initialRun, outputDirectory))
+  }, [initialRun, initialClipIndex, entries, openRun, unread, outputDirectory])
 
   const changeRun = async (entry: HistoryEntry, action: 'favorite' | 'delete'): Promise<void> => {
     if (busyRef.current.has(entry.outputDir)) return

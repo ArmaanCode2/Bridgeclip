@@ -4,7 +4,7 @@ import { randomUUID } from 'crypto'
 import { closeSync, constants, type Dirent, fstatSync, lstatSync, mkdtempSync, openSync, readSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'fs'
 import { readdir, rm } from 'fs/promises'
 import { basename, dirname, isAbsolute, join, resolve } from 'path'
-import { DELETING_RUN_PREFIX, getJobOutput, isManuallyPosted, isRunFavorite, LIBRARY_FAVORITE_FILE, manualPostedFile, removeRunThumbnails } from './file-manager'
+import { clipsInRun, DELETING_RUN_PREFIX, getJobOutput, isManuallyPosted, isRunFavorite, LIBRARY_FAVORITE_FILE, manualPostedFile, removeRunThumbnails } from './file-manager'
 import { logger } from './logger'
 import { removeRunSessions } from './claude-plan/sessions'
 import { removeAgyRunSessions } from './agy-plan/sessions'
@@ -161,8 +161,9 @@ export async function deleteLibraryClips(outputDir: unknown, indices: unknown): 
   const run = check(), canonical = realpathSync(run)
   // No awaits below: re-read after validation so overlapping requests cannot
   // overwrite a newer manifest or race an editor operation in this process.
-  const raw = readRunJson(run, 'job_output.json'), output = parseJobOutput(raw)
-  if (!output) throw new Error('Invalid Library metadata.')
+  const raw = readRunJson(run, 'job_output.json'), parsed = parseJobOutput(raw)
+  if (!parsed) throw new Error('Invalid Library metadata.')
+  const output = clipsInRun(parsed, run)
   const selected = new Set<number>(indices)
   const picked = output.clips.filter((clip) => selected.has(clip.clip_index))
   if (picked.length !== selected.size) throw new Error('Some selected clips are no longer in this run. Refresh and retry.')
@@ -235,5 +236,5 @@ export async function deleteLibraryClips(outputDir: unknown, indices: unknown): 
   // Metadata now references only the retained clips. Do not roll back after
   // cleanup starts, since some deleted files may already have been removed.
   try { rmSync(staging, { recursive: true }) } catch { throw new Error('Clips were removed from the Library, but some files could not be cleaned up in the run folder.') }
-  return parseJobOutput(raw)!
+  return clipsInRun(parseJobOutput(raw)!, run)
 }

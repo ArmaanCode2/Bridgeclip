@@ -13,8 +13,8 @@ import type { CandidateEdit } from '../../shared/clip-editor'
 import { defaultCaption, defaultFacebookFormat, isValidTimeZone, scheduleError, youtubeTitleFor, type PostClipRequest, type PostRecord } from '../../shared/zernio-posts'
 import { parsePostClipRequest } from '../zernio/posts-payload'
 import { isPostableAccount, ZERNIO_PLATFORM_NAMES, type ZernioAccount, type ZernioPlatform } from '../../shared/zernio'
-import { loadSettings, publicSettings, savePublicSettings } from '../settings-store'
-import { getJobHistory, getJobOutput } from '../file-manager'
+import { DEFAULT_OUTPUT_DIRECTORY, loadSettings, publicSettings, savePublicSettings } from '../settings-store'
+import { assertLibraryFolder, clipsInRun, getJobHistory, getJobOutput } from '../file-manager'
 import { cancelTrackedJob, getJob, listJobs, liveJobIds, onJobUpdate } from '../job-manager'
 import { startClipJobRequest } from '../job-start'
 import { setupInputFromSettings } from '../job-gates'
@@ -364,7 +364,8 @@ function postFingerprint(input: Record<string, unknown>): string {
     if (!file.isFile() || file.size > MAX_FINGERPRINT_OUTPUT_BYTES) entry = [file.isFile(), file.size, file.mtimeMs, file.ino]
     else {
       // This clip's own entry: a change to another clip of the run leaves the card standing.
-      const found = parseJobOutput(JSON.parse(readFileSync(outputPath, 'utf8')))?.clips.find((item) => item.clip_index === input.clipIndex)
+      const parsed = parseJobOutput(JSON.parse(readFileSync(outputPath, 'utf8')))
+      const found = parsed && clipsInRun(parsed, libraryPath(input.runId)).clips.find((item) => item.clip_index === input.clipIndex)
       if (found) {
         entry = found
         const path = clipFile(found)
