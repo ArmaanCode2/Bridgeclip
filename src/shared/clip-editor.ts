@@ -136,6 +136,9 @@ export function editorProgress(candidates: Pick<CandidateEdit, 'status'>[]): { r
     initialCandidate: Math.max(0, first >= 0 ? first : candidates.findIndex((c) => c.status === 'baked')) }
 }
 
+/** A corrected caption line may be as long as the line itself (BUG-278). The engine has the same limit. */
+export const CAPTION_TEXT_MAX = 20000
+
 const fail = (): never => { throw new Error('Invalid editor project') }
 const record = (x: unknown): Record<string, unknown> => x && typeof x === 'object' && !Array.isArray(x) ? x as Record<string, unknown> : fail()
 const num = (x: unknown, lo: number, hi: number): number => typeof x === 'number' && Number.isFinite(x) && x >= lo && x <= hi ? x : fail()
@@ -180,7 +183,7 @@ export function parseCandidateEdit(value: unknown, duration: number, transcriptC
   if (!['refining', 'ready', 'baked', 'discarded'].includes(status as string)) fail()
   const seen = new Set<number>()
   const caption_edits = arr(v.caption_edits === undefined ? [] : v.caption_edits, 2000).map((item) => {
-    const edit = record(item), segment = num(edit.segment, 0, transcriptCount - 1), text = str(edit.text, 2000)
+    const edit = record(item), segment = num(edit.segment, 0, transcriptCount - 1), text = str(edit.text, CAPTION_TEXT_MAX)
     if (!Number.isInteger(segment) || seen.has(segment) || [...text].some((char) => char.charCodeAt(0) < 32 && !'\t\n\r'.includes(char))) fail()
     seen.add(segment)
     return { segment, text }

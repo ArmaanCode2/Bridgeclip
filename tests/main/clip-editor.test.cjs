@@ -179,6 +179,8 @@ test('legacy candidates start refining; caption corrections are bounded and refe
   assert.equal(parsed.candidates[0].status, 'refining')
   assert.deepEqual(parsed.candidates[0].caption_edits, [])
   const c = parsed.candidates[0]
+  // BUG-278: a long line, as speech without punctuation gives, can be corrected whole.
+  assert.equal(schema.parseCandidateEdit({ ...c, caption_edits: [{ segment: 0, text: 'a'.repeat(20000) }] }, 12000, 4).caption_edits[0].text.length, 20000)
   c.caption_edits = [{ segment: 2, text: '' }, { segment: 0, text: 'A corrected line.\nCafé 👋' }]
   assert.deepEqual(schema.parseCandidateEdit(c, 12000, 4).caption_edits.map(e => e.segment), [0, 2])
   for (const patch of [
@@ -186,7 +188,7 @@ test('legacy candidates start refining; caption corrections are bounded and refe
     { caption_edits: [{ segment: 4, text: 'outside source' }] },
     { caption_edits: [{ segment: .5, text: 'fractional' }] },
     { caption_edits: [{ segment: 0, text: 'a' }, { segment: 0, text: 'b' }] },
-    { caption_edits: [{ segment: 0, text: 'a'.repeat(2001) }] },
+    { caption_edits: [{ segment: 0, text: 'a'.repeat(20001) }] },
     { caption_edits: [{ segment: 0, text: 'bad\u0000text' }] },
     { caption_edits: Array.from({ length: 2001 }, (_, segment) => ({ segment, text: '' })) }
   ]) assert.throws(() => schema.parseCandidateEdit({ ...c, ...patch }, 12000, 4))

@@ -193,7 +193,7 @@ def test_invalid_manual_edits_fail_before_rendering(patch):
     {'caption_edits': [{'segment': 4, 'text': 'outside source'}]},
     {'caption_edits': [{'segment': True, 'text': 'not an index'}]},
     {'caption_edits': [{'segment': 0, 'text': 'a'}, {'segment': 0, 'text': 'b'}]},
-    {'caption_edits': [{'segment': 0, 'text': 'x' * 2001}]},
+    {'caption_edits': [{'segment': 0, 'text': 'x' * 20001}]},
     {'caption_edits': [{'segment': 0, 'text': 'bad\x00text'}]},
     {'caption_edits': [{'segment': i, 'text': ''} for i in range(2001)]},
 ])

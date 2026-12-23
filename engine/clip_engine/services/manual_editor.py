@@ -24,6 +24,8 @@ from clip_engine.services.media_process import MEDIA_INPUT_OPTIONS, PROBE_TIMEOU
 
 
 # Fixed failure codes; the only failure detail that crosses the bridge.
+# A corrected caption line may be as long as the line itself (BUG-278); the app has the same limit.
+CAPTION_TEXT_CHARS = 20000
 EDITOR_ERROR_CODES = frozenset({'duration', 'geometry', 'audio', 'invalid', 'project_changed', 'invalid_edit', 'not_ready',
     'source_missing', 'source_incompatible', 'render_failed', 'scan_too_long', 'review_unavailable', 'engine_unavailable',
     'gemini_decision'})
@@ -404,7 +406,7 @@ def validate_candidate(c, duration, transcript_count=100000):
         if not isinstance(edit, dict):
             raise ValueError('Invalid caption edit')
         index, text = edit.get('segment'), edit.get('text')
-        if type(index) is not int or not 0 <= index < transcript_count or index in seen or not isinstance(text, str) or len(text) > 2000:
+        if type(index) is not int or not 0 <= index < transcript_count or index in seen or not isinstance(text, str) or len(text) > CAPTION_TEXT_CHARS:
             raise ValueError('Invalid caption edit')
         if any(ord(char) < 32 and char not in '\t\n\r' for char in text):
             raise ValueError('Invalid caption text')
