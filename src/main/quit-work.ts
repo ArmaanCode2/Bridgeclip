@@ -39,6 +39,8 @@ export function workHoldsQuit(work: readonly RunningWork[]): boolean {
 const AFTER: Record<RunningWork['kind'], string> = {
   clips: 'Clipping jobs: after BridgeClip opens again, Jobs can start a job from a link or a Library video again, and continue it from its transcript if transcription had finished. A video chosen from elsewhere has to be chosen again in Create.',
   longform: 'Long-form: a step that was cut short shows Interrupted and can be continued.',
+  voice: 'Voice Lab: a voice that is being made or isn’t saved yet is lost. Save it first to keep it.',
+  exports: 'Clip export: the clips not copied yet are missing in the folder you chose, and the last one can be cut off. Export them again.',
   editor: 'Clip editor: your edits and finished exports are kept. The clip being made is lost, and the clips after it stay ready.',
   uploads: 'Uploads are cut off and have to be started again.',
   other: 'Downloads, transcriptions and replies have to be started again.'

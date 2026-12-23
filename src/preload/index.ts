@@ -164,6 +164,8 @@ export interface ToolStatus {
   enginePath: string
   bridgeRunner: boolean
   bridgePath: string
+  /** The checks among these that ran out of time: the PC is busy, and nothing is known about those tools (BUG-253). */
+  tooBusy?: string[]
 }
 
 export interface BridgeClipAPI {

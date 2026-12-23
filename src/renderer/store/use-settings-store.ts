@@ -34,6 +34,18 @@ export type SettingsPatch = Partial<ClipSettings> | ((current: ClipSettings) => 
 let saveQueue: Promise<void> = Promise.resolve()
 let pendingSaves = 0
 let latestToolCheck = 0
+/** How long after a check the PC was too busy for it is done again. */
+const TOOLS_AGAIN_MS = 60_000
+
+const REQUIRED_TOOLS = ['python', 'pythonDeps', 'ffmpeg', 'ffprobe', 'ytdlp', 'engine', 'bridgeRunner'] as const
+export type RequiredTool = typeof REQUIRED_TOOLS[number]
+
+/** The tools that are missing, and whether others could not be checked because the PC is too busy (BUG-253). */
+export function toolProblems(status: ToolStatus | null): { missing: RequiredTool[]; busy: boolean } {
+  const failed = status ? REQUIRED_TOOLS.filter((tool) => !status[tool]) : []
+  const missing = failed.filter((tool) => !status?.tooBusy?.includes(tool))
+  return { missing, busy: failed.length > missing.length }
+}
 
 export const useSettingsStore = create<SettingsState>((set, get) => ({
   openrouterConfigured: false,
@@ -126,7 +138,14 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     set({ checkingTools: true, toolError: null })
     try {
       const status = await getApi().system.checkTools()
-      if (request === latestToolCheck) set({ toolStatus: status })
+      if (request === latestToolCheck) {
+        set({ toolStatus: status })
+        // Nothing is known about the tools whose check ran out of time, so it is done again by itself.
+        if (toolProblems(status).busy) {
+          const again = setTimeout(() => { if (request === latestToolCheck) void useSettingsStore.getState().checkTools() }, TOOLS_AGAIN_MS) as unknown as { unref?: () => void }
+          again.unref?.()
+        }
+      }
     } catch (err) {
       if (request === latestToolCheck) {
         set({ toolStatus: null, toolError: errorMessage(err, 'Could not check required tools. Try again in Settings.') })
@@ -249,11 +268,11 @@ export function useSetupState(): SetupState {
     transcriptionSource, localWhisperMode, localWhisperUrl, transcriptionEndpointUrl, transcriptionEndpointModel,
     geminiDecisionReview
   })
-  const toolsOk = toolError ? false : tools
-    ? tools.python && tools.pythonDeps && tools.ffmpeg && tools.ffprobe && tools.ytdlp && tools.engine && tools.bridgeRunner
-    : null
+  const { missing, busy } = toolProblems(tools)
+  const toolsOk = toolError || missing.length > 0 ? false : tools && !busy ? true : null
   return {
-    ready: gaps.length === 0 && toolsOk === true && !checkingTools,
+    // A PC too busy for the check doesn't hold up Create: starting a job checks the engine again (BUG-253).
+    ready: gaps.length === 0 && ((toolsOk === true && !checkingTools) || (toolsOk === null && busy)),
     missingKeys: gaps.map((gap) => gap.label),
     gaps,
     summary: describeGaps(gaps),

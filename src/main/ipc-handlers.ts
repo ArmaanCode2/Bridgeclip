@@ -10,6 +10,7 @@ import {
   settingsFileProblem, settingsWithModelPreset, type ApiKeyName, type PublicSettings
 } from './settings-store'
 import { assertLibraryFolder, getJobHistory, getJobOutput, generateThumbnail } from './file-manager'
+import { whileExporting } from './library-exports'
 import { measureOutputStorage } from './output-storage'
 import { inspectEdits } from './edit-inspector'
 import { getEnginePath, getBridgeRunnerPath, hasActiveJobs, resolvePythonPath, runtimeEnvironment, validatePython } from './pipeline-runner'
@@ -425,35 +426,37 @@ export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): 
     const { open, rm } = await import('fs/promises')
     const { pipeline } = await import('stream/promises')
     const { extname, join } = await import('path')
-    let count = 0
-
-    for (const clip of clips) {
-      try {
-        const source = await openAuthorizedMedia(clip.path, loadSettings().outputDirectory)
+    const count = await whileExporting(async () => {
+      let copied = 0
+      for (const clip of clips) {
         try {
-          const ext = extname(clip.path) || '.mp4'
-          const safeName = Array.from(clip.name).filter((char) => char.charCodeAt(0) >= 32).join('').replace(/[<>:"/\\|?*]+/g, '-').replace(/\s+/g, ' ').trim().slice(0, 120) || 'clip'
-          let suffix = 0
-          while (true) {
-            const dest = join(destDir, `${safeName}${suffix ? ` (${suffix})` : ''}${ext}`)
-            let target: Awaited<ReturnType<typeof open>> | undefined
-            try {
-              target = await open(dest, 'wx', 0o600)
-              await pipeline(source.handle.createReadStream({ autoClose: false }), target.createWriteStream({ autoClose: false }))
-              await target.close()
-              break
-            } catch (error) {
-              await target?.close()
-              if (target) await rm(dest, { force: true })
-              if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || ++suffix > 10000) throw error
+          const source = await openAuthorizedMedia(clip.path, loadSettings().outputDirectory)
+          try {
+            const ext = extname(clip.path) || '.mp4'
+            const safeName = Array.from(clip.name).filter((char) => char.charCodeAt(0) >= 32).join('').replace(/[<>:"/\\|?*]+/g, '-').replace(/\s+/g, ' ').trim().slice(0, 120) || 'clip'
+            let suffix = 0
+            while (true) {
+              const dest = join(destDir, `${safeName}${suffix ? ` (${suffix})` : ''}${ext}`)
+              let target: Awaited<ReturnType<typeof open>> | undefined
+              try {
+                target = await open(dest, 'wx', 0o600)
+                await pipeline(source.handle.createReadStream({ autoClose: false }), target.createWriteStream({ autoClose: false }))
+                await target.close()
+                break
+              } catch (error) {
+                await target?.close()
+                if (target) await rm(dest, { force: true })
+                if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || ++suffix > 10000) throw error
+              }
             }
+            copied++
+          } finally {
+            await source.handle.close()
           }
-          count++
-        } finally {
-          await source.handle.close()
-        }
-      } catch { /* Counted below as an unsuccessful copy. */ }
-    }
+        } catch { /* Counted below as an unsuccessful copy. */ }
+      }
+      return copied
+    })
 
     return { success: count > 0, count, failedCount: clips.length - count, destDir }
   })
@@ -474,23 +477,27 @@ export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): 
 
     // ffmpeg/ffprobe only accept `-version`; `--version` exits non-zero and
     // made the check report them missing even when installed.
-    const check = async (cmd: string, flag = '--version', env = process.env): Promise<boolean> => {
+    // Cut off by its time limit, a check says nothing about the tool: the PC is busy (BUG-253).
+    const tooBusy: string[] = []
+    const check = async (name: string, cmd: string, flag = '--version', env = process.env): Promise<boolean> => {
       try {
-        await execFileAsync(cmd, [flag], { timeout: 5000, windowsHide: true, env })
+        await execFileAsync(cmd, [flag], { timeout: 15000, windowsHide: true, env })
         return true
-      } catch {
+      } catch (error) {
+        if ((error as { killed?: boolean }).killed) tooBusy.push(name)
         return false
       }
     }
 
     const [pythonValidation, python, ffmpeg, captions, ffprobe, ytdlp] = await Promise.all([
       validatePython(resolvedPython, enginePath),
-      check(resolvedPython),
-      check(resolveBinary('ffmpeg'), '-version'),
+      check('python', resolvedPython),
+      check('ffmpeg', resolveBinary('ffmpeg'), '-version'),
       captionFilterState(),
-      check(resolveBinary('ffprobe'), '-version'),
-      check(resolveBinary('yt-dlp'), '--version', ytDlpEnvironment())
+      check('ffprobe', resolveBinary('ffprobe'), '-version'),
+      check('ytdlp', resolveBinary('yt-dlp'), '--version', ytDlpEnvironment())
     ])
+    if (pythonValidation.busy) tooBusy.push('pythonDeps')
 
     const result = {
       python,
@@ -507,7 +514,8 @@ export function registerIpcHandlers(getMainWindow: () => BrowserWindow | null): 
       engine: existsSync(join(enginePath, 'clip_engine', 'bridge_contract.py')),
       enginePath,
       bridgeRunner: existsSync(bridgePath),
-      bridgePath
+      bridgePath,
+      tooBusy
     }
     logger.info('system.checkTools', result)
     return result

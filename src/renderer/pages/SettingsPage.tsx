@@ -2,7 +2,7 @@ import { JevSettings } from '../components/JevSettings'
 import { GeminiDecisionSettings } from '../components/GeminiLimits'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ArrowUpRight, BookA, Check, ChevronDown, Cpu, Crop, FolderOpen, Gavel, Github, History, Info, KeyRound, Loader2, RefreshCw, ScrollText, SlidersHorizontal, Sparkles } from 'lucide-react'
-import { useSettingsStore } from '../store/use-settings-store'
+import { useSettingsStore, type RequiredTool } from '../store/use-settings-store'
 import { useChangelogStore } from '../store/use-changelog-store'
 import { useApiKeyDrafts } from '../hooks/use-api-key-drafts'
 import { useSettingDraft } from '../hooks/use-setting-draft'
@@ -672,10 +672,13 @@ function DevPathField({
 
 interface ToolRow { name: string; ok: boolean | null; detail?: ReactNode; hint?: string | null; repairCommand?: string | null; failureLabel?: string; optional?: boolean }
 
+const CHECK_TOO_SLOW = 'The check took too long, probably because the PC is busy. It is done again by itself.'
+
 function toolRows(status: ToolStatus | null): ToolRow[] {
-  return [
-    { name: 'Python', ok: status?.python ?? null, detail: status?.pythonPath },
+  const rows: (ToolRow & { tool?: RequiredTool })[] = [
+    { tool: 'python', name: 'Python', ok: status?.python ?? null, detail: status?.pythonPath },
     {
+      tool: 'pythonDeps',
       name: 'Clipping dependencies and smart framing',
       ok: status?.pythonDeps ?? null,
       detail: status && !status.pythonDeps ? status.pythonError : 'Includes OpenCV and the smart framing model',
@@ -683,7 +686,7 @@ function toolRows(status: ToolStatus | null): ToolRow[] {
       repairCommand: status && !status.pythonDeps ? status.pythonRepairCommand : null,
       failureLabel: 'Needs attention'
     },
-    { name: 'FFmpeg', ok: status?.ffmpeg ?? null },
+    { tool: 'ffmpeg', name: 'FFmpeg', ok: status?.ffmpeg ?? null },
     {
       name: 'FFmpeg captions',
       ok: status?.ffmpegCaptions ?? null,
@@ -691,11 +694,13 @@ function toolRows(status: ToolStatus | null): ToolRow[] {
         : 'Required when captions are enabled; FFmpeg must include the ass filter',
       optional: true
     },
-    { name: 'FFprobe', ok: status?.ffprobe ?? null },
-    { name: 'yt-dlp', ok: status?.ytdlp ?? null, detail: 'Downloads YouTube videos and Twitch VODs' },
+    { tool: 'ffprobe', name: 'FFprobe', ok: status?.ffprobe ?? null },
+    { tool: 'ytdlp', name: 'yt-dlp', ok: status?.ytdlp ?? null, detail: 'Downloads YouTube videos and Twitch VODs' },
     { name: 'BridgeClip clipping engine', ok: status?.engine ?? null, detail: status?.enginePath },
     { name: 'Bridge runner', ok: status?.bridgeRunner ?? null, detail: status?.bridgePath }
   ]
+  return rows.map(({ tool, ...row }) => (tool && row.ok === false && status?.tooBusy?.includes(tool)
+    ? { name: row.name, ok: false, detail: CHECK_TOO_SLOW, failureLabel: 'Not checked' } : row))
 }
 
 function ToolList({ rows, checking }: { rows: ToolRow[]; checking: boolean }): React.JSX.Element {

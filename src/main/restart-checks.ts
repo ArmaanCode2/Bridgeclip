@@ -1,8 +1,10 @@
 import { editorOperationsRunning } from './clip-editor'
 import { liveJobIds } from './job-manager'
+import { libraryExportsRunning } from './library-exports'
 import { agyRunActive } from './longform/agy-gate'
 import { longformTasksRunning } from './longform/runner'
 import { anyStyleChatRunning } from './longform/style-busy'
+import { voiceLabWork } from './longform/voice-lab'
 import { localTranscriptionsRunning, whisperSetupRunning } from './whisper-setup'
 import { uploadsRunning } from './zernio/posts'
 
@@ -23,7 +25,7 @@ function count(n: number, one: string, many: string): string | null {
 }
 
 /** One kind of work that is going on, and how much of it, in words. */
-export interface RunningWork { kind: 'clips' | 'longform' | 'uploads' | 'editor' | 'other'; text: string }
+export interface RunningWork { kind: 'clips' | 'longform' | 'voice' | 'uploads' | 'editor' | 'exports' | 'other'; text: string }
 
 /**
  * Work that closing BridgeClip stops: named before Restart to update, and before an ordinary quit (BUG-236).
@@ -33,9 +35,11 @@ export function runningWork(assistantReplies = 0): RunningWork[] {
   const work: [RunningWork['kind'], string | null][] = [
     ['clips', count(liveJobIds().size, 'a clipping job', 'clipping jobs')],
     ['longform', count(longformTasksRunning(), 'a Long-form task', 'Long-form tasks')],
+    ['voice', voiceLabWork()],
     ['other', anyStyleChatRunning() ? 'a style chat' : null],
     ['uploads', count(uploadsRunning(), 'an upload', 'uploads')],
     ['editor', count(editorOperationsRunning(), 'an editor task', 'editor tasks')],
+    ['exports', count(libraryExportsRunning(), 'a clip export', 'clip exports')],
     ['other', whisperSetupRunning() ? 'a Whisper download' : null],
     ['other', count(localTranscriptionsRunning(), 'a Whisper transcription', 'Whisper transcriptions')],
     ['other', count(assistantReplies, 'an Assistant reply', 'Assistant replies')]

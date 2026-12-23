@@ -74,6 +74,12 @@ export function voiceLabState(): VoiceLabState {
   return { busy, draft: publicDraft(draft), error }
 }
 
+/** What closing BridgeClip would lose here, in words: the voice being made, or one that is made and not saved (BUG-236). */
+export function voiceLabWork(): string | null {
+  if (busy || saving) return 'a voice in the Voice Lab'
+  return draft?.clip || draft?.previous?.clip ? 'a voice you haven’t saved' : null
+}
+
 function changed(): void {
   sendToWindow('longform:voiceLab', voiceLabState())
 }

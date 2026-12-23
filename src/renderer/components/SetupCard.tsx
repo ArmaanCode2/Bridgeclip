@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react'
 import { KeyRound, ShieldCheck, Wrench } from 'lucide-react'
-import { useSettingsStore, useSetupState } from '../store/use-settings-store'
+import { toolProblems, useSettingsStore, useSetupState, type RequiredTool } from '../store/use-settings-store'
 import { useApiKeyDrafts } from '../hooks/use-api-key-drafts'
 import { PROVIDER_LINKS } from '../config/brand'
 import { cn, errorMessage } from '../lib/utils'
@@ -8,6 +8,16 @@ import { ApiKeyInput } from './ApiKeyInput'
 import { ProviderFields, ProviderPicker, TranscriptionSettings, type CommitSettings } from './ProviderSetup'
 import { Button } from './ui/Button'
 import { IconTile } from './ui/IconTile'
+
+const TOOL_NAMES: Record<RequiredTool, string> = {
+  python: 'Python',
+  pythonDeps: 'Clipping dependencies or smart framing',
+  ffmpeg: 'FFmpeg',
+  ffprobe: 'FFprobe',
+  ytdlp: 'yt-dlp',
+  engine: 'BridgeClip clipping engine',
+  bridgeRunner: 'Bridge runner'
+}
 
 /**
  * First-run setup, inline on the Create page: choose an AI provider, add its key or endpoint,
@@ -40,17 +50,7 @@ export function SetupCard({ onOpenSettings, className }: { onOpenSettings: () =>
       return errorMessage(err, 'Could not save this setting')
     }
   }
-  const missingTools = toolStatus
-    ? [
-        !toolStatus.python && 'Python',
-        !toolStatus.pythonDeps && 'Clipping dependencies or smart framing',
-        !toolStatus.ffmpeg && 'FFmpeg',
-        !toolStatus.ffprobe && 'FFprobe',
-        !toolStatus.ytdlp && 'yt-dlp',
-        !toolStatus.engine && 'BridgeClip clipping engine',
-        !toolStatus.bridgeRunner && 'Bridge runner'
-      ].filter(Boolean).join(', ')
-    : ''
+  const missingTools = toolProblems(toolStatus).missing.map((tool) => TOOL_NAMES[tool]).join(', ')
 
   if (gaps.length > 0 || reviewing) {
     return (
