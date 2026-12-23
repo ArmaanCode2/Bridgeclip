@@ -52,6 +52,12 @@ TASK_LABELS.voice = 'Voice'
 /** The phase can't be changed or started while a run holds it. */
 const LIVE: readonly PhaseStatus[] = ['running', 'queued', 'stopping']
 
+/** What a redo of a step costs, said where another step asks for it. */
+export function redoHint(step: Pick<PhaseView, 'kind'>): string {
+  if (step.kind === 'voice') return 'Voice keeps every paragraph that passed, joins them and times the words again.'
+  return 'It runs again with your settings, and later steps become out of date.'
+}
+
 /** A chapter note's first line with text, for the row. */
 function firstLine(note: string): string {
   return note.split('\n').find((line) => line.trim())?.trim() ?? ''
@@ -147,6 +153,12 @@ export function PhaseRow({ video, phase, primary, waits = null, planHeld = false
   const stopped = !renderNext && (phase.status === 'interrupted' || phase.status === 'paused' || phase.status === 'blocked')
   const canStartOver = stopped && phase.kind !== 'voice' && !isChapter
   const blocked = approveBlock(phase)
+  // Work another step has to do first: Continue would stop the same way until that has run again.
+  const fixes = stopped ? phase.fixes.flatMap(({ phaseId, lines }) => {
+    const step = video.phases.find((other) => other.id === phaseId)
+    return step ? [{ step, lines }] : []
+  }) : []
+  const anyLive = video.phases.some((other) => LIVE.includes(other.status))
 
   const tasks = phase.tasks
   const canChange = tasks.some((task) => phase.choices[task] && LONGFORM_TASK_INFO.some((info) => info.id === task))
@@ -235,7 +247,8 @@ export function PhaseRow({ video, phase, primary, waits = null, planHeld = false
             </Button>
           )}
           {stopped && (
-            <Button size="sm" variant="secondary" icon={<StepForward className="h-3.5 w-3.5" />} loading={busy === 'continue'} disabled={busy !== null}
+            <Button size="sm" variant={fixes.length > 0 ? 'ghost' : 'secondary'} icon={<StepForward className="h-3.5 w-3.5" />} loading={busy === 'continue'} disabled={busy !== null}
+              tooltip={fixes.length > 0 ? `It stops the same way until ${fixes.map(({ step }) => step.label).join(' and ')} has run again` : undefined}
               onClick={() => void run('continue', () => api.continuePhase(video.id, phase.id))}>
               Continue
             </Button>
@@ -284,6 +297,21 @@ export function PhaseRow({ video, phase, primary, waits = null, planHeld = false
           {phase.tokens !== null && <span className="font-mono text-2xs tabular text-ink-subtle">{tokenCount(phase.tokens)} tokens</span>}
         </div>
       )}
+
+      {fixes.map(({ step, lines }) => (
+        <div key={step.id} className="glass-well mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-xl px-3 py-2">
+          <div className="min-w-0 flex-1">
+            <p className="text-xs font-medium text-ink">The fix is in {step.label}.</p>
+            <p className="mt-0.5 line-clamp-2 text-xs text-ink-muted" title={lines.join('\n')} data-selectable>{lines[0]}</p>
+            <p className="mt-0.5 text-2xs text-ink-subtle">{redoHint(step)} Then run {phase.label} again.</p>
+          </div>
+          <Button size="sm" variant={primary ? 'primary' : 'secondary'} icon={<RotateCcw className="h-3.5 w-3.5" />} loading={busy === `fix-${step.id}`} disabled={busy !== null || anyLive}
+            tooltip={anyLive ? 'Wait for the running step of this video to finish' : undefined}
+            onClick={() => void run(`fix-${step.id}`, () => api.startPhase(video.id, step.id))}>
+            Redo {step.label}
+          </Button>
+        </div>
+      ))}
 
       {running && phase.progress && (
         <div className="mt-2" role="group" aria-label={`${phase.label} progress`}>

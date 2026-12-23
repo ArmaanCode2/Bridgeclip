@@ -17,8 +17,9 @@ import { fileSize, phaseSignature } from './content-shared'
 import { Disclosure, Fact, SheetGrid, VideoPlayer, useVideoDetail } from './final-shared'
 import { phaseName } from './format'
 import { useVideoData } from './look-shared'
-import { approveBlock } from './PhaseRow'
+import { approveBlock, redoHint } from './PhaseRow'
 import { useVideosStore } from './use-videos-store'
+import type { PhaseView } from '../../shared/longform-videos'
 
 const LIVE = ['running', 'queued', 'stopping']
 
@@ -93,13 +94,13 @@ export function FinalReviewView({ videoId }: { videoId: string }): React.JSX.Ele
     )
   }
 
-  const redoChapter = async (chapter: string): Promise<void> => {
-    setFixing(chapter)
+  const redoStep = async (step: string): Promise<void> => {
+    setFixing(step)
     setFixError(null)
     try {
-      useVideosStore.getState().applyDetail(await getApi().longform.startPhase(videoId, chapter))
+      useVideosStore.getState().applyDetail(await getApi().longform.startPhase(videoId, step))
     } catch (err) {
-      setFixError(`Could not redo ${phaseName(chapter)}: ${errorMessage(err, 'that did not work.')}`)
+      setFixError(`Could not redo ${phaseName(step)}: ${errorMessage(err, 'that did not work.')}`)
     } finally {
       setFixing(null)
     }
@@ -110,7 +111,22 @@ export function FinalReviewView({ videoId }: { videoId: string }): React.JSX.Ele
     body: 'The chapter renders again. Phases that used it, including this review, become out of date, so run Review again afterwards.',
     confirmLabel: `Redo ${phaseName(chapter)}`,
     tone: 'primary',
-    onConfirm: () => void redoChapter(chapter)
+    onConfirm: () => void redoStep(chapter)
+  })
+
+  const askRedoStep = (step: PhaseView): void => setConfirm({
+    title: `Redo ${step.label}?`,
+    body: `${redoHint(step)} The chapters and this review become out of date, so redo what the review names and then run Review again.`,
+    confirmLabel: `Redo ${step.label}`,
+    tone: 'primary',
+    onConfirm: () => void redoStep(step.id)
+  })
+
+  // Steps the review sends work back to, until they have run again.
+  const reviewed = Date.parse(phase?.finishedAt ?? '')
+  const fixSteps = data.fixSteps.flatMap(({ phaseId, lines }) => {
+    const step = detail?.phases.find((entry) => entry.id === phaseId)
+    return step && step.status !== 'skipped' && step.status !== 'locked' && !(Date.parse(step.finishedAt ?? '') > reviewed) ? [{ step, lines }] : []
   })
 
   const rerunReview = async (): Promise<void> => {
@@ -203,6 +219,27 @@ export function FinalReviewView({ videoId }: { videoId: string }): React.JSX.Ele
         )}
         {!found && (final || data.reviewMarkdown) && (
           <Callout tone="success" title="The review found nothing that blocks this video" />
+        )}
+
+        {fixSteps.length > 0 && (
+          <Panel>
+            <PanelHeader title="Fixes in earlier steps" description="The review found these in other steps. Start with the first one." />
+            <ul className="mt-3 space-y-2" aria-label="Steps to fix">
+              {fixSteps.map(({ step, lines }) => (
+                <li key={step.id} className="glass-tile flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-xl px-3 py-2.5">
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-medium text-ink">{step.label}</p>
+                    <ul className="mt-0.5 space-y-0.5 text-xs leading-relaxed text-ink-muted" data-selectable>{lines.map((line) => <li key={line}>{line}</li>)}</ul>
+                  </div>
+                  <Button size="sm" icon={<RotateCcw className="h-3.5 w-3.5" />} loading={fixing === step.id} disabled={fixing !== null || anyLive}
+                    tooltip={anyLive ? 'Wait for the running phase to stop first' : undefined} onClick={() => askRedoStep(step)}>
+                    Redo {step.label}
+                  </Button>
+                </li>
+              ))}
+            </ul>
+            {data.fixChapters.length === 0 && fixError && <p role="alert" className="mt-2 text-xs text-danger" data-selectable>{fixError}</p>}
+          </Panel>
         )}
 
         {data.fixChapters.length > 0 && (

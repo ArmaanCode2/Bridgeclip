@@ -837,6 +837,8 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
   let resume = entry.mode === 'continue' ? saved.session ?? null : null
   let lostSession = false
 
+  let firstTask = true
+
   while (task) {
     const current: SkillTask = task
     // When this task started: a fact-check's result must be written after it (BUG-089).
@@ -869,6 +871,8 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
     const state = phaseState(project, def.id)
     context.inputsChanged = state.inputsChanged === true && !fixing && current === def.tasks[0]
     context.remakeSince = context.inputsChanged && !fresh ? state.startedAt ?? null : null
+    // Not for a later round or a fix run: the log of the round before says done as well.
+    context.attemptSince = !fresh && !fixing && rounds === 0 && firstTask ? state.startedAt ?? null : null
     const local = current === 'voice'
     const runStartedAt = phaseState(project, def.id).startedAt
     if (note?.hasNote && def.chapter && runStartedAt) {
@@ -923,7 +927,8 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
     // Every fact-check round, and a check run again, must leave a result BridgeClip can read: an
     // unreadable or old file is not "nothing unsupported" (BUG-089).
     if (current === 'factcheck') {
-      const problem = factcheckProblem(video.folder, taskStartedAt)
+      // One finished earlier in this attempt (finishedEarlier) left its result then.
+      const problem = factcheckProblem(video.folder, Date.parse(context.attemptSince ?? '') || taskStartedAt)
       if (problem) {
         await endPhase(video, defs, def, current, outcome('blocked', problem), startedAt)
         return
@@ -953,6 +958,7 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
     rounds = next.rounds
     resume = null
     lostSession = false
+    firstTask = false
   }
   if (fixing && def.chapter) {
     await finishFix(video, def, def.chapter, startedAt)

@@ -8,7 +8,7 @@ import { findAgyLimit, parseAgyOutput, readAgyLimit, type AgyLimitFound } from '
 import { easeOn } from './pc-limit'
 import { accountLabel } from './settings'
 import { skillFolder } from './skill'
-import { NO_LOG, clip, interruptedOutcome, outcome, readTaskLog, taskEnvironment, taskPrompt, type TaskContext, type TaskOutcome } from './task-common'
+import { NO_LOG, clip, finishedEarlier, interruptedOutcome, outcome, readTaskLog, taskEnvironment, taskPrompt, type TaskContext, type TaskOutcome } from './task-common'
 
 /**
  * Runs research or fact-check on Gemini through `agy -p` (docs/LONGFORM_PHASE2.md § agy task).
@@ -206,6 +206,6 @@ export async function runAgyTask(context: TaskContext): Promise<TaskOutcome> {
       if (!(await sleep(RETRY_WAIT_MS, context.signal))) return interruptedOutcome(context)
       continue
     }
-    return readTaskLog(context, startedAt) ?? outcome('blocked', NO_LOG)
+    return readTaskLog(context, startedAt) ?? finishedEarlier(context) ?? outcome('blocked', NO_LOG)
   }
 }

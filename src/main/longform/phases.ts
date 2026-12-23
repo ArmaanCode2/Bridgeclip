@@ -1,6 +1,6 @@
 import { LONGFORM_TASK_INFO, type LongformTaskChoice, type LongformTaskId } from '../../shared/longform'
 import type {
-  ApprovalId, PhaseKind, PhaseProgress, PhaseStatus, PhaseView, RunMode, RunnerSlot, SkillTask, VideoFormat, VideoStatus
+  ApprovalId, PhaseFix, PhaseKind, PhaseProgress, PhaseStatus, PhaseView, RunMode, RunnerSlot, SkillTask, VideoFormat, VideoStatus
 } from '../../shared/longform-videos'
 import { frameCountMismatch, type ChapterScan } from '../../shared/longform-final'
 
@@ -182,6 +182,8 @@ export interface PhaseInputs {
   chapterAssetsReady: (chapterId: string) => boolean
   /** The chapter's note, or null when there is none or it can't be read. */
   chapterNote: (chapterId: string) => string | null
+  /** What the phase's last task found wrong in other steps, from its log and the reason it stopped with. */
+  upstreamFixes: (def: PhaseDef, task: SkillTask | null, reason: string | null) => PhaseFix[]
 }
 
 export type LivePhase = 'queued' | 'running' | 'stopping'
@@ -358,6 +360,16 @@ export function phaseViews(
   project: ProjectFile, defs: PhaseDef[], inputs: PhaseInputs, live: ReadonlyMap<string, LivePhase>,
   progress: ReadonlyMap<string, PhaseProgress> = new Map()
 ): PhaseView[] {
+  /** Only steps that can run now and haven't since this one stopped: after that, Continue is the next thing to do. */
+  const openFixes = (def: PhaseDef, saved: PhaseState | undefined): PhaseFix[] => {
+    const since = Date.parse(saved?.finishedAt ?? '')
+    return inputs.upstreamFixes(def, saved?.task ?? null, saved?.reason ?? null).filter(({ phaseId }) => {
+      const owner = defs.find((other) => other.id === phaseId)
+      const state = project.phases[phaseId]
+      return owner !== undefined && !live.has(phaseId) && state?.status === 'done'
+        && !(Date.parse(state.finishedAt ?? '') > since)
+    })
+  }
   return defs.map((def) => {
     const missing = missingNeeds(project, def, defs, inputs)
     const base = savedStatus(project, def, missing)
@@ -391,6 +403,7 @@ export function phaseViews(
       note: def.chapter ? inputs.chapterNote(def.chapter) : null,
       renderPending: def.kind === 'chapter' && saved?.renderPending === true,
       fixRun: def.kind === 'chapter' && saved?.fixRun === true,
+      fixes: status === 'blocked' && !(def.kind === 'chapter' && saved?.rendered === true) ? openFixes(def, saved) : [],
       costHint: costHint(def),
       progress: status === 'running' || status === 'stopping' ? progress.get(def.id) ?? null : null
     }

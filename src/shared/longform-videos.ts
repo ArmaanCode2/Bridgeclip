@@ -115,9 +115,19 @@ export interface PhaseView {
   renderPending: boolean
   /** A chapter's fix run (review notes) is running or stopped partway; Continue carries on with it. */
   fixRun: boolean
+  /** A blocked phase whose fix is in other steps that haven't run again since: Continue alone would stop the same way. */
+  fixes: PhaseFix[]
   costHint: string
   /** Live progress of a running phase that reports it (Voice: paragraphs done). */
   progress: PhaseProgress | null
+}
+
+/** Work another step has to do before this one can finish. */
+export interface PhaseFix {
+  /** The step that owns it. */
+  phaseId: string
+  /** What the log says about it, in its own words. */
+  lines: string[]
 }
 
 export interface PhaseProgress {

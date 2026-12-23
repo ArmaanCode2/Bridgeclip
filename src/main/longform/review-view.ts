@@ -6,7 +6,8 @@ import { isWithinDirectory, authorizeImage, authorizeVideo } from '../security'
 import { resolveBinary } from '../tools'
 import { readJson } from './json-file'
 import { readTextFile } from './research'
-import { findVideo, tryReadProject } from './videos'
+import { upstreamFixes } from './upstream-fixes'
+import { findVideo, phaseInputs, tryReadProject } from './videos'
 import type { ReviewView, SheetImage } from '../../shared/longform-final'
 
 /**
@@ -330,12 +331,21 @@ export async function reviewView(id: unknown): Promise<ReviewView> {
   const callLines = logLines(log?.needsYourCall)
   const needsYourCall = callLines?.length ? callLines : fromMarkdown(/needs your call/i)
 
+  // The rest of what it found, by the step that owns it: chapters join the fix round, other steps get their own button.
+  const chapters = (phaseInputs(folder).chapters ?? []).map((chapter) => chapter.id)
+  const upstream = upstreamFixes(log, { self: 'review', chapters, reason: status === 'blocked' && typeof log?.reason === 'string' ? log.reason : null })
+  const fixChapters = fixChaptersOf(blocking, markdown)
+  for (const { phaseId, lines } of upstream) {
+    if (chapters.includes(phaseId) && !fixChapters.some((fix) => fix.chapter === phaseId)) fixChapters.push({ chapter: phaseId, reason: plain(lines.join(' '), MAX_REASON) })
+  }
+
   return {
     final,
     reviewMarkdown: markdown,
     blocking,
     needsYourCall,
-    fixChapters: fixChaptersOf(blocking, markdown),
+    fixChapters: fixChapters.sort((a, b) => a.chapter.localeCompare(b.chapter)),
+    fixSteps: upstream.filter(({ phaseId }) => !chapters.includes(phaseId)),
     sheets: allSheets(folder),
     approved: project?.approvals.final != null,
     problems

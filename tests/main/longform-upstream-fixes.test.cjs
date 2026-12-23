@@ -1,0 +1,81 @@
+'use strict'
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
+const { loadMain, tempDir, fakeElectron } = require('../zernio/support/load-main.cjs')
+
+// Review of a real Short ran nine times on unchanged files: its fix was in Voice, and only Continue was offered.
+
+const VIDEO_ID = '00000000-0000-4000-8000-0000000000ab'
+const REASON = 'P1: audio/words.json number spans (owner voice) make the hook captions read SEVEN ... BILLION. renders/final.mp4 is otherwise complete and checked.'
+
+function load(dir) {
+  return loadMain(`
+    export { upstreamFixes } from './src/main/longform/upstream-fixes'
+    export { getVideo } from './src/main/longform/runner'
+    export { reviewView } from './src/main/longform/review-view'
+  `, { electron: fakeElectron(dir).electron })
+}
+
+test('the owner of a fix is read from the words real logs use, and an unclear one is left out', () => {
+  const { dir, cleanup } = tempDir('bridgeclip-fixes-')
+  try {
+    const { upstreamFixes } = load(dir)
+    const log = {
+      needsFixingUpstream: [
+        'voice: all seven paragraphs open with a stray sound (p06 too: 40.49-40.56 s)',
+        'animate: s06 31.2-33.2 s, Wren’s face is cut by the right edge',
+        'animate ch01: s07 41.0-46.5 s, the scientist’s face is cut',
+        'script p02: optional wording fixes, see factcheck.json context',
+        'script (optional, not blocking): fact-check context note on p02',
+        'sound: audio/cues.json keeps its music gap ranges in another field',
+        "audio/words.json: 'nine' and 'twenty-six' last 20 ms, so their captions would flash by",
+        'project.json: audience is empty',
+        'narrator voice: permission for the copied voice is still open',
+        'review: the sheet is too small',
+        { owner: 'Voice', problem: 'p03 is too loud', time: '12 s' },
+        { problem: 'no owner' }, 7, null
+      ],
+      needsYourCall: ['Permission for the narrator voice, before uploading', 'Accept this cut, or do one redo']
+    }
+    const one = upstreamFixes(log, { self: 'review', chapters: ['ch00', 'ch01'] })
+    assert.deepEqual(one.map(({ phaseId, lines }) => [phaseId, lines.length]), [['voice', 3], ['ch01', 1], ['script', 2], ['sound', 1]], 'an animate line without a chapter names none when there are two')
+    assert.match(one[0].lines[2], /^12 s: p03 is too loud$/)
+    // A Short has one chapter, so every animate line is about it.
+    assert.deepEqual(upstreamFixes(log, { self: 'review', chapters: ['ch00'] }).map(({ phaseId }) => phaseId), ['voice', 'ch00', 'script', 'sound'])
+    assert.deepEqual(upstreamFixes(log, { self: 'voice', chapters: [] }).map(({ phaseId }) => phaseId), ['script', 'sound'], 'never its own')
+    assert.deepEqual(upstreamFixes(null, { self: 'review', chapters: [], reason: REASON }), [{ phaseId: 'voice', lines: [REASON] }])
+    for (const odd of [null, [], 'x', { blocking: 14 }, { needsFixingUpstream: { a: 1 } }]) assert.deepEqual(upstreamFixes(odd, { self: 'review', chapters: [] }), [])
+  } finally { cleanup() }
+})
+
+test('a blocked Review offers the step its fix is in, until that step has run again', async () => {
+  const { dir, cleanup } = tempDir('bridgeclip-fix-step-')
+  try {
+    const folder = path.join(dir, 'video')
+    for (const sub of ['logs', 'video', 'renders']) fs.mkdirSync(path.join(folder, sub), { recursive: true })
+    fs.mkdirSync(path.join(dir, 'userData', 'longform'), { recursive: true })
+    fs.writeFileSync(path.join(folder, 'video', 'chapters.json'), JSON.stringify({ chapters: [{ id: 'ch00', title: 'Cold open' }] }))
+    fs.writeFileSync(path.join(folder, 'logs', 'review.json'), JSON.stringify({ status: 'blocked', reason: REASON, needsFixingUpstream: ['animate: s06, a face is cut'] }))
+    const done = (at) => ({ status: 'done', startedAt: at, finishedAt: at })
+    const write = (voiceAt) => fs.writeFileSync(path.join(folder, 'project.json'), JSON.stringify({
+      schema: 2, createdAt: '2026-12-17T07:00:00.000Z', topic: 'Test', slug: 'video', targetMinutes: 5, style: 'default',
+      newStyle: false, autonomous: true, runMode: 'phases', youtube: { enabled: false }, models: {}, approvals: {}, tasks: {},
+      phases: {
+        research: done('2026-12-17T08:00:00.000Z'), script: done('2026-12-17T08:10:00.000Z'), storyboard: done('2026-12-17T08:20:00.000Z'), voice: done(voiceAt), images: done('2026-12-17T08:30:00.000Z'),
+        sound: done('2026-12-17T08:40:00.000Z'), ch00: done('2026-12-17T09:00:00.000Z'), review: { status: 'blocked', task: 'review', reason: REASON, startedAt: '2026-12-17T09:30:00.000Z', finishedAt: '2026-12-17T09:58:00.000Z' }
+      }
+    }))
+    fs.writeFileSync(path.join(dir, 'userData', 'longform', 'videos.json'), JSON.stringify([{ id: VIDEO_ID, folder, title: 'Test', createdAt: '2026-12-17T07:00:00.000Z' }]))
+    write('2026-12-17T08:25:00.000Z')
+    const app = load(dir)
+    const fixes = () => app.getVideo(VIDEO_ID).phases.find((phase) => phase.id === 'review').fixes
+    assert.deepEqual(fixes().map(({ phaseId }) => phaseId), ['voice', 'ch00'])
+    const view = await app.reviewView(VIDEO_ID)
+    assert.deepEqual(view.fixSteps.map(({ phaseId }) => phaseId), ['voice'])
+    assert.deepEqual(view.fixChapters.map(({ chapter }) => chapter), ['ch00'], 'a chapter joins the fix round')
+    write('2026-12-17T10:30:00.000Z')
+    assert.deepEqual(fixes().map(({ phaseId }) => phaseId), ['ch00'], 'Voice has run since')
+  } finally { cleanup() }
+})

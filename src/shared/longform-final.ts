@@ -4,7 +4,7 @@
  * Every `file` is an absolute path main has authorized for viewing through `local-file://media/…`,
  * or null. File formats follow the skill's references/project-contract.md § 2, § 5 and § 8.
  */
-import type { VideoFormat } from './longform-videos'
+import type { PhaseFix, VideoFormat } from './longform-videos'
 
 // ---- Chapters and review (Phase 7) -------------------------------------------------------------------
 
@@ -97,6 +97,8 @@ export interface ReviewView {
   needsYourCall: string[]
   /** Chapters the review asks to fix (named in `blocking` or review.md's fix list), for a fix round. */
   fixChapters: { chapter: string; reason: string }[]
+  /** What the review found wrong in other steps (Voice, Sound…), from logs/review.json. */
+  fixSteps: PhaseFix[]
   sheets: SheetImage[]
   approved: boolean
   problems: string[]

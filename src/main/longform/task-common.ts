@@ -42,6 +42,8 @@ export interface TaskContext {
   inputsChanged?: boolean
   /** With inputsChanged, when making the work again began: files older than this are old, newer ones are kept (BUG-050). Null in the run that begins it. */
   remakeSince?: string | null
+  /** Continue: when this attempt at the phase began. A log it wrote as done before it was cut short still counts, if this run finds nothing left to do. */
+  attemptSince?: string | null
   /** Stop. A Claude task ends at once; an agy run finishes first (only its time limit or the quit dialog ends it), the waits around it end. */
   signal: AbortSignal
   /** How long an agy run may take before it is ended (BUG-026); AGY_RUN_LIMIT_MS when not set. */
@@ -173,6 +175,17 @@ export function taskEnvironment(pathValue: string, context: Pick<TaskContext, 'v
   const python = qwenPython(settings.qwen)
   if (python) env.QWEN_TTS_PYTHON = python
   return cliEnvironment(pathValue, { ...env, ...extra })
+}
+
+/**
+ * A run that continued an attempt and ended well without writing a log: the attempt may have been finished
+ * already, its log written before it was cut short (the app closed, a stop). That is done, not blocked.
+ */
+export function finishedEarlier(context: TaskContext): TaskOutcome | null {
+  const since = Date.parse(context.attemptSince ?? '')
+  if (!Number.isFinite(since)) return null
+  const log = readTaskLog(context, since)
+  return log?.status === 'done' ? log : null
 }
 
 /**

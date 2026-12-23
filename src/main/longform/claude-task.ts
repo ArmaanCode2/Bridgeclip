@@ -12,7 +12,7 @@ import { logger, errorSummary } from '../logger'
 import { IMAGE_TASKS, openTaskTools } from './mcp-tools'
 import { easeOn } from './pc-limit'
 import { accountLabel } from './settings'
-import { NO_LOG, clip, interruptedOutcome, outcome, readTaskLog, taskEnvironment, taskPrompt, type TaskContext, type TaskOutcome } from './task-common'
+import { NO_LOG, clip, finishedEarlier, interruptedOutcome, outcome, readTaskLog, taskEnvironment, taskPrompt, type TaskContext, type TaskOutcome } from './task-common'
 import type { SkillTask } from '../../shared/longform-videos'
 
 /**
@@ -227,7 +227,7 @@ export async function runClaudeTask(context: TaskContext): Promise<TaskOutcome> 
     if (context.resumeSession && !sawAssistant && STALE_RESUME.test(`${stderr}\n${resultError ?? ''}`)) {
       return { ...outcome('blocked', `Claude Code couldn’t continue this phase’s session: ${clip(resultError ?? stderr, 300)}`), sessionLost: true }
     }
-    const log = readTaskLog(context, startedAt)
+    const log = readTaskLog(context, startedAt) ?? (code === 0 && !resultError ? finishedEarlier(context) : null)
     if (log) return log
     const reason = resultError
       ? `Claude Code stopped: ${resultError}`

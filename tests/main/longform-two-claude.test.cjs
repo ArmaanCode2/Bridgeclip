@@ -35,7 +35,7 @@ const timer = setInterval(() => {
   // limit: the plan's limit in words; limit@<seconds>: Claude Code's own event with the reset, and an error that doesn't name it.
   const how = fs.readFileSync(path.join(__dirname, 'release-' + video), 'utf8'), limit = how.startsWith('limit'), resetsAt = Number(how.split('@')[1])
   if (resetsAt) console.log(JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt, isUsingOverage: false } }))
-  if (!limit) {
+  if (!limit && how !== 'nothing') { // nothing: the work was done already, so it writes no log
     fs.mkdirSync('logs', { recursive: true })
     fs.writeFileSync(path.join('logs', task + '.json'), JSON.stringify({ status: 'done' }))
   }
@@ -643,6 +643,32 @@ test('a scan of a finished render, and review changes on an older HyperFrames, h
     assert.ok(t.sent.slice(sent).some(({ value }) => value.running?.some((run) => run.videoId === idOf(2))), 'the scan starts at once')
     t.app.startPhase(idOf(3), 'ch00')
     assert.match(t.waits()['3 ch00'], /two is the most at once/)
+  } finally { await t.cleanup() }
+})
+
+test('a step whose work was finished before it was cut short is done on Continue, never on an older log or a new start', async () => {
+  const cutShort = (startedAt) => ({ ...READY_FOR_STORYBOARD, storyboard: { status: 'interrupted', task: 'storyboard', session: sessionOf(0), startedAt } })
+  const minute = 60 * 1000, began = new Date(Date.now() - 30 * minute).toISOString()
+  const t = await videos([cutShort(began), cutShort(began), cutShort(began)], {}, 5, ({ folders }) => folders.forEach((folder, n) => {
+    fs.mkdirSync(path.join(folder, 'logs'), { recursive: true })
+    const log = path.join(folder, 'logs', 'storyboard.json')
+    fs.writeFileSync(log, JSON.stringify({ status: 'done' }))
+    // The first two wrote it during this attempt; the third one's is from the attempt before.
+    const at = new Date(Date.now() - (n === 2 ? 60 : 10) * minute)
+    fs.utimesSync(log, at, at)
+  }))
+  try {
+    for (const n of [0, 1, 2]) fs.writeFileSync(path.join(t.bin, `release-video${n}`), 'nothing')
+    t.app.continuePhase(idOf(0), 'storyboard')
+    t.app.startPhase(idOf(1), 'storyboard') // Start over: the old log says nothing about it
+    t.app.continuePhase(idOf(2), 'storyboard')
+    const saved = (n) => JSON.parse(fs.readFileSync(path.join(t.folders[n], 'project.json'), 'utf8')).phases.storyboard
+    await until('all three', () => t.running().length === 0 && [0, 1, 2].every((n) => ['done', 'blocked'].includes(saved(n).status)))
+    assert.equal(saved(0).status, 'done', saved(0).reason)
+    for (const n of [1, 2]) {
+      assert.equal(saved(n).status, 'blocked')
+      assert.match(saved(n).reason, /without writing its log/)
+    }
   } finally { await t.cleanup() }
 })
 

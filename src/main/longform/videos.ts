@@ -10,6 +10,7 @@ import { sendToWindow } from './events'
 import { VOICE_NAME, setVideoVoiceFiles, usableVoice } from './voices'
 import { voiceChanging } from './qwen-turn'
 import { readChapterNote } from './chapter-notes'
+import { upstreamFixes } from './upstream-fixes'
 import { styleChatBusy } from './style-busy'
 import { recordKitBase } from './style-kit'
 import { logger, errorSummary } from '../logger'
@@ -257,6 +258,11 @@ export function phaseInputs(folder: string): PhaseInputs {
     // A note that can't be read shows as none here; the run itself reports why (taskPrompt reads it again).
     chapterNote: (chapterId) => {
       try { return readChapterNote(folder, chapterId) || null } catch { return null }
+    },
+    upstreamFixes: (def, task, reason) => {
+      const last = task ?? def.tasks[0]
+      const log = last ? readJson(join(folder, 'logs', `${last}.json`), undefined, folder) as { chapters?: Record<string, unknown> } | null : null
+      return upstreamFixes(def.chapter ? log?.chapters?.[def.chapter] : log, { self: def.id, chapters: (chapters ?? []).map((chapter) => chapter.id), reason })
     }
   }
 }
