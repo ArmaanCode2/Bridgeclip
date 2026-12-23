@@ -1000,6 +1000,8 @@ function endpointUpdate(current: AppSettings, url: string | undefined): Pick<App
   if (!current.transcriptionEndpointUrl) return { ...unchanged, transcriptionEndpointUrl: next }
   const origin = (value: string): string => { try { return new URL(value).origin } catch { return '' } }
   const sameServer = Boolean(next) && origin(next) === origin(current.transcriptionEndpointUrl)
+  // A saved key this computer can't read belongs to that server as well (BUG-311).
+  if (!sameServer) unreadable.delete('transcriptionEndpointApiKey')
   return { transcriptionEndpointUrl: next, transcriptionEndpointApiKey: sameServer ? current.transcriptionEndpointApiKey : '' }
 }
 

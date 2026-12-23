@@ -191,3 +191,27 @@ test('settings of a newer BridgeClip are never rewritten by loading, and a copy 
   settings.savePublicSettings({ customVocabulary: 'BridgeClip' })
   assert.equal(copies().length, 1, 'only before the first save')
 })
+
+test('an endpoint key that cannot be read stays with its server and never moves to another one (BUG-311)', (t) => {
+  const { dir, cleanup } = tempDir('bridgeclip-settings-recovery-')
+  t.after(cleanup)
+  const before = loadMain("export * from './src/main/settings-store'", { electron: fakeElectron(dir).electron })
+  before.savePublicSettings({ outputDirectory: path.join(dir, 'library'), pythonPath: 'python3', transcriptionEndpointUrl: 'https://old.example.com/v1' })
+  before.replaceApiKey('transcriptionEndpointApiKey', 'sk-old-server')
+  const file = path.join(dir, 'userData', 'settings.json')
+  const saved = JSON.parse(fs.readFileSync(file, 'utf8')).transcriptionEndpointApiKey
+  const { electron } = fakeElectron(dir)
+  electron.safeStorage.decryptString = () => { throw new Error('Error while decrypting the ciphertext provided to safeStorage.decryptString.') }
+  const settings = loadMain("export * from './src/main/settings-store'", { electron })
+  const written = () => JSON.parse(fs.readFileSync(file, 'utf8')).transcriptionEndpointApiKey
+
+  // The same address, and another path on the same server: the key waits for the keychain to come back.
+  settings.savePublicSettings({ transcriptionEndpointUrl: 'https://old.example.com/v1', customVocabulary: 'x' })
+  assert.deepEqual(written(), saved)
+  settings.savePublicSettings({ transcriptionEndpointUrl: 'https://old.example.com/openai/v1' })
+  assert.deepEqual(written(), saved)
+
+  const shown = settings.savePublicSettings({ transcriptionEndpointUrl: 'https://new.example.net/v1' })
+  assert.equal(written(), '')
+  assert.deepEqual(shown.unreadableKeys, [])
+})
