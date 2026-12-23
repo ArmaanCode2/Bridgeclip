@@ -118,7 +118,7 @@ function voiceVideo(t) {
     export { writeWav } from './src/main/longform/voice/audio'
     export { loadLongformSettings } from './src/main/longform/settings'`, { electron })
   app.writeWav(path.join(video, 'style', 'voice', 'ref.wav'), Float32Array.from({ length: 24000 * 3 }, (_, i) => 0.3 * Math.sin(i * 0.06)), 24000)
-  write(path.join(dir, 'userData', 'longform-settings.json'), JSON.stringify({ qwen: { dir: qwen, python: PYTHON } }))
+  write(path.join(dir, 'userData', 'longform', 'settings.json'), JSON.stringify({ qwen: { dir: qwen, python: PYTHON } }))
   assert.equal(app.loadLongformSettings().qwen.python, PYTHON)
   t.after(() => {
     if (before.env === undefined) delete process.env.QWEN_TTS_DIR
