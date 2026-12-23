@@ -4,7 +4,7 @@ import { isAbsolute, join } from 'path'
 import { randomUUID } from 'crypto'
 import { decodeSecret, encodeSecret, type PersistedSecret } from '../settings-store'
 import {
-  DEFAULT_QWEN, LONGFORM_EFFORTS, LONGFORM_TASKS, LONGFORM_TASK_INFO, MODEL_NAME, defaultTaskChoice,
+  CLAUDE_AT_ONCE, DEFAULT_QWEN, LONGFORM_EFFORTS, LONGFORM_TASKS, LONGFORM_TASK_INFO, MODEL_NAME, defaultTaskChoice,
   type LongformAccountLabel, type LongformQwenSettings, type LongformSettingsUpdate, type LongformSettingsView,
   type LongformTaskChoice, type LongformTaskId
 } from '../../shared/longform'
@@ -24,6 +24,7 @@ const EMAIL = /^[^\s@]{1,64}@[^\s@]{1,190}$/
 export interface LongformSettings {
   storageFolder: string
   agyLimits: AgyLimits
+  claudeAtOnce: number
   tasks: Record<LongformTaskId, LongformTaskChoice>
   qwen: LongformQwenSettings
   freesoundKey: string
@@ -59,7 +60,11 @@ function defaults(): LongformSettings {
     const value = process.env[name]
     return value && isAbsolute(value) ? value : ''
   }
-  return { storageFolder: fromEnv('ARMAAN_LONGFORM_ROOT'), agyLimits: { ...AGY_LIMIT_DEFAULTS }, tasks: defaultTasks(), qwen: { ...DEFAULT_QWEN, dir: fromEnv('QWEN_TTS_DIR') }, freesoundKey: '', freesoundKeyUnreadable: false, accountLabels: [] }
+  return { storageFolder: fromEnv('ARMAAN_LONGFORM_ROOT'), agyLimits: { ...AGY_LIMIT_DEFAULTS }, claudeAtOnce: CLAUDE_AT_ONCE.default, tasks: defaultTasks(), qwen: { ...DEFAULT_QWEN, dir: fromEnv('QWEN_TTS_DIR') }, freesoundKey: '', freesoundKeyUnreadable: false, accountLabels: [] }
+}
+
+function checkedClaudeAtOnce(raw: unknown): number | null {
+  return typeof raw === 'number' && Number.isInteger(raw) && raw >= CLAUDE_AT_ONCE.min && raw <= CLAUDE_AT_ONCE.max ? raw : null
 }
 
 /** One task's choice, or null when it is not one this task allows. Videos use the same rules. */
@@ -98,7 +103,9 @@ export function loadLongformSettings(): LongformSettings {
   }
   let raw: Record<string, unknown>
   try {
-    raw = JSON.parse(readFileSync(path, 'utf-8')) as Record<string, unknown>
+    const parsed = JSON.parse(readFileSync(path, 'utf-8')) as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('not an object')
+    raw = parsed as Record<string, unknown>
   } catch (error) {
     unreadableFreesoundKey = null
     throw new Error('Could not read the Long-form settings. The file was kept for recovery.', { cause: error })
@@ -118,6 +125,7 @@ export function loadLongformSettings(): LongformSettings {
   return {
     storageFolder: typeof raw.storageFolder === 'string' && (raw.storageFolder === '' || isAbsolute(raw.storageFolder)) ? raw.storageFolder : base.storageFolder,
     agyLimits: stricterAgyLimits(raw.agyLimits && typeof raw.agyLimits === 'object' ? raw.agyLimits as Partial<AgyLimits> : {}),
+    claudeAtOnce: checkedClaudeAtOnce(raw.claudeAtOnce) ?? base.claudeAtOnce,
     tasks,
     qwen: checkedQwen(raw.qwen, base.qwen),
     freesoundKey,
@@ -158,6 +166,7 @@ export function longformSettingsView(settings: LongformSettings = loadLongformSe
   return {
     storageFolder: settings.storageFolder,
     agyLimits: settings.agyLimits,
+    claudeAtOnce: settings.claudeAtOnce,
     tasks: settings.tasks,
     qwen: settings.qwen,
     freesoundKeySaved: settings.freesoundKey.length > 0,
@@ -169,7 +178,7 @@ export function longformSettingsView(settings: LongformSettings = loadLongformSe
 /** Task choices and Qwen fields from the renderer. A value a task doesn't allow is refused, not dropped. */
 export function updateLongformSettings(update: unknown): LongformSettingsView {
   if (!update || typeof update !== 'object') throw new Error('Invalid Long-form settings')
-  const { tasks, qwen, agyLimits } = update as LongformSettingsUpdate
+  const { tasks, qwen, agyLimits, claudeAtOnce } = update as LongformSettingsUpdate
   const settings = loadLongformSettings()
   if (tasks !== undefined) {
     if (!tasks || typeof tasks !== 'object') throw new Error('Invalid task settings')
@@ -196,6 +205,11 @@ export function updateLongformSettings(update: unknown): LongformSettingsView {
     if (!agyLimits || typeof agyLimits !== 'object') throw new Error('Invalid agy limits')
     // Only stricter than the defaults: a looser value falls back to the default.
     settings.agyLimits = stricterAgyLimits({ ...settings.agyLimits, ...agyLimits })
+  }
+  if (claudeAtOnce !== undefined) {
+    const checked = checkedClaudeAtOnce(claudeAtOnce)
+    if (checked === null) throw new Error(`Choose a number from ${CLAUDE_AT_ONCE.min} to ${CLAUDE_AT_ONCE.max}.`)
+    settings.claudeAtOnce = checked
   }
   writeLongformSettings(settings)
   return longformSettingsView(settings)

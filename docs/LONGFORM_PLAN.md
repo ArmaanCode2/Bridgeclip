@@ -282,7 +282,7 @@ So phases are the app's way of grouping and starting those tasks.
 
 - **Chapter count.** It comes from the script's chapters, about one per minute (the sample's 3 minutes had 5 chapters and 41 shots, so a 10-minute video has roughly 8–10). The chapter phases appear in the list once the Script phase is done. Before that, the list shows "Chapters (set by the script)".
 - **Sound doesn't block chapters.** Chapter renders carry only the narration, and music and sound effects are mixed in Review. So Sound can run any time before Review.
-- **Parallel phases.** Up to two Claude phases run at once, for two different videos, and chapters, Sound and Style each run for one video at a time (since 2026-12-22; before, one across the whole app). Starting another puts it in a queue. Images (`agy`) and Voice (CPU) don't use Claude usage, so they can run beside it.
+- **Parallel phases.** Up to five Claude phases run at once (the **Claude runs at once** setting, 1 to 5). At most two of them are chapters or Review, which make the video, and Sound and Style each run for one video at a time (since 2026-12-23; the day before, two at once and one chapter; before that, one across the whole app). Starting another puts it in a queue. One video runs one Claude phase at a time, except that Images, which runs on Claude too and counts as one, may run beside another step of its video: a chapter starts early only when all its own pictures are done. Voice (the processor) and agy phases don't use Claude, so they run beside all of these, one of each.
 
 ### Run modes
 
@@ -410,7 +410,7 @@ From `sample\CHECKPOINT.md` and every `logs/<task>.md` "Needs fixing upstream". 
 | Google account | Log out and Sign in buttons for `agy` only; Claude Code is never signed out |
 | Storage | Folder picked in Settings; each video's tasks start in its own folder and keep temp files there |
 | Session files | Stay where Claude Code and `agy` normally keep them; deleting a video deletes every related file wherever it is (§ 5b) |
-| Claude phases at once | One at a time; Images and Voice can run beside it |
+| Claude phases at once | Up to five, a setting; at most two of them make a video (chapters and Review); Images counts as one, Voice doesn't |
 | Download caches | One shared `.cache/` in the storage folder; temp files per video |
 | Phase split | The list in § 5a |
 | Mode switch | Top of the sidebar |

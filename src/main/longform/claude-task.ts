@@ -56,9 +56,15 @@ export function writeMcpConfigFile(mcpUrl: string, token: string): { path: strin
   return { path, remove: () => { try { rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }) } catch { /* The system cleans its temp folder. */ } } }
 }
 
+/** Every way to write "by program name" at the start of a taskkill: either slash style, either case, with /F and /T before it or not. */
+const BY_NAME_FLAGS = ['//', '/'].flatMap((slash) => ['F T IM', 'f t im'].flatMap((letters) => {
+  const [force, tree, name] = letters.split(' ').map((flag) => slash + flag)
+  return [name, `${force} ${name}`, `${tree} ${name}`, `${force} ${tree} ${name}`, `${tree} ${force} ${name}`]
+}))
+
 /** Ending programs by name would end another video's too (OTHER_RUNS in task-common.ts says so in words). Git Bash doubles the slash. */
 export const END_BY_NAME = [
-  ...['taskkill', 'taskkill.exe'].flatMap((name) => ['//F //IM', '//F //T //IM', '//T //F //IM', '//IM', '/F /IM', '/F /T /IM', '/T /F /IM', '/IM', '//f //im', '//im', '/f /im', '/im'].map((flags) => `Bash(${name} ${flags}:*)`)),
+  ...['taskkill', 'taskkill.exe'].flatMap((name) => BY_NAME_FLAGS.map((flags) => `Bash(${name} ${flags}:*)`)),
   'Bash(pkill:*)', 'Bash(killall:*)'
 ]
 
@@ -170,7 +176,12 @@ export async function runClaudeTask(context: TaskContext): Promise<TaskOutcome> 
       let event: Record<string, unknown> | null
       try { event = record(JSON.parse(trimmed)) } catch { return }
       if (!event || typeof event.parent_tool_use_id === 'string') return
-      if (event.type === 'assistant') sawAssistant = true
+      if (event.type === 'assistant') {
+        sawAssistant = true
+        // Claude Code writes its own messages (a limit, an error) as an answer from the model "<synthetic>".
+        const model = record(event.message)?.model
+        if (typeof model === 'string' && !model.startsWith('<')) context.onAnswer?.()
+      }
       // Saved at once, so a crash right after still leaves a session to continue or delete.
       if (event.type === 'system' && event.subtype === 'init') {
         // Claude Code has read its connection settings by now.
@@ -186,7 +197,7 @@ export async function runClaudeTask(context: TaskContext): Promise<TaskOutcome> 
           const message = typeof event.result === 'string' && event.result.trim() ? event.result : String(event.subtype ?? 'error').replace(/_/g, ' ')
           resultError = clip(message, 400)
           if (USAGE_LIMIT.test(message)) usageLimited = true
-        }
+        } else context.onAnswer?.()
       }
     })
     const linesDone = lines ? once(lines, 'close').catch(() => undefined) : Promise.resolve()

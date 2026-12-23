@@ -1,5 +1,6 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync } from 'fs'
 import { delimiter, isAbsolute, join } from 'path'
+import { StringDecoder } from 'string_decoder'
 import { spawnCli, type CliRun, type ResolvedCli } from '../assistant/cli-process'
 import { isWithinDirectory } from '../security'
 import { readJson } from './json-file'
@@ -16,6 +17,9 @@ const CHAPTER_ID = /^ch\d{2}$/
 /** `npx --yes hyperframes@0.9.65 preview` in the chapter's package.json scripts. */
 const PINNED = /hyperframes@(\d{1,3}\.\d{1,3}\.\d{1,4})\b/
 const RENDER_TIMEOUT_MS = 90 * 60 * 1000
+/** What HyperFrames prints while another render on this computer has its turn (`--wait`, its default), and the line it adds. */
+const WAITING = /Waiting for another render to finish/i
+const WAITING_ALSO = /^\s*Lock:/i
 const OUTPUT_LIMIT = 8 * 1024
 const MAX_WORKERS = 16
 /** Terminal colour codes in the CLI's output. */
@@ -70,6 +74,18 @@ export function hyperframesVersion(folder: string): string | null {
     }
   } catch { /* no package.json, or not JSON */ }
   return null
+}
+
+/** What `onLine` gets while another render on this computer has its turn. */
+export const RENDER_WAITS = 'waiting for another render to finish'
+
+/** HyperFrames 0.9.65 and later let one render at a time run on the computer; an older one starts at once. True when the version isn't known yet: a new chapter gets the newest. */
+export function rendersTakeTurns(videoFolder: string, chapter: string): boolean {
+  const folder = chapterSource(videoFolder, chapter)
+  const version = folder ? hyperframesVersion(folder)?.split('.').map(Number) : null
+  if (!version) return true
+  const [major, minor, patch] = version
+  return major > 0 || minor > 9 || (minor === 9 && patch >= 65)
 }
 
 /** npx. On Windows it is node.exe with npm's npx-cli.js: npx.cmd can't start without a shell. */
@@ -186,20 +202,51 @@ export async function renderChapterVideo(options: {
     return { ok: false, detail: error instanceof Error ? error.message : 'The render could not start.' }
   }
   let output = ''
-  const collect = (chunk: Buffer): void => {
-    output = (output + chunk.toString('utf8')).slice(-OUTPUT_LIMIT)
-    const last = outputTail(chunk.toString('utf8'), 1)
-    if (last) options.onLine?.(last.slice(0, 200))
-  }
-  run.child.stdout?.on('data', collect)
-  run.child.stderr?.on('data', collect)
   let timedOut = false
+  let timer: NodeJS.Timeout | null = null
+  const clock = (on: boolean): void => {
+    if (timer) clearTimeout(timer)
+    timer = on ? setTimeout(() => { timedOut = true; run.stop() }, RENDER_TIMEOUT_MS) : null
+  }
+  clock(true)
+  // Waiting for its turn, which has no limit: the page says so, and Stop works. It waits once, before it renders.
+  let turn: 'before' | 'waiting' | 'mine' = 'before'
+  const line = (text: string): void => {
+    if (turn === 'before' && WAITING.test(text)) {
+      turn = 'waiting'
+      clock(false)
+      options.onLine?.(RENDER_WAITS)
+      return
+    }
+    if (turn === 'waiting') {
+      if (WAITING.test(text) || WAITING_ALSO.test(text)) return
+      turn = 'mine'
+      clock(true)
+    }
+    options.onLine?.(text.slice(0, 200))
+  }
+  /** Whole lines of one stream: a line can arrive in pieces, and progress is redrawn after a bare carriage return. */
+  const reader = (): ((chunk: Buffer) => void) => {
+    const decoder = new StringDecoder('utf8')
+    let rest = ''
+    return (chunk) => {
+      const text = decoder.write(chunk)
+      output = (output + text).slice(-OUTPUT_LIMIT)
+      const parts = (rest + text).split(/\r?\n|\r/)
+      rest = (parts.pop() ?? '').slice(-OUTPUT_LIMIT)
+      for (const part of parts) {
+        const clean = part.replace(ANSI, '').trim()
+        if (clean) line(clean)
+      }
+    }
+  }
+  run.child.stdout?.on('data', reader())
+  run.child.stderr?.on('data', reader())
   const stop = (): void => run.stop()
   options.signal.addEventListener('abort', stop, { once: true })
   if (options.signal.aborted) run.stop()
-  const timer = setTimeout(() => { timedOut = true; run.stop() }, RENDER_TIMEOUT_MS)
   const { code } = await run.exited
-  clearTimeout(timer)
+  clock(false)
   options.signal.removeEventListener('abort', stop)
   if (code === 0 && !options.signal.aborted && !timedOut && existsSync(options.output)) return { ok: true, detail: '' }
   // A render that didn't finish leaves no half-written file behind.

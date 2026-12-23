@@ -13,6 +13,7 @@ import { SkillSection } from './SkillSection'
 import { StorageSection } from './StorageSection'
 import { AccountsSection } from './AccountsSection'
 import { AgyPacingSection } from './AgyPacingSection'
+import { RunLimitsSection } from './RunLimitsSection'
 import { TasksSection } from './TasksSection'
 import { VoiceSection } from './VoiceSection'
 import { FreesoundSection } from './FreesoundSection'
@@ -58,6 +59,7 @@ export function LongformSettingsPage(): React.JSX.Element {
           <>
             <StorageSection />
             <AccountsSection />
+            <RunLimitsSection />
             <AgyPacingSection />
             <TasksSection />
             <VoiceSection />

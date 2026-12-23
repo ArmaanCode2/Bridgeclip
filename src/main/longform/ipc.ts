@@ -10,7 +10,7 @@ import {
 import { checkSkills, openSkillFolder, openTaskFile, skillInfo } from './skill'
 import { openVideoFolder, styles } from './videos'
 import {
-  applyReview, approve, chapterDraft, continuePhase, createVideo, getVideo, keepChapterRender, listVideos, quickRender, recheckScript, renderChapter,
+  applyReview, applyRunLimits, approve, chapterDraft, continuePhase, createVideo, getVideo, keepChapterRender, listVideos, quickRender, recheckScript, renderChapter,
   runnerSnapshot, setChapterNote, setPhaseChoice, setRunMode, startPhase, stopPhase, stopQuickRender
 } from './runner'
 import {
@@ -70,7 +70,11 @@ export function registerLongformIpc(handle: typeof ipcMain.handle, getMainWindow
   })
 
   handle('longform:settings', () => longformSettingsView())
-  handle('longform:updateSettings', (_event, update: unknown) => updateLongformSettings(update))
+  handle('longform:updateSettings', (_event, update: unknown) => {
+    const view = updateLongformSettings(update)
+    applyRunLimits()
+    return view
+  })
   handle('longform:chooseFolder', async (_event, which: unknown) => {
     if (which !== 'storage' && which !== 'qwen') throw new Error('Unknown folder')
     const window = getMainWindow()

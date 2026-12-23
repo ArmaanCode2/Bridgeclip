@@ -87,11 +87,18 @@ export interface LongformAccountLabel {
   label: string
 }
 
+/** How many Claude phases may run at once, over all videos. */
+export const CLAUDE_AT_ONCE = { min: 1, max: 5, default: 5 } as const
+/** Of those, the videos being animated or put together: they fill the computer, so this one is fixed. */
+export const VIDEOS_MADE_AT_ONCE = 2
+
 /** What the renderer sees. The Freesound key itself never leaves main. */
 export interface LongformSettingsView {
   storageFolder: string
   /** The agy pacing rules; stricter than the defaults only. */
   agyLimits: AgyLimits
+  /** CLAUDE_AT_ONCE */
+  claudeAtOnce: number
   tasks: Record<LongformTaskId, LongformTaskChoice>
   qwen: LongformQwenSettings
   freesoundKeySaved: boolean
@@ -103,6 +110,7 @@ export interface LongformSettingsView {
 export interface LongformSettingsUpdate {
   tasks?: Partial<Record<LongformTaskId, LongformTaskChoice>>
   agyLimits?: Partial<AgyLimits>
+  claudeAtOnce?: number
   qwen?: Partial<LongformQwenSettings>
 }
 

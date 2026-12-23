@@ -5,8 +5,8 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { loadMain, tempDir, fakeElectron } = require('../zernio/support/load-main.cjs')
 
-// Two videos may each have a Claude phase running. One video's phases share its files, two chapters would
-// both render, and two new styles may be the same folder, so those still wait for each other.
+// Up to five videos may each have a Claude phase running (a setting; most tests here use two). At most two of
+// them make a video. One video's phases share its files, and two new styles may be the same folder, so those wait.
 
 const DONE = { status: 'done' }
 const READY_FOR_STORYBOARD = { research: DONE, script: DONE }
@@ -27,6 +27,8 @@ const say = (what) => fs.appendFileSync(path.join(__dirname, 'runs.jsonl'), JSON
 const session = '11111111-2222-4333-8444-55555555520' + video.slice(-1)
 say('start')
 console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: session }))
+if (fs.existsSync(path.join(__dirname, 'answer'))) console.log(JSON.stringify({ type: 'assistant', message: { model: 'claude-test' } }))
+else console.log(JSON.stringify({ type: 'assistant', message: { model: '<synthetic>' } }))
 const timer = setInterval(() => {
   if (!fs.existsSync(path.join(__dirname, 'release-' + video))) return
   clearInterval(timer)
@@ -42,6 +44,28 @@ const timer = setInterval(() => {
   if (limit) process.exitCode = 1
 }, 20)
 `)
+  // npx beside a Node of its own, where BridgeClip looks for it: a render waits for render-<video>, then writes its file.
+  const npm = path.join(bin, 'node_modules', 'npm', 'bin')
+  fs.mkdirSync(npm, { recursive: true })
+  const npx = `
+const fs = require('fs'), path = require('path')
+const args = process.argv.slice(2), bin = ${JSON.stringify(bin)}
+const video = path.basename(path.resolve(args[args.indexOf('render') + 1], '..', '..'))
+if (fs.existsSync(path.join(bin, 'busy-' + video))) console.log('  Waiting for another render to finish (pid 1, project X, running 0s).\\n  Lock: X')
+const timer = setInterval(() => {
+  if (fs.existsSync(path.join(bin, 'busy-' + video))) return
+  if (!fs.existsSync(path.join(bin, 'render-' + video))) return
+  clearInterval(timer)
+  fs.writeFileSync(args[args.indexOf('--output') + 1], 'mp4')
+}, 20)
+`
+  fs.writeFileSync(path.join(npm, 'npx-cli.js'), npx)
+  if (process.platform === 'win32') {
+    try { fs.linkSync(process.execPath, path.join(bin, 'node.exe')) } catch { fs.copyFileSync(process.execPath, path.join(bin, 'node.exe')) }
+  } else {
+    fs.writeFileSync(path.join(bin, 'npx'), `#!/usr/bin/env node\nrequire(${JSON.stringify(path.join(npm, 'npx-cli.js'))})\n`)
+    fs.chmodSync(path.join(bin, 'npx'), 0o755)
+  }
   fs.writeFileSync(path.join(bin, 'fake-agy.js'), "if (process.argv.includes('--version')) console.log('1.0.0')\n")
   for (const name of ['claude', 'agy']) {
     if (process.platform === 'win32') fs.writeFileSync(path.join(bin, `${name}.cmd`), `@echo off\r\nnode "%~dp0\\fake-${name}.js" %*\r\n`)
@@ -53,8 +77,8 @@ const timer = setInterval(() => {
   return bin
 }
 
-/** One video per entry of `phases`, each with those phases, in an app whose Claude Code is the fake one. */
-async function videos(phases, extra = {}) {
+/** One video per entry of `phases`, each with those phases, in an app whose Claude Code is the fake one. `atOnce` is the setting; null leaves the app's own. */
+async function videos(phases, extra = {}, atOnce = 2) {
   const { dir, cleanup } = tempDir('bridgeclip-two-claude-')
   const { electron } = fakeElectron(dir)
   electron.app.getVersion = () => '0.1.19'
@@ -71,6 +95,7 @@ async function videos(phases, extra = {}) {
     export { setVoiceLabBusy } from './src/main/longform/qwen-turn'
     export { syncKitAfterChapter } from './src/main/longform/style-kit'
     export { taskPrompt } from './src/main/longform/task-common'
+    export { longformSettingsView, updateLongformSettings } from './src/main/longform/settings'
     export { claudeTaskArgs } from './src/main/longform/claude-task'
   `, { electron })
   const folders = phases.map((entry, n) => {
@@ -85,6 +110,7 @@ async function videos(phases, extra = {}) {
   })
   const registry = path.join(dir, 'userData', 'longform', 'videos.json')
   fs.mkdirSync(path.dirname(registry), { recursive: true })
+  if (atOnce !== null) fs.writeFileSync(path.join(path.dirname(registry), 'settings.json'), JSON.stringify({ claudeAtOnce: atOnce }))
   fs.writeFileSync(registry, JSON.stringify(folders.map((folder, n) => ({ id: idOf(n), folder, title: `Test ${n}`, createdAt: '2026-12-22T09:00:00.000Z' }))))
   for (const name of ['claude', 'agy']) {
     const cli = await app.resolveCli(name)
@@ -168,25 +194,80 @@ test('one video never runs two Claude phases at once, and another video goes pas
   } finally { await t.cleanup() }
 })
 
-test('two videos never animate at once, and the second one’s other steps go on meanwhile', async () => {
-  const t = await videos([READY_FOR_CHAPTERS, READY_FOR_CHAPTERS])
+test('two videos are animated at once, a third waits and says why, and other steps go on meanwhile', async () => {
+  const t = await videos([READY_FOR_CHAPTERS, READY_FOR_CHAPTERS, READY_FOR_CHAPTERS, READY_FOR_STORYBOARD], {}, 5)
   try {
-    t.app.startPhase(idOf(0), 'ch00')
+    for (const n of [0, 1, 2]) t.app.startPhase(idOf(n), 'ch00')
+    t.app.startPhase(idOf(2), 'sound')
+    t.app.startPhase(idOf(3), 'storyboard')
+    await until('four runs', () => t.started().length === 4)
+    await settle()
+    assert.deepEqual(t.running().sort(), ['0 ch00', '1 ch00', '2 sound', '3 storyboard'])
+    // Its own sound is over: the third chapter still waits for one of the two.
+    t.release(2)
+    await until('sound to finish', () => t.status(2, 'sound') === 'done')
+    await settle()
+    assert.match(t.waits()['2 ch00'], /two is the most/i)
+    fs.rmSync(path.join(t.bin, 'release-video2'))
+    // Stopping one lets it start; the other is left alone.
+    await t.app.stopPhase(idOf(0), 'ch00')
+    await until('the third chapter', () => t.running().includes('2 ch00'))
+    assert.ok(t.running().includes('1 ch00'))
+  } finally { await t.cleanup() }
+})
+
+test('putting a final video together counts as one of the two', async () => {
+  const review = { ...READY_FOR_CHAPTERS, sound: DONE, ch00: { ...DONE, rendered: true }, ch01: { ...DONE, rendered: true } }
+  const t = await videos([review, READY_FOR_CHAPTERS, READY_FOR_CHAPTERS, review], {}, 5)
+  try {
+    t.app.startPhase(idOf(0), 'review')
     t.app.startPhase(idOf(1), 'ch00')
-    t.app.startPhase(idOf(1), 'sound')
+    t.app.startPhase(idOf(2), 'ch00')
+    t.app.startPhase(idOf(3), 'review')
     await until('two runs', () => t.started().length === 2)
     await settle()
-    assert.deepEqual(t.running(), ['0 ch00', '1 sound'])
-    assert.match(t.waits()['1 ch00'], /this video/i)
-    // Sound is over: the chapter still waits for the other video's.
-    t.release(1)
-    await until('sound to finish', () => t.status(1, 'sound') === 'done')
+    assert.deepEqual(t.running(), ['0 review', '1 ch00'])
+    for (const waiting of ['2 ch00', '3 review']) assert.match(t.waits()[waiting], /two is the most/i)
+  } finally { await t.cleanup() }
+})
+
+test('five videos run at once unless the person chose fewer; a new number stops nothing and starts what may start', async () => {
+  const t = await videos(Array.from({ length: 7 }, () => READY_FOR_STORYBOARD), {}, null)
+  try {
+    for (let n = 0; n < 7; n++) t.app.startPhase(idOf(n), 'storyboard')
+    await until('five runs', () => t.started().length === 5)
     await settle()
-    assert.deepEqual(t.running(), ['0 ch00'])
-    assert.match(t.waits()['1 ch00'], /animation/i)
-    // Stopping the first lets the second start.
-    await t.app.stopPhase(idOf(0), 'ch00')
-    await until('the second chapter', () => t.started().filter((run) => run === 'video1 animate').length === 1)
+    assert.equal(t.running().length, 5)
+    assert.match(t.waits()['5 storyboard'], /five Claude phases/)
+    t.app.updateLongformSettings({ claudeAtOnce: 3 })
+    t.app.applyRunLimits()
+    assert.equal(t.running().length, 5, 'none is stopped')
+    assert.match(t.waits()['5 storyboard'], /five Claude phases are running now, and your setting is three/)
+    t.release(0)
+    t.release(1)
+    await until('two to finish', () => t.status(0, 'storyboard') === 'done' && t.status(1, 'storyboard') === 'done')
+    await settle()
+    assert.equal(t.running().length, 3, 'nothing new starts while three run')
+    t.app.updateLongformSettings({ claudeAtOnce: 4 })
+    t.app.applyRunLimits()
+    await until('the sixth', () => t.running().includes('5 storyboard'))
+    assert.deepEqual(Object.keys(t.waits()), ['6 storyboard'])
+    for (const wrong of [0, 6, 2.5, '3', null]) assert.throws(() => t.app.updateLongformSettings({ claudeAtOnce: wrong }), /from 1 to 5/)
+    assert.equal(t.app.longformSettingsView().claudeAtOnce, 4)
+  } finally { await t.cleanup() }
+})
+
+test('Images runs on Claude too, so it counts toward the number', async () => {
+  const t = await videos([{ ...READY_FOR_STORYBOARD, storyboard: DONE }, READY_FOR_STORYBOARD], {}, 1)
+  try {
+    t.app.startPhase(idOf(0), 'images')
+    t.app.startPhase(idOf(1), 'storyboard')
+    await until('images', () => t.started().length === 1)
+    await settle()
+    assert.deepEqual(t.running(), ['0 images'])
+    assert.match(t.waits()['1 storyboard'], /the Claude phase running now/)
+    t.release(0)
+    await until('the storyboard', () => t.running().includes('1 storyboard'))
   } finally { await t.cleanup() }
 })
 
@@ -243,6 +324,7 @@ test('the hold after a limit ends when Images, which also runs on Claude, is con
     t.app.startPhase(idOf(0), 'images')
     await until('the pause', () => t.status(0, 'images') === 'paused')
     fs.rmSync(path.join(t.bin, 'release-video0'))
+    fs.writeFileSync(path.join(t.bin, 'answer'), '')
     // Queued by a chain or a timer, not by hand: a run in one go.
     await t.app.setRunMode(idOf(1), 'one-go')
     await until('the held phase', () => t.waits()['1 storyboard'] !== undefined)
@@ -250,6 +332,117 @@ test('the hold after a limit ends when Images, which also runs on Claude, is con
     await t.app.continuePhase(idOf(0), 'images')
     await until('the storyboard', () => t.started().includes('video1 storyboard'))
   } finally { await t.cleanup() }
+})
+
+test('after a limit one phase tries the plan first; the others follow once Claude answers', async () => {
+  const real = global.setTimeout
+  global.setTimeout = (run, ms, ...rest) => real(run, ms === 60 * 60 * 1000 ? 900 : ms, ...rest)
+  const t = await videos(Array.from({ length: 5 }, () => READY_FOR_STORYBOARD), {}, 3)
+  try {
+    t.release(0, 'limit')
+    t.app.startPhase(idOf(0), 'storyboard')
+    await until('the pause', () => t.status(0, 'storyboard') === 'paused')
+    // Queued while the plan is held: none is started by hand, or that one would try at once.
+    for (const n of [1, 2, 3]) await t.app.setRunMode(idOf(n), 'one-go')
+    assert.match(t.waits()['1 storyboard'], /usage limit/)
+    await until('the first try', () => t.started().length === 2)
+    await settle()
+    assert.deepEqual(t.running(), ['1 storyboard'], 'only one, though three may run')
+    assert.match(t.waits()['2 storyboard'], /trying your Claude plan first/)
+    // The limit still stands: this one goes back in the queue by itself, and no other was used up.
+    t.release(1, 'limit')
+    await until('it to wait again', () => t.waits()['1 storyboard'] !== undefined)
+    assert.match(t.waits()['1 storyboard'], /usage limit/)
+    assert.equal(t.project(1).phases.storyboard.status, 'paused')
+    fs.rmSync(path.join(t.bin, 'release-video1'))
+    // The person continues one: that one goes first, before those queued earlier. Claude answers now.
+    fs.rmSync(path.join(t.bin, 'release-video0'))
+    const before = t.started().length
+    t.app.stopLongformForQuit === undefined || await t.app.continuePhase(idOf(0), 'storyboard')
+    await until('the one continued', () => t.started().length > before)
+    assert.equal(t.started()[before], 'video0 storyboard')
+    fs.writeFileSync(path.join(t.bin, 'answer'), '')
+    t.release(0)
+    await until('three at once', () => t.running().length === 3 && !t.running().includes('0 storyboard'))
+    assert.deepEqual(t.waits(), {})
+  } finally {
+    global.setTimeout = real
+    await t.cleanup()
+  }
+})
+
+test('a phase set to agy, and a Continue that only scans, take no place on Claude', async () => {
+  const models = { storyboard: { provider: 'antigravity', model: 'gemini-test', effort: 'medium' } }
+  const scanned = { ...READY_FOR_CHAPTERS, ch00: { status: 'blocked', rendered: true, reason: 'x' } }
+  const t = await videos([READY_FOR_STORYBOARD, scanned, READY_FOR_CHAPTERS], { models }, 1)
+  try {
+    t.app.startPhase(idOf(2), 'sound')
+    await until('sound', () => t.running().includes('2 sound'))
+    t.app.startPhase(idOf(0), 'storyboard')
+    assert.ok(t.running().includes('0 storyboard'), 'the agy storyboard starts beside it')
+    const log = t.sent.length
+    await t.app.continuePhase(idOf(1), 'ch00')
+    await until('the scan to end', () => t.sent.slice(log).some(({ value }) => value.running?.some((run) => run.videoId === idOf(1) && run.phaseId === 'ch00')))
+  } finally { await t.cleanup() }
+})
+
+test('a chapter whose HyperFrames can’t take turns is never made beside another video', async () => {
+  const t = await videos([READY_FOR_CHAPTERS, READY_FOR_CHAPTERS, READY_FOR_CHAPTERS], {}, 5)
+  try {
+    const old = path.join(t.folders[1], 'video', 'ch00')
+    fs.mkdirSync(old, { recursive: true })
+    fs.writeFileSync(path.join(old, 'index.html'), '<!doctype html>')
+    fs.writeFileSync(path.join(old, 'package.json'), JSON.stringify({ scripts: { render: 'npx --yes hyperframes@0.8.163 render' } }))
+    for (const n of [0, 1, 2]) t.app.startPhase(idOf(n), 'ch00')
+    await until('two', () => t.running().length === 2)
+    assert.deepEqual(t.running(), ['0 ch00', '2 ch00'])
+    await t.app.stopPhase(idOf(0), 'ch00')
+    await settle()
+    assert.match(t.waits()['1 ch00'], /older HyperFrames/)
+    await t.app.stopPhase(idOf(2), 'ch00')
+    await until('the old one alone', () => t.running().includes('1 ch00'))
+    t.app.startPhase(idOf(0), 'ch00')
+    assert.match(t.waits()['0 ch00'], /older HyperFrames/)
+  } finally { await t.cleanup() }
+})
+
+test('a chapter asked for while an earlier step is about to be made again waits for it, and says which', async () => {
+  const t = await videos([{ ...READY_FOR_CHAPTERS, sound: DONE }, READY_FOR_CHAPTERS], {}, 5)
+  try {
+    // Images has only just been started: project.json still says it is done.
+    t.app.startPhase(idOf(0), 'images')
+    t.app.startPhase(idOf(0), 'ch00')
+    assert.ok(!t.running().includes('0 ch00'))
+    assert.match(t.waits()['0 ch00'] ?? '', /Waits for Images to finish/)
+    // Voice waits for the voice lab.
+    t.app.setVoiceLabBusy(true)
+    t.app.startPhase(idOf(1), 'voice')
+    t.app.startPhase(idOf(1), 'ch00')
+    assert.match(t.waits()['1 ch00'] ?? '', /Waits for .*Voice.* to finish/)
+    // Without the redo there is nothing to wait for.
+    await t.app.stopPhase(idOf(1), 'voice')
+    await until('the chapter', () => t.running().includes('1 ch00'))
+  } finally {
+    t.app.setVoiceLabBusy(false)
+    await t.cleanup()
+  }
+})
+
+test('a try that runs for minutes without an answer BridgeClip can read lets the others start', async () => {
+  const real = global.setTimeout
+  global.setTimeout = (run, ms, ...rest) => real(run, ms === 60 * 60 * 1000 ? 600 : ms === 3 * 60 * 1000 ? 900 : ms, ...rest)
+  const t = await videos(Array.from({ length: 4 }, () => READY_FOR_STORYBOARD), {}, 3)
+  try {
+    t.release(0, 'limit')
+    t.app.startPhase(idOf(0), 'storyboard')
+    await until('the pause', () => t.status(0, 'storyboard') === 'paused')
+    for (const n of [1, 2, 3]) await t.app.setRunMode(idOf(n), 'one-go')
+    await until('the first try', () => t.running().length === 1)
+    await until('the rest', () => t.running().length === 3)
+  } finally {
+    global.setTimeout = real
+    await t.cleanup()
+  }
 })
 
 test('the hold after a limit ends by itself after an hour', async () => {
@@ -301,20 +494,34 @@ test('the page hears at once when the voice lab starts and ends while a Voice ph
   }
 })
 
-test('a quick render holds back every video’s Claude phase until it is over', async () => {
-  const t = await videos([{ ...READY_FOR_CHAPTERS, ch00: { ...DONE, rendered: true } }, READY_FOR_STORYBOARD])
+test('a quick render is one of the two videos being made, and holds back only its own video’s phases', async () => {
+  const drawn = { ...READY_FOR_CHAPTERS, ch00: { ...DONE, rendered: true } }
+  const t = await videos([drawn, READY_FOR_STORYBOARD, READY_FOR_CHAPTERS, READY_FOR_CHAPTERS, drawn], {}, 5)
   try {
-    const chapter = path.join(t.folders[0], 'video', 'ch00')
-    fs.mkdirSync(chapter, { recursive: true })
-    fs.writeFileSync(path.join(chapter, 'index.html'), '<!doctype html>')
-    fs.writeFileSync(path.join(chapter, 'package.json'), JSON.stringify({ scripts: { render: 'npx --yes hyperframes@0.0.1 render' } }))
+    for (const n of [0, 4]) {
+      const chapter = path.join(t.folders[n], 'video', 'ch00')
+      fs.mkdirSync(chapter, { recursive: true })
+      fs.writeFileSync(path.join(chapter, 'index.html'), '<!doctype html>')
+      fs.writeFileSync(path.join(chapter, 'package.json'), JSON.stringify({ scripts: { render: 'npx --yes hyperframes@0.10.60 render' } }))
+    }
+    fs.writeFileSync(path.join(t.bin, 'busy-video0'), '')
     const quick = t.app.quickRender(idOf(0), 'ch00').catch((error) => error)
+    t.app.startPhase(idOf(0), 'sound')
     t.app.startPhase(idOf(1), 'storyboard')
-    assert.deepEqual(t.running(), [])
-    assert.match(t.waits()['1 storyboard'], /quick render/)
+    t.app.startPhase(idOf(2), 'ch00')
+    t.app.startPhase(idOf(3), 'ch00')
+    assert.deepEqual(t.running(), ['1 storyboard', '2 ch00'])
+    assert.match(t.waits()['0 sound'], /quick render/)
+    assert.match(t.waits()['3 ch00'], /two is the most/i)
+    await assert.rejects(t.app.quickRender(idOf(0), 'ch01'), /quick render of this video|no HyperFrames project/)
+    await assert.rejects(t.app.quickRender(idOf(4), 'ch00'), /Two videos are being animated/)
+    // It says when another render on the computer has its turn, and when its own has begun.
+    await until('its wait', () => t.app.chapterDraft(idOf(0), 'ch00').waiting)
     t.app.stopQuickRender(idOf(0), 'ch00')
-    await quick
-    await until('the storyboard', () => t.started().includes('video1 storyboard'))
+    assert.match((await quick).message, /stopped/)
+    await until('the others', () => t.running().includes('0 sound') && t.running().includes('3 ch00'))
+    await t.app.stopPhase(idOf(2), 'ch00')
+    await assert.rejects(t.app.quickRender(idOf(0), 'ch00'), /this video is running/)
   } finally { await t.cleanup() }
 })
 
@@ -372,7 +579,7 @@ test('every run is told, and Claude Code is made, to leave the other video’s p
     assert.match(prompt, /hyperframes@/i)
     const args = t.app.claudeTaskArgs({ task: 'animate', prompt, model: 'opus', effort: 'high', storageFolder: t.dir, mcpConfig: 'x', resumeSession: null })
     // What earlier Animate runs really ran.
-    for (const rule of ['Bash(taskkill //F //IM:*)', 'Bash(taskkill //F //T //IM:*)', 'Bash(taskkill //IM:*)', 'Bash(pkill:*)', 'Bash(killall:*)']) assert.ok(args.includes(rule), rule)
+    for (const rule of ['Bash(taskkill //F //IM:*)', 'Bash(taskkill //F //T //IM:*)', 'Bash(taskkill //IM:*)', 'Bash(taskkill.exe /f /t /im:*)', 'Bash(taskkill //t //f //im:*)', 'Bash(taskkill /T /IM:*)', 'Bash(pkill:*)', 'Bash(killall:*)']) assert.ok(args.includes(rule), rule)
     assert.ok(args.indexOf('Bash(pkill:*)') < args.indexOf('--setting-sources'))
   } finally { await t.cleanup() }
 })

@@ -413,6 +413,30 @@ test('a check started while agy Log out was pending is the one the card ends up 
   assert.equal(useLongformStore.getState().checkingAgy, false)
 })
 
+test('a setting changed while Settings is still loading keeps the new value', async () => {
+  let finishClaude
+  const saved = { claudeAtOnce: 5 }
+  const { useLongformStore } = load({ longform: {
+    // Read before the change; the Claude Code check that is loaded with it takes seconds.
+    settings: async () => ({ ...saved }),
+    skillInfo: async () => null,
+    claudeStatus: () => new Promise((resolve) => { finishClaude = () => resolve(null) }),
+    updateSettings: async (update) => Object.assign(saved, update) && { ...saved }
+  } })
+  useLongformStore.setState({ settings: { claudeAtOnce: 5 } })
+  const loading = useLongformStore.getState().load()
+  await useLongformStore.getState().commit(() => Promise.resolve({ claudeAtOnce: 2 }))
+  finishClaude()
+  await loading
+  assert.equal(useLongformStore.getState().settings.claudeAtOnce, 2)
+  // With no change meanwhile, what was read is shown.
+  const again = useLongformStore.getState().load()
+  await new Promise((resolve) => setImmediate(resolve))
+  finishClaude()
+  await again
+  assert.equal(useLongformStore.getState().settings.claudeAtOnce, 5)
+})
+
 test('editor save runner serializes overlapping saves with monotonic revisions and skips state updates after unmount (BUG-005)', async () => {
   const { createEditorSaveRunner } = load()
   let session = { project: { revision: 0 } }

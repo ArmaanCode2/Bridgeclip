@@ -392,7 +392,7 @@ function phaseRow(status, fields = {}, waits = undefined) {
 }
 
 test('a queued phase says what it waits for, and only while it is queued', () => {
-  const why = 'Waits for one of the two Claude phases running now.'
+  const why = 'Waits for one of the five Claude phases running now.'
   assert.ok(phaseRow('queued', {}, why).html.includes(why))
   assert.ok(!phaseRow('running', {}, why).html.includes(why))
   assert.ok(!phaseRow('queued').html.includes('Waits for'))

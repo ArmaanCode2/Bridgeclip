@@ -84,7 +84,7 @@ Lesson behind this: the frame scan's single-frame rule flags real one-frame impa
 |---|---|
 | Phase changes | Only the runner changes a phase's status. Write `project.json` only through `updateProject`. Re-check state **inside** the write when you waited on something (see `keepChapterRender`, `rescanChapter`). |
 | Busy checks | Refuse edits while `isVideoBusy(videoId)`; refuse style edits through `assertStyleIdle(name)`. |
-| One Claude phase at a time | Existing app-wide rule (since 2026-12-22 two, for two videos; one chapter at a time). A style chat turn is not a phase; see Phase 3 for how it shares the plan. |
+| One Claude phase at a time | Existing app-wide rule (since 2026-12-23 up to five, each for its own video; at most two of them chapters or Review). A style chat turn is not a phase; see Phase 3 for how it shares the plan. |
 | agy | Only through the app (`make_images`). Pacing (user's rule, plan § 3): one run at a time app-wide, ≥ 60 s between runs, ≤ 10 runs/hour, ≤ 40 runs and ≤ 60 images/day, stop at limits, one retry after 5 min on other errors, no overnight runs unless asked, **never** switch accounts automatically. |
 | Files shown in the UI | Pass through `authorizeImage`, `authorizeVideo`, `authorizeAudio` (`src/main/security.ts`) with the allowed folder. The renderer never hands main a trusted path. |
 | URLs fetched by the app | `assertPublicWebUrl()` (`src/main/network-policy.ts`) before any fetch; size and time limits; no credentials. |

@@ -77,10 +77,12 @@ export const useLongformStore = create<LongformState>((set, get) => ({
   load: () => {
     if (loadPromise) return loadPromise
     const api = getApi().longform
+    const before = commitSeq
     loadPromise = (async () => {
       const [settings, skill, claude] = await Promise.allSettled([api.settings(), api.skillInfo(), api.claudeStatus()])
       set({
-        settings: settings.status === 'fulfilled' ? settings.value : get().settings,
+        // The Claude check takes seconds: a change made meanwhile is newer than what was read before it.
+        settings: settings.status === 'fulfilled' && (before === commitSeq || get().settings === null) ? settings.value : get().settings,
         skill: skill.status === 'fulfilled' ? skill.value : get().skill,
         claude: claude.status === 'fulfilled' ? claude.value : get().claude,
         loaded: true,

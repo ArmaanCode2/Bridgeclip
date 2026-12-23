@@ -18,7 +18,7 @@ import { interruptedOutcome, outcome, type AgyRunReport, type TaskContext, type 
 import { chapterRenderView, glitchReason, glitchWhere, rescanInFlight, rescansRunning, scanChapterRender, stopRescans } from './chapter-render'
 import { frameCountMismatch } from '../../shared/longform-final'
 import { checkedNoteText, markNoteUsed, readChapterNote, saveChapterNote } from './chapter-notes'
-import { chapterSource, renderChapterVideo, renderWorkers } from './hyperframes-cli'
+import { chapterSource, RENDER_WAITS, renderChapterVideo, rendersTakeTurns, renderWorkers } from './hyperframes-cli'
 import { backUpNotes, markFixRun, notesProblem, openNoteCount } from './review-notes'
 import { forgetReviewVideo, reviewChanged, stopReviewForQuit } from './review-preview'
 import { angleProblem } from './research'
@@ -34,14 +34,14 @@ import {
   APPROVAL_IDS, SKILL_TASKS, UUID, addOnce, createVideoFiles, factcheckProblem, findVideo, loadRegistry, phaseState, readFactcheck,
   readProject, reportWait, taskState, tryReadProject, updateProject, videoDetail, videoPhases, videoSummaries, type VideoEntry
 } from './videos'
-import type { LongformTaskId } from '../../shared/longform'
+import { CLAUDE_AT_ONCE, VIDEOS_MADE_AT_ONCE, type LongformTaskId } from '../../shared/longform'
 import type {
   ActivityEntry, ApprovalId, PhaseProgress, PhaseStatus, PhaseView, RunMode, RunnerSlot, RunnerSnapshot, SkillTask, VideoDetail, VideoSummary
 } from '../../shared/longform-videos'
 
 /**
  * The Long-form task runner (docs/LONGFORM_PHASE2.md § Running a task). One phase per slot
- * (`agy`, `images`, `voice`) across every video, and two for `claude` (see slotWait); the rest wait in
+ * (`agy`, `images`, `voice`) across every video, and up to five for `claude` (see slotWait); the rest wait in
  * a FIFO queue saved to `runner.json`. A phase runs its tasks in order and ends done, paused, blocked or interrupted.
  * Run in one go queues the next ready phases after each one; a paused phase with a reset time
  * continues by itself while BridgeClip is open.
@@ -67,6 +67,10 @@ interface QueueEntry {
   /** Run in one go's queued phases are dropped by Stop after this phase. */
   by: 'user' | 'chain' | 'timer'
   queuedAt: string
+  /** Any of its tasks runs on Claude (willRunClaude). Missing in a queue an older version saved. */
+  claude?: boolean
+  /** A chapter whose HyperFrames can't take turns with another render, so no other video is made beside it. */
+  alone?: boolean
 }
 
 interface ActiveRun {
@@ -77,6 +81,11 @@ interface ActiveRun {
   startedAt: string
   abort: AbortController
   stopping: boolean
+  /** Counts toward the Claude runs at once, until nothing of it can run on Claude any more. */
+  claude: boolean
+  alone: boolean
+  /** The Claude plan's limit ended it. */
+  planLimit?: boolean
   /** The current task runs on agy, so a quit waits for it to save its result. */
   agyTask?: boolean
 }
@@ -101,7 +110,7 @@ function runnerPath(): string {
 export function runnerSnapshot(): RunnerSnapshot {
   return {
     running: [...active.values()].map(({ videoId, phaseId, task, slot, startedAt }) => ({ videoId, phaseId, task, slot, startedAt })),
-    queued: queue.map((entry) => ({ videoId: entry.videoId, phaseId: entry.phaseId, slot: entry.slot, waits: slotWait(entry) })),
+    queued: queue.map((entry) => ({ videoId: entry.videoId, phaseId: entry.phaseId, slot: entry.slot, waits: slotWait(entry) ?? (holding ? 'Waits: BridgeClip is about to close.' : skipped.get(keyOf(entry.videoId, entry.phaseId)) ?? null) })),
     agy: agyPacingState()
   }
 }
@@ -168,7 +177,7 @@ export function forgetVideo(videoId: string): void {
   }
   queue = queue.filter((entry) => entry.videoId !== videoId)
   for (const key of [...progress.keys()]) if (key.startsWith(`${videoId}:`)) progress.delete(key)
-  for (const [key, abort] of drafts) if (key.startsWith(`${videoId}:`)) abort.abort()
+  for (const [key, draft] of drafts) if (key.startsWith(`${videoId}:`)) draft.abort.abort()
   forgetReviewVideo(videoId)
   changed()
 }
@@ -268,8 +277,10 @@ function clearTimer(videoId: string, phaseId: string): boolean {
 function enqueue(video: VideoEntry, project: ProjectFile, def: PhaseDef, mode: QueueEntry['mode'], by: QueueEntry['by']): void {
   if (active.has(keyOf(video.id, def.id)) || queue.some((entry) => entry.videoId === video.id && entry.phaseId === def.id)) return
   clearTimer(video.id, def.id)
-  if (by === 'user' && usesClaude({ slot: def.slot, mode })) holdForPlan(false)
-  queue.push({ videoId: video.id, phaseId: def.id, slot: def.slot, mode, by, queuedAt: new Date().toISOString() })
+  const claude = willRunClaude(project, def, mode)
+  if (by === 'user' && claude) tryPlan(keyOf(video.id, def.id))
+  const alone = def.chapter !== null && !rendersTakeTurns(video.folder, def.chapter)
+  queue.push({ videoId: video.id, phaseId: def.id, slot: def.slot, mode, by, queuedAt: new Date().toISOString(), claude, ...(alone ? { alone } : {}) })
   logActivity(video, def.id, 'queued', { provider: providerOf(project, def, null), detail: mode === 'continue' ? 'Continue' : null })
   changed()
   pump()
@@ -297,12 +308,34 @@ function queueReady(video: VideoEntry, by: QueueEntry['by'], firstOnly = false):
   }
 }
 
-/** Claude phases that may run at once, each for a different video. */
-const CLAUDE_PHASES = 2
+/** Claude phases that may run at once, each for a different video: the person's setting, read at start-up and when it changes. */
+let claudeAtOnce: number = CLAUDE_AT_ONCE.default
+const NUMBERS = ['no', 'one', 'two', 'three', 'four', 'five']
+
+/** Reads the setting again. A lower number stops nothing that runs; a higher one starts what was waiting. */
+export function applyRunLimits(): void {
+  try { claudeAtOnce = loadLongformSettings().claudeAtOnce } catch { return /* a damaged settings file: the last number stands */ }
+  if (!started) return
+  changed()
+  pump()
+}
+
+/**
+ * Making the video itself: a chapter (Claude builds it and renders it) and Review (it puts the final video
+ * together). One render fills the processor alone; HyperFrames makes renders take turns by itself, so with two
+ * of these one renders while the other is built or checked. More would only wait, and fill the memory.
+ */
+const MAKES_VIDEO = /^(ch\d{2}|review)$/
+
+/** Why one more video can't be made now, the quick renders counted; null when it can. */
+function makingWait(alone: boolean): 'two' | 'older' | null {
+  const now = [...[...active.values()].filter((run) => MAKES_VIDEO.test(run.phaseId)), ...drafts.values()]
+  if (now.length >= VIDEOS_MADE_AT_ONCE) return 'two'
+  return now.length > 0 && (alone || now.some((made) => made.alone)) ? 'older' : null
+}
+
 /** Claude phases that never run for two videos at once, and what the second one says meanwhile. */
 const ONE_AT_A_TIME = [
-  // A chapter with 3D shots renders on the processor and can fill it alone.
-  { phase: /^ch\d{2}$/, waits: 'Waits for the other video’s animation: one is made at a time.' },
   // The task may edit the library's lists itself, past the lock BridgeClip's own changes use.
   { phase: /^sound$/, waits: 'Waits for the other video’s sound: both add to the sound library.' },
   // Two videos can each be set to make a new style of the same name, in the same folder.
@@ -312,53 +345,105 @@ const ONE_AT_A_TIME = [
 /**
  * The Claude plan reached its limit: a queued phase would start only to pause at once, so those that run on
  * Claude wait until the person starts or continues one, or an hour has passed. Claude Code gives no reset
- * time. Two runs reach a limit about twice as fast.
+ * time. Five runs reach a limit about five times as fast.
  */
 const PLAN_HOLD_MS = 60 * 60 * 1000
+const PLAN_TRY_MS = 3 * 60 * 1000
 let planHold: NodeJS.Timeout | null = null
 
+/**
+ * After a hold: one phase tries the plan, and the others follow when Claude has really answered it. With all of
+ * them at once, a limit that still stands would stop every one. `first`: the one the person started, if any.
+ */
+let trying: { first: string | null; run: string | null } | null = null
+
 /** Images runs on Claude too, in a slot of its own; BridgeClip renders a chapter without it. */
-const usesClaude = ({ slot, mode }: Pick<QueueEntry, 'slot' | 'mode'>): boolean => (slot === 'claude' || slot === 'images') && mode !== 'render'
+const usesClaude = ({ slot, mode, claude }: Pick<QueueEntry, 'slot' | 'mode' | 'claude'>): boolean => claude ?? ((slot === 'claude' || slot === 'images') && mode !== 'render')
+
+/** False for BridgeClip's own render, a Continue that only scans a render, and a phase whose tasks are all set to agy. */
+function willRunClaude(project: ProjectFile, def: PhaseDef, mode: QueueEntry['mode']): boolean {
+  if (!usesClaude({ slot: def.slot, mode })) return false
+  const saved = project.phases[def.id]
+  if (mode === 'continue' && def.kind === 'chapter' && saved?.rendered === true && saved.fixRun !== true && saved.redoPending !== 'run') return false
+  return def.tasks.some((task) => task !== 'voice' && choiceFor(project, def.id, task).provider !== 'antigravity')
+}
 
 function holdForPlan(on: boolean): void {
   if (planHold) clearTimeout(planHold)
+  trying = null
   planHold = on ? setTimeout(() => {
     planHold = null
+    trying = { first: null, run: null }
     changed()
     pump()
   }, PLAN_HOLD_MS) : null
   planHold?.unref?.()
 }
 
+/** The person started a Claude phase: that one tries the plan now. */
+function tryPlan(key: string): void {
+  if (!planHold && !trying) return
+  const run = trying?.run ?? null
+  holdForPlan(false)
+  trying = { first: key, run }
+}
+
+/** Claude answered a run: the plan works, and whatever waited for that may start. */
+function planAnswered(): void {
+  if (!trying) return
+  trying = null
+  changed()
+  pump()
+}
+
 /** Why a queued phase can't have its slot yet, as the page says it; null when it can. */
-function slotWait(entry: Pick<QueueEntry, 'videoId' | 'phaseId' | 'slot' | 'mode'>): string | null {
+function slotWait(entry: QueueEntry): string | null {
   if (entry.slot === 'none') return null
   if (planHold && usesClaude(entry)) return 'Waits: your Claude plan reached its usage limit. BridgeClip tries again within an hour, or sooner when you continue a phase.'
+  if (trying?.run && usesClaude(entry)) return 'Waits: one phase is trying your Claude plan first, after its limit.'
   const running = [...active.values()].filter((run) => run.slot === entry.slot)
+  const claudeNow = [...active.values()].filter((run) => run.claude).length
+  const claudeFull = !usesClaude(entry) || claudeNow < claudeAtOnce ? null
+    // More run than the setting allows: it was lowered while they ran.
+    : claudeNow > claudeAtOnce ? `Waits: ${NUMBERS[claudeNow] ?? claudeNow} Claude phases are running now, and your setting is ${NUMBERS[claudeAtOnce]} at once.`
+      : claudeNow === 1 ? 'Waits for the Claude phase running now.' : `Waits for one of the ${NUMBERS[claudeNow]} Claude phases running now.`
   if (entry.slot === 'claude') {
-    // A quick render is as heavy as a chapter's own render: Claude phases wait for it.
-    if (drafts.size > 0) return 'Waits for the quick render to finish.'
-    // One video's phases share its temp folder, motion kit and logs.
+    // One video's phases share its temp folder, motion kit and logs, and a quick render reads its chapter.
     if (running.some((run) => run.videoId === entry.videoId)) return 'Waits for this video’s other phase to finish.'
+    if ([...drafts.keys()].some((key) => key.startsWith(`${entry.videoId}:`))) return 'Waits for the quick render to finish.'
+    const full = MAKES_VIDEO.test(entry.phaseId) ? makingWait(entry.alone === true) : null
+    if (full === 'two') return 'Waits: two videos are being animated or put together now, and two is the most at once.'
+    if (full === 'older') return 'Waits for the other video: one of the two uses an older HyperFrames, which can’t take turns with another render.'
     const alone = ONE_AT_A_TIME.find(({ phase }) => phase.test(entry.phaseId))
     if (alone && running.some((run) => alone.phase.test(run.phaseId))) return alone.waits
-    return running.length < CLAUDE_PHASES ? null : 'Waits for one of the two Claude phases running now.'
+    return claudeFull
   }
   if (running.length > 0) return entry.slot === 'voice' ? 'Waits for the other video’s voice.' : entry.slot === 'images' ? 'Waits for the other video’s images.' : 'Waits for the other video’s agy phase.'
   // Qwen runs one job at a time: a Voice phase waits while the voice lab makes a voice.
-  return entry.slot === 'voice' && voiceLabBusy() ? 'Waits for the voice being made in Styles.' : null
+  return entry.slot === 'voice' && voiceLabBusy() ? 'Waits for the voice being made in Styles.' : claudeFull
 }
 
-/** Starts every queued phase whose slot is free, first come first served. */
+/** Why pump passed over a phase whose slot is free, for the page. */
+let skipped = new Map<string, string>()
+
+/** Starts every queued phase whose slot is free, first come first served; after a hold, the one the person started goes first. */
 function pump(): void {
   if (!started || quitting || holding) return
   let startedAny = false
-  for (const entry of [...queue]) {
+  const before = JSON.stringify([...skipped])
+  skipped = new Map()
+  const isFirst = (entry: QueueEntry): boolean => trying !== null && trying.first === keyOf(entry.videoId, entry.phaseId)
+  for (const entry of [...queue.filter(isFirst), ...queue.filter((other) => !isFirst(other))]) {
     const key = keyOf(entry.videoId, entry.phaseId)
+    // Starting one can start others in the same tick (a scan that needs no Claude), so it may be gone by now.
+    if (!queue.includes(entry)) continue
     if (active.has(key)) continue
     if (slotWait(entry) !== null) continue
     // A video whose voice files are being swapped starts nothing until the swap is done.
-    if (voiceChanging(`video:${entry.videoId}`)) continue
+    if (voiceChanging(`video:${entry.videoId}`)) {
+      skipped.set(key, 'Waits for the change to this video’s voice, style or music to finish.')
+      continue
+    }
     // Wait when an upstream dependency on another slot is still live; drop loudly when it ended unsatisfied.
     let waitForNeed = false
     let blockedReason: string | null = null
@@ -370,11 +455,16 @@ function pump(): void {
       const { defs, views, inputs } = videoPhases(video, project, liveFor(entry.videoId))
       const def = defs.find((phase) => phase.id === entry.phaseId)
       if (def && !def.placeholder) {
-        const missing = missingNeeds(project, def, defs, inputs)
+        // An earlier step about to be made again still says done until its run begins: starting now would use its old files.
+        const again = defs.filter((up) => up.id !== def.id && project.phases[up.id]?.status === 'done' && chapterLive(entry.videoId, up.id) && downstreamOf(defs, up.id).includes(def.id)).map((up) => up.label)
+        const missing = [...new Set([...missingNeeds(project, def, defs, inputs), ...again])]
         if (missing.length) {
           const upstreamLive = missing.some((label) => views.some((view) => view.label === label
             && (LIVE_STATUSES.includes(view.status) || (view.status === 'paused' && timers.has(keyOf(entry.videoId, view.id))))))
-          if (upstreamLive) waitForNeed = true
+          if (upstreamLive) {
+            waitForNeed = true
+            skipped.set(key, `Waits for ${missing.join(', ')} to finish.`)
+          }
           else {
             blockedVideo = video
             blockedReason = `Needs ${missing.join(', ')}.`
@@ -390,12 +480,34 @@ function pump(): void {
       startedAny = true
       continue
     }
-    const run: ActiveRun = { videoId: entry.videoId, phaseId: entry.phaseId, slot: entry.slot, task: null, startedAt: new Date().toISOString(), abort: new AbortController(), stopping: false }
+    const run: ActiveRun = { videoId: entry.videoId, phaseId: entry.phaseId, slot: entry.slot, task: null, startedAt: new Date().toISOString(), abort: new AbortController(), stopping: false, claude: usesClaude(entry), alone: entry.alone === true }
     active.set(key, run)
+    if (trying && !trying.run && run.claude) {
+      trying.run = key
+      // A limit that still stands ends a run within seconds. One still going after this has the plan, answer seen or not.
+      setTimeout(() => { if (trying?.run === key && active.get(key) === run) planAnswered() }, PLAN_TRY_MS).unref?.()
+    }
     startedAny = true
     void execute(run, entry)
   }
-  if (startedAny) changed()
+  if (startedAny || JSON.stringify([...skipped]) !== before) changed()
+}
+
+/**
+ * The Claude plan's limit stopped a phase of a video that runs by itself (Run in one go, or a phase BridgeClip
+ * started): it goes back in the queue to continue once the plan works again, instead of waiting for a click.
+ */
+function queueAfterLimit(run: ActiveRun, entry: QueueEntry): void {
+  if (!run.planLimit || quitting) return
+  try {
+    const video = findVideo(run.videoId)
+    const project = readProject(video.folder)
+    if (project.phases[run.phaseId]?.status !== 'paused' || (entry.by === 'user' && project.runMode !== 'one-go')) return
+    const def = videoPhases(video, project, new Map()).defs.find((phase) => phase.id === run.phaseId)
+    if (def) enqueue(video, project, def, 'continue', 'timer')
+  } catch (error) {
+    logger.warn('longform.runner.not_queued_again', errorSummary(error))
+  }
 }
 
 async function execute(run: ActiveRun, entry: QueueEntry): Promise<void> {
@@ -418,7 +530,11 @@ async function execute(run: ActiveRun, entry: QueueEntry): Promise<void> {
       logActivity(failed, run.phaseId, 'blocked', { task: run.task, detail: reason })
     }
   } finally {
-    active.delete(keyOf(run.videoId, run.phaseId))
+    const key = keyOf(run.videoId, run.phaseId)
+    active.delete(key)
+    // It ended without an answer (stopped, or blocked before Claude ran): the next one tries the plan.
+    if (trying?.run === key) trying = { first: null, run: null }
+    queueAfterLimit(run, entry)
     // Progress belongs to a running phase only, whatever way it ended.
     setProgress(run.videoId, run.phaseId, null)
     changed()
@@ -479,6 +595,7 @@ function taskContext(video: VideoEntry, def: PhaseDef, task: SkillTask, run: Act
     styleRedo: project.phases[def.id]?.styleRedo === true,
     signal: run.abort.signal,
     quitting: () => quitting,
+    onAnswer: planAnswered,
     onSession: (sessionId) => {
       if (!UUID.test(sessionId)) return
       save((project) => {
@@ -745,6 +862,12 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
  */
 async function scanAndFinish(video: VideoEntry, def: PhaseDef, chapter: string, run: ActiveRun, startedAt: number): Promise<void> {
   {
+    // Only BridgeClip's own scan is left: another phase may have its place on Claude.
+    if (run.claude) {
+      run.claude = false
+      changed()
+      pump()
+    }
     // The render is made: from here on, Continue only scans again (no second render).
     const project = await updateProject(video, (file) => {
       const phase = phaseState(file, def.id)
@@ -1010,7 +1133,11 @@ function afterRedo(video: VideoEntry, defs: PhaseDef[], def: PhaseDef, restarted
 
 async function endPhase(video: VideoEntry, defs: PhaseDef[], def: PhaseDef, task: SkillTask, result: TaskOutcome, startedAt: number): Promise<void> {
   setProgress(video.id, def.id, null)
-  if (result.planLimit) holdForPlan(true)
+  if (result.planLimit) {
+    holdForPlan(true)
+    const run = active.get(keyOf(video.id, def.id))
+    if (run) run.planLimit = true
+  }
   // A pause continues by itself no sooner than 5 minutes, and a run of pauses that would loop
   // blocks the phase instead (BUG-090). The saved time and the timer always agree.
   let status: TaskOutcome['status'] = result.status
@@ -1385,8 +1512,8 @@ export function renderChapter(id: unknown, phaseId: unknown): VideoDetail {
   return getVideo(video.id)
 }
 
-/** Quick renders running now, by video and chapter. Claude phases wait while one runs: both are heavy. */
-const drafts = new Map<string, AbortController>()
+/** Quick renders running now, by video and chapter. Each counts as a video being made (makingWait). */
+const drafts = new Map<string, { abort: AbortController; waiting: boolean; alone: boolean }>()
 const DRAFT = /^(ch\d{2})-draft-(\d+)\.mp4$/
 
 function isQuickRendering(videoId: string, chapter: string): boolean {
@@ -1401,7 +1528,8 @@ function draftFolder(folder: string): string {
 export function chapterDraft(id: unknown, phaseId: unknown): ChapterDraft {
   const { video, def } = loadPhase(id, phaseId)
   const running = isQuickRendering(video.id, def.id)
-  const none: ChapterDraft = { file: null, bytes: null, madeAt: null, running }
+  const waiting = drafts.get(keyOf(video.id, def.id))?.waiting === true
+  const none: ChapterDraft = { file: null, bytes: null, madeAt: null, running, waiting }
   if (!def.chapter) return none
   let names: string[] = []
   try { names = readdirSync(draftFolder(video.folder)) } catch { return none }
@@ -1410,7 +1538,7 @@ export function chapterDraft(id: unknown, phaseId: unknown): ChapterDraft {
   const file = join(draftFolder(video.folder), newest)
   try {
     const info = statSync(file)
-    return { file: authorizeVideo(file, video.folder), bytes: info.size, madeAt: new Date(info.mtimeMs).toISOString(), running }
+    return { file: authorizeVideo(file, video.folder), bytes: info.size, madeAt: new Date(info.mtimeMs).toISOString(), running, waiting }
   } catch {
     return none
   }
@@ -1419,17 +1547,21 @@ export function chapterDraft(id: unknown, phaseId: unknown): ChapterDraft {
 /**
  * Quick render: a draft-quality render to watch the motion when live playback stutters. It goes to
  * .work/review (a new file each time, so a draft still playing is never written over) and changes
- * nothing about the chapter's phase. Refused while a Claude phase or another render runs.
+ * nothing about the chapter's phase. Refused while two videos are being made, or a Claude phase of its own video runs.
  */
 export async function quickRender(id: unknown, phaseId: unknown): Promise<ChapterDraft> {
   const { video, chapter } = reviewableChapter(id, phaseId, 'make a quick render', false)
   if (voiceChanging(`video:${video.id}`)) throw new Error('This video’s voice, style or music is being changed. Try again in a moment.')
-  if (drafts.size > 0 || [...active.values()].some((run) => run.slot === 'claude')) {
-    throw new Error('A Claude phase or another render is running. Make the quick render when it has finished.')
-  }
+  if ([...drafts.keys()].some((key) => key.startsWith(`${video.id}:`))) throw new Error('Another quick render of this video is running. Make this one when it has finished.')
+  if ([...active.values()].some((run) => run.slot === 'claude' && run.videoId === video.id)) throw new Error('A phase of this video is running. Make the quick render when it has finished.')
+  const alone = !rendersTakeTurns(video.folder, chapter)
+  const full = makingWait(alone)
+  if (full === 'two') throw new Error('Two videos are being animated or put together now, and two is the most at once. A chapter that waits in the queue goes before a quick render, so make it when none waits, or stop one.')
+  if (full === 'older') throw new Error('Another video is being animated or put together, and one of the two uses an older HyperFrames, which can’t take turns with another render. Make the quick render when that has finished.')
   const key = keyOf(video.id, chapter)
   const abort = new AbortController()
-  drafts.set(key, abort)
+  const draft = { abort, waiting: false, alone }
+  drafts.set(key, draft)
   changed()
   try {
     const folder = draftFolder(video.folder)
@@ -1442,7 +1574,8 @@ export async function quickRender(id: unknown, phaseId: unknown): Promise<Chapte
       quality: 'draft',
       output,
       workers: renderWorkers(video.folder, chapter),
-      signal: abort.signal
+      signal: abort.signal,
+      onLine: (line) => { draft.waiting = line === RENDER_WAITS }
     })
     if (!result.ok) throw new Error(abort.signal.aborted ? 'Quick render stopped.' : `Quick render failed: ${result.detail}`)
     // Older drafts of this chapter go; one still playing stays until next time.
@@ -1461,7 +1594,7 @@ export async function quickRender(id: unknown, phaseId: unknown): Promise<Chapte
 
 export function stopQuickRender(id: unknown, phaseId: unknown): void {
   const { video, def } = loadPhase(id, phaseId)
-  drafts.get(keyOf(video.id, def.id))?.abort()
+  drafts.get(keyOf(video.id, def.id))?.abort.abort()
 }
 
 /** Keep this render requests scanning now, by video and chapter, so a second click doesn't start another. */
@@ -1783,6 +1916,7 @@ export function startLongformRunner(getWindow: Parameters<typeof setLongformWind
   }
   started = true
   startRetryMs = FIRST_START_RETRY_MS
+  try { claudeAtOnce = loadLongformSettings().claudeAtOnce } catch { /* a damaged settings file: the default stands */ }
   // Phases queued while start-up was failing wait behind the saved ones.
   queue = [...saved, ...queue.filter((entry) => !saved.some((other) => other.videoId === entry.videoId && other.phaseId === entry.phaseId))]
   for (const video of videos) {
@@ -1896,7 +2030,7 @@ export function stopLongformForQuit(): void {
   timers.clear()
   holdForPlan(false)
   for (const run of active.values()) run.abort.abort()
-  for (const abort of drafts.values()) abort.abort()
+  for (const draft of drafts.values()) draft.abort.abort()
   cancelAgySignIn()
   stopReviewForQuit()
   stopStyleChatsForQuit()

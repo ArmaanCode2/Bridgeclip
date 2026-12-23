@@ -130,6 +130,8 @@ export interface ChapterDraft {
   madeAt: string | null
   /** A quick render of this chapter is being made now (it can be stopped). */
   running: boolean
+  /** It hasn't started: another render on this computer has its turn. */
+  waiting: boolean
 }
 
 export const REVIEW_NOTE_MAX = 2000

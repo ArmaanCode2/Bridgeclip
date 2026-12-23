@@ -179,11 +179,13 @@ export function ReviewPanel({ video, phase, view }: ReviewPanelProps): React.JSX
   useEffect(() => { api.chapterDraft(video.id, chapter).then(setDraft, () => {}) }, [api, video.id, chapter])
   // A quick render started before this view opened: watch it until it ends, so Stop stays reachable.
   const draftRunning = draft?.running === true && busy !== 'quick'
+  // Also while this view waits for its own: it may be waiting for another video's render.
+  const watching = draftRunning || busy === 'quick'
   useEffect(() => {
-    if (!draftRunning) return
+    if (!watching) return
     const timer = window.setInterval(() => { api.chapterDraft(video.id, chapter).then(setDraft, () => {}) }, 3000)
     return () => window.clearInterval(timer)
-  }, [api, video.id, chapter, draftRunning])
+  }, [api, video.id, chapter, watching])
   useEffect(() => { void useLongformStore.getState().load() }, [])
 
   const act = async (name: string, call: () => Promise<ReviewNotesView | null | void>): Promise<boolean> => {
@@ -294,6 +296,7 @@ export function ReviewPanel({ video, phase, view }: ReviewPanelProps): React.JSX
               {draft?.file ? 'Make a new quick render' : 'Quick render'}
             </Button>
             {(busy === 'quick' || draftRunning) && <Button size="sm" variant="ghost" icon={<X className="h-3.5 w-3.5" />} onClick={() => void api.stopQuickRender(video.id, chapter)}>Stop</Button>}
+            {watching && draft?.waiting && <span role="status" className="text-2xs text-ink-subtle">Waiting for another video’s render to finish. One renders at a time.</span>}
             {draft?.madeAt && <span className="text-2xs text-ink-subtle">Made {clockWithDate(draft.madeAt)}</span>}
           </div>
           {draft?.file && <div className="mt-3"><VideoPlayer file={draft.file} label={`Quick render of ${phase.label}`} version={draft.bytes} /></div>}

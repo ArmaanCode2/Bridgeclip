@@ -1,0 +1,97 @@
+'use strict'
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const path = require('node:path')
+const { EventEmitter } = require('node:events')
+const { loadMain, tempDir, fakeElectron } = require('../zernio/support/load-main.cjs')
+
+// HyperFrames lets one render at a time run on the computer, and the others wait. BridgeClip stops a render
+// after 90 minutes: the time it waited for its turn must not count.
+
+const LIMIT = 90 * 60 * 1000
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+/** A render whose output the test writes, with the 90 minutes shortened to `limit` ms. */
+async function render(limit, play) {
+  const { dir, cleanup } = tempDir('bridgeclip-render-turn-')
+  const before = process.env.PATH
+  const real = global.setTimeout
+  global.setTimeout = (run, ms, ...rest) => real(run, ms === LIMIT ? limit : ms, ...rest)
+  try {
+    const { electron } = fakeElectron(dir)
+    const node = path.join(dir, 'nodejs')
+    fs.mkdirSync(path.join(node, 'node_modules', 'npm', 'bin'), { recursive: true })
+    for (const file of ['node.exe', 'npx', path.join('node_modules', 'npm', 'bin', 'npx-cli.js')]) fs.writeFileSync(path.join(node, file), '')
+    process.env.PATH = node
+    const stdout = new EventEmitter()
+    let end
+    const exited = new Promise((resolve) => { end = resolve })
+    const app = loadMain("export * from './src/main/longform/hyperframes-cli'", {
+      electron,
+      '../assistant/cli-process': {
+        cliEnvironment: (pathValue, extra) => ({ PATH: pathValue, ...extra }),
+        spawnCli: () => ({ child: { stdin: Object.assign(new EventEmitter(), { end: () => {} }), stdout, stderr: new EventEmitter() }, exited, stop: () => end({ code: null }) })
+      }
+    })
+    const videoFolder = path.join(dir, 'video')
+    const chapter = path.join(videoFolder, 'video', 'ch00')
+    fs.mkdirSync(chapter, { recursive: true })
+    fs.writeFileSync(path.join(chapter, 'index.html'), '<!doctype html>')
+    fs.writeFileSync(path.join(chapter, 'package.json'), JSON.stringify({ scripts: { render: 'npx --yes hyperframes@0.10.60 render' } }))
+    const output = path.join(dir, 'out.mp4')
+    const lines = []
+    const result = app.renderChapterVideo({ videoFolder, storageFolder: path.join(dir, 'storage'), chapter: 'ch00', quality: 'draft', output, workers: null, signal: new AbortController().signal, onLine: (line) => lines.push(line) })
+    await play({ say: (text) => stdout.emit('data', Buffer.from(text)), finish: () => { fs.writeFileSync(output, 'mp4'); end({ code: 0 }) } })
+    return { result: await result, lines }
+  } finally {
+    global.setTimeout = real
+    process.env.PATH = before
+    cleanup()
+  }
+}
+
+test('the wait for another render doesn’t count against the 90 minutes', async () => {
+  const { result, lines } = await render(600, async ({ say, finish }) => {
+    say('Checking browser...\n')
+    say('  Waiting for another render to finish (pid 1, project X, running 0s). Renders run one at a time per user account; pass --no-wait to stop instead.\n  Lock: C:\\locks\\render.lock\n')
+    await wait(400)
+    say('@hf-progress {"code":"capture","done":1,"total":180,"pct":1}\n')
+    // Past the first 600 ms, and inside the 600 ms of its own turn.
+    await wait(400)
+    finish()
+  })
+  assert.deepEqual(result, { ok: true, detail: '' })
+  assert.ok(lines.includes('waiting for another render to finish'), 'the page says what it waits for')
+})
+
+test('a wait longer than the limit isn’t a failure, and a line that arrives in pieces is still read', async () => {
+  const { result, lines } = await render(300, async ({ say, finish }) => {
+    say('  Waiting for another ren')
+    say('der to finish (pid 1, project X, running 0s).\r\n  Lock: C:\\locks\\render.lock\n')
+    await wait(700)
+    // Its turn: the first line that isn't about the wait starts the clock, whatever it says.
+    say('Browser: cache\n@hf-progress {"done":1}\n')
+    await wait(150)
+    // The same words later (a title in the video, say) are not a second wait.
+    say('Waiting for another render to finish\n')
+    finish()
+  })
+  assert.deepEqual(result, { ok: true, detail: '' })
+  assert.equal(lines.filter((line) => line === 'waiting for another render to finish').length, 1)
+  assert.ok(lines.includes('Browser: cache'))
+})
+
+test('a render that hangs is still stopped, with or without a wait before it', async () => {
+  for (const waited of [false, true]) {
+    const { result } = await render(200, async ({ say }) => {
+      if (waited) {
+        say('Waiting for another render to finish (pid 1)\n')
+        await wait(100)
+      }
+      say('Capturing frame 1/180 (2 workers)\n')
+    })
+    assert.equal(result.ok, false)
+    assert.match(result.detail, /longer than 90 minutes/)
+  }
+})

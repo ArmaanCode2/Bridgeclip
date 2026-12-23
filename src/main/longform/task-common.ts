@@ -48,6 +48,8 @@ export interface TaskContext {
   agyRunLimitMs?: number
   /** True once BridgeClip is quitting, so a cut-short task says why. */
   quitting: () => boolean
+  /** Claude really answered this run, so the plan's limit doesn't stand in the way. May be called many times. */
+  onAnswer?: () => void
   onSession: (sessionId: string) => void
   onTokens: (tokens: number) => void
   onConversation: (conversationId: string) => void
@@ -147,9 +149,10 @@ export function taskPrompt(context: TaskContext, account: string | null): string
  * cache shared in the storage folder, and the Qwen folder. Nothing else from BridgeClip's own
  * environment (cliEnvironment allowlists it, so no API keys).
  */
-export function taskEnvironment(pathValue: string, context: Pick<TaskContext, 'videoFolder' | 'storageFolder'>, extra: Record<string, string> = {}): Record<string, string> {
+export function taskEnvironment(pathValue: string, context: Pick<TaskContext, 'videoFolder' | 'storageFolder'> & { task?: TaskContext['task'] }, extra: Record<string, string> = {}): Record<string, string> {
   const settings = loadLongformSettings()
-  const temp = join(context.videoFolder, '.work', 'tmp')
+  // Images may run beside another phase of its video, so its temporary files are kept apart.
+  const temp = join(context.videoFolder, '.work', context.task === 'images' ? 'tmp-images' : 'tmp')
   const pycache = join(context.videoFolder, '.work', 'pycache')
   const npmCache = join(context.storageFolder, '.cache', 'npm')
   for (const folder of [temp, pycache, npmCache]) mkdirSync(folder, { recursive: true })
