@@ -630,10 +630,31 @@ test('another level keeps the credit the video has, when the library knows less 
     assert.deepEqual([credit.title, credit.author, credit.source, credit.license], ['Old Tune', 'Ann', known.source, 'Creative Commons 0'])
     assert.ok(read(at('upload', 'description.md')).includes(line))
     assert.equal(json(at('audio', 'cues.json')).music.userLevel, 'louder')
+    // A licence nobody had filled in is taken from the library once it says one.
+    const track = { name: 'x.wav', title: 'X', author: 'Bo', source: 'https://x.test/1', license: 'CC BY 4.0' }
+    assert.equal(app.keptCredit(track, [{ title: 'X', license: 'unknown' }]).license, 'CC BY 4.0')
+    assert.equal(app.keptCredit(track, [{ title: 'X', license: 'CC0 1.0' }]).license, 'CC0 1.0')
     // Another track still brings its own credit.
     await app.changeMusic(id, { track: 'New Tune (1).wav', level: 'normal' }, null)
     assert.equal(json(at('audio', 'credits.json')).find((entry) => entry.kind === 'music').author, 'Cy')
     assert.equal(read(at('upload', 'description.md')).includes('Ann'), false)
+  } finally {
+    cleanup()
+  }
+})
+
+test('music from several changes ago is still named as old, on both pages (BUG-266)', mixer, async () => {
+  const { app, id, at, cleanup } = workspace({ review: 'pending', stems: null })
+  try {
+    fs.writeFileSync(at('audio', 'credits.json'), JSON.stringify([{ ...OLD, author: 'Ann' }]))
+    // In the person's own words, so BridgeClip can't replace the line.
+    fs.writeFileSync(at('upload', 'description.md'), 'What a day.\nThe music is Old Tune by Ann.\n')
+    assert.equal((await app.changeMusic(id, { track: 'New Tune (1).wav', level: 'normal' }, null)).stale, true)
+    assert.equal((await app.changeMusic(id, { track: 'New Tune (1).wav', level: 'quieter' }, null)).stale, true, 'a new level doesn’t make the line right')
+    const [old] = app.musicCreditProblems(at(), read(at('upload', 'description.md')))
+    assert.match(old, /still names the old music, “Old Tune”/)
+    fs.writeFileSync(at('upload', 'description.md'), 'What a day.\n')
+    assert.equal((await app.changeMusic(id, { track: 'New Tune (1).wav', level: 'louder' }, null)).stale, false)
   } finally {
     cleanup()
   }

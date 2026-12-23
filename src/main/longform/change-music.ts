@@ -533,7 +533,9 @@ type Credit = Pick<MusicTrack, 'title' | 'author' | 'source'>
 export function keptCredit<T extends MusicTrack>(track: T, credits: Raw[]): T {
   const own = credits.find((credit) => soundNumber(str(credit.source)) !== null && soundNumber(str(credit.source)) === (soundNumber(track.source) ?? soundNumber(track.name))) ?? credits[0]
   if (!own) return track
-  return { ...track, title: str(own.title) || track.title, author: str(own.author) || track.author, source: str(own.source) || track.source, license: str(own.license) || track.license }
+  // "unknown" is what the library writes for a licence nobody filled in.
+  const license = str(own.license).toLowerCase() === 'unknown' ? '' : str(own.license)
+  return { ...track, title: str(own.title) || track.title, author: str(own.author) || track.author, source: str(own.source) || track.source, license: license || track.license }
 }
 
 const creditLine = (track: Credit): string => `Music: "${track.title}"${track.author ? ` by ${track.author}` : ''}${track.source ? `: ${track.source}` : ''}`
@@ -542,29 +544,50 @@ const creditLine = (track: Credit): string => `Music: "${track.title}"${track.au
 const marksOf = (tracks: { title: string; source: string }[]): string[] =>
   tracks.flatMap(({ title, source }) => [title.toLowerCase(), /\/(\d{3,})\/?$/.exec(source)?.[1] ?? '', source.toLowerCase()]).filter((mark) => mark.length >= 3)
 
+const replacedPath = (folder: string): string => join(folder, '.work', 'music', 'replaced.json')
+
+/** The music the video had before each change, the newest first. A video changed by an older BridgeClip has only the last. */
+function replacedTracks(folder: string): Raw[] {
+  const kept = [`${BACK}-next`, BACK].map((name) => join(folder, '.work', 'music', name, 'credits.json')).find((path) => plainFile(path, folder))
+  return [...(kept ? musicEntries(readJson(kept, TEXT_MAX, folder)) : []), ...musicEntries(readJson(replacedPath(folder), TEXT_MAX, folder))]
+}
+
+/** Keeps the name of the music that is about to go: the description can still say it after several changes (BUG-266). */
+function noteReplaced(folder: string): void {
+  const seen = new Set<string>()
+  const list = [...musicEntries(readJson(creditsPath(folder), TEXT_MAX, folder)), ...replacedTracks(folder)]
+    .filter((item) => { const key = `${str(item.title)}|${str(item.source)}`; return !seen.has(key) && seen.add(key) })
+  try { writeFileSync(replacedPath(folder), json(list.slice(0, 30))) } catch (error) { logger.warn('longform.music.not_noted', errorSummary(error)) }
+}
+
+/** Whether a text names a track. A title can be an ordinary word, so it counts only in a line that also speaks of music or of who made it. */
+const namesTrack = (text: string, { title, author, source }: Credit): boolean => text.toLowerCase().split('\n').some((line) => {
+  // A source can also be a word ("Pixabay"), which names no track.
+  const strong = /^https?:\/\//i.test(source) && marksOf([{ title: '', source }]).some((mark) => line.includes(mark))
+  const titled = title.length >= 3 && line.includes(title.toLowerCase())
+  return strong || (titled && (/\b(?:music|song|track|soundtrack|audio)\b/.test(line) || (author.length >= 3 && line.includes(author.toLowerCase()))))
+})
+
+/** The earlier music the description still names, although the video no longer has it; null when there is none. */
+function oldMusicNamed(folder: string, description: string): Credit | null {
+  const [track] = musicCredits(readJson(creditsPath(folder), TEXT_MAX, folder))
+  const rest = track ? description.split(creditLine(track)).join(' ') : description
+  return musicCredits(replacedTracks(folder)).find((old) => (old.title !== track?.title || old.source !== track?.source) && namesTrack(rest, old)) ?? null
+}
+
 /**
- * What the description still says wrongly about the video's music, for the YouTube page (BUG-266): it names the
- * music from before the last change, or not the track the video has. A title can be an ordinary word, so a line
- * names a track by its title only when it also speaks of music or of who made it.
+ * What the description still says wrongly about the video's music, for the YouTube page (BUG-266): it names music
+ * from before a change, or not the track the video has.
  */
 export function musicCreditProblems(folder: string, description: string): string[] {
   const now = musicEntries(readJson(creditsPath(folder), TEXT_MAX, folder))
   const track = now[0] ? { title: str(now[0].title), author: str(now[0].author), source: str(now[0].source) } : null
-  const kept = [`${BACK}-next`, BACK].map((name) => join(folder, '.work', 'music', name, 'credits.json')).find((path) => plainFile(path, folder))
-  const before = kept ? musicCredits(readJson(kept, TEXT_MAX, folder)).filter((old) => old.title !== track?.title || old.source !== track?.source) : []
-  const names = (text: string, { title, author, source }: Credit): boolean => text.toLowerCase().split('\n').some((line) => {
-    // A source can also be a word ("Pixabay"), which names no track.
-    const strong = /^https?:\/\//i.test(source) && marksOf([{ title: '', source }]).some((mark) => line.includes(mark))
-    const titled = title.length >= 3 && line.includes(title.toLowerCase())
-    return strong || (titled && (/\b(?:music|song|track|soundtrack|audio)\b/.test(line) || (author.length >= 3 && line.includes(author.toLowerCase()))))
-  })
   const problems: string[] = []
-  const rest = track ? description.split(creditLine(track)).join(' ') : description
-  const old = before.find((credit) => names(rest, credit))
+  const old = oldMusicNamed(folder, description)
   if (old) problems.push(`The description still names the old music, “${old.title || old.source}”. Take that line out before you upload.`)
   // Only some licences ask for a credit; the person's own music has none.
   const asks = /\bby\b|attribution/i.test(str(now[0]?.license))
-  const credited = track && (names(description, track) || [track.title, track.author].some((name) => name.length >= 2 && description.toLowerCase().includes(name.toLowerCase())))
+  const credited = track && (namesTrack(description, track) || [track.title, track.author].some((name) => name.length >= 2 && description.toLowerCase().includes(name.toLowerCase())))
   if (track && track.title && asks && !credited) problems.push(`The description doesn’t credit the video’s music. Add this line: ${creditLine(track)}`)
   return problems
 }
@@ -734,6 +757,7 @@ function newBack(home: string): string {
  * names it by its time, which moving doesn't change, so it is complete before anything is replaced.
  */
 function keepBack(folder: string, next: string, title: string | null, description: string | null, out: string): void {
+  noteReplaced(folder)
   copyFileSync(cuesPath(folder), join(next, 'cues.json'))
   if (plainFile(creditsPath(folder), folder)) copyFileSync(creditsPath(folder), join(next, 'credits.json'))
   if (plainFile(descriptionPath(folder), folder)) copyFileSync(descriptionPath(folder), join(next, 'description.md'))
@@ -872,7 +896,7 @@ export async function changeMusic(id: unknown, raw: unknown, previewId: unknown)
     clearPreviews(video, home)
     logger.info('longform.music.changed', { mode: state.mode, none: track === null })
     sendToWindow('longform:videoChanged', { videoId: video.id })
-    return { mode: state.mode, paste: described?.paste ?? null, stale: described?.stale === true }
+    return { mode: state.mode, paste: described?.paste ?? null, stale: described !== null && (described.stale || oldMusicNamed(folder, described.text) !== null) }
   })
   return { ...done, music: videoMusicView(video.id) }
 }
@@ -924,7 +948,7 @@ export async function musicBack(id: unknown): Promise<MusicChanged> {
       clearPreviews(video, home)
     }
     sendToWindow('longform:videoChanged', { videoId: video.id })
-    return { paste: described?.paste ?? null, stale: described?.stale === true }
+    return { paste: described?.paste ?? null, stale: described !== null && (described.stale || oldMusicNamed(folder, described.text) !== null) }
   })
   return { mode: 'remix', ...done, music: videoMusicView(video.id) }
 }
