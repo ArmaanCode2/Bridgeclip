@@ -5,6 +5,7 @@ import { ArrowLeft, ArrowRight, Check, CheckCircle2, Clock3, ListVideo, Minus, P
 import { cn, MOD_KEY, parseTimecode, sourceLabel } from '../lib/utils'
 import { getApi } from '../lib/ipc'
 import { useDraftStore, type ClipDraft, type WizardStep } from '../store/use-draft-store'
+import { useJobStartStore } from '../store/use-job-start-store'
 import { useActiveJobs } from '../store/use-job-store'
 import type { ClipJobRequest } from '../../shared/jobs'
 import { MAX_PARALLEL_JOBS } from '../../shared/jobs'
@@ -163,6 +164,8 @@ export function JobForm({ onSubmit, onViewJob, blockedReason, submitting, classN
     return () => {
       mountedRef.current = false
       preflightSeq.current += 1
+      // The check can end in a question, which only this page can ask, so leaving calls the job off: said, not silent (BUG-207).
+      if (checkingRef.current) useJobStartStore.getState().setError('create', 'You left Create while BridgeClip was still checking this job, so it wasn’t started. Press Generate again.')
     }
   }, [])
   useEffect(() => {
@@ -387,6 +390,7 @@ function Stepper({ current, reachable, onSelect }: { current: WizardStep; reacha
 }
 
 function VideoStep({ draft, update, trimError, disabled }: { draft: ClipDraft; update: Update; trimError: string | null; disabled?: boolean }): React.JSX.Element {
+  const jevEnabled = useSettingsStore((s) => s.jevEnabled)
   return (
     <div className="space-y-3">
       <WorkflowPicker value={draft.workflow} onChange={(workflow) => update({ workflow })} disabled={disabled} />
@@ -404,7 +408,9 @@ function VideoStep({ draft, update, trimError, disabled }: { draft: ClipDraft; u
         <ChatFileRow value={draft.chatPath} onChange={(chatPath) => update({ chatPath })} disabled={disabled} />}
       <SettingRow
         title="Preferred part of the video"
-        description="Suggest where to find clips. The full source is transcribed; boundaries may expand to preserve complete ideas."
+        description={draft.workflow === 'review' || jevEnabled === 'on'
+          ? 'Suggest where to find clips. The full source is transcribed; boundaries may expand to preserve complete ideas.'
+          : 'Clips come only from this part, and only this part is transcribed.'}
         control={<Switch label="Prefer a source range" checked={draft.trimOpen} onChange={(trimOpen) => update({ trimOpen })} />}
       />
       {draft.trimOpen && (

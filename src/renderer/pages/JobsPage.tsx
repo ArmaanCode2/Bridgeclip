@@ -22,6 +22,8 @@ import { getApi } from '../lib/ipc'
 import { cn, errorMessage, formatDate, formatDuration, formatRelativeDate, formatTimecode, formatUsd, sourceLabel } from '../lib/utils'
 import { isJobActive, useActiveJobs, useJobStore, type Job } from '../store/use-job-store'
 import { useJobStartStore, type StartResult } from '../store/use-job-start-store'
+import { useSettingsStore } from '../store/use-settings-store'
+import { runsElsewhere } from '../lib/runs-elsewhere'
 
 type Filter = 'all' | HistoryEntry['status']
 
@@ -148,6 +150,7 @@ export function JobsPage({ onNavigate, onViewLibrary }: {
   }
 
   const startAgain = async (start: () => Promise<StartResult>): Promise<void> => {
+    if (useJobStartStore.getState().jobs.starting) { setActionError('Another job is still being checked. Try again in a moment.'); return }
     setActionError(null)
     const result = await useJobStartStore.getState().start('jobs', start, 'Could not start this job again.')
     if (!result?.jobId) return
@@ -273,7 +276,11 @@ function JobsList({ active, entries, filter, query, errors, unread, refreshing, 
   const sessionJobs = useJobStore((s) => s.jobs)
   const liveIds = useMemo(() => new Set(active.map((job) => job.id)), [active])
   // Queued and running jobs show above; their disk records would duplicate them.
-  const previous = useMemo(() => (entries ?? []).filter((entry) => !liveIds.has(entry.jobId) && entry.status !== 'running'), [entries, liveIds])
+  const library = useSettingsStore((s) => s.outputDirectory)
+  const previous = useMemo(() => {
+    const listed = entries ?? []
+    return [...(entries ? runsElsewhere(sessionJobs, listed, library) : []), ...listed.filter((entry) => !liveIds.has(entry.jobId) && entry.status !== 'running')]
+  }, [entries, liveIds, sessionJobs, library])
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase()
     return previous.filter((entry) =>

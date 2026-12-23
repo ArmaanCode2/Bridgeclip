@@ -22,6 +22,7 @@ const bundled = buildSync({
       export { SourcePicker, isValidSourceLink } from './src/renderer/components/SourcePicker';
       export { failedClipsNotice, framingProblem, keptPausesNotice, rejectedClipsNotice, sourceAnalysisNotice, unsearchedNotice } from './src/renderer/components/ClipList';
       export { parseJobOutput } from './src/shared/job-output';
+      export { runsElsewhere } from './src/renderer/lib/runs-elsewhere';
       export { twitchVodId, normalizeVideoSource } from './src/shared/video-source';`,
     resolveDir: path.resolve(__dirname, '..'),
     loader: 'ts'
@@ -426,6 +427,26 @@ test('setup state: each provider and transcription choice reports exactly what i
   // Complete choices still wait for the tools check.
   assert.equal(setupState({ openrouterConfigured: true, toolStatus: null }).ready, false)
   assert.equal(setupState({ openrouterConfigured: true, toolStatus: { ...TOOLS_OK, ffmpeg: false } }).toolsOk, false)
+  // A check that ran out of time on a busy PC says nothing about the tool, so it doesn't hold up Create (BUG-253).
+  const busy = setupState({ openrouterConfigured: true, toolStatus: { ...TOOLS_OK, ffmpeg: false, pythonDeps: false, tooBusy: ['ffmpeg', 'pythonDeps'] } })
+  assert.deepEqual([busy.toolsOk, busy.ready], [null, true])
+  const both = setupState({ openrouterConfigured: true, toolStatus: { ...TOOLS_OK, ffmpeg: false, ytdlp: false, tooBusy: ['ffmpeg'] } })
+  assert.deepEqual([both.toolsOk, both.ready], [false, false])
+  const card = withSettings({ openrouterConfigured: true, toolStatus: { ...TOOLS_OK, ffmpeg: false, ytdlp: false, tooBusy: ['ffmpeg'] } }, () => render(form.exports.SetupCard, { onOpenSettings() {} }))
+  assert.match(card, /Missing: yt-dlp\./)
+})
+
+test('Jobs lists what this session made in another output folder, and nothing twice (BUG-233)', () => {
+  const job = (id, status, outputDir) => ({ id, status, outputDir, request: { videoUrl: '/videos/talk.mp4' }, queuedAt: `2026-12-23T10:0${id}:00.000Z`, startedAt: null, finishedAt: null, output: null, error: null })
+  const jobs = Object.fromEntries([job('1', 'failed', 'D:\\Old\\1'), job('2', 'cancelled', 'D:\\Clips\\2'), job('3', 'queued', 'D:\\Old\\3'), job('4', 'failed', 'D:\\Old\\4')].map((entry) => [entry.id, entry]))
+  // 2 lies in the Library and was deleted there; 3 is still going; 4 was moved along and is listed already.
+  assert.deepEqual(form.exports.runsElsewhere(jobs, [{ jobId: '4' }], 'D:/Clips/').map((entry) => [entry.jobId, entry.status, entry.videoTitle]), [['1', 'failed', 'talk.mp4']])
+})
+
+test('a click that starts nothing says so: on Jobs while another start is checked, on Create when the page was left (BUG-207)', () => {
+  const source = (file) => fs.readFileSync(path.join(__dirname, '../src/renderer', file), 'utf8')
+  assert.match(source('pages/JobsPage.tsx'), /if \(useJobStartStore\.getState\(\)\.jobs\.starting\) \{ setActionError\(/)
+  assert.match(source('components/JobForm.tsx'), /if \(checkingRef\.current\) useJobStartStore\.getState\(\)\.setError\('create', 'You left Create/)
 })
 
 test('first run: a Gemini user can finish setup from the card, and sees why OpenRouter is asked for', () => {
