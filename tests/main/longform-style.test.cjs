@@ -1024,7 +1024,7 @@ test('a ticked skill that is gone doesn’t stop the others from being saved (BU
 })
 
 test('pictures are all checked before the first is added, and those left out are counted (BUG-274)', async () => {
-  const { app, dir, electron, cleanup } = workspace()
+  const { app, dir, storage, electron, cleanup } = workspace()
   try {
     app.chat.createStyle('board', 'Board')
     const file = (name, bytes) => { fs.writeFileSync(path.join(dir, name), bytes); return path.join(dir, name) }
@@ -1036,6 +1036,15 @@ test('pictures are all checked before the first is added, and those left out are
     picked = [good[0], file('big.png', Buffer.alloc(15 * 1024 * 1024 + 1))]
     await assert.rejects(app.refs.addBoardPictures({}, 'board'), /big\.png is over 15 MB/)
     assert.equal(app.refs.styleBoard('board').refs.length, 0)
+    // A board file that can't be read: nothing is added, and its picture stays.
+    const inputs = path.join(storage, 'styles', 'board', 'refs', 'inputs')
+    fs.mkdirSync(inputs, { recursive: true })
+    fs.writeFileSync(path.join(inputs, 'board.json'), '{ half')
+    fs.writeFileSync(path.join(inputs, 'board.png'), 'drawn')
+    picked = [good[0]]
+    await assert.rejects(app.refs.addBoardPictures({}, 'board'), /can’t be read/)
+    assert.equal(fs.readFileSync(path.join(inputs, 'board.png'), 'utf8'), 'drawn')
+    fs.rmSync(path.join(inputs, 'board.json'))
     picked = good
     const view = await app.refs.addBoardPictures({}, 'board')
     assert.equal(view.refs.length, 6)

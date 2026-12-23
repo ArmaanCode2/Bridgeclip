@@ -256,7 +256,9 @@ export async function addBoardPictures(window: BrowserWindow | null, name: unkno
     if (!imageType(bytes)) throw new Error(`${basename(file)} isn’t a PNG, JPG or WebP picture, so nothing was added.`)
     return bytes
   })
-  const room = MAX_REFS - loadBoard(folder).refs.length
+  const board = loadBoard(folder)
+  if (board.problem) throw new Error(board.problem)
+  const room = MAX_REFS - board.refs.length
   if (pictures.length > room) throw new Error(`A board holds ${MAX_REFS} references, and this one has room for ${room} more, so nothing was added. Remove some first.`)
   await holdStyle(name as string, 'board', async () => {
     try {

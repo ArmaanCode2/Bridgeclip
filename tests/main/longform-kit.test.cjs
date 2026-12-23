@@ -520,7 +520,7 @@ test('a piece the style has in a newer version is named before a video’s kit t
     // The style's kit is as the video took it: what differs is the video's own newer work.
     copyStyleInto('warm', video)
     const own = path.join(video.folder, 'style', 'kit', 'kit.js')
-    fs.writeFileSync(own, read(own).replace('return [mount, 1]', 'return [mount, 2]').replace(/  K\.run = .*\n/, ''))
+    fs.writeFileSync(own, read(own).replace('return [mount, 1]', 'return [mount, 2]').replace(/ {2}K\.run = .*\n/, ''))
     await app.kit.syncKitAfterChapter(video, 'ch03')
     view = app.kit.styleKit('warm')
     assert.deepEqual(view.pending.map(({ reason, drops, replaces }) => ({ reason, drops, replaces })), [{ reason: 'missing', drops: ['run'], replaces: [] }])

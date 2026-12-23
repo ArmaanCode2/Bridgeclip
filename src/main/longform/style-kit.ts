@@ -284,12 +284,18 @@ function codeOf(js: string): Map<string, string> {
   const code = new Map<string, string>()
   let name: string | null = null
   let depth = 0
+  // How deep the kit's members are: kit.js wraps them all in one function.
+  let base: number | null = null
   for (const raw of js.split(/\r?\n/)) {
     const line = raw.trim()
-    const starts = depth === 0 ? NAMED.exec(line)?.[1] : undefined
-    if (starts) name = starts
+    const named = NAMED.exec(line)?.[1]
+    const starts = named && (base === null || depth <= base) ? named : undefined
+    if (starts) {
+      name = starts
+      base ??= depth
+    }
     if (!line || line.startsWith('//')) continue
-    if (name && (starts || depth > 0)) code.set(name, `${starts ? '' : code.get(name) ?? ''}${line}\n`)
+    if (name && base !== null && (starts || depth > base)) code.set(name, `${starts ? '' : code.get(name) ?? ''}${line}\n`)
     depth = Math.max(0, depth + (line.match(/[[{(]/g)?.length ?? 0) - (line.match(/[\]})]/g)?.length ?? 0))
   }
   return code
