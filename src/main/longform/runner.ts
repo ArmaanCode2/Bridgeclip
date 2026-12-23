@@ -9,7 +9,7 @@ import { addActivity } from './activity'
 import { cancelAgySignIn } from './agy'
 import { agyPacingState, agyResumeGuessed, agyRunActive, endAgyRun, onAgyGateChange, recoverAgyGate } from './agy-gate'
 import { runAgyTask } from './agy-task'
-import { runClaudeTask } from './claude-task'
+import { PLAN_LIMIT, runClaudeTask } from './claude-task'
 import { runVoiceTask } from './voice'
 import { stopTaskTools } from './mcp-tools'
 import { MUSIC_HALF_DONE, musicHalfDone, stopMusicForQuit } from './music-swap'
@@ -98,6 +98,8 @@ interface ActiveRun {
   alone: boolean
   /** The Claude plan's limit ended it. */
   planLimit?: boolean
+  /** It goes on with paid extra usage past the plan's limit. */
+  extraUsage?: boolean
   /** The current task runs on agy, so a quit waits for it to save its result. */
   agyTask?: boolean
 }
@@ -124,7 +126,7 @@ let savedText: string | null = null
 
 export function runnerSnapshot(): RunnerSnapshot {
   return {
-    running: [...active.values()].map(({ videoId, phaseId, task, slot, startedAt }) => ({ videoId, phaseId, task, slot, startedAt })),
+    running: [...active.values()].map(({ videoId, phaseId, task, slot, startedAt, extraUsage }) => ({ videoId, phaseId, task, slot, startedAt, extraUsage: extraUsage === true })),
     queued: queue.map((entry) => ({ videoId: entry.videoId, phaseId: entry.phaseId, slot: entry.slot, waits: slotWait(entry) ?? (holding ? 'Waits: BridgeClip is about to close.' : skipped.get(keyOf(entry.videoId, entry.phaseId)) ?? null), planHeld: planHold !== null && asksPlan(entry) })),
     agy: agyPacingState(),
     pcHot: pcHot(),
@@ -731,6 +733,12 @@ function taskContext(video: VideoEntry, def: PhaseDef, task: SkillTask, run: Act
     signal: run.abort.signal,
     quitting: () => quitting,
     onAnswer: () => planAnswered(began),
+    onExtraUsage: () => {
+      if (run.extraUsage) return
+      run.extraUsage = true
+      logActivity(video, def.id, 'extra-usage', { task, provider: 'claude', detail: 'Your Claude plan’s limit is reached. This step goes on with paid extra usage, as you allowed in Long-form Settings.' })
+      changed()
+    },
     onSession: (sessionId) => {
       if (!UUID.test(sessionId)) return
       save((project) => {
@@ -959,6 +967,8 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
       await endPhase(video, defs, def, current, result, startedAt)
       return
     }
+    // Finished, but the plan refused its last words (BUG-269): the other steps wait for the reset.
+    if (result.planLimit) holdForPlan(true, planWait(result.limitResetsAt))
     if (guarded && def.chapter) {
       const wasted = await checkNewRender(video, def, def.chapter, before, runStartedAt ?? null)
       if (wasted) {
@@ -1001,6 +1011,10 @@ async function runPhase(video: VideoEntry, run: ActiveRun, entry: QueueEntry): P
     // Stop during an agy run: the run finished, so the phase stops before its next task.
     if (run.stopping) {
       await endPhase(video, defs, def, next.task, { ...interruptedOutcome(context), keepSession: false }, startedAt)
+      return
+    }
+    if (result.planLimit && next.task !== 'voice' && choiceFor(project, def.id, next.task).provider !== 'antigravity') {
+      await endPhase(video, defs, def, next.task, { ...outcome('paused', PLAN_LIMIT), planLimit: true, limitResetsAt: result.limitResetsAt }, startedAt)
       return
     }
     task = next.task
@@ -1576,7 +1590,7 @@ export function startPhase(id: unknown, phaseId: unknown): VideoDetail {
       throw new Error('This phase isn’t needed for this video.')
   }
   // A redo or Start over marks later phases out of date; one running now would finish looking current.
-  const { defs, views, inputs } = videoPhases(video, project, liveFor(video.id))
+  const { defs, views } = videoPhases(video, project, liveFor(video.id))
   const busy = laterPhasesBusy(video, defs, views, def)
   if (busy.length) throw new Error(`Stop ${busy.join(', ')} first, then redo this phase.`)
   assertNeedsMet(video, project, def)

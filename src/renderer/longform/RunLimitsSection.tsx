@@ -16,6 +16,7 @@ const CHOICES = Array.from({ length: CLAUDE_AT_ONCE.max - CLAUDE_AT_ONCE.min + 1
 export function RunLimitsSection(): React.JSX.Element {
   const saved = useLongformStore((s) => s.settings?.claudeAtOnce)
   const easy = useLongformStore((s) => s.settings?.easyOnPc)
+  const extra = useLongformStore((s) => s.settings?.extraUsage)
   const limitOff = useVideosStore((s) => s.runner?.pcLimitOff === true)
   const [error, setError] = useState<string | null>(null)
   if (saved === undefined) return <></>
@@ -32,6 +33,12 @@ export function RunLimitsSection(): React.JSX.Element {
         action={<Segmented label="Claude runs at once" value={String(saved)} options={CHOICES.map((value) => ({ value, label: value }))} onChange={(value) => void save({ claudeAtOnce: Number(value) })} />}
       />
       <p className="mt-2 text-xs text-ink-subtle">Animating and putting the final video together fill the computer, so at most {easy ? 'one video does' : 'two videos do'} that at once. The others wait their turn.</p>
+      <SettingRow
+        className="mt-3"
+        title="Go on with paid extra usage"
+        description="When your Claude plan reaches its limit, Long-form steps wait until it resets. With this on, they go on and Anthropic bills the extra usage, if your Claude account has it switched on."
+        control={<Switch label="Go on with paid extra usage" checked={extra === true} onChange={(on) => void save({ extraUsage: on })} />}
+      />
       <SettingRow
         className="mt-3"
         title="Go easy on this PC"

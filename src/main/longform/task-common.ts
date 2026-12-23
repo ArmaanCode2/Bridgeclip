@@ -54,6 +54,8 @@ export interface TaskContext {
   quitting: () => boolean
   /** Claude really answered this run, so the plan's limit doesn't stand in the way. May be called many times. */
   onAnswer?: () => void
+  /** The plan's limit is reached and the run goes on with paid extra usage, as Long-form Settings allows (BUG-248). */
+  onExtraUsage?: () => void
   onSession: (sessionId: string) => void
   onTokens: (tokens: number) => void
   onConversation: (conversationId: string) => void
@@ -197,6 +199,14 @@ export function finishedEarlier(context: TaskContext): TaskOutcome | null {
  * an earlier run and doesn't count. Animate reads its own chapter's entry. Null when the log is
  * missing, stale or still says running.
  */
+/** This task's own part of its log as text, to tell whether a run wrote it; null when there is none. */
+export function taskLogText(context: TaskContext): string | null {
+  const raw = readJson(join(context.videoFolder, 'logs', `${context.task}.json`))
+  const chapters = raw && typeof raw === 'object' ? (raw as { chapters?: unknown }).chapters : null
+  const own = context.task === 'animate' && context.chapter ? (chapters && typeof chapters === 'object' ? (chapters as Record<string, unknown>)[context.chapter] : null) : raw
+  return own ? JSON.stringify(own) : null
+}
+
 export function readTaskLog(context: TaskContext, sinceMs: number): TaskOutcome | null {
   const file = join(context.videoFolder, 'logs', `${context.task}.json`)
   try {

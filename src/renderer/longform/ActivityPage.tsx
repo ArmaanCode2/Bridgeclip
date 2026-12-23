@@ -33,7 +33,8 @@ const EVENT_TONE: Record<ActivityEntry['event'], Tone> = {
   interrupted: 'warning',
   stopped: 'neutral',
   waiting: 'warning',
-  restored: 'warning'
+  restored: 'warning',
+  'extra-usage': 'warning'
 }
 
 const PROVIDER_LABEL: Record<ActivityEntry['provider'], string> = { claude: 'Claude', antigravity: 'agy', local: 'Local', app: 'App' }
@@ -250,7 +251,7 @@ function EntryRow({ entry }: { entry: ActivityEntry }): React.JSX.Element {
       <span className="min-w-0 truncate text-ink-muted" title={[who, entry.account].filter(Boolean).join(' · ')}>
         {who}{entry.account ? <span className="text-ink-subtle"> · {entry.account}</span> : null}
       </span>
-      <span><Badge tone={EVENT_TONE[entry.event]}>{entry.event.charAt(0).toUpperCase() + entry.event.slice(1)}</Badge></span>
+      <span><Badge tone={EVENT_TONE[entry.event]}>{entry.event.charAt(0).toUpperCase() + entry.event.slice(1).replace('-', ' ')}</Badge></span>
       <span className="font-mono text-2xs tabular text-ink-subtle">{entry.durationMs !== null ? elapsed(entry.durationMs) : ''}</span>
       <span className="font-mono text-2xs tabular text-ink-subtle">{entry.tokens !== null ? tokenCount(entry.tokens) : ''}</span>
       <span className="min-w-0 truncate text-ink-muted" title={entry.detail ?? undefined} data-selectable>{entry.detail ?? ''}</span>

@@ -45,6 +45,7 @@ export function VideoDetailView({ videoId, onOpenStyle }: { videoId: string; onO
   const detail = useVideosStore((s) => (s.detail?.id === videoId ? s.detail : null))
   const loadError = useVideosStore((s) => s.detailError)
   const queued = useVideosStore((s) => s.runner?.queued)
+  const runningNow = useVideosStore((s) => s.runner?.running)
   const listedTitle = useVideosStore((s) => s.videos?.find((video) => video.id === videoId)?.title)
   const [modeBusy, setModeBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -198,7 +199,7 @@ export function VideoDetailView({ videoId, onOpenStyle }: { videoId: string; onO
           <PhaseList finished={finished} done={detail.phasesDone} total={detail.phasesTotal}>
             {detail.phases.map((phase) => {
               const inQueue = queued?.find((entry) => entry.videoId === detail.id && entry.phaseId === phase.id)
-              return <PhaseRow key={phase.id} video={detail} phase={phase} primary={phase.id === nextId} waits={inQueue?.waits} planHeld={inQueue?.planHeld} onOpenStyle={onOpenStyle} />
+              return <PhaseRow key={phase.id} video={detail} phase={phase} primary={phase.id === nextId} waits={inQueue?.waits} planHeld={inQueue?.planHeld} extraUsage={runningNow?.some((entry) => entry.videoId === detail.id && entry.phaseId === phase.id && entry.extraUsage)} onOpenStyle={onOpenStyle} />
             })}
           </PhaseList>
         </section>

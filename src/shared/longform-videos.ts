@@ -240,7 +240,7 @@ export interface ActivityEntry {
   provider: LongformProvider | 'local' | 'app'
   model: string | null
   account: string | null
-  event: 'queued' | 'started' | 'finished' | 'kept' | 'paused' | 'blocked' | 'interrupted' | 'stopped' | 'waiting' | 'restored'
+  event: 'queued' | 'started' | 'finished' | 'kept' | 'paused' | 'blocked' | 'interrupted' | 'stopped' | 'waiting' | 'restored' | 'extra-usage'
   durationMs: number | null
   tokens: number | null
   detail: string | null
@@ -258,7 +258,8 @@ export interface AgyPacingState {
 }
 
 export interface RunnerSnapshot {
-  running: { videoId: string; phaseId: string; task: SkillTask | null; slot: RunnerSlot; startedAt: string }[]
+  /** `extraUsage`: past the Claude plan's limit, on paid extra usage. */
+  running: { videoId: string; phaseId: string; task: SkillTask | null; slot: RunnerSlot; startedAt: string; extraUsage: boolean }[]
   /** `waits`: why it hasn't started, in words; null when it is about to. `planHeld`: only the Claude plan's limit holds it, so it can be tried now. */
   queued: { videoId: string; phaseId: string; slot: RunnerSlot; waits: string | null; planHeld: boolean }[]
   agy: AgyPacingState

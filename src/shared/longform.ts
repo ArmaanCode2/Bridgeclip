@@ -101,6 +101,8 @@ export interface LongformSettingsView {
   claudeAtOnce: number
   /** "Go easy on this PC": half the processor at most, one video made at a time, slower while the PC is hot. */
   easyOnPc: boolean
+  /** Past the Claude plan's limit, steps go on with the paid extra usage of the person's Claude account. Off: they wait. */
+  extraUsage: boolean
   tasks: Record<LongformTaskId, LongformTaskChoice>
   qwen: LongformQwenSettings
   freesoundKeySaved: boolean
@@ -114,6 +116,7 @@ export interface LongformSettingsUpdate {
   agyLimits?: Partial<AgyLimits>
   claudeAtOnce?: number
   easyOnPc?: boolean
+  extraUsage?: boolean
   qwen?: Partial<LongformQwenSettings>
 }
 

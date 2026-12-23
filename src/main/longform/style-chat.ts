@@ -5,7 +5,7 @@ import { randomUUID } from 'crypto'
 import { cliEnvironment, resolveCli, runEnd, spawnCli } from '../assistant/cli-process'
 import { createClaudeStreamParser, describeCliFailure } from '../assistant/stream-parsers'
 import { logger, errorSummary } from '../logger'
-import { END_BY_NAME, claudeTaskTools, writeMcpConfigFile } from './claude-task'
+import { END_BY_NAME, claudeTaskTools, extraUsageAllowed, planUse, writeMcpConfigFile } from './claude-task'
 import { countUntrackedAgyRuns } from './agy-gate'
 import { sendToWindow } from './events'
 import { isWithinDirectory } from '../security'
@@ -470,6 +470,8 @@ async function runClaude(name: string, folder: string, conversation: Conversatio
     let sawText = false
     let timedOut = false
     let pendingBreak = false
+    let extraRefused = false
+    let extraNoted = false
     const seen = new Set<string>()
     const watchdog = setTimeout(() => {
       if (sawOutput) return
@@ -482,6 +484,16 @@ async function runClaude(name: string, folder: string, conversation: Conversatio
       if (line.trim().startsWith('{')) {
         try {
           const event = JSON.parse(line) as Record<string, unknown>
+          // Past the plan's limit, on paid extra usage (BUG-248).
+          if (planUse(event)?.extra && !extraRefused && !extraNoted) {
+            if (extraUsageAllowed()) {
+              extraNoted = true
+              note('Your Claude plan’s limit is reached: this reply goes on with paid extra usage')
+            } else {
+              extraRefused = true
+              run.stop()
+            }
+          }
           if (event.type === 'result' && typeof event.parent_tool_use_id !== 'string') {
             const tokens = resultTokens(event)
             if (tokens) reply.tokens = (reply.tokens ?? 0) + tokens
@@ -523,15 +535,18 @@ async function runClaude(name: string, folder: string, conversation: Conversatio
       lines.once('close', () => resolve())
       setTimeout(resolve, 1500)
     })
+    lines?.close()
+    run.child.stdout?.resume()
     clearTimeout(watchdog)
     signal.removeEventListener('abort', stop)
     for (const event of parser.finish()) if (event.kind === 'done') doneError ??= event.error
     if (signal.aborted) return { error: 'Stopped by you.', staleResume: false }
+    if (extraRefused) return { error: 'Your Claude plan reached its usage limit, and going on would cost paid extra usage, which is off in Long-form Settings. Send again after the limit resets.', staleResume: false }
     // Claude Code may say a session can't continue on stderr only, before any output.
     if (Boolean(resumeId) && !sawText && STALE_RESUME.test(`${stderr}\n${doneError ?? ''}`)) return { error: doneError ?? 'The session couldn’t continue.', staleResume: true }
     if (timedOut) return { error: 'Claude Code didn’t answer within 3 minutes. Check that it’s signed in and online, then send again.', staleResume: false }
     if (doneError === null) return { error: null, staleResume: false }
-    return { error: doneError ?? (stderr.trim() ? describeCliFailure('claude', stderr, exit.code) : 'Claude Code stopped before finishing its reply.'), staleResume: false }
+    return { error: doneError ?? (stderr.trim() ? describeCliFailure('claude', stderr, code) : 'Claude Code stopped before finishing its reply.'), staleResume: false }
   } finally {
     mcpConfig?.remove()
     tools.close()

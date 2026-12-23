@@ -11,8 +11,8 @@ import { countUntrackedAgyRuns } from './agy-gate'
 import { logger, errorSummary } from '../logger'
 import { IMAGE_TASKS, openTaskTools } from './mcp-tools'
 import { easeOn } from './pc-limit'
-import { accountLabel } from './settings'
-import { NO_LOG, clip, finishedEarlier, interruptedOutcome, outcome, readTaskLog, taskEnvironment, taskPrompt, type TaskContext, type TaskOutcome } from './task-common'
+import { accountLabel, loadLongformSettings } from './settings'
+import { NO_LOG, clip, finishedEarlier, interruptedOutcome, outcome, readTaskLog, taskEnvironment, taskLogText, taskPrompt, type TaskContext, type TaskOutcome } from './task-common'
 import type { SkillTask } from '../../shared/longform-videos'
 
 /**
@@ -131,6 +131,24 @@ function countUntrackedAgy(context: TaskContext, startedAt: number): void {
   }
 }
 
+/** What Claude Code says about the plan with a request: whether paid extra usage pays for it, and when the limit resets (ms). */
+export function planUse(event: Record<string, unknown>): { refused: boolean; extra: boolean; resetsAt?: number } | null {
+  if (event.type !== 'rate_limit_event') return null
+  const info = record(event.rate_limit_info)
+  const extra = info?.isUsingOverage === true
+  // In seconds.
+  const at = typeof info?.resetsAt === 'number' && Number.isFinite(info.resetsAt) ? info.resetsAt : null
+  return { refused: info?.status === 'rejected' && !extra, extra, ...(at === null ? {} : { resetsAt: at < 1e12 ? at * 1000 : at }) }
+}
+
+export const PLAN_LIMIT = 'Your Claude plan reached its usage limit. Continue this phase after it resets.'
+const EXTRA_OFF = 'Your Claude plan reached its usage limit, and going on would cost paid extra usage, which is off in Long-form Settings. Continue this phase after the limit resets.'
+
+/** False when the settings can't be read: money is only spent when the person said so. */
+export function extraUsageAllowed(): boolean {
+  try { return loadLongformSettings().extraUsage } catch { return false }
+}
+
 export async function runClaudeTask(context: TaskContext): Promise<TaskOutcome> {
   const cli = await resolveCli('claude')
   if (!cli) return outcome('blocked', 'Claude Code is not installed. Install it, sign in once in a terminal, then start the phase again.')
@@ -158,6 +176,7 @@ export async function runClaudeTask(context: TaskContext): Promise<TaskOutcome> 
     // No MCP token here: commands the task runs inherit this environment (BUG-019).
     const env = taskEnvironment(cli.pathValue, context, { MCP_TOOL_TIMEOUT: String(MCP_TOOL_TIMEOUT_MS) })
     const startedAt = Date.now()
+    const logBefore = taskLogText(context)
     const run = spawnCli(cli, args, { cwd: context.videoFolder, env })
     easeOn(run.child)
     run.child.stdin?.on('error', () => {})
@@ -169,6 +188,8 @@ export async function runClaudeTask(context: TaskContext): Promise<TaskOutcome> 
     let usageLimited = false
     // Claude Code's own word that the plan refused the last request, and when it takes them again.
     let refused: { resetsAt?: number } | null = null
+    // It would go on with paid extra usage, which the person hasn't allowed: ended by BridgeClip.
+    let extraRefused = false
     let sawAssistant = false
     let resultError: string | null = null
     let stderr = ''
@@ -180,17 +201,20 @@ export async function runClaudeTask(context: TaskContext): Promise<TaskOutcome> 
       let event: Record<string, unknown> | null
       try { event = record(JSON.parse(trimmed)) } catch { return }
       if (!event || typeof event.parent_tool_use_id === 'string') return
-      if (event.type === 'rate_limit_event') {
-        const info = record(event.rate_limit_info)
-        const at = typeof info?.resetsAt === 'number' && Number.isFinite(info.resetsAt) ? info.resetsAt : null
-        // In seconds. Extra usage goes on past the plan's own limit.
-        refused = info?.status === 'rejected' && info.isUsingOverage !== true ? (at === null ? {} : { resetsAt: at < 1e12 ? at * 1000 : at }) : null
+      const plan = planUse(event)
+      if (plan && !extraRefused) {
+        const allowed = !plan.extra || extraUsageAllowed()
+        refused = plan.refused || !allowed ? { resetsAt: plan.resetsAt } : null
+        if (!allowed) {
+          extraRefused = true
+          run.stop()
+        } else if (plan.extra) context.onExtraUsage?.()
       }
       if (event.type === 'assistant') {
         sawAssistant = true
         // Claude Code writes its own messages (a limit, an error) as an answer from the model "<synthetic>".
         const model = record(event.message)?.model
-        if (typeof model === 'string' && !model.startsWith('<')) context.onAnswer?.()
+        if (typeof model === 'string' && !model.startsWith('<') && !extraRefused) context.onAnswer?.()
       }
       // Saved at once, so a crash right after still leaves a session to continue or delete.
       if (event.type === 'system' && event.subtype === 'init') {
@@ -207,20 +231,26 @@ export async function runClaudeTask(context: TaskContext): Promise<TaskOutcome> 
           const message = typeof event.result === 'string' && event.result.trim() ? event.result : String(event.subtype ?? 'error').replace(/_/g, ' ')
           resultError = clip(message, 400)
           if (CLAUDE_LIMIT.test(message)) usageLimited = true
-        } else context.onAnswer?.()
+        } else if (!extraRefused) context.onAnswer?.()
       }
     })
     const linesDone = lines ? once(lines, 'close').catch(() => undefined) : Promise.resolve()
     const code = await runEnd(run, context.signal)
     // The last line may still be in the reader; a spawn failure, or a program left behind, may never close it.
     await Promise.race([linesDone, new Promise((resolve) => setTimeout(resolve, 2000))])
+    lines?.close()
+    run.child.stdout?.resume()
     context.signal.removeEventListener('abort', stop)
     countUntrackedAgy(context, startedAt)
 
     if (context.signal.aborted) return interruptedOutcome(context)
     const refusal = refused as { resetsAt?: number } | null
-    if (usageLimited || (refusal && (resultError || code !== 0)) || (!resultError && code !== 0 && CLAUDE_LIMIT.test(stderr))) {
-      return { ...outcome('paused', 'Your Claude plan reached its usage limit. Continue this phase after it resets.', null, true), planLimit: true, limitResetsAt: refusal?.resetsAt }
+    if (usageLimited || extraRefused || (refusal && (resultError || code !== 0)) || (!resultError && code !== 0 && CLAUDE_LIMIT.test(stderr))) {
+      const limit = { planLimit: true, limitResetsAt: refusal?.resetsAt }
+      // Only its closing words were refused: the work is done, and the log this run wrote says so (BUG-269).
+      const own = taskLogText(context) !== logBefore ? readTaskLog(context, startedAt) : null
+      if (own?.status === 'done') return { ...own, ...limit }
+      return { ...outcome('paused', extraRefused ? EXTRA_OFF : PLAN_LIMIT, null, true), ...limit }
     }
     // The saved session is gone (Claude Code cleaned it up, or it was deleted): resuming it fails the same
     // way every time, so the runner runs the task once more in a new session (BUG-021).

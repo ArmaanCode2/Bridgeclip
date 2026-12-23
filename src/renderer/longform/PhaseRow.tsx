@@ -77,12 +77,14 @@ interface PhaseRowProps {
   waits?: string | null
   /** Only the Claude plan's limit holds it. */
   planHeld?: boolean
+  /** It runs on paid extra usage: the Claude plan's limit is reached. */
+  extraUsage?: boolean
   /** Opens a style on the Styles page. */
   onOpenStyle: (styleName: string) => void
 }
 
 /** One phase of a video: its state, what it used, its model choices and what you can do with it. */
-export function PhaseRow({ video, phase, primary, waits = null, planHeld = false, onOpenStyle }: PhaseRowProps): React.JSX.Element {
+export function PhaseRow({ video, phase, primary, waits = null, planHeld = false, extraUsage = false, onOpenStyle }: PhaseRowProps): React.JSX.Element {
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [confirm, setConfirm] = useState<Confirm>(null)
@@ -305,6 +307,7 @@ export function PhaseRow({ video, phase, primary, waits = null, planHeld = false
       )}
 
       {phase.status === 'queued' && waits && <p className="mt-1 text-2xs text-ink-subtle">{waits}</p>}
+      {running && extraUsage && <p className="mt-1 text-xs text-warning">Your Claude plan’s limit is reached. This step goes on with paid extra usage. You can turn that off in Long-form Settings.</p>}
       {heldBy && (phase.status === 'ready' || stopped) && <p className="mt-1 text-xs text-warning">Waits: {heldBy}</p>}
 
       {stopsAfterRun && (phase.status === 'running' || phase.status === 'queued' || phase.status === 'stopping') && (

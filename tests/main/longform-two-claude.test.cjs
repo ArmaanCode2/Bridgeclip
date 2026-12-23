@@ -29,15 +29,23 @@ say('start')
 console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: session }))
 if (fs.existsSync(path.join(__dirname, 'answer'))) console.log(JSON.stringify({ type: 'assistant', message: { model: 'claude-test' } }))
 else console.log(JSON.stringify({ type: 'assistant', message: { model: '<synthetic>' } }))
+// extra-<video>: the plan's limit is reached and the run goes on with paid extra usage.
+const extra = path.join(__dirname, 'extra-' + video)
+if (fs.existsSync(extra)) console.log(JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed_warning', overageStatus: 'allowed', isUsingOverage: true, resetsAt: Number(fs.readFileSync(extra, 'utf8')) } }))
+// left-<video>: a program that holds this one's output open after it has ended.
+if (fs.existsSync(path.join(__dirname, 'left-' + video))) {
+  require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 25000)'], { detached: true, stdio: ['ignore', 'inherit', 'inherit'], windowsHide: true }).unref()
+}
 const timer = setInterval(() => {
   if (!fs.existsSync(path.join(__dirname, 'release-' + video))) return
   clearInterval(timer)
   // limit: the plan's limit in words; limit@<seconds>: Claude Code's own event with the reset, and an error that doesn't name it.
   const how = fs.readFileSync(path.join(__dirname, 'release-' + video), 'utf8'), limit = how.startsWith('limit'), resetsAt = Number(how.split('@')[1])
   if (resetsAt) console.log(JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt, isUsingOverage: false } }))
-  if (!limit && how !== 'nothing') { // nothing: the work was done already, so it writes no log
+  // limit-done: only the closing words are refused. nothing: the work was done already, so it writes no log.
+  if ((!limit || how.startsWith('limit-done')) && how !== 'nothing') {
     fs.mkdirSync('logs', { recursive: true })
-    fs.writeFileSync(path.join('logs', task + '.json'), JSON.stringify({ status: 'done' }))
+    fs.writeFileSync(path.join('logs', task + '.json'), JSON.stringify({ status: 'done', at: Date.now() }))
   }
   say('end')
   console.log(JSON.stringify(limit
@@ -922,5 +930,79 @@ test('a usage limit or a Stop on one video leaves the other one running', async 
     assert.deepEqual(t.running(), ['1 storyboard'])
     t.release(1)
     await until('the finish', () => t.status(1, 'storyboard') === 'done')
+  } finally { await t.cleanup() }
+})
+
+test('past the plan’s limit a step waits; with extra usage allowed it goes on and says so (BUG-248)', async () => {
+  const t = await videos([READY_FOR_STORYBOARD, READY_FOR_STORYBOARD])
+  try {
+    const reset = Math.floor(Date.now() / 1000) + 3600
+    fs.writeFileSync(path.join(t.bin, 'extra-video0'), String(reset))
+    t.app.startPhase(idOf(0), 'storyboard')
+    await until('the pause', () => t.status(0, 'storyboard') === 'paused')
+    const paused = t.app.getVideo(idOf(0)).phases.find((phase) => phase.id === 'storyboard')
+    assert.match(paused.reason, /paid extra usage, which is off/)
+    assert.equal(t.project(0).phases.storyboard.session, sessionOf(0), 'Continue goes on in the same session')
+    assert.ok(!t.events().some((event) => event.what === 'end'), 'BridgeClip ended it')
+    // The others wait for the reset, as after any limit.
+    t.app.startPhase(idOf(1), 'storyboard')
+    t.app.continuePhase(idOf(0), 'storyboard')
+    await until('the second pause', () => t.started().length >= 2 && t.running().length === 0)
+
+    assert.throws(() => t.app.updateLongformSettings({ extraUsage: 'yes' }), /Invalid setting/)
+    assert.equal(t.app.updateLongformSettings({ extraUsage: true }).extraUsage, true)
+    const before = t.started().filter((run) => run === 'video0 storyboard').length
+    t.app.continuePhase(idOf(0), 'storyboard')
+    await until('it to go on', () => t.app.runnerSnapshot().running.some((run) => run.videoId === idOf(0) && run.extraUsage))
+    assert.equal(t.started().filter((run) => run === 'video0 storyboard').length, before + 1)
+    t.release(0)
+    await until('the end', () => ['done', 'waiting-approval'].includes(t.status(0, 'storyboard')))
+  } finally { await t.cleanup() }
+})
+
+test('a step whose closing words the plan refused is done, and the others wait for the reset (BUG-269)', async () => {
+  const t = await videos([READY_FOR_STORYBOARD, READY_FOR_STORYBOARD, READY_FOR_STORYBOARD], {}, 1)
+  try {
+    const reset = Math.floor(Date.now() / 1000) + 3600
+    // A finished log from an earlier run, rewritten by nobody, is not this run's.
+    fs.mkdirSync(path.join(t.folders[1], 'logs'), { recursive: true })
+    for (const n of [0, 1, 2]) t.app.startPhase(idOf(n), 'storyboard')
+    await until('one run', () => t.started().length === 1)
+    t.release(0, `limit-done@${reset}`)
+    await until('the first to be done', () => ['done', 'waiting-approval'].includes(t.status(0, 'storyboard')))
+    await settle()
+    assert.equal(t.started().length, 1, 'the others wait')
+    assert.deepEqual(t.app.runnerSnapshot().queued.map((entry) => entry.planHeld), [true, true])
+
+    fs.writeFileSync(path.join(t.folders[1], 'logs', 'storyboard.json'), JSON.stringify({ status: 'done' }))
+    t.app.tryPlanNow(idOf(1), 'storyboard')
+    await until('the second run', () => t.started().includes('video1 storyboard'))
+    t.release(1, `limit@${reset}`)
+    await until('the pause', () => t.status(1, 'storyboard') === 'paused')
+  } finally { await t.cleanup() }
+})
+
+test('a step ends although a program it left behind holds its output open (BUG-268)', async () => {
+  const t = await videos([READY_FOR_STORYBOARD, READY_FOR_STORYBOARD])
+  try {
+    for (const n of [0, 1]) {
+      fs.writeFileSync(path.join(t.bin, `left-video${n}`), '')
+      t.app.startPhase(idOf(n), 'storyboard')
+    }
+    await until('both runs', () => t.started().length === 2)
+    const began = Date.now()
+    t.release(0)
+    t.app.stopPhase(idOf(1), 'storyboard')
+    await until('the stop', () => t.status(1, 'storyboard') === 'interrupted', 15000)
+    await until('the end', () => ['done', 'waiting-approval'].includes(t.status(0, 'storyboard')), 15000)
+    assert.ok(Date.now() - began < 15000)
+  } finally { await t.cleanup() }
+})
+
+test('Continue says what a step still needs, as Start does (BUG-270)', async () => {
+  const t = await videos([{ research: DONE, script: { status: 'interrupted' }, storyboard: { status: 'interrupted', task: 'storyboard', startedAt: '2026-12-22T10:00:00.000Z' } }])
+  try {
+    assert.throws(() => t.app.continuePhase(idOf(0), 'storyboard'), /Storyboard needs Script.* finished first/)
+    assert.deepEqual(t.app.runnerSnapshot().queued, [])
   } finally { await t.cleanup() }
 })
