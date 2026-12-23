@@ -368,12 +368,75 @@ def _run_builtin(path: str, language: Optional[str], prompt: Optional[str], mode
 def _echoes_prompt(text: str, prompt: Optional[str]) -> bool:
     """Whisper sometimes writes its prompt out over quiet audio ("Vocabulary: A, B.").
 
-    The vocabulary prompt goes before every window, so such a segment is dropped.
+    The vocabulary prompt goes before every window, so such a segment is dropped. OpenRouter's
+    begins with "Expected vocabulary".
     """
     if not prompt:
         return False
     words = re.findall(r"\w+", text.lower())
+    if words[:1] == ["expected"]:
+        words = words[1:]
     return bool(words) and words[0] == "vocabulary" and set(words) <= set(re.findall(r"\w+", prompt.lower()))
+
+
+def _rated_as_silence(segment: Any) -> bool:
+    """Whisper reports silence as speech now and then. A segment it itself rates as probably silent and
+    low confidence is noise."""
+    silent, sure = _finite(segment.get("no_speech_prob")), _finite(segment.get("avg_logprob"))
+    return silent is not None and sure is not None and silent > 0.6 and sure < -1.0
+
+
+def without_invented(reply: dict[str, Any], prompt: Optional[str]) -> dict[str, Any]:
+    """A Whisper service's reply without the lines Whisper made up over quiet audio (BUG-280).
+
+    The built-in Whisper drops them segment by segment. A service sends the same lines: its prompt
+    written out, and segments it rates as silence itself. Some send no segments, so the prompt is also
+    looked for in the words. The text goes with them; a reply that held nothing else has no speech.
+    Anything of an unexpected shape is left for the caller to refuse.
+    """
+    segments = [s for s in reply["segments"] if isinstance(s, dict)] if isinstance(reply.get("segments"), list) else []
+    kept = [s for s in segments if not _rated_as_silence(s) and not _echoes_prompt(str(s.get("text", "")), prompt)]
+    words = reply["words"] if isinstance(reply.get("words"), list) else []
+    if any(not isinstance(w, dict) or not isinstance(w.get("word"), str) or _finite(w.get("start")) is None
+           or _finite(w.get("end")) is None for w in words):
+        return reply
+
+    def inside(word: dict[str, Any], parts: list[dict[str, Any]]) -> bool:
+        middle = (float(word["start"]) + float(word["end"])) / 2
+        return any((_finite(s.get("start")) or 0) <= middle <= (_finite(s.get("end")) or 0) for s in parts)
+
+    dropped = [s for s in segments if s not in kept]
+    left = [w for w in words if not (dropped and inside(w, dropped) and not inside(w, kept))]
+    left = _without_echo(left, prompt)
+    if len(left) == len(words) and not dropped:
+        return reply
+    text = " ".join(str(s.get("text", "")).strip() for s in kept) if dropped else " ".join(w["word"].strip() for w in left)
+    return {**reply, "segments": kept, "words": left, "text": text.strip()}
+
+
+def _without_echo(words: list[dict[str, Any]], prompt: Optional[str]) -> list[dict[str, Any]]:
+    """The words without the prompt written out as a line of its own ("Expected vocabulary: Zernio.")."""
+    if not prompt:
+        return words
+    spoken = [re.findall(r"\w+", w["word"].lower()) for w in words]
+    known = set(re.findall(r"\w+", prompt.lower()))
+
+    def line_starts(index: int) -> bool:
+        return (index in (0, len(words)) or words[index - 1]["word"].rstrip()[-1:] in ".!?…。！？"
+                or float(words[index]["start"]) - float(words[index - 1]["end"]) > 1)
+
+    left, index = [], 0
+    while index < len(words):
+        head = 2 if spoken[index] == ["expected"] and spoken[index + 1:index + 2] == [["vocabulary"]] else 1 if spoken[index] == ["vocabulary"] else 0
+        end = index + head
+        while head and end < len(words) and spoken[end] and set(spoken[end]) <= known:
+            end += 1
+        if head and end > index + head and line_starts(index) and line_starts(end):
+            index = end
+            continue
+        left.append(words[index])
+        index += 1
+    return left
 
 
 def _accepts(function: Callable[..., Any], name: str) -> bool:
@@ -438,11 +501,7 @@ def _transcribe_with(backend: str, name: str, path: str, language: Optional[str]
         )
         detected = result.get("language") or language
         for segment in result.get("segments", []):
-            # Whisper reports silence as speech now and then. A segment it
-            # itself rates as probably silent and low confidence is noise.
-            if segment.get("no_speech_prob", 0) > 0.6 and segment.get("avg_logprob", 0) < -1.0:
-                continue
-            if _echoes_prompt(str(segment.get("text", "")), prompt):
+            if _rated_as_silence(segment) or _echoes_prompt(str(segment.get("text", "")), prompt):
                 continue
             texts.append(str(segment.get("text", "")).strip())
             raw_words.extend(segment.get("words", []))
@@ -511,6 +570,7 @@ async def _transcribe_server(settings: Any, path: str, language: Optional[str], 
         raise LocalWhisperError("Local Whisper server returned invalid JSON", "local_whisper_failed") from None
     if not isinstance(result, dict):
         raise LocalWhisperError("Local Whisper server returned an invalid response", "local_whisper_failed")
+    result = without_invented(result, prompt)
 
     raw_words = result.get("words")
     if not raw_words and isinstance(result.get("segments"), list):

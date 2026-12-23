@@ -1248,7 +1248,7 @@ class TranscriptionService:
         if language and language != "auto":
             data["language"] = language
         # Imported here so cloud-only runs never load the local Whisper module.
-        from clip_engine.services.local_whisper import normalize_words, vocabulary_prompt
+        from clip_engine.services.local_whisper import normalize_words, vocabulary_prompt, without_invented
         # Whisper reads a prompt as earlier speech, which nudges spelling toward these words; kept short,
         # as some services refuse a long prompt.
         prompt = vocabulary_prompt(normalize_keyterms(keyterms))
@@ -1287,6 +1287,8 @@ class TranscriptionService:
             raise TranscriptionProviderError("network") from None
         if not isinstance(result, dict):
             raise TranscriptionProviderError("invalid_response")
+        # Lines Whisper made up over quiet audio go before anything asks whether text came without word times (BUG-280).
+        result = without_invented(result, prompt)
         words = result.get("words")
         if not words and isinstance(result.get("segments"), list):
             words = [word for segment in result["segments"] if isinstance(segment, dict)
@@ -1351,6 +1353,7 @@ class TranscriptionService:
             "response_format": "verbose_json", "timestamp_granularities": ["segment", "word"],
         }
         phrases = normalize_keyterms(keyterms)
+        prompt = None
         if model == TRANSCRIPTION_MODEL:
             azure: dict = {"diarization": {"enabled": self.settings.transcription_diarize}}
             if phrases:
@@ -1359,7 +1362,8 @@ class TranscriptionService:
         elif phrases and model in (BUDGET_TRANSCRIPTION_MODEL, BUDGET_FALLBACK_MODEL, "openai/whisper-1"):
             # Groq accepts a prompt hint for Whisper. Other providers may
             # ignore this option; word timings remain required either way.
-            payload["provider"] = {"options": {"groq": {"prompt": "Expected vocabulary: " + ", ".join(phrases)}}}
+            prompt = "Expected vocabulary: " + ", ".join(phrases)
+            payload["provider"] = {"options": {"groq": {"prompt": prompt}}}
         if language and language != "auto":
             payload["language"] = language
         try:
@@ -1388,6 +1392,10 @@ class TranscriptionService:
                         if type(code) is int and 400 <= code <= 599:
                             raise _provider_failure(code, response.headers.get("Retry-After"))
                         raise TranscriptionProviderError("invalid_response", response.status_code)
+                    if "whisper" in model.lower():
+                        # Imported here so runs without Whisper never load the local module.
+                        from clip_engine.services.local_whisper import without_invented
+                        return without_invented(result, prompt)
                     return result
         except (httpx.ConnectError, httpx.ConnectTimeout, httpx.WriteError, httpx.WriteTimeout):
             raise _dropped_connection() from None

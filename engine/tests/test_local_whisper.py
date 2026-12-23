@@ -858,3 +858,51 @@ class TestPromptEcho:
         out = local_whisper._run_builtin(str(tmp_path / "a.wav"), "en", "Vocabulary: Zernio.", "small", None)
         assert out["text"] == "Vocabulary matters to Zernio."
         assert local_whisper._echoes_prompt(" Vocabulary: Zernio.", None) is False
+
+
+class TestInventedText:
+    """BUG-280: only the built-in Whisper dropped what Whisper makes up over quiet audio."""
+    PROMPT = "Expected vocabulary: BridgeClip, Zernio"
+
+    @staticmethod
+    def words(*items):
+        return [{"word": word, "start": start, "end": end} for word, start, end in items]
+
+    def test_a_reply_that_only_repeats_the_prompt_has_no_speech(self):
+        echo = self.words(("Expected", 0, .4), ("vocabulary:", .4, 1), ("Zernio.", 1, 2))
+        for reply in ({"text": "Expected vocabulary: Zernio.", "words": echo},
+                      {"text": "Expected vocabulary: Zernio.", "words": echo, "segments": [{"text": " Expected vocabulary: Zernio.", "start": 0, "end": 2}]},
+                      {"text": "Vocabulary: Zernio, BridgeClip.", "words": self.words(("Vocabulary:", 0, 1), ("Zernio,", 1, 2), ("BridgeClip.", 2, 3))}):
+            left = local_whisper.without_invented(reply, self.PROMPT)
+            assert (left["text"], left["words"]) == ("", [])
+
+    def test_speech_beside_it_stays_and_real_sentences_are_never_taken_for_it(self):
+        reply = {"text": "x", "words": self.words(("We", 0, .3), ("start.", .3, 1), ("Expected", 5, 5.2), ("vocabulary:", 5.2, 6), ("Zernio.", 6, 7), ("And", 9, 9.2), ("go.", 9.2, 9.5))}
+        left = local_whisper.without_invented(reply, self.PROMPT)
+        assert left["text"] == "We start. And go." and len(left["words"]) == 4
+        for spoken in (["Vocabulary", "is", "hard."], ["My", "vocabulary:", "Zernio."], ["Vocabulary", "Zernio", "teaches."], ["Zernio", "is", "here."]):
+            real = {"text": " ".join(spoken), "words": self.words(*((word, i, i + .9) for i, word in enumerate(spoken)))}
+            assert local_whisper.without_invented(real, self.PROMPT) is real
+            assert local_whisper.without_invented(real, None) is real
+
+    def test_segments_the_service_rates_as_silence_go_with_their_words(self):
+        reply = {"text": "Hello there. Thanks for watching!", "usage": {"cost": 1},
+                 "words": self.words(("Hello", 0, .5), ("there.", .5, 1), ("Thanks", 10, 11), ("for", 11, 11.5), ("watching!", 11.5, 12)),
+                 "segments": [{"text": " Hello there.", "start": 0, "end": 1, "no_speech_prob": .01, "avg_logprob": -.2},
+                              {"text": " Thanks for watching!", "start": 10, "end": 12, "no_speech_prob": .9, "avg_logprob": -1.4}]}
+        left = local_whisper.without_invented(reply, None)
+        assert left["text"] == "Hello there." and [w["word"] for w in left["words"]] == ["Hello", "there."] and left["usage"] == {"cost": 1}
+        # Sure of itself, or quiet but sure: kept, as in the built-in Whisper.
+        for rating in ({"no_speech_prob": .9, "avg_logprob": -.3}, {"no_speech_prob": .2, "avg_logprob": -1.4}, {}):
+            reply["segments"][1] = {"text": " Thanks for watching!", "start": 10, "end": 12, **rating}
+            assert local_whisper.without_invented(reply, None) is reply
+
+    def test_an_odd_reply_is_left_for_the_caller_to_refuse(self):
+        for reply in ({"text": "x"}, {"text": "x", "words": "no"}, {"words": [{"word": "a"}]}, {"segments": [7], "words": [None]}):
+            assert local_whisper.without_invented(reply, self.PROMPT) is reply
+
+    def test_a_server_that_only_wrote_out_the_prompt_gives_an_empty_transcript(self, tmp_path, server):
+        write_wav(tmp_path / "a.wav", 3.0)
+        reply = {"text": "Vocabulary: Zernio.", "segments": [{"text": "Vocabulary: Zernio.", "start": 0, "end": 2}]}
+        out = run(local_whisper.transcribe(server_settings(server(body=reply).url), str(tmp_path / "a.wav"), None, ["Zernio"], "m"))
+        assert (out["text"], out["words"]) == ("", [])

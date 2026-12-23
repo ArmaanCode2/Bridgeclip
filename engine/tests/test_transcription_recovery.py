@@ -310,6 +310,18 @@ def test_fallback_model_request_retains_word_timing_contract(service, monkeypatc
     assert body.closed
 
 
+def test_a_reply_that_only_writes_out_our_prompt_is_silence_not_a_failed_part(service, monkeypatch, tmp_path):
+    # BUG-280. Left in, the line became a caption; refused for missing word times, it cost a second paid request.
+    echo = {"text": "Expected vocabulary: BridgeClip.", "usage": {"cost": 0.001}, "words": [
+        {"word": "Expected", "start": 0, "end": 0.4}, {"word": "vocabulary:", "start": 0.4, "end": 1}, {"word": "BridgeClip.", "start": 1, "end": 2}]}
+    for body in (echo, {**echo, "words": [], "segments": [{"text": echo["text"], "start": 0, "end": 2}]}):
+        result, _, _ = request(service, monkeypatch, tmp_path, body=Body([json.dumps(body).encode()]))
+        monkeypatch.undo()
+        parsed = service._parse_openrouter_response(result, 30.0, WHISPER)
+        assert parsed.segments == [] and parsed.full_text == ""
+        assert result["usage"] == {"cost": 0.001}, "the request was paid for all the same"
+
+
 def test_error_inside_200_response_preserves_rate_limit(service, monkeypatch, tmp_path):
     body = Body([b'{"error":{"code":429,"message":"private detail"}}'])
     with pytest.raises(stt.TranscriptionProviderError) as caught:
