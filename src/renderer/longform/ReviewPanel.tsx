@@ -89,6 +89,8 @@ export function ReviewPanel({ video, phase, view }: ReviewPanelProps): React.JSX
   const [notes, setNotes] = useState<ReviewNotesView | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
+  // Apart from `busy`: it runs for minutes, and notes can be written and saved meanwhile (BUG-267).
+  const [quick, setQuick] = useState(false)
   const [draft, setDraft] = useState<ChapterDraft | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const textId = useId()
@@ -181,9 +183,9 @@ export function ReviewPanel({ video, phase, view }: ReviewPanelProps): React.JSX
   useEffect(loadNotes, [loadNotes, phase.status, phase.finishedAt])
   useEffect(() => { api.chapterDraft(video.id, chapter).then(setDraft, () => {}) }, [api, video.id, chapter])
   // A quick render started before this view opened: watch it until it ends, so Stop stays reachable.
-  const draftRunning = draft?.running === true && busy !== 'quick'
+  const draftRunning = draft?.running === true && !quick
   // Also while this view waits for its own: it may be waiting for another video's render.
-  const watching = draftRunning || busy === 'quick'
+  const watching = draftRunning || quick
   useEffect(() => {
     if (!watching) return
     const timer = window.setInterval(() => { api.chapterDraft(video.id, chapter).then(setDraft, () => {}) }, 3000)
@@ -236,14 +238,14 @@ export function ReviewPanel({ video, phase, view }: ReviewPanelProps): React.JSX
   }
 
   const quickRender = async (): Promise<void> => {
-    setBusy('quick')
+    setQuick(true)
     setError(null)
     try {
       setDraft(await api.quickRender(video.id, chapter))
     } catch (err) {
       setError(errorMessage(err, 'Quick render failed.'))
     } finally {
-      setBusy(null)
+      setQuick(false)
     }
   }
 
@@ -299,10 +301,10 @@ export function ReviewPanel({ video, phase, view }: ReviewPanelProps): React.JSX
         <Panel>
           <PanelHeader title="Quick render" description="A fast, low-quality render to watch the motion smoothly when live playback stutters. It isn’t the chapter’s render." />
           <div className="mt-3 flex flex-wrap items-center gap-2">
-            <Button size="sm" icon={<Clapperboard className="h-3.5 w-3.5" />} loading={busy === 'quick' || draftRunning} disabled={busy !== null || draftRunning || live || !view.hasSource} onClick={() => void quickRender()}>
+            <Button size="sm" icon={<Clapperboard className="h-3.5 w-3.5" />} loading={watching} disabled={busy !== null || watching || live || !view.hasSource} onClick={() => void quickRender()}>
               {draft?.file ? 'Make a new quick render' : 'Quick render'}
             </Button>
-            {(busy === 'quick' || draftRunning) && <Button size="sm" variant="ghost" icon={<X className="h-3.5 w-3.5" />} onClick={() => void api.stopQuickRender(video.id, chapter)}>Stop</Button>}
+            {watching && <Button size="sm" variant="ghost" icon={<X className="h-3.5 w-3.5" />} onClick={() => void api.stopQuickRender(video.id, chapter)}>Stop</Button>}
             {watching && draft?.waiting && <span role="status" className="text-2xs text-ink-subtle">Waiting for another video’s render to finish. One renders at a time.</span>}
             {draft?.madeAt && <span className="text-2xs text-ink-subtle">Made {clockWithDate(draft.madeAt)}</span>}
           </div>
@@ -382,7 +384,7 @@ export function ReviewPanel({ video, phase, view }: ReviewPanelProps): React.JSX
           {phase.oldSources && <p className="mt-2 text-xs text-warning">{phase.oldSources} Your notes stay.</p>}
           <div className="mt-3 flex flex-wrap items-center gap-2">
             <Button size="sm" variant="primary" icon={<Wand2 className="h-3.5 w-3.5" />} loading={busy === 'apply'}
-              disabled={busy !== null || live || openCount === 0 || !!notes?.problem || phase.oldSources !== null} tooltip={phase.oldSources ?? undefined} onClick={() => void runChapter('apply')}>
+              disabled={busy !== null || watching || live || openCount === 0 || !!notes?.problem || phase.oldSources !== null} tooltip={phase.oldSources ?? undefined} onClick={() => void runChapter('apply')}>
               {openCount > 0 ? `Apply changes (${openCount} open)` : 'Apply changes'}
             </Button>
           </div>
@@ -397,7 +399,7 @@ export function ReviewPanel({ video, phase, view }: ReviewPanelProps): React.JSX
           />
           <div className="mt-3">
             <Button size="sm" variant={phase.renderPending ? 'primary' : 'secondary'} icon={<Check className="h-3.5 w-3.5" />} loading={busy === 'render'}
-              disabled={busy !== null || live || !view.hasSource || phase.oldSources !== null} tooltip={phase.oldSources ?? undefined} onClick={() => void runChapter('render')}>
+              disabled={busy !== null || watching || live || !view.hasSource || phase.oldSources !== null} tooltip={phase.oldSources ?? undefined} onClick={() => void runChapter('render')}>
               Render chapter
             </Button>
           </div>
