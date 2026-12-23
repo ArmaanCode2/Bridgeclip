@@ -781,7 +781,7 @@ def build_layout_graph(
     # Tail padding is bounded by the requested window and trimmed per piece.
     parts: list[str] = [
         # After fps: a 60 fps source rendered at 30 converts only the frames it keeps.
-        f"[0:v]fps={fps}:start_time=0:round=near,{hdr_to_sdr(plan.source_hdr) + ',' if plan.source_hdr else ''}"
+        f"[0:v]{plan.source_deinterlace}fps={fps}:start_time=0:round=near,{plan.source_square}{hdr_to_sdr(plan.source_hdr) + ',' if plan.source_hdr else ''}"
         f"tpad=stop_mode=clone:stop_duration={window_end / 1000:.3f}[clocked]"
     ]
     if n == 1:

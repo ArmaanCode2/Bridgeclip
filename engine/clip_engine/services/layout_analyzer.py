@@ -331,6 +331,10 @@ class ClipLayoutPlan:
     # A PQ or HLG source the export converts to SDR before drawing on it: its setparams colour values
     # (RenderingService._source_hdr), or "" for SDR (BUG-046).
     source_hdr: str = ""
+    # What an old recording needs before anything else (RenderingService._picture_fix), or "" for every other
+    # source: filters on its own frames, and filters after the frame rate is set (BUG-288).
+    source_deinterlace: str = ""
+    source_square: str = ""
 
     @property
     def dominant_layout(self) -> str:

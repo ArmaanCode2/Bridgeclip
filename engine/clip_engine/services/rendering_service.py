@@ -313,7 +313,8 @@ class RenderingService:
         # The editor shows what the export will look like: an HDR source converted the same way (BUG-046),
         # after the downscale, which is plenty for a preview and much cheaper.
         hdr = await self._hdr_conversion(video_path)
-        picture = f"scale={out_w}:{out_h},{hdr_to_sdr(hdr) + ',' if hdr else ''}setsar=1"
+        deinterlace, _ = await self._picture_fix(video_path, width, height)
+        picture = f"{deinterlace}scale={out_w}:{out_h},{hdr_to_sdr(hdr) + ',' if hdr else ''}setsar=1"
         # A framing preview, not an export: about 3 Mbps at 720p30 (4.5 at
         # 60 fps) keeps an hour of source near 1.4 GB rather than 5-8 GB.
         mbps = round(max(1, 3 * out_w * out_h / (1280 * 720)) * (1.5 if float(Fraction(fps)) > 31 else 1), 1)
@@ -511,6 +512,11 @@ class RenderingService:
         hdr = await self._hdr_conversion(request.video_path)
         if hdr:
             plan = replace(plan, source_hdr=hdr)
+        # An old recording gets whole frames and square pixels first (BUG-288). The plan says which size its crops are
+        # for: an editor project from before this fix keeps the stored one, and so looks as it did.
+        deinterlace, square = await self._picture_fix(request.video_path, plan.source_width, plan.source_height)
+        if deinterlace or square:
+            plan = replace(plan, source_deinterlace=deinterlace, source_square=square)
 
         # A layout or pacing edge case must not cost the clip. Fallback ladder:
         # as planned -> letterbox with the same cuts -> letterbox at natural
@@ -518,6 +524,7 @@ class RenderingService:
         letterbox = ClipLayoutPlan(
             shots=[ShotLayout(0, window_ms, LayoutType.SCREEN, source="fallback")],
             source_width=source_w, source_height=source_h, face_samples=face_samples, source_hdr=hdr,
+            source_deinterlace=deinterlace, source_square=square,
         )
         ladder: list[tuple[ClipLayoutPlan, TimeMap, Optional[str]]] = [(plan, time_map, None)]
         if smart and request.manual_plan is None:
@@ -1261,6 +1268,29 @@ class RenderingService:
         matrix = matrix if matrix in ("bt2020nc", "bt2020c", "bt709") else "bt2020nc"
         return f"color_trc={transfer}:color_primaries={primaries}:colorspace={matrix}"
 
+    async def _picture_fix(self, video_path: str, width: int, height: int) -> tuple[str, str]:
+        """Filters that make an old recording's frames whole, and as large as they are shown (BUG-288).
+
+        Camcorders, DVDs and TV store two half pictures per frame, or pixels that aren't square. Both are
+        "" for any other source, so its filter graph stays as it was.
+        """
+        cmd = [
+            "ffprobe", "-v", "error", "-select_streams", "v:0",
+            "-show_entries", "stream=width,height,sample_aspect_ratio,field_order:stream_side_data=rotation:stream_tags=rotate", "-of", "json",
+            "-protocol_whitelist", "file,pipe,fd", "-format_whitelist", "mov,matroska,webm,avi,flv,mpegts",
+            "-i", video_path,
+        ]
+        try:
+            result = await asyncio.to_thread(run_media, cmd, timeout=PROBE_TIMEOUT_SECONDS)
+            stream = (json.loads(result.stdout or b"{}").get("streams") or [{}])[0]
+            # Only frames marked as interlaced are changed: some files say so and hold whole ones.
+            deinterlace = "bwdif=mode=send_frame:deint=interlaced," if stream.get("field_order") in ("tt", "bb", "tb", "bt") else ""
+            stretched = display_dimensions(stream, square=False) != display_dimensions(stream) == (width, height)
+        except Exception as e:
+            logger.warning(f"Could not read the shape of the source's pixels: {type(e).__name__}")
+            return "", ""
+        return deinterlace, f"scale={width}:{height}:flags=lanczos,setsar=1," if stretched else ""
+
     async def _hdr_conversion(self, video_path: str) -> str:
         """The source's HDR colour values when this FFmpeg can convert it to SDR, else "" (BUG-046)."""
         colour = await self._source_hdr(video_path)
@@ -1287,7 +1317,7 @@ class RenderingService:
             "ffprobe",
             "-v", "error",
             "-select_streams", "v:0",
-            "-show_entries", "stream=width,height:stream_side_data=rotation:stream_tags=rotate",
+            "-show_entries", "stream=width,height,sample_aspect_ratio:stream_side_data=rotation:stream_tags=rotate",
             "-of", "json",
             "-protocol_whitelist", "file,pipe,fd", "-format_whitelist", "mov,matroska,webm,avi,flv,mpegts",
             "-i", video_path,

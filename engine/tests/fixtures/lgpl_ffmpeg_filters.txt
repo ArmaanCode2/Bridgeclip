@@ -19,6 +19,7 @@ ass
 atempo
 atrim
 avgblur
+bwdif
 concat
 crop
 drawbox

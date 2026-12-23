@@ -6,6 +6,7 @@ import threading
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
+from fractions import Fraction
 from typing import Iterator
 
 from yt_dlp.utils import Popen as YtDlpPopen
@@ -47,14 +48,34 @@ def stream_rotation(stream: dict) -> float:
         return 0.0
 
 
-def display_dimensions(stream: dict) -> tuple[int, int]:
+def pixel_shape(stream: dict) -> Fraction:
+    """How wide one stored pixel is shown for its height: 4/3 in a 1440x1080 camcorder or TV file.
+
+    1 when the file doesn't say, says something impossible, or is within 2% of square, as some
+    encoders write for a size they rounded.
+    """
+    try:
+        shape = Fraction(str(stream.get("sample_aspect_ratio") or "1").replace(":", "/"))
+    except (ValueError, ZeroDivisionError):
+        return Fraction(1)
+    return shape if Fraction(1, 4) <= shape <= 4 and abs(shape - 1) > Fraction(1, 50) else Fraction(1)
+
+
+def display_dimensions(stream: dict, square: bool = True) -> tuple[int, int]:
     """Width and height as the video is shown.
 
     ffprobe reports the stored size, while FFmpeg turns each frame by the stream's rotation
     when decoding (a phone's portrait video is often stored landscape with a 90 degree
-    rotation), so a quarter turn swaps the two.
+    rotation), so a quarter turn swaps the two. Pixels that aren't square make the picture
+    wider or taller than its stored size (BUG-288); without ``square`` it is the size of the
+    frames FFmpeg decodes. Never smaller than stored, so nothing is lost.
     """
     width, height = int(stream.get("width") or 0), int(stream.get("height") or 0)
+    shape = pixel_shape(stream) if square else Fraction(1)
+    if shape > 1:
+        width = round(width * shape / 2) * 2
+    elif shape < 1:
+        height = round(height / shape / 2) * 2
     if round(abs(stream_rotation(stream))) % 180 == 90:
         return height, width
     return width, height
